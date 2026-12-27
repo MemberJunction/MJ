@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (669 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -606,6 +606,7 @@ import {
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -1516,6 +1517,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -1542,11 +1544,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
-    MJScopedPromptPartEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -1746,11 +1748,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentPartComponent,
     QueryConfigPanelComponent,
     QueryPartComponent,
-    ViewConfigPanelComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ViewConfigPanelComponent,
     ViewPartComponent,
     WebURLConfigPanelComponent,
     WebURLPartComponent,
@@ -1780,7 +1782,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserViewResource,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -1793,7 +1794,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 827;
+export const CLASS_REGISTRATIONS_COUNT = 828;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

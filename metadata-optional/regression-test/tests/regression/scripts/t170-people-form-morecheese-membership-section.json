@@ -76,7 +76,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,
@@ -101,7 +101,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,
@@ -126,7 +126,7 @@
         "ClickCount": 2,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,

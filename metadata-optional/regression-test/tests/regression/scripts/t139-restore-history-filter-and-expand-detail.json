@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5c600a17",
-  "RecordedAt": "2026-12-09T17:10:54.534Z",
+  "RecordedAt": "2026-12-26T23:49:45.558Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I am in the Version History app on the Labels tab. To find 'Restore History', I need to open the 'More navigation items' menu in the top bar.",
-      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is covering the screen. I will click 'Not now' to dismiss it so I can access the Version History navigation and open 'Restore History'.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The Welcome modal is now dismissed. I see 'Labels', 'Diff Viewer', and a 'More 2' button in the top navigation bar. I will click 'More navigation items' (index 6) to find 'Restore History'.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,12 +58,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history"
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
       }
     },
     {
-      "Instruction": "The 'More' menu is open and 'Restore History' is visible at index 6. I will click it to navigate to Restore History.",
-      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Instruction": "The 'More 2' dropdown is open and shows 'Restore History' (index 7). I will click it to open the Restore History view.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -60,14 +83,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history"
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/version-history/Restore%20History"
       }
     },
     {
-      "Instruction": "We are now on the Restore History page. I can see the four KPI cards (Total Restores, Successful, Failed, Partial) and the empty state ('No restore operations found'). Next, I will click the 'Filters'",
+      "Instruction": "Restore History has finished loading. I see all four KPI cards (Total Restores: 0, Successful: 0, Failed: 0, Partial: 0) and the empty state ('No restore operations found'). Next, I will click the 'Fi",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",
@@ -92,7 +115,7 @@
       }
     },
     {
-      "Instruction": "The Filters popover is open and displays the status chips (All, Complete, Error, Partial) and a Reset filters button. I will click 'Complete' (index 14) to apply a status filter and verify the list re",
+      "Instruction": "The Filters popover is open and shows the status chips: All, Complete, Error, and Partial, plus a Reset filters button. I will click 'Complete' (index 15) to apply a status filter and verify the list/",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",
@@ -101,7 +124,7 @@
         "Target": {
           "Role": "button",
           "Name": "Complete",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
             "XMin": 971,

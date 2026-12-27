@@ -38,6 +38,7 @@
     "@memberjunction/rubrics-base",
     "@memberjunction/tag-engine-base",
     "@memberjunction/tours-runtime",
-    "rxjs"
+    "rxjs",
+    "@memberjunction/ng-connected-accounts"
   ]
 }

@@ -3,25 +3,85 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2d2a4950",
-  "RecordedAt": "2026-12-02T00:14:39.108Z",
+  "RecordedAt": "2026-12-26T22:49:43.193Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are already in Data Explorer -> Data. To reliably open the 'MJ: Employees' entity grid, I will navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees as instructed",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I'll click 'Not now' to dismiss it so I can interact with Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
-        "Method": "navigate",
-        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on Data Explorer -> Data. I will type 'Employees' into the left sidebar filter box [14] to find the 'MJ: Employees' entity.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "type",
+        "Text": "Employees",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter 832 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The sidebar filter shows 'Employees' under 'Admin (Deprecated)'. I will click element [24] to open the Employees entity grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "A list of employees across all units of your organization",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
@@ -30,7 +90,7 @@
       }
     },
     {
-      "Instruction": "The Employees grid is loaded (120 records). To filter by Active = true, I will open the 'Configure view settings (columns, filters, sorting)' panel.",
+      "Instruction": "The Employees grid has loaded with 121 records. I will dismiss the 'Working with a Record' guided tour modal by clicking 'Not now' [103], then open 'Configure view settings' [29] to add a filter for A",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -38,13 +98,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Configure view settings (columns, filters, sorting)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 208,
-            "YMin": 264,
-            "XMax": 240,
-            "YMax": 296
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -55,7 +116,31 @@
       }
     },
     {
-      "Instruction": "The Configure view settings panel is open. I will click on the 'Filters' tab to add a filter for Active = true.",
+      "Instruction": "The Employees grid has loaded with 121 records. I will dismiss the 'Working with a Record' guided tour modal by clicking 'Not now' [103], then open 'Configure view settings' [29] to add a filter for A",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 440,
+            "YMin": 116,
+            "XMax": 472,
+            "YMax": 148
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Configure view settings panel is open. I will click the 'Filters' tab [91] to add a filter for Active = true.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -64,12 +149,12 @@
         "Target": {
           "Role": "tab",
           "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[4]",
           "BoundingBox": {
             "XMin": 10,
-            "YMin": 271,
+            "YMin": 353,
             "XMax": 209,
-            "YMax": 308
+            "YMax": 390
           }
         }
       },
@@ -80,7 +165,7 @@
       }
     },
     {
-      "Instruction": "We are on the Filters tab. I will click 'Rule Builder' to add an explicit filter rule for Active = true.",
+      "Instruction": "We are on the Filters tab. I will click 'Rule Builder' [95] to add an exact filter rule for Active = true.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -89,12 +174,12 @@
         "Target": {
           "Role": "button",
           "Name": "Rule Builder",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[2]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[2]/button[2]",
           "BoundingBox": {
             "XMin": 753,
-            "YMin": 282,
-            "XMax": 1255,
-            "YMax": 315
+            "YMin": 284,
+            "XMax": 1251,
+            "YMax": 317
           }
         }
       },
@@ -105,7 +190,7 @@
       }
     },
     {
-      "Instruction": "Rule Builder is open with one condition defaulting to 'ID'. I will click the field dropdown ('ID') to change it to 'Active'.",
+      "Instruction": "We are in the Rule Builder with one condition defaulting to 'ID contains'. I will click the 'ID' field dropdown [110] to change it to 'Active'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -114,12 +199,13 @@
         "Target": {
           "Role": "button",
           "Name": "ID",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[3]/div[2]/mj-filter-builder[1]/div[1]/div[2]/mj-filter-group[1]/div[1]/div[2]/div[1]/mj-filter-rule[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[3]/div[2]/mj-filter-builder[1]/div[1]/div[2]/mj-filter-group[1]/div[1]/div[2]/div[1]/mj-filter-rule[1]/div[1]/div[1]/button[1]",
+          "Scope": "region:Filter builder",
           "BoundingBox": {
-            "XMin": 266,
-            "YMin": 513,
-            "XMax": 446,
-            "YMax": 551
+            "XMin": 270,
+            "YMin": 515,
+            "XMax": 450,
+            "YMax": 553
           }
         }
       },
@@ -130,7 +216,7 @@
       }
     },
     {
-      "Instruction": "The field dropdown is open and 'Active' is available at index 132. I will click it to select the Active field.",
+      "Instruction": "The field dropdown is open and lists 'Active' (boolean) at index [137]. I will click it to change the filter field from 'ID' to 'Active'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -139,12 +225,13 @@
         "Target": {
           "Role": "div",
           "Name": "Active\nboolean\nIndicates whether the employee is currently active in the organization.",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[3]/div[2]/mj-filter-builder[1]/div[1]/div[2]/mj-filter-group[1]/div[1]/div[2]/div[1]/mj-filter-rule[1]/div[1]/div[1]/div[1]/div[2]/div[10]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[3]/div[2]/mj-filter-builder[1]/div[1]/div[2]/mj-filter-group[1]/div[1]/div[2]/div[1]/mj-filter-rule[1]/div[1]/div[1]/div[1]/div[2]/div[10]",
+          "Scope": "region:Filter builder",
           "BoundingBox": {
-            "XMin": 267,
-            "YMin": 703,
-            "XMax": 585,
-            "YMax": 773
+            "XMin": 271,
+            "YMin": 705,
+            "XMax": 589,
+            "YMax": 775
           }
         }
       },
@@ -155,7 +242,7 @@
       }
     },
     {
-      "Instruction": "The filter condition is now set to 'Active is True'. I will click 'Create View' (index 111) to apply the filter to the Employees grid.",
+      "Instruction": "The filter rule is now set to 'Active is True'. I will click '+ Create View' [117] to apply the filter and display the filtered Employees grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -164,7 +251,7 @@
         "Target": {
           "Role": "button",
           "Name": "Create View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 20,
             "YMin": 673,

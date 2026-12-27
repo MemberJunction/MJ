@@ -705,3 +705,9 @@ Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
 - [Chat Extensibility Guide](../../../../guides/CHAT_EXTENSIBILITY_GUIDE.md)
 - [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
 - [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
+
+## Pluggable Inline Actionable Command Cards (`<mj-actionable-command-host>`)
+
+`MessageItemComponent` partitions `ActionableCommands` dynamically: any command whose `type` has a registered `@RegisterClass(BaseActionableCommandRenderer, '<commandType>')` plugin (such as `request:binding` from `@memberjunction/ng-connected-accounts` or third-party OpenApp cards) renders inline via `<mj-actionable-command-host>`, while all other commands fall back cleanly to `<mj-actionable-commands>` buttons.
+
+See [`guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md`](../../../../guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md) for authoring custom inline command cards.

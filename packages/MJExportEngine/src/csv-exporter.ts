@@ -1,5 +1,5 @@
-import { BaseExporter } from './base-exporter';
-import { ExportOptions, ExportResult, ExportData, ExportColumn } from './types';
+import { BaseExporter } from './base-exporter.js';
+import { ExportOptions, ExportResult, ExportData, ExportColumn } from './types.js';
 
 /**
  * CSV exporter - lightweight, no external dependencies
@@ -25,8 +25,8 @@ export class CSVExporter extends BaseExporter {
 
   async export(data: ExportData): Promise<ExportResult> {
     try {
-      // Apply sampling
-      const sampledData = this.applySampling(data);
+      const sample = this.applySampling(data);
+      const sampledData = this.options.piiPolicy ? await this.ScrubRows(sample, this.options.piiPolicy) : sample;
 
       // Derive columns
       const columns = this.deriveColumns(sampledData);

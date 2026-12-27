@@ -3,18 +3,15 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "068ea157",
-  "RecordedAt": "2026-12-02T13:45:21.403Z",
+  "RecordedAt": "2026-12-26T23:31:31.308Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I will click the Chat application card (index 15) to open the Chat application.",
+      "Instruction": "There is a Welcome to MemberJunction tour modal open. I will click 'Not now' to dismiss it so I can open the Chat application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -22,13 +19,39 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Chat",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
           "BoundingBox": {
-            "XMin": 82,
-            "YMin": 581,
-            "XMax": 352,
-            "YMax": 668
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the 'Open Chat' card (index 12) to open the Chat application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 32,
+            "YMin": 362,
+            "XMax": 266,
+            "YMax": 467
           }
         }
       },
@@ -42,19 +65,7 @@
       }
     },
     {
-      "Instruction": "The Chat workspace has been stuck on 'Initializing...' for ~45 seconds. Following the recovery instructions, I will reload the page and wait for it to boot.",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
-      "Action": {
-        "Method": "refresh"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
-      }
-    },
-    {
-      "Instruction": "The Chat workspace has finished loading. The conversations sidebar is collapsed, so I will click the 'Show conversations' button (index 19) to reveal the sidebar and select 'Membership renewal questio",
+      "Instruction": "The Chat workspace is loaded. The conversations sidebar is currently hidden, so I will click the 'Show conversations' button (index 20) to open it and select 'Membership renewal questions'.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -63,7 +74,7 @@
         "Target": {
           "Role": "button",
           "Name": "Show conversations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 20,
             "YMin": 73,
@@ -79,7 +90,7 @@
       }
     },
     {
-      "Instruction": "The conversations sidebar is now open, and 'Membership renewal questions' is visible at index 32. I will click it to open the conversation.",
+      "Instruction": "The conversations sidebar is now open. I see 'Membership renewal questions' at index 35. I will click it to open the conversation.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -107,7 +118,7 @@
       }
     },
     {
-      "Instruction": "The 'Membership renewal questions' conversation is open and the AI reply's action row is visible with the trash-can delete button, 'Regenerate', 'Rate response', and 'Pin message' buttons. I will now ",
+      "Instruction": "The 'Membership renewal questions' conversation has loaded. Under the AI Assistant reply, the action row is visible with the delete trash-can button, 'Regenerate' button, 'Rate response' button (index",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",
@@ -119,9 +130,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-conversation-message-list[1]/div[1]/mj-conversation-message-item[2]/div[1]/div[2]/div[3]/div[1]/mj-conversation-message-rating[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 1080,
-            "YMin": 443,
+            "YMin": 444,
             "XMax": 1212,
-            "YMax": 472
+            "YMax": 473
           }
         }
       },
@@ -132,7 +143,7 @@
       }
     },
     {
-      "Instruction": "The 'Rate this response' dialog is open with numbered buttons 1 to 10, '1 — WORST' / '10 — BEST' labels, and the 'Tell us more' box. I will now click 'Cancel' (index 52) to close the dialog without su",
+      "Instruction": "The 'Rate this response' dialog is open and confirmed: it shows numbered buttons 1 to 10, '1 — WORST' and '10 — BEST' labels, and a 'Tell us more' box. I will now click 'Cancel' (index 55) to close th",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",
@@ -157,7 +168,33 @@
       }
     },
     {
-      "Instruction": "The 'Rate this response' dialog is now closed. I will click the 'Pin message' button (index 30) to pin the AI reply and verify it highlights / shows a thumbtack chip in the header.",
+      "Instruction": "The 'Rate this response' dialog has been closed with Cancel. Now there is a 'Working with a Record' guided tour popup. I will click 'Not now' (index 40) to dismiss it before clicking the pin button.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup has been dismissed. Now I will click the 'Pin message' thumbtack button (index 28) to pin the AI reply and verify it turns highlighted and/or shows a pin count chip in the header",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",
@@ -182,7 +219,7 @@
       }
     },
     {
-      "Instruction": "The AI reply is now pinned: the pin button is highlighted in yellow (tooltip 'Unpin message', index 31) and a thumbtack chip with '1' appeared in the conversation header. I will now click the pin butt",
+      "Instruction": "The AI reply is now pinned: the pin button is highlighted in yellow with the name 'Unpin message' (index 29), and a thumbtack chip showing '1' appeared in the conversation header. I will now click 'Un",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",

@@ -167,7 +167,7 @@ const loadNgDashboardsVideoStudioDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/video-studio-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./work-queue-dashboards.module (1 entries) ---
+// --- @memberjunction/ng-dashboards → ./work-queue-dashboards.module (2 entries) ---
 const loadNgDashboardsWorkQueueDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/work-queue-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/work-queue-dashboards.module').then(() => {})
@@ -434,6 +434,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
   // @memberjunction/ng-dashboards → ./work-queue-dashboards.module
   'BaseDashboard::WorkQueueDashboard': loadNgDashboardsWorkQueueDashboardsModule,
+  'BaseResourceComponent::WorkQueueDashboard': loadNgDashboardsWorkQueueDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./workflows-dashboards.module
   'BaseDashboard::WorkflowsDashboard': loadNgDashboardsWorkflowsDashboardsModule,

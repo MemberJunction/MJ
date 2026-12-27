@@ -74,6 +74,7 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'StartPipelineRun',
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
+        'HandleAgentActionableCommand',
     ],
     authNegative: [
         'UpdateClientToolDefinitions',
@@ -89,6 +90,7 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'RunDynamicView',
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
+        'HandleAgentActionableCommand',
     ],
 } as const;
 
@@ -243,6 +245,15 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
                 EntityName: 'MJ: Conversations',
                 RecordID: PEN_IT_UUIDS.NonexistentRecordID,
             },
+        },
+    },
+    {
+        Label: 'RunAIAgentResolver.HandleAgentActionableCommand',
+        ResolverFile: 'RunAIAgentResolver.ts',
+        OperationField: 'HandleAgentActionableCommand',
+        Query: 'mutation($commandJSON: String!) { HandleAgentActionableCommand(commandJSON: $commandJSON) { success message dataJSON } }',
+        Variables: {
+            commandJSON: JSON.stringify({ type: 'request:binding', label: 'z_neg_probe' }),
         },
     },
 ];
@@ -784,6 +795,30 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         if (!IsAuthRefusal(attachmentFinalizeB, 'FinalizeScopedAttachmentUpload') && finalizePayloadB?.Success !== false) {
             findings.push(
                 `Cross-tenant IDOR: tenant B finalized scoped upload on tenant A fixture ${victimRunId} (HTTP ${attachmentFinalizeB.Status}, body=${attachmentFinalizeB.RawBody.slice(0, 180)})`
+            );
+        }
+
+        // Actionable command resolver probe (IT-MJ-0351 happy-path):
+        // Verify authenticated User A reaches HandleAgentActionableCommand cleanly.
+        const actionableCmdQuery =
+            'mutation($commandJSON: String!) { HandleAgentActionableCommand(commandJSON: $commandJSON) { success message dataJSON } }';
+        const actionableCmdRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: actionableCmdQuery,
+            Variables: {
+                commandJSON: JSON.stringify({ type: 'open:resource', label: 'pen-it-probe' }),
+            },
+            Headers: headersA,
+        });
+        const actionableCmdPayload = actionableCmdRes.Data?.HandleAgentActionableCommand as
+            | { success?: boolean; message?: string; dataJSON?: string }
+            | undefined;
+        if (
+            actionableCmdRes.Status !== 200 ||
+            actionableCmdRes.Errors.length > 0 ||
+            typeof actionableCmdPayload?.success !== 'boolean'
+        ) {
+            findings.push(
+                `RunAIAgentResolver.HandleAgentActionableCommand (authenticated positive control): unexpected response (HTTP ${actionableCmdRes.Status}, body=${actionableCmdRes.RawBody.slice(0, 180)})`
             );
         }
 

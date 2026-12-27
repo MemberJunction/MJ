@@ -343,7 +343,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (669 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -852,6 +852,7 @@ import {
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -1575,6 +1576,16 @@ import {
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
 
+// @memberjunction/pii-protection-mj (6 classes)
+import {
+    HashPIIRedactionMode,
+    MJPIIEgressService,
+    MaskPIIRedactionMode,
+    PseudonymizePIIRedactionMode,
+    RedactPIIRedactionMode,
+    ReplacePIIRedactionMode,
+} from '@memberjunction/pii-protection-mj';
+
 // @memberjunction/rubrics (12 classes)
 import {
     AgentRubricEvaluator,
@@ -1613,7 +1624,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1676,6 +1687,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -1755,7 +1767,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (31 classes)
+// @memberjunction/content-pipeline (32 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -1781,6 +1793,7 @@ import {
     PdfExtractor,
     PlainTextExtractor,
     PresentationExtractor,
+    ScrubPIIStage,
     SectionSummaryStage,
     SegmentStage,
     SettleItemEmbeddingStage,
@@ -2171,7 +2184,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (241 classes)
+// @memberjunction/core-actions (245 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2228,6 +2241,7 @@ import {
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
+    DetectPIIAction,
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
@@ -2348,9 +2362,11 @@ import {
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
     ReadRSSFeedAction,
+    RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RehydrateRedactedTextAction,
     RejectFieldSuggestionAction,
     RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
@@ -2375,6 +2391,7 @@ import {
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
+    ScrubStructuredDataAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -3261,6 +3278,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -3413,11 +3431,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ParentArtifactPermissionDelegate,
     ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
-    QueryEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
     QueryVisibilityRule,
@@ -3617,11 +3635,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
-    GoogleGeocodingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GoogleGeocodingProvider,
     HereGeocodingProvider,
     AiProviderReadinessProbe,
     DbConnectivityProbe,
@@ -3742,6 +3760,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
+    HashPIIRedactionMode,
+    MJPIIEgressService,
+    MaskPIIRedactionMode,
+    PseudonymizePIIRedactionMode,
+    RedactPIIRedactionMode,
+    ReplacePIIRedactionMode,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
@@ -3815,6 +3839,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     LoopAgentType,
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
@@ -3822,10 +3850,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -3837,6 +3861,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3910,6 +3935,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PdfExtractor,
     PlainTextExtractor,
     PresentationExtractor,
+    ScrubPIIStage,
     SectionSummaryStage,
     SegmentStage,
     SettleItemEmbeddingStage,
@@ -4017,6 +4043,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIRemoteBrowserProviderEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
@@ -4026,10 +4056,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
@@ -4221,6 +4247,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTourEntityServer,
     MJTourStepEntityServer,
     MJTourVersionEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     QueryReturnsRowsPredicate,
     StartTourForUserAction,
     SuggestToursAction,
@@ -4230,10 +4260,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ToursPublishTourServerOperation,
     ToursRecordEventsServerOperation,
     DockerRenderDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     LocalWorkerRenderDriver,
     ProduceVideoAction,
     RemoteRenderDriver,
@@ -4305,6 +4331,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
+    DetectPIIAction,
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
@@ -4424,20 +4451,22 @@ const CLASS_REGISTRATIONS_8: any[] = [
     QRCodeAction,
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     ReadRSSFeedAction,
+    RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RehydrateRedactedTextAction,
     RejectFieldSuggestionAction,
     RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -4456,6 +4485,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
+    ScrubStructuredDataAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4625,6 +4655,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
@@ -4638,10 +4672,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsRevokeSenderServerOperation,
     DiagnosticsSendBundleServerOperation,
     DiagnosticsServerMiddleware,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
     DiagnosticsUploadClientCaptureServerOperation,
@@ -4650,7 +4680,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueServerExtension,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -4669,7 +4698,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2006;
+export const CLASS_REGISTRATIONS_COUNT = 2019;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4784,6 +4813,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/clustering-engine',
     '@memberjunction/communication-engine',
     '@memberjunction/content-autotagging',
+    '@memberjunction/pii-protection-mj',
     '@memberjunction/rubrics',
     '@memberjunction/search-engine',
     '@memberjunction/ai-agents',

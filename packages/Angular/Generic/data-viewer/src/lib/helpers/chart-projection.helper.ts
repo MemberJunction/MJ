@@ -18,6 +18,8 @@ import type {
 /** Projected chart view-model consumed by `ChartDataRendererComponent` across all 9 chart variants. */
 export interface ChartRenderModel {
   Variant: 'bar' | 'line' | 'area' | 'pie' | 'donut' | 'scatter' | 'combo';
+  /** Actual grouping field, including a smart default absent from the saved config. */
+  CategoryField: string | null;
   Categories: string[];
   BarSeries: ChartSeries[];
   LineSeries: ChartSeries[];
@@ -138,6 +140,7 @@ export function BuildChartRenderModel(
 
   return {
     Variant: chartType,
+    CategoryField: categoryField,
     Categories: projection.Categories,
     BarSeries: barSeries,
     LineSeries: lineSeries,
@@ -156,6 +159,7 @@ export function BuildChartRenderModel(
 function emptyChartModel(variant: ChartRenderModel['Variant'], formatter: ChartValueFormatter): ChartRenderModel {
   return {
     Variant: variant,
+    CategoryField: null,
     Categories: [],
     BarSeries: [],
     LineSeries: [],

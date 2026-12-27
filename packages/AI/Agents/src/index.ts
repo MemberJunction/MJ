@@ -86,7 +86,8 @@ export * from './HomeConversationService';
 export * from './turn-source-provenance';
 export * from './ConversationToolManager';
 export * from './MemoryToolManager';
-export * from './hooks/BaseAgentMiddlewareHook';
+export * from './hooks/BaseAgentMiddlewareHook.js';
+export * from './hooks/PIIAfterActionHook.js';
 export * from './hooks/CanonD46GoverningPolicyHook';
 export * from './learning/CanonVerificationRouter';
 export * from './learning/CanonLearningPromptUtils';
@@ -243,3 +244,4 @@ export * from './agent-types/flow-definition-digest';
 export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';
 
 export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';
+export * from './actionable-commands';

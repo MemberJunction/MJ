@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0224-admin-developer-tools-load.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,dev-tools",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "825A2CBA-61E2-4AEB-AE19-B4128C8F9F77"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T03:23:15.637Z",
+    "checksum": "efcabb1f7b24282ba2b680b86d6acc65b9f8a9b1ffae568b2a9e7550d1338d7a"
   }
 }

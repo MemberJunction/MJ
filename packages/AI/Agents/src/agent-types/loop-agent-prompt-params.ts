@@ -590,6 +590,17 @@ export interface LoopAgentTypePromptParams {
      */
     enableHandoff?: boolean;
 
+    /**
+     * Allow this agent to emit `request:binding` {@link ActionableCommand} cards asking the user
+     * to connect an account or grant OAuth scopes inline, and enable deterministic tool-error
+     * upgrade to `request:binding` cards.
+     *
+     * Defaults to `false` (opt-in capability gate). Enabled for Chief of Staff (inherited by
+     * derived personal agents such as Pepper via `BaseAgentID`) and Sage.
+     * @default false
+     */
+    enableBindingRequests?: boolean;
+
     // === Content Limiting ===
 
     /**
@@ -792,6 +803,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     // Deliberately false — capability gates, not token-savings flags (D3, D14).
     enableTaskGraphs: false,
     enableHandoff: false,
+    enableBindingRequests: false,
     maxSubAgentsInPrompt: -1,
     maxActionsInPrompt: -1,
     maxSkillsInPrompt: -1,

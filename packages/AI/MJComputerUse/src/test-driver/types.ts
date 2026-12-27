@@ -71,7 +71,7 @@ export interface ComputerUseOracleConfig {
 import type { ArtifactRetentionPolicy } from './driver-policy.js';
 import type { ReplayTier, ReplayHealPolicy } from '@memberjunction/computer-use';
 import type { JudgeCriterionInput } from '@memberjunction/testing-engine';
-import type { LogprobHealProvider } from '../types/mj-params.js';
+import type { LogprobHealProvider, PromptGeneration } from '../types/mj-params.js';
 
 /**
  * The Computer Use driver's slice of `Test.Configuration`.
@@ -236,12 +236,12 @@ export interface ComputerUseTestConfig {
     /**
      * Per-test controller generation overrides — determinism knobs
      * threaded into the controller prompt. `temperature` (e.g. 0 for pinned
-     * regression runs) and `effortLevel` (1–100). Judge generation is unaffected.
+     * regression runs) and numeric or named `effortLevel`. Judge generation is unaffected.
      */
-    generation?: { temperature?: number; effortLevel?: number };
+    generation?: PromptGeneration;
 
-    /** Judge generation overrides: `temperature` and `effortLevel` (1–100) of the judge prompt. */
-    judgeGeneration?: { temperature?: number; effortLevel?: number };
+    /** Judge prompt temperature and numeric or named effort level. */
+    judgeGeneration?: PromptGeneration;
 
     /**
      * Element-grounded perception. When true, each step the engine

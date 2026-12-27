@@ -21,24 +21,59 @@
  * Every pattern runs in linear time on its input.
  */
 
+import {
+    type PIIEntityType,
+    PIIProtectionEngine,
+} from '@memberjunction/pii-protection';
 import type { DiagnosticBundleData, DiagnosticLogEntry, DiagnosticScrubberProfile } from './types.js';
+
+/** Stage-2 synchronous structured PII scrubbing profile for diagnostic strings. */
+export type DiagnosticPIIProfile = 'Off' | 'StandardPII' | 'StrictPII';
 
 export interface ScrubOptions {
     scrubberProfile?: DiagnosticScrubberProfile;
+    /** Stage-2 structured PII profile (defaults to `'StandardPII'` in `Standard` mode, `'Off'` in `FullRaw`). */
+    piiProfile?: DiagnosticPIIProfile;
     customPatterns?: Array<string | RegExp>;
 }
 
+const STANDARD_PII_ENTITY_TYPES: readonly PIIEntityType[] = [
+    'US_SSN',
+    'US_ITIN',
+    'CREDIT_CARD',
+    'IBAN_CODE',
+    'US_NPI',
+    'EMAIL_ADDRESS',
+    'PHONE_NUMBER',
+];
+
+const STRICT_PII_ENTITY_TYPES: readonly PIIEntityType[] = [
+    ...STANDARD_PII_ENTITY_TYPES,
+    'IP_ADDRESS',
+];
+
+const diagnosticPiiEngine = new PIIProtectionEngine({
+    DefaultProfile: 'StructuredPII',
+});
+
 function resolveScrubOptions(optionsOrProfile?: ScrubOptions | DiagnosticScrubberProfile): {
     profile: DiagnosticScrubberProfile;
+    piiProfile: DiagnosticPIIProfile;
     customRegexes: RegExp[];
 } {
     if (!optionsOrProfile) {
-        return { profile: 'Standard', customRegexes: [] };
+        return { profile: 'Standard', piiProfile: 'StandardPII', customRegexes: [] };
     }
     if (typeof optionsOrProfile === 'string') {
-        return { profile: optionsOrProfile, customRegexes: [] };
+        return {
+            profile: optionsOrProfile,
+            piiProfile: optionsOrProfile === 'Standard' ? 'StandardPII' : 'Off',
+            customRegexes: [],
+        };
     }
     const profile = optionsOrProfile.scrubberProfile ?? 'Standard';
+    const piiProfile: DiagnosticPIIProfile =
+        optionsOrProfile.piiProfile ?? (profile === 'Standard' ? 'StandardPII' : 'Off');
     const customRegexes: RegExp[] = [];
     for (const pat of optionsOrProfile.customPatterns ?? []) {
         if (pat instanceof RegExp) {
@@ -51,7 +86,7 @@ function resolveScrubOptions(optionsOrProfile?: ScrubOptions | DiagnosticScrubbe
             }
         }
     }
-    return { profile, customRegexes };
+    return { profile, piiProfile, customRegexes };
 }
 
 const SENSITIVE_HEADER_NAMES: ReadonlySet<string> = new Set([
@@ -638,12 +673,22 @@ function scrubStringTallied(
         return input;
     }
 
-    const { profile, customRegexes } = resolveScrubOptions(optionsOrProfile);
+    const { profile, piiProfile, customRegexes } = resolveScrubOptions(optionsOrProfile);
 
-    // Stage 1: Always-on credential & secret scrubbing
+    // Stage 1: Always-on credential & secret scrubbing (non-disableable in all modes)
     let result = redactCredentials(input, tally);
 
-    // Stage 2: Stack frame path normalization in Standard mode
+    // Stage 2a: Synchronous L0 structured PII scrubbing (`StandardPII` or `StrictPII`)
+    if (piiProfile !== 'Off') {
+        const entityTypes = piiProfile === 'StrictPII' ? STRICT_PII_ENTITY_TYPES : STANDARD_PII_ENTITY_TYPES;
+        result = diagnosticPiiEngine.RedactSync(result, {
+            EntityTypes: entityTypes,
+            Mode: 'redact',
+            EnableStage2: 'Off',
+        }).RedactedText;
+    }
+
+    // Stage 2b: Stack frame path normalization in Standard mode
     if (profile === 'Standard' && (result.includes('packages/') || result.includes('packages\\') || result.includes('node_modules'))) {
         result = TruncateStackFramePath(result);
     }

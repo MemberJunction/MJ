@@ -15,6 +15,7 @@ import {
   EntityInfo,
   FieldSecurityError,
   IMetadataProvider,
+  IRemoteOperationProvider,
   IRunQueryProvider,
   KeyValuePair,
   Metadata,
@@ -1609,15 +1610,42 @@ function isFullMetadataProvider(provider: IMetadataProvider | SandboxHostMetadat
   return Boolean(provider && typeof provider === 'object' && 'Refresh' in provider && typeof provider.Refresh === 'function');
 }
 
+function isRemoteOperationProvider(
+  provider: IMetadataProvider | SandboxHostMetadataProvider | undefined | null,
+): provider is (IMetadataProvider | SandboxHostMetadataProvider) & IRemoteOperationProvider {
+  return Boolean(
+    provider &&
+      typeof provider === 'object' &&
+      'RouteOperation' in provider &&
+      typeof (provider as { RouteOperation?: unknown }).RouteOperation === 'function',
+  );
+}
+
 /**
  * Creates the default host-side executor dispatching `utilities.ops.Execute` through
- * `BaseRemotableOperation` via `MJGlobal.Instance.ClassFactory`.
+ * `BaseRemotableOperation` via `MJGlobal.Instance.ClassFactory`, falling back to
+ * `IRemoteOperationProvider.RouteOperation` when the operation is server-registered
+ * (for example, Open App remote operations invoked from the browser).
  */
 export function CreateDefaultOperationExecutor(provider: IMetadataProvider | SandboxHostMetadataProvider): SandboxHostOperationExecutor {
   return async (operationKey: string, input: JsonObject): Promise<SandboxOperationExecuteResult> => {
     const start = Date.now();
     const registration = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, operationKey);
     if (!registration) {
+      if (isRemoteOperationProvider(provider)) {
+        const res = await provider.RouteOperation<JsonObject, JsonValue>(operationKey, input, {
+          provider: isFullMetadataProvider(provider) ? provider : undefined,
+          user: provider.CurrentUser,
+        });
+        return {
+          Success: res.Success,
+          ResultCode: res.ResultCode ?? (res.Success ? 'SUCCESS' : 'EXECUTION_ERROR'),
+          ErrorMessage: res.ErrorMessage,
+          Output: res.Output !== undefined ? toJsonValue(res.Output as RuntimeValue | Date) : undefined,
+          Handle: res.Handle,
+          ExecutionTimeMs: Date.now() - start,
+        };
+      }
       return {
         Success: false,
         ResultCode: 'UNKNOWN_OPERATION',

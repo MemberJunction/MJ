@@ -38,6 +38,7 @@ import {
   RunQueryParams,
   LogError,
   IMetadataProvider,
+  IRemoteOperationProvider,
   IRunQueryProvider,
   UserInfo
 } from '@memberjunction/core';
@@ -195,6 +196,27 @@ export class RuntimeUtilities {
         try {
           const registration = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, operationKey);
           if (!registration) {
+            const remoteProvider =
+              provider &&
+              typeof provider === 'object' &&
+              'RouteOperation' in provider &&
+              typeof (provider as { RouteOperation?: unknown }).RouteOperation === 'function'
+                ? (provider as IMetadataProvider & IRemoteOperationProvider)
+                : null;
+            if (remoteProvider) {
+              const routed = await remoteProvider.RouteOperation<JsonObject, TOutput>(operationKey, input, {
+                provider,
+                user: provider.CurrentUser
+              });
+              return {
+                Success: routed.Success,
+                ResultCode: routed.ResultCode ?? (routed.Success ? 'SUCCESS' : 'EXECUTION_ERROR'),
+                ErrorMessage: routed.ErrorMessage,
+                Output: routed.Output,
+                Handle: routed.Handle,
+                ExecutionTimeMs: Date.now() - started
+              };
+            }
             return {
               Success: false,
               ResultCode: 'UNKNOWN_OPERATION',

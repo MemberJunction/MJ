@@ -22,9 +22,16 @@ describe('app-version', () => {
         expect(ResolveAppVersion({ ExpoVersion: null, PackageVersion: '6.3.0-edge.5' })).toBe('6.3.0-edge.5');
     });
 
-    it('formats the profile version footer with or without authMethod and never includes Phase 1', () => {
-        expect(FormatAppVersionFooter('auth0', { ExpoVersion: '6.3.0' })).toBe('MJ Mobile · v6.3.0 · auth0');
-        expect(FormatAppVersionFooter(null, { ExpoVersion: '6.3.0' })).toBe('MJ Mobile · v6.3.0');
+    it('formats the profile version footer with brand display name, with or without authMethod, and never includes MJ Mobile or Phase 1', () => {
+        expect(FormatAppVersionFooter('auth0', { ExpoVersion: '6.3.0' })).toBe('MemberJunction · v6.3.0 · auth0');
+        expect(FormatAppVersionFooter(null, { ExpoVersion: '6.3.0' })).toBe('MemberJunction · v6.3.0');
+        expect(
+            FormatAppVersionFooter('msal', {
+                ExpoVersion: '6.3.0',
+                BrandDisplayName: 'Acme Member Hub',
+            }),
+        ).toBe('Acme Member Hub · v6.3.0 · msal');
+        expect(FormatAppVersionFooter('auth0', { ExpoVersion: '6.3.0' })).not.toContain('MJ Mobile');
     });
 
     it('removes stale hardcoded v0.1.0 / Phase 1 footer from profile.tsx', () => {

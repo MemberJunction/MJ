@@ -26,6 +26,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/credentials": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "@memberjunction/templates": "6.3.0-edge.7",
     "@memberjunction/templates-base-types": "6.3.0-edge.7",
     "cosmiconfig": "9.0.0",

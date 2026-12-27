@@ -26,6 +26,8 @@ export * from './channel/LocalBrowserChannel.js';
 export * from './braiding/BaseBrowserPageExtractor.js';
 export * from './braiding/StandardPageExtractor.js';
 export * from './braiding/LinkedInPageExtractor.js';
+export * from './braiding/BaseExtensionContextProvider.js';
+export * from './braiding/ReferenceContextProviders.js';
 export * from './braiding/ReferenceOpenAppConfigs.js';
 export * from './braiding/BrowserContextEngine.js';
 export * from './handoff/ExtensionSessionHandoffCoordinator.js';

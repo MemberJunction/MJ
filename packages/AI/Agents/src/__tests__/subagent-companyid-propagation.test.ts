@@ -28,6 +28,7 @@ vi.mock("@memberjunction/aiengine", () => ({
         get Instance() {
             return {
                 Agents: [],
+                GetConfigurationChain: () => [{ DefaultRedactionModeID: null }],
                 AgentRelationships: [],
                 AgentActions: [],
                 GetSubAgents: () => [],

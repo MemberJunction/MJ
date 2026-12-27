@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4cec7ad3",
-  "RecordedAt": "2026-11-22T18:48:42.155Z",
+  "RecordedAt": "2026-12-26T23:14:56.882Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to open the AI app via the application switcher dropdown next to the logo. Element [1] is 'Switch application \u2014 current: Home'. I'll click it to open the app switcher menu.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I will click 'Not now' to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to open the list of applications and select AI.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open with a 'Find an app...' search input field focused or available. I can click link 'AI' (index 30) or type 'AI' to find it, or click element 30 directly.",
+      "Instruction": "The application switcher modal is open and 'AI' is listed as element [34]. I will click it to open the AI app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
           "Scope": "group:All applications",
           "BoundingBox": {
             "XMin": 502,
-            "YMin": 881,
+            "YMin": 1002,
             "XMax": 778,
-            "YMax": 959
+            "YMax": 1081
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I am in the AI app. The goal asks to 'open the MCP section, then go to the Tools tab'. Let's check the top bar navigation under AI. There is 'Overview', 'Agents', 'Agent Requests', and 'More 5'. Let's",
+      "Instruction": "We are now in the AI app Overview page. I will click the 'More 6' button ([7]) in the top navigation bar to find and open the MCP section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -82,10 +102,10 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 601,
+            "XMin": 619,
             "YMin": 13,
-            "XMax": 716,
-            "YMax": 46
+            "XMax": 737,
+            "YMax": 47
           }
         }
       },
@@ -96,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown menu is open and 'MCP' is visible as element [9]. I will click 'MCP' to open the MCP section.",
+      "Instruction": "The 'More 6' dropdown is open and displays the 'MCP' link as element [10]. I will click it to navigate to the MCP section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -107,10 +127,10 @@
           "Name": "MCP",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
           "BoundingBox": {
-            "XMin": 602,
-            "YMin": 133,
-            "XMax": 800,
-            "YMax": 170
+            "XMin": 573,
+            "YMin": 136,
+            "XMax": 771,
+            "YMax": 174
           }
         }
       },
@@ -124,7 +144,7 @@
       }
     },
     {
-      "Instruction": "I have navigated to MCP Dashboard. Now I need to click on the Tools tab (element index 14) to reach the Tools view.",
+      "Instruction": "We are on the MCP Dashboard. I will click the 'Tools' tab ([16]) to open the Tools view and inspect the display controls.",
       "UrlBefore": "http://localhost:4200/app/ai/MCP",
       "Action": {
         "Method": "click",
@@ -135,9 +155,9 @@
           "Name": "Tools\n0",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[3]",
           "BoundingBox": {
-            "XMin": 633,
+            "XMin": 648,
             "YMin": 170,
-            "XMax": 745,
+            "XMax": 761,
             "YMax": 202
           }
         }
@@ -146,11 +166,46 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/MCP"
-      }
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
+      },
+      "CheckpointsSeen": [
+        "mcp-favorites-filter"
+      ]
     },
     {
-      "Instruction": "We are now on the Tools tab of the MCP section. We need to complete three checkpoints:",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "We are on the MCP Tools tab showing 'No tools discovered yet'. I will dismiss the 'Working with a Record' tour modal by clicking 'Not now' ([25]), and click the 'List View' toggle button ([14]) to exe",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
+      },
+      "CheckpointsSeen": [
+        "mcp-view-toggle"
+      ]
+    },
+    {
+      "Instruction": "We are on the MCP Tools tab showing 'No tools discovered yet'. I will dismiss the 'Working with a Record' tour modal by clicking 'Not now' ([25]), and click the 'List View' toggle button ([14]) to exe",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -160,34 +215,33 @@
           "Name": "List View",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 987,
+            "XMin": 983,
             "YMin": 92,
-            "XMax": 1015,
+            "XMax": 1011,
             "YMax": 120
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "I am on the Tools tab of MCP Dashboard. I need to exercise the controls in order:",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "The 'Working with a Record' tour modal is dismissed, and the List View toggle ([14]) is now active. The view-mode toggle is present and functional alongside the 'No tools discovered yet' empty state. ",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "List View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "Name": "Card View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 987,
+            "XMin": 953,
             "YMin": 92,
-            "XMax": 1015,
+            "XMax": 981,
             "YMax": 120
           }
         }
@@ -195,12 +249,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
       }
     },
     {
-      "Instruction": "I am currently at section 2, 'mcp-scale-mode'. I will set checkpointReached to 'mcp-scale-mode' and click the 'Scale: OFF' button (element index 13) to toggle scale mode.",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "The 'Working with a Record' tour modal is dismissed, and the List View toggle ([14]) is now active. The view-mode toggle is present and functional alongside the 'No tools discovered yet' empty state. ",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -210,22 +264,21 @@
           "Name": "Enable scale mode for large tool sets",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1031,
+            "XMin": 1027,
             "YMin": 89,
-            "XMax": 1142,
+            "XMax": 1141,
             "YMax": 123
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "Scale mode has been turned ON ('Scale: ON' is visible, along with 'Showing 0 of 0 tools'). Now I need to toggle Scale mode back OFF as instructed in (2), then move to (3) mcp-favorites-filter: open Fi",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "Scale mode is now ON and displays 'Showing 0 of 0 tools' above the virtualized container. I will mark checkpoint 'mcp-scale-mode' as reached and click the 'Scale: ON' button ([15]) to toggle it back O",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -235,9 +288,9 @@
           "Name": "Scale mode on: virtual scroll, paginated",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1035,
+            "XMin": 1030,
             "YMin": 89,
-            "XMax": 1142,
+            "XMax": 1141,
             "YMax": 123
           }
         }
@@ -245,12 +298,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
       }
     },
     {
-      "Instruction": "We are now at checkpoint 3: mcp-favorites-filter. Scale mode has been toggled back to OFF. We will click the Filters popover (element index 20) to open the favorites filter, completing the final contr",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "Scale mode is now toggled back to OFF and the view has returned to the 'No tools discovered yet' empty state. Now I will open the Filters popover ([22]) in the toolbar to inspect the Favorites filter ",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -260,7 +313,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1157,
+            "XMin": 1154,
             "YMin": 169,
             "XMax": 1256,
             "YMax": 203
@@ -270,12 +323,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
       }
     },
     {
-      "Instruction": "We have reached the third and final checkpoint 'mcp-favorites-filter'. The Filters popover is open. I will click the 'Favorites only' filter button (element index 25) to satisfy exercising the filter,",
-      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Instruction": "The Filters popover is open and displays the Favorites filter options. I will click 'Favorites only' ([27]) to apply the favorites filter and reach the 'mcp-favorites-filter' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -283,12 +336,12 @@
         "Target": {
           "Role": "button",
           "Name": "Favorites only",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[4]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[4]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
             "XMin": 1000,
             "YMin": 486,
-            "XMax": 1123,
+            "XMax": 1128,
             "YMax": 514
           }
         }
@@ -296,20 +349,18 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+        "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/ai/MCP",
+      "UrlPattern": "http://localhost:4200/app/ai/MCP?tab=tools",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "mcp-view-toggle",
-    "mcp-scale-mode",
-    "mcp-favorites-filter"
+    "mcp-scale-mode"
   ]
 }

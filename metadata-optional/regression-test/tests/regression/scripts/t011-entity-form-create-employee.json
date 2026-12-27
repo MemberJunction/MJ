@@ -3,18 +3,15 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "720e7792",
-  "RecordedAt": "2026-12-21T08:52:11.755Z",
+  "RecordedAt": "2026-12-26T22:46:22.454Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. Let's open Data Explorer by clicking the 'Open Data Explorer' button (index 16).",
+      "Instruction": "Dismiss the Welcome tour modal and navigate directly to the MJ: Employees entity grid in Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -22,14 +19,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "A–Z",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[3]",
-          "Scope": "group:Entity list grouping",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
           "BoundingBox": {
-            "XMin": -56,
-            "YMin": 158,
-            "XMax": 11,
-            "YMax": 178
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
           }
         }
       },
@@ -37,139 +34,112 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box (index 13) to find and open MJ: Employees.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Instruction": "Dismiss the Welcome tour modal and navigate directly to the MJ: Employees entity grid in Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
-        "Method": "type",
-        "Text": "Employees",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Filter 816 entities or views...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 10,
-            "YMin": 104,
-            "XMax": 269,
-            "YMax": 134
-          }
-        }
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       },
       "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "The filter 'Employees' in the left sidebar revealed 'Employees' (index 23). I will click it to open the Employees entity grid.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Instruction": "The Employees grid has loaded (120 records). There is a 'Make Home Yours' guided tour popup that we should dismiss with 'Not now' ([125]), and then click the 'Create new record' (+) button ([52]) to o",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "A list of employees across all units of your organization",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 36,
-            "YMin": 368,
-            "XMax": 269,
-            "YMax": 396
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "The Employees grid has finished loading. I will click the '+ New' (Create new record) button (index 41) to open the new Employee form.",
+      "Instruction": "The Employees grid has loaded (120 records). There is a 'Make Home Yours' guided tour popup that we should dismiss with 'Not now' ([125]), and then click the 'Create new record' (+) button ([52]) to o",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
-      }
-    },
-    {
-      "Instruction": "The new Employee form has loaded. I will fill First Name, Last Name, and Email, then type 'Evergreen' into the Company ID lookup so we can select 'Evergreen Health' in the next step.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
-      "Action": {
-        "Method": "type",
-        "Text": "Regression",
-        "PressEnter": false,
+        "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Searching Name — click to change",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/div[1]/button[1]",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 1055,
-            "YMin": 407,
-            "XMax": 1133,
-            "YMax": 426
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
-      }
-    },
-    {
-      "Instruction": "The new Employee form has loaded. I will fill First Name, Last Name, and Email, then type 'Evergreen' into the Company ID lookup so we can select 'Evergreen Health' in the next step.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
-      "Action": {
-        "Method": "type",
-        "Text": "Test Employee",
-        "PressEnter": false,
-        "Target": {
-          "Role": "button",
-          "Name": "Clear",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/div[1]/button[2]",
-          "BoundingBox": {
-            "XMin": 1141,
-            "YMin": 407,
-            "XMax": 1161,
-            "YMax": 426
+            "XMin": 476,
+            "YMin": 116,
+            "XMax": 508,
+            "YMax": 148
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
       }
     },
     {
-      "Instruction": "The new Employee form has loaded. I will fill First Name, Last Name, and Email, then type 'Evergreen' into the Company ID lookup so we can select 'Evergreen Health' in the next step.",
+      "Instruction": "The new Employee record form is loaded. Dismiss the 'Working with a Record' guided tour popup, fill in First Name, Last Name, Email, and Title, then type 'Evergreen' into the Company ID lookup box to ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
+      }
+    },
+    {
+      "Instruction": "The new Employee record form is loaded. Dismiss the 'Working with a Record' guided tour popup, fill in First Name, Last Name, Email, and Title, then type 'Evergreen' into the Company ID lookup box to ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
       "Action": {
         "Method": "type",
-        "Text": "regression.employee@evergreen-health.example",
+        "Text": "Regression",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
+          "Name": "First Name",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
           "BoundingBox": {
             "XMin": 529,
@@ -185,7 +155,80 @@
       }
     },
     {
-      "Instruction": "The new Employee form has loaded. I will fill First Name, Last Name, and Email, then type 'Evergreen' into the Company ID lookup so we can select 'Evergreen Health' in the next step.",
+      "Instruction": "The new Employee record form is loaded. Dismiss the 'Working with a Record' guided tour popup, fill in First Name, Last Name, Email, and Title, then type 'Evergreen' into the Company ID lookup box to ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Employee",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Last Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 517,
+            "XMax": 1163,
+            "YMax": 544
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The new Employee record form is loaded. Dismiss the 'Working with a Record' guided tour popup, fill in First Name, Last Name, Email, and Title, then type 'Evergreen' into the Company ID lookup box to ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
+      "Action": {
+        "Method": "type",
+        "Text": "regression.employee@evergreen-health.example",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Email",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[3]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 560,
+            "XMax": 1163,
+            "YMax": 587
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "First Name, Last Name, and Email are filled. Now I will fill the Title field ([36]) with 'Regression Tester', then type 'Evergreen' into the Company ID lookup box ([30]) so the dropdown opens and I ca",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Tester",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Title",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[3]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 717,
+            "XMax": 1163,
+            "YMax": 744
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
+      }
+    },
+    {
+      "Instruction": "First Name, Last Name, and Email are filled. Now I will fill the Title field ([36]) with 'Regression Tester', then type 'Evergreen' into the Company ID lookup box ([30]) so the dropdown opens and I ca",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
       "Action": {
         "Method": "type",
@@ -209,47 +252,21 @@
       }
     },
     {
-      "Instruction": "The Company ID lookup dropdown shows 'Evergreen Health' (index 48). I will click it to select the company, then scroll down to find the Title field.",
+      "Instruction": "The Title field is already set to 'Regression Tester' and the Company ID lookup dropdown is open showing 'Evergreen Health' ([49]). I will click 'Evergreen Health' to select it, then click 'Save Chang",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new"
-      }
-    },
-    {
-      "Instruction": "The Company ID lookup dropdown shows 'Evergreen Health' (index 48). I will click it to select the company, then scroll down to find the Title field.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 288
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "Company ID is set to 'Evergreen Health' and First Name, Last Name, and Email are filled. I will now enter 'Regression Tester' into the Title field (index 37) and click 'Save Changes' (index 16).",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
-      "Action": {
-        "Method": "type",
-        "Text": "Regression Tester",
-        "PressEnter": false,
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[3]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "Role": "div",
+          "Name": "Evergreen Health",
+          "Selector": "xpath=/html/body[1]/div[5]/div[1]/div[1]/div[2]/div[2]",
           "BoundingBox": {
-            "XMin": 529,
-            "YMin": 600,
-            "XMax": 1163,
-            "YMax": 627
+            "XMin": 565,
+            "YMin": 426,
+            "XMax": 719,
+            "YMax": 460
           }
         }
       },
@@ -260,7 +277,7 @@
       }
     },
     {
-      "Instruction": "Company ID is set to 'Evergreen Health' and First Name, Last Name, and Email are filled. I will now enter 'Regression Tester' into the Title field (index 37) and click 'Save Changes' (index 16).",
+      "Instruction": "The Title field is already set to 'Regression Tester' and the Company ID lookup dropdown is open showing 'Evergreen Health' ([49]). I will click 'Evergreen Health' to select it, then click 'Save Chang",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/new",
       "Action": {
         "Method": "click",

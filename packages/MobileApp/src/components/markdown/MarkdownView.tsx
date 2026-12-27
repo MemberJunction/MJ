@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
     Linking,
+    Platform,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -9,6 +10,7 @@ import {
     type StyleProp,
     type ViewStyle,
 } from 'react-native';
+import { Icons } from '@/components/Icon';
 import { SvgXml } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
 import type { Token, Tokens } from 'marked';
@@ -230,8 +232,15 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         <View style={styles.codeBlock}>
             <View style={styles.codeHeader}>
                 <Text style={styles.codeLang}>{lang ? formatLanguageName(lang) : 'Code'}</Text>
-                <Pressable onPress={onCopy} hitSlop={8}>
-                    <Text style={styles.codeCopy}>{copied ? 'Copied' : 'Copy'}</Text>
+                <Pressable onPress={onCopy} hitSlop={8} style={styles.codeCopyBtn}>
+                    {copied ? (
+                        <Icons.Check size={12} color={Colors.positive} strokeWidth={2.5} />
+                    ) : (
+                        <Icons.Copy size={12} color={Colors.ink3} strokeWidth={2} />
+                    )}
+                    <Text style={[styles.codeCopy, copied && { color: Colors.positive }]}>
+                        {copied ? 'Copied' : 'Copy'}
+                    </Text>
                 </Pressable>
             </View>
             <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false}>
@@ -280,7 +289,7 @@ function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: strin
                     ))}
                 </View>
                 {table.rows.map((row, r) => (
-                    <View key={`${keyPrefix}-r${r}`} style={styles.tableRow}>
+                    <View key={`${keyPrefix}-r${r}`} style={[styles.tableRow, r % 2 === 1 && styles.tableAltRow]}>
                         {row.map((cell, c) => (
                             <View key={`${keyPrefix}-r${r}c${c}`} style={styles.tableCell}>
                                 <Text style={styles.tableCellText}>{renderInline(cell.tokens, `${keyPrefix}-r${r}c${c}`, styles)}</Text>
@@ -322,6 +331,8 @@ function headingSize(depth: number, styles: MarkdownStyles) {
     }
 }
 
+const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     headingWrap: {
         marginTop: Spacing.lg,
@@ -330,54 +341,61 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     heading: {
         color: Colors.ink,
         fontWeight: Type.bold,
+        letterSpacing: -0.3,
     },
-    h1: { fontSize: Type.heading },
-    h2: { fontSize: Type.title },
-    h3: { fontSize: Type.bodyLarge, fontWeight: Type.semibold },
-    h4: { fontSize: Type.body, fontWeight: Type.semibold },
+    h1: { fontSize: 21, lineHeight: 28 },
+    h2: { fontSize: 18.5, lineHeight: 25 },
+    h3: { fontSize: 16.5, lineHeight: 23, fontWeight: Type.semibold },
+    h4: { fontSize: 15.5, lineHeight: 22, fontWeight: Type.semibold },
     paragraph: {
-        color: Colors.ink2,
-        fontSize: Type.body,
-        lineHeight: 22,
-        marginBottom: Spacing.sm,
+        color: Colors.ink,
+        fontSize: 15.5,
+        lineHeight: 23.5,
+        marginBottom: 10,
     },
     bold: { fontWeight: Type.bold, color: Colors.ink },
     italic: { fontStyle: 'italic' },
     del: { textDecorationLine: 'line-through', color: Colors.ink3 },
-    link: { color: Colors.brand, textDecorationLine: 'underline' },
+    link: { color: Colors.brand, textDecorationLine: 'underline', fontWeight: Type.medium },
     muted: { color: Colors.ink3 },
     codespan: {
-        fontFamily: 'Menlo',
-        fontSize: Type.small,
-        color: Colors.ink,
+        fontFamily: MONO_FONT,
+        fontSize: 13.5,
+        color: Colors.brand,
         backgroundColor: Colors.surface2,
     },
     blockquote: {
         borderLeftWidth: 3,
-        borderLeftColor: Colors.line2,
+        borderLeftColor: Colors.brand,
+        backgroundColor: Colors.surface2,
+        borderTopRightRadius: Radius.sm,
+        borderBottomRightRadius: Radius.sm,
         paddingLeft: Spacing.md,
-        marginBottom: Spacing.sm,
+        paddingRight: Spacing.md,
+        paddingVertical: Spacing.sm,
+        marginBottom: 10,
     },
-    list: { marginBottom: Spacing.sm },
-    listItem: { flexDirection: 'row', marginBottom: Spacing.xs },
+    list: { marginBottom: 10, gap: 4 },
+    listItem: { flexDirection: 'row', marginBottom: 4 },
     listMarker: {
         color: Colors.ink3,
-        fontSize: Type.body,
-        lineHeight: 22,
-        width: 22,
+        fontSize: 15,
+        fontWeight: Type.semibold,
+        lineHeight: 23.5,
+        width: 24,
     },
     listItemBody: { flex: 1 },
     hr: {
-        height: 1,
+        height: StyleSheet.hairlineWidth,
         backgroundColor: Colors.line2,
-        marginVertical: Spacing.md,
+        marginVertical: Spacing.lg,
     },
     codeBlock: {
-        backgroundColor: Colors.surface2,
-        borderRadius: Radius.md,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
         borderWidth: 1,
-        borderColor: Colors.line,
-        marginBottom: Spacing.sm,
+        borderColor: Colors.line2,
+        marginBottom: 12,
         overflow: 'hidden',
     },
     codeHeader: {
@@ -385,35 +403,40 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         justifyContent: 'space-between',
         alignItems: 'center',
         paddingHorizontal: Spacing.md,
-        paddingVertical: Spacing.xs,
-        borderBottomWidth: 1,
-        borderBottomColor: Colors.line,
+        paddingVertical: 8,
+        backgroundColor: Colors.surface2,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
     },
-    codeLang: { color: Colors.ink3, fontSize: Type.caption, fontWeight: Type.medium },
-    codeCopy: { color: Colors.brand, fontSize: Type.caption, fontWeight: Type.semibold },
+    codeLang: { color: Colors.ink2, fontSize: Type.caption, fontWeight: Type.semibold, letterSpacing: 0.2 },
+    codeCopyBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    codeCopy: { color: Colors.ink2, fontSize: Type.caption, fontWeight: Type.semibold },
     codeText: {
-        fontFamily: 'Menlo',
-        fontSize: Type.small,
+        fontFamily: MONO_FONT,
+        fontSize: 13,
+        lineHeight: 19.5,
         color: Colors.ink,
         padding: Spacing.md,
     },
-    tableScroll: { marginBottom: Spacing.sm },
+    tableScroll: { marginBottom: 12 },
     table: {
+        backgroundColor: Colors.surface,
         borderWidth: 1,
         borderColor: Colors.line2,
-        borderRadius: Radius.sm,
+        borderRadius: Radius.md,
         overflow: 'hidden',
     },
     tableRow: { flexDirection: 'row' },
     tableHeaderRow: { backgroundColor: Colors.surface2 },
+    tableAltRow: { backgroundColor: Colors.bg },
     tableCell: {
         paddingHorizontal: Spacing.md,
-        paddingVertical: Spacing.sm,
-        borderWidth: 0.5,
+        paddingVertical: 9,
+        borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
-        minWidth: 96,
+        minWidth: 104,
     },
-    tableCellText: { color: Colors.ink2, fontSize: Type.small },
+    tableCellText: { color: Colors.ink, fontSize: 13.5, lineHeight: 19 },
     svgBlock: {
         marginBottom: Spacing.sm,
         alignItems: 'center',

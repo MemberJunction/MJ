@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0207-admin-egress-governance-load.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,admin-egress",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "C65C7481-5561-44DD-B85F-231B86BB3C5A"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.411Z",
+    "checksum": "622ce742d039c129791c110e89a1c8bc562c00a6103d505ca7c5ddc22b955d49"
   }
 }
