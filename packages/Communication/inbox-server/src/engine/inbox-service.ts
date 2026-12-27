@@ -19,6 +19,7 @@ import {
   type UserInfo,
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
+import { RenderInboxMarkdownToSafeHtml } from '@memberjunction/inbox-core';
 import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
@@ -4590,7 +4591,9 @@ export class InboxService {
       msg.RecipientsJSON = JSON.stringify(recipients);
       msg.Subject = normalizedSubject;
       msg.BodyPlainText = normalizedBody;
-      msg.BodyHTML = input.BodyHTML ?? null;
+      msg.BodyHTML = input.BodyHTML?.trim()
+        ? input.BodyHTML
+        : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
       msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
       if (normalizedAttachments.length > 0) {
         msg.AttachmentsJSON = JSON.stringify(
@@ -5259,6 +5262,12 @@ export class InboxService {
         };
       }
 
+      const canBackfillBodyHtml =
+        options?.BodyHTML === undefined &&
+        !shouldClearBodyHtml &&
+        !(msg.BodyHTML && msg.BodyHTML.trim()) &&
+        normalizedBody.trim().length > 0 &&
+        !this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', ['BodyHTML']);
       const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
       const isSharedAccount = account.AccountScope === 'Org Shared';
@@ -5279,8 +5288,8 @@ export class InboxService {
           }
           if (options?.BodyHTML !== undefined) {
             record.BodyHTML = options.BodyHTML;
-          } else if (shouldClearBodyHtml) {
-            record.BodyHTML = null;
+          } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
+            record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
           }
           if (resolvedDraftAttachments.Modified) {
             record.AttachmentsJSON =

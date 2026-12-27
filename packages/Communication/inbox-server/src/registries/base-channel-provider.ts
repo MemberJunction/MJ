@@ -25,6 +25,14 @@ import {
   DefaultUserDelegatedOAuthTokenResolver,
 } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
+import {
+  EscapeInboxHtml,
+  NormalizePlainTextBody,
+  RenderInboxHtmlToSlackMrkdwn,
+  RenderInboxMarkdownToSafeHtml,
+  RenderInboxMarkdownToSlackMrkdwn,
+  SanitizeInboxChannelHtml,
+} from '@memberjunction/inbox-core';
 import type {
   MJConversationDetailEntity,
   MJConversationEntity,
@@ -2476,10 +2484,14 @@ function buildProcessedMessage(
   msg.BCCRecipients = bcc.length > 0 ? bcc : undefined;
   msg.Subject = input.Subject;
   msg.ProcessedSubject = input.Subject;
-  msg.Body = input.BodyPlainText;
-  msg.ProcessedBody = input.BodyPlainText;
-  msg.HTMLBody = input.BodyHTML ?? undefined;
-  msg.ProcessedHTMLBody = input.BodyHTML ?? undefined;
+  const normalizedPlain = NormalizePlainTextBody(input.BodyPlainText ?? '');
+  const resolvedHtml = input.BodyHTML?.trim()
+    ? input.BodyHTML
+    : RenderInboxMarkdownToSafeHtml(normalizedPlain) || undefined;
+  msg.Body = normalizedPlain;
+  msg.ProcessedBody = normalizedPlain;
+  msg.HTMLBody = resolvedHtml;
+  msg.ProcessedHTMLBody = resolvedHtml;
   if (input.Attachments && input.Attachments.length > 0) {
     msg.Attachments = input.Attachments.map(
       (att): OutboundMessageAttachment => ({
@@ -4384,9 +4396,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       );
     }
     const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages`;
-    const bodyPayload = input.BodyHTML?.trim()
-      ? { body: { contentType: 'html', content: input.BodyHTML } }
-      : { body: { contentType: 'text', content: input.BodyPlainText } };
+    const renderedHtml = input.BodyHTML?.trim()
+      ? SanitizeInboxChannelHtml(input.BodyHTML)
+      : RenderInboxMarkdownToSafeHtml(input.BodyPlainText ?? '');
+    const bodyPayload = {
+      body: {
+        contentType: 'html',
+        content: renderedHtml || EscapeInboxHtml(input.BodyPlainText ?? ''),
+      },
+    };
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -6165,6 +6183,9 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           'Definite',
         );
       }
+      const slackForwardBody = input.BodyHTML?.trim()
+        ? RenderInboxHtmlToSlackMrkdwn(input.BodyHTML)
+        : RenderInboxMarkdownToSlackMrkdwn(input.BodyPlainText ?? '');
       const posted = driver.PostSlackMessage(
         {
           Identifier: mailbox,
@@ -6172,7 +6193,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           ThreadTs: null,
           SenderEmail: mailbox,
           SenderName: ctx.Principal.ContextUser.Name || mailbox,
-          Body: input.BodyPlainText,
+          Body: slackForwardBody,
         },
         credentials,
       );
@@ -6195,6 +6216,9 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       );
     }
 
+    const slackBody = input.BodyHTML?.trim()
+      ? RenderInboxHtmlToSlackMrkdwn(input.BodyHTML)
+      : RenderInboxMarkdownToSlackMrkdwn(input.BodyPlainText ?? '');
     const posted = driver.PostSlackMessage(
       {
         Identifier: mailbox,
@@ -6202,7 +6226,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         ThreadTs: threadTs,
         SenderEmail: mailbox,
         SenderName: ctx.Principal.ContextUser.Name || mailbox,
-        Body: input.BodyPlainText,
+        Body: slackBody,
       },
       credentials,
     );
@@ -6232,6 +6256,9 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           'Definite',
         );
       }
+      const resolvedTeamsHtml = input.BodyHTML?.trim()
+        ? SanitizeInboxChannelHtml(input.BodyHTML)
+        : RenderInboxMarkdownToSafeHtml(input.BodyPlainText ?? '') || undefined;
       const posted = driver.PostTeamsMessage(
         {
           Identifier: mailbox,
@@ -6240,7 +6267,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           SenderEmail: mailbox,
           SenderName: ctx.Principal.ContextUser.Name || mailbox,
           Body: input.BodyPlainText,
-          BodyHTML: input.BodyHTML ?? undefined,
+          BodyHTML: resolvedTeamsHtml,
         },
         credentials,
       );
@@ -6266,6 +6293,9 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     const replyMsgId = input.ReplyToProviderMessageID?.startsWith('teams-')
       ? input.ReplyToProviderMessageID.slice('teams-'.length)
       : null;
+    const resolvedTeamsHtml = input.BodyHTML?.trim()
+      ? SanitizeInboxChannelHtml(input.BodyHTML)
+      : RenderInboxMarkdownToSafeHtml(input.BodyPlainText ?? '') || undefined;
     const posted = driver.PostTeamsMessage(
       {
         Identifier: mailbox,
@@ -6274,7 +6304,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         SenderEmail: mailbox,
         SenderName: ctx.Principal.ContextUser.Name || mailbox,
         Body: input.BodyPlainText,
-        BodyHTML: input.BodyHTML ?? undefined,
+        BodyHTML: resolvedTeamsHtml,
       },
       credentials,
     );
@@ -6954,11 +6984,15 @@ async function dispatchViaCommunicationProvider(
     const to = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address);
     const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address);
     const bcc = input.Recipients.filter((r) => r.Role === 'BCC').map((r) => r.Address);
+    const normalizedForwardPlain = NormalizePlainTextBody(input.BodyPlainText ?? '');
+    const resolvedForwardHtml = input.BodyHTML?.trim()
+      ? input.BodyHTML
+      : RenderInboxMarkdownToSafeHtml(normalizedForwardPlain) || undefined;
     const res = await driver.ForwardMessage(
       {
         MessageID: input.ReplyToProviderMessageID,
-        Message: input.BodyPlainText,
-        HTMLMessage: input.BodyHTML ?? undefined,
+        Message: normalizedForwardPlain,
+        HTMLMessage: resolvedForwardHtml,
         Subject: input.Subject || undefined,
         ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
         CCRecipients: cc.length > 0 ? cc : undefined,

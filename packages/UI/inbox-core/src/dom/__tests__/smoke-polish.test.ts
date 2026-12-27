@@ -7,7 +7,7 @@ import { MJInboxWorkspaceController } from '../workspace.controller.js';
 
 function makeTeamsGroupThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel {
   return {
-    ID: 'thr-teams-slt',
+    ID: 'thr-teams-icf-leadership',
     AccountID: 'acc-teams',
     ChannelTypeID: 'ch-teams',
     ChannelDisplayName: 'Microsoft Teams',
@@ -153,7 +153,7 @@ describe('Smoke-test UX polish: group-chat thread row hierarchy & slim-rail popo
     });
     ctrl.Mount(host);
 
-    const teamsRow = host.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-teams-slt"]')!;
+    const teamsRow = host.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-teams-icf-leadership"]')!;
     expect(teamsRow.dataset['conversationGroup']).toBe('true');
     expect(teamsRow.querySelector('[data-testid="inbox-thread-group-title"]')?.textContent).toBe('ICF Leadership');
     expect(teamsRow.querySelector('[data-testid="inbox-thread-channel-badge"]')?.getAttribute('data-vendor')).toBe('teams');

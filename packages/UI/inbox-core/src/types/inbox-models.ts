@@ -1239,6 +1239,8 @@ export interface InboxComposeSubmission {
   BCC: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
@@ -1252,6 +1254,8 @@ export interface InboxReplySubmission {
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments?: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
@@ -1267,6 +1271,8 @@ export interface InboxSendDraftSubmission {
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;

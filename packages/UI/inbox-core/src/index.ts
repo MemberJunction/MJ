@@ -16,3 +16,4 @@ export * from './engines/keyboard-shortcuts.engine.js';
 export * from './engines/connected-records.engine.js';
 export * from './engines/attachment-preview.engine.js';
 export * from './engines/fingerprint.engine.js';
+export * from './engines/message-format.engine.js';

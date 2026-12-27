@@ -53,6 +53,8 @@ export interface InboxComposerDraftState {
   BCC: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized rich HTML authored in the WYSIWYG composer. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   ExternalAcknowledged: boolean;
   IsDraftingAI: boolean;
@@ -614,6 +616,7 @@ export function BuildComposeSubmission(
     BCC: [...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
@@ -633,6 +636,7 @@ export function BuildReplySubmission(
     Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
@@ -660,6 +664,7 @@ export function BuildSendDraftSubmission(
     Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,

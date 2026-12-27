@@ -160,7 +160,7 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
           ID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
           OwnerUserID: USER_CLAIRE_ID,
-          ProviderThreadID: 'teams-19:slt-chat@thread.v2',
+          ProviderThreadID: 'teams-19:icf-leadership@thread.v2',
           Subject: 'Teams: Claire Dubois, Marco Bellini',
           Snippet: 'Agenda ready',
           Status: 'Open',
@@ -177,7 +177,7 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
           OwnerUserID: USER_CLAIRE_ID,
-          ProviderMessageID: 'teams-19:slt-chat@thread.v2-m1',
+          ProviderMessageID: 'teams-19:icf-leadership@thread.v2-m1',
           SenderName: 'Marco Bellini',
           SenderAddress: 'marco@cheese-federation.org',
         },
@@ -185,7 +185,7 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
     };
 
     stubTeamsGraph(
-      { id: '19:slt-chat@thread.v2', chatType: 'group', topic: 'ICF Leadership', lastUpdatedDateTime: '2026-12-27T18:00:00Z' },
+      { id: '19:icf-leadership@thread.v2', chatType: 'group', topic: 'ICF Leadership', lastUpdatedDateTime: '2026-12-27T18:00:00Z' },
       [
         { userId: 'u-claire', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org' },
         { userId: 'u-marco', displayName: 'Marco Bellini', email: 'marco@cheese-federation.org' },
