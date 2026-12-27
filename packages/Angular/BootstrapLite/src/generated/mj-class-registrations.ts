@@ -1782,6 +1782,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserViewResource,
 ];
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,

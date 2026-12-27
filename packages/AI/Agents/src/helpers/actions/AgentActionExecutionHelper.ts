@@ -50,14 +50,10 @@ import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeS
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
 import { RecordDeterministicBindingRequestFromAction } from '../../actionable-commands/deterministic-binding-request.helper';
 
-/**
- * Execution collaborator owned by {@link AgentActionsHelper}.
- */
+/** Execution collaborator owned by {@link AgentActionsHelper}. */
 export class AgentActionExecutionHelper {
     private _actionWaitSeq = 0;
-    // -------------------------------------------------------------------------
     // Single-Action Dispatch
-    // -------------------------------------------------------------------------
 
     public async ExecuteSingleAction(
         ctx: AgentRunContext,

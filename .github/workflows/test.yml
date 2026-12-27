@@ -269,6 +269,7 @@ jobs:
             .github/workflows/publish.yml
             .github/workflows/desktop-release.yml
             .github/workflows/mobile-ci.yml
+            .github/workflows/browser-extension-ci.yml
             # Repo-root data that package tests read, declared as `$TURBO_ROOT$` test inputs in the
             # packages' turbo.json. root-input-packages.mjs picks the packages to test, and its suite
             # fails when a declared input is missing here.
