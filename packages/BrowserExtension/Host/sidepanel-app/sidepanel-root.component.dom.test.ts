@@ -50,7 +50,7 @@ vi.mock('@memberjunction/graphql-dataprovider', async (importOriginal) => {
 import { BrowserContextEngine, DomainPolicyPreferencesStore, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
-import { ExtensionSidePanelRootComponent } from './sidepanel-root.component.js';
+import { ExtensionSidePanelRootComponent, ExtractHostSessionInMainWorld } from './sidepanel-root.component.js';
 import { ExtensionSidePanelController } from '../src/sidepanel-bootstrap.js';
 
 const SIDEPANEL_ROOT_PATH = path.resolve(
@@ -6924,7 +6924,7 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             ]);
             panel.OnOpenEntityRecordFromChat({ entityName: 'Order Lines', compositeKey: ck });
             expect(tabsCreate).toHaveBeenCalledWith({
-                url: `${panel.ExplorerOrigin}/?entity=Order%20Lines&recordId=${encodeURIComponent(ck.ToCompactURLSegment())}`,
+                url: `${panel.ExplorerOrigin}/resource/record/Order%20Lines/${encodeURIComponent(ck.ToCompactURLSegment())}`,
             });
 
             const wildcardDossier = panel['extractLivePageSignals']({
@@ -7042,7 +7042,7 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             panel.ActiveConversationId = null;
             const dossier = panel['extractLivePageSignals'](panel.PageSnapshot!);
             let resolvedBraidingFetch: ((resp: Response) => void) | null = null;
-            fetchSpy.mockImplementation(async () => {
+            fetchSpy.mockImplementationOnce(async () => {
                 return new Promise<Response>((resolve) => {
                     resolvedBraidingFetch = resolve;
                 });
@@ -7739,6 +7739,261 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             expect(coveredPanel.UnsupportedHostPermissionMessage).toBeNull();
         } finally {
             coveredPanel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('CS4-LocalAuth-1: ExtractHostSessionInMainWorld is strictly non-async (no esbuild __async/__awaiter) and extracts GraphQLDataProvider, Metadata.Provider, and local dev storage tokens', async () => {
+        const fnSource = ExtractHostSessionInMainWorld.toString();
+        expect(fnSource).not.toMatch(/\b__async\b|\b__awaiter\b|^\s*async\s+/);
+
+        const futureExp = Math.floor(Date.now() / 1000) + 3600;
+        const makeJwt = (email: string, name: string): string => {
+            const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+            const payload = Buffer.from(JSON.stringify({ email, name, exp: futureExp })).toString('base64url');
+            return `${header}.${payload}.sig`;
+        };
+        const jwtSingleton = makeJwt('claire@ux-epic.local', 'Claire Dubois');
+        const jwtMetadata = makeJwt('meta@ux-epic.local', 'Meta User');
+        const jwtStorage = makeJwt('storage@ux-epic.local', 'Storage User');
+
+        const winRecord = window as unknown as Record<string, unknown>;
+        const providerKeys = [
+            '___SINGLETON__GraphQLDataProvider',
+            'MJ_MetadataProvider',
+            'MJ_RunViewProvider',
+            'MJ_BaseEntityProvider',
+            'MJ_RunQueryProvider',
+        ];
+        const savedProviders = new Map<string, unknown>();
+        for (const k of providerKeys) {
+            if (k in winRecord) {
+                savedProviders.set(k, winRecord[k]);
+                delete winRecord[k];
+            }
+        }
+        try {
+            // 1. Primary: window.___SINGLETON__GraphQLDataProvider
+            winRecord['___SINGLETON__GraphQLDataProvider'] = {
+                ConfigData: { Token: jwtSingleton, URL: 'http://localhost:4085/graphql' },
+                CurrentUser: { Name: 'Claire Dubois', Email: 'claire@ux-epic.local' },
+            };
+            const res1 = await Promise.resolve(ExtractHostSessionInMainWorld());
+            expect(res1?.Success).toBe(true);
+            expect(res1?.IdToken).toBe(jwtSingleton);
+            expect(res1?.GraphQLUrl).toBe('http://localhost:4085/graphql');
+            expect(res1?.UserName).toBe('Claire Dubois');
+
+            // 2. Fallback: window.MJ_MetadataProvider when singleton key is absent
+            delete winRecord['___SINGLETON__GraphQLDataProvider'];
+            winRecord['MJ_MetadataProvider'] = {
+                ConfigData: { Token: jwtMetadata, URL: 'http://localhost:4085/graphql' },
+                CurrentUser: { Name: 'Meta User', Email: 'meta@ux-epic.local' },
+            };
+            const res2 = await Promise.resolve(ExtractHostSessionInMainWorld());
+            expect(res2?.Success).toBe(true);
+            expect(res2?.IdToken).toBe(jwtMetadata);
+
+            // 3. Fallback: sessionStorage mj_local_dev_token when provider is not yet hydrated
+            delete winRecord['MJ_MetadataProvider'];
+            sessionStorage.setItem('mj_local_dev_token', jwtStorage);
+            const res3 = await Promise.resolve(ExtractHostSessionInMainWorld());
+            expect(res3?.Success).toBe(true);
+            expect(res3?.IdToken).toBe(jwtStorage);
+        } finally {
+            for (const k of providerKeys) {
+                delete winRecord[k];
+                if (savedProviders.has(k)) {
+                    winRecord[k] = savedProviders.get(k);
+                }
+            }
+            sessionStorage.removeItem('mj_local_dev_token');
+        }
+    });
+
+    it('CS4-LocalAuth-2: OnSyncFromMjExplorerTab signs in cleanly on localhost:4285 -> localhost:4085/graphql and never fails silently when extraction fails or no tab is open', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            PortalDisplayName: 'More Cheese Explorer',
+            DefaultPortalUrl: 'http://localhost:4285',
+            DefaultServerUrl: 'http://localhost:4085/graphql',
+            ExternallyConnectableMatches: ['http://localhost:4285/*', 'http://127.0.0.1:4285/*'],
+        };
+        panel.ExplorerOrigin = 'http://localhost:4285';
+        panel.ConnectedServerUrl = 'http://localhost:4085/graphql';
+
+        const futureExp = Math.floor(Date.now() / 1000) + 3600;
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({ email: 'qa-owner@ux-epic.local', name: 'Claire Dubois', exp: futureExp })
+        ).toString('base64url');
+        const localJwt = `${header}.${payload}.sig`;
+
+        graphqlTestMocks.setupClientOverride = async () =>
+            createMockGraphQLProvider(
+                'sess-local-4285',
+                'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+                'Claire Dubois',
+                'qa-owner@ux-epic.local'
+            );
+
+        try {
+            // Case A: Open localhost:4285 tab where executeScript fails and content-script messaging fails -> actionable Refresh toast (never silent!)
+            const tabsCreateA = vi.fn(async () => ({ id: 99 }));
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [{ id: 10, url: 'http://localhost:4285/app/home/Home', active: true }]),
+                    sendMessage: vi.fn(async () => {
+                        throw new Error('Receiving end does not exist');
+                    }),
+                    create: tabsCreateA,
+                    update: vi.fn(async () => ({})),
+                },
+                scripting: {
+                    executeScript: vi.fn(async () => {
+                        throw new Error('Cannot access tab before refresh');
+                    }),
+                },
+                storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+            });
+            await panel.OnSyncFromMjExplorerTab();
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.ToastMessage).toContain('Refresh your More Cheese Explorer tab (localhost:4285)');
+            expect(tabsCreateA).not.toHaveBeenCalled();
+
+            // Case B: No open Explorer tab -> opens DefaultPortalUrl (http://localhost:4285) and shows toast
+            const tabsCreateB = vi.fn(async () => ({ id: 100 }));
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [{ id: 11, url: 'https://example.com', active: true }]),
+                    sendMessage: vi.fn(),
+                    create: tabsCreateB,
+                    update: vi.fn(async () => ({})),
+                },
+                scripting: { executeScript: vi.fn(async () => []) },
+                storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+            });
+            await panel.OnSyncFromMjExplorerTab();
+            expect(tabsCreateB).toHaveBeenCalledWith({ url: 'http://localhost:4285' });
+            expect(panel.ToastMessage).toContain('Opening More Cheese Explorer (http://localhost:4285)');
+
+            // Case C: Open localhost:4285 tab returns valid MAIN-world local dev session -> signs in cleanly with toast!
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [{ id: 12, url: 'http://localhost:4285/app/home/Home', active: true }]),
+                    sendMessage: vi.fn(),
+                    create: vi.fn(async () => ({ id: 101 })),
+                    update: vi.fn(async () => ({})),
+                },
+                scripting: {
+                    executeScript: vi.fn(async () => [
+                        {
+                            frameId: 0,
+                            result: {
+                                Success: true,
+                                HasHostSession: true,
+                                IdToken: localJwt,
+                                GraphQLUrl: 'http://localhost:4085/graphql',
+                                ConversationID: null,
+                                LastSessionID: null,
+                                Origin: 'http://localhost:4285',
+                                Url: 'http://localhost:4285/app/home/Home',
+                                UserName: 'Claire Dubois',
+                                UserEmail: 'qa-owner@ux-epic.local',
+                            },
+                        },
+                    ]),
+                },
+                storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+            });
+            await panel.OnSyncFromMjExplorerTab();
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.SignedInUserDisplay).toBe('Claire Dubois');
+            expect(panel.SignedInUserEmail).toBe('qa-owner@ux-epic.local');
+            expect(panel.ToastMessage).toContain('Connected via More Cheese Explorer (http://localhost:4285)');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('CS4-LocalAuth-3: Local Dev Quick Sign-In probes /auth/dev-users strictly on localhost, prioritizes Owner (Claire Dubois), and signs in via /auth/dev-login', async () => {
+        const { panel } = createTestPanel();
+        const futureExp = Math.floor(Date.now() / 1000) + 3600;
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({ email: 'qa-owner@ux-epic.local', name: 'Claire Dubois', exp: futureExp })
+        ).toString('base64url');
+        const devJwt = `${header}.${payload}.sig`;
+
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url === 'http://localhost:4085/auth/dev-users') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        users: [
+                            { id: 'u-2', email: 'frida@example.com', name: 'Frida Abreu', type: 'User', roles: ['UI'] },
+                            { id: 'u-1', email: 'qa-owner@ux-epic.local', name: 'Claire Dubois', type: 'Owner          ', roles: ['Developer'] },
+                        ],
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            if (url === 'http://localhost:4085/auth/dev-login') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        token: devJwt,
+                        user: { id: 'u-1', email: 'qa-owner@ux-epic.local', name: 'Claire Dubois' },
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response('{}', { status: 404 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        graphqlTestMocks.setupClientOverride = async () =>
+            createMockGraphQLProvider(
+                'sess-dev-quick',
+                'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+                'Claire Dubois',
+                'qa-owner@ux-epic.local'
+            );
+
+        try {
+            // 1. Non-localhost server MUST NEVER probe /auth/dev-users
+            panel.BrandProfile = {
+                ...WHITE_LABEL_PROFILE,
+                DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            };
+            panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+            await panel['probeLocalDevUsers'](true);
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(panel.IsLocalDevQuickSignInAvailable).toBe(false);
+
+            // 2. Localhost server probes /auth/dev-users, places Owner Claire Dubois first, and signs in in 1 click
+            panel.BrandProfile = {
+                ...WHITE_LABEL_PROFILE,
+                DefaultServerUrl: 'http://localhost:4085/graphql',
+                DefaultPortalUrl: 'http://localhost:4285',
+            };
+            panel.ConnectedServerUrl = 'http://localhost:4085/graphql';
+            await panel['probeLocalDevUsers'](true);
+            expect(panel.IsLocalDevQuickSignInAvailable).toBe(true);
+            expect(panel.LocalDevUsers[0]?.Name).toBe('Claire Dubois');
+            expect(panel.SelectedLocalDevUserEmail).toBe('qa-owner@ux-epic.local');
+
+            await panel.OnLocalDevQuickSignIn();
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.AuthProviderLabel).toBe('Local Dev');
+            expect(panel.SignedInUserDisplay).toBe('Claire Dubois');
+            expect(panel.ToastMessage).toContain('Signed in as Claire Dubois via Local Dev!');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
             vi.unstubAllGlobals();
         }
     });

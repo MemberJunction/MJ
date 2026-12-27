@@ -1533,6 +1533,8 @@ export class ExtensionBrandBuilder {
   }
   const EXTENSION_VERSION = ${JSON.stringify(profile.Version)};
   const ASSISTANT_NAME = ${JSON.stringify(profile.AssistantDisplayName)};
+  const DEFAULT_PORTAL_URL = ${JSON.stringify(profile.DefaultPortalUrl ?? '')};
+  const DEFAULT_SERVER_URL = ${JSON.stringify(profile.DefaultServerUrl ?? '')};
   const REDACTED_SENTINEL = ${JSON.stringify(REDACTED_SENTINEL)};
   const BLOCKED_DOMAINS = ${JSON.stringify(mergedBlockedDomains)};
   const EXTERNALLY_CONNECTABLE_MATCHES = ${JSON.stringify(profile.ExternallyConnectableMatches)};
@@ -1882,7 +1884,7 @@ ${this.buildExternallyConnectableMatcherSource()}
     return results;
   }
 
-  function extractPageState() {
+  function extractPageState(payload) {
     const currentUrl = window.location ? window.location.href : '';
     if (isDomainBlocked(currentUrl)) {
       return {
@@ -1997,6 +1999,120 @@ ${this.buildExternallyConnectableMatcherSource()}
     }
 
     const rawVisibleText = isAuthOrMfa ? '' : collectSafeVisibleText();
+    const capturedSignals = isAuthOrMfa
+      ? {}
+      : {
+          FullUrl: currentUrl,
+          HostnameRoot: hostnameRoot,
+          PrimaryHeading: h1Text,
+          Headline: headlineText,
+          Location: locationText
+        };
+
+    if (!isAuthOrMfa && payload) {
+      let requestedSignals = [];
+      if (Array.isArray(payload.SignalSelectors)) {
+        requestedSignals = payload.SignalSelectors;
+      } else if (typeof payload.SignalSelectorsJson === 'string' && payload.SignalSelectorsJson.trim()) {
+        try {
+          const parsedSignals = JSON.parse(payload.SignalSelectorsJson);
+          if (Array.isArray(parsedSignals)) {
+            requestedSignals = parsedSignals;
+          }
+        } catch {}
+      }
+      const maxSignals = Math.min(requestedSignals.length, 32);
+      const secretValues = [];
+      if (maxSignals > 0 && typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('input, textarea').forEach((fieldEl) => {
+          if (!isSensitiveInput(fieldEl)) return;
+          const secretVal = String(fieldEl.value || '').trim();
+          if (secretVal.length >= 4) {
+            secretValues.push(secretVal);
+          }
+        });
+      }
+      const sortedSecrets = Array.from(new Set(secretValues)).sort((a, b) => b.length - a.length);
+      for (let idx = 0; idx < maxSignals; idx++) {
+        const desc = requestedSignals[idx];
+        if (!desc || typeof desc.Selector !== 'string' || !desc.Selector.trim()) continue;
+        const selector = desc.Selector.trim();
+        const source = desc.Source || 'DomCssSelector';
+        const attr = typeof desc.Attribute === 'string' ? desc.Attribute.trim() : '';
+        const logicalKey = typeof desc.Key === 'string' ? desc.Key.trim() : '';
+        let matchedEl = null;
+        try {
+          if (source === 'DomXPath') {
+            matchedEl = resolveSelector(
+              selector.startsWith('xpath=') || selector.startsWith('/') ? selector : 'xpath=' + selector
+            );
+          } else {
+            matchedEl = document.querySelector(selector);
+          }
+        } catch {
+          matchedEl = null;
+        }
+        if (!matchedEl) continue;
+        const closestInput = typeof matchedEl.closest === 'function' ? matchedEl.closest('input, textarea') : null;
+        if (isSensitiveInput(matchedEl) || (closestInput && isSensitiveInput(closestInput))) {
+          continue;
+        }
+        let extractedVal = '';
+        if (attr) {
+          extractedVal = typeof matchedEl.getAttribute === 'function'
+            ? String(matchedEl.getAttribute(attr) || '').trim()
+            : '';
+        } else {
+          const tagLower = (matchedEl.tagName || '').toLowerCase();
+          if (tagLower === 'input' || tagLower === 'textarea' || tagLower === 'select') {
+            extractedVal = String(matchedEl.value || '').trim();
+          } else {
+            let hasSensitiveChild = false;
+            if (typeof matchedEl.querySelectorAll === 'function') {
+              const fields = matchedEl.querySelectorAll('input, textarea');
+              for (let f = 0; f < fields.length; f++) {
+                if (isSensitiveInput(fields[f])) {
+                  hasSensitiveChild = true;
+                  break;
+                }
+              }
+            }
+            if (hasSensitiveChild && typeof document.createTreeWalker === 'function') {
+              const parts = [];
+              const walker = document.createTreeWalker(matchedEl, 4);
+              let tNode = walker.nextNode();
+              while (tNode) {
+                const pEl = tNode.parentElement;
+                const pField = pEl && typeof pEl.closest === 'function' ? pEl.closest('input, textarea') : null;
+                if (pEl && !isSensitiveInput(pEl) && !(pField && isSensitiveInput(pField))) {
+                  const chunk = String(tNode.nodeValue || '').trim();
+                  if (chunk) parts.push(chunk);
+                }
+                tNode = walker.nextNode();
+              }
+              extractedVal = parts.join(' ').trim();
+            } else {
+              extractedVal = String(matchedEl.innerText || matchedEl.textContent || '').trim();
+            }
+          }
+        }
+        if (!extractedVal) continue;
+        for (let s = 0; s < sortedSecrets.length; s++) {
+          if (extractedVal.includes(sortedSecrets[s])) {
+            extractedVal = extractedVal.split(sortedSecrets[s]).join(REDACTED_SENTINEL);
+          }
+        }
+        const clipped = extractedVal.slice(0, 500);
+        if (attr) {
+          capturedSignals[selector + '@' + attr] = clipped;
+        } else {
+          capturedSignals[selector] = clipped;
+        }
+        if (logicalKey && !(logicalKey in capturedSignals)) {
+          capturedSignals[logicalKey] = clipped;
+        }
+      }
+    }
 
     return {
       Url: currentUrl,
@@ -2009,15 +2125,7 @@ ${this.buildExternallyConnectableMatcherSource()}
       OpenGraph: isAuthOrMfa ? {} : openGraph,
       SchemaOrgEntities: isAuthOrMfa ? [] : schemaOrg,
       MetaTags: isAuthOrMfa ? {} : metaTags,
-      CapturedSignals: isAuthOrMfa
-        ? {}
-        : {
-            FullUrl: currentUrl,
-            HostnameRoot: hostnameRoot,
-            PrimaryHeading: h1Text,
-            Headline: headlineText,
-            Location: locationText
-          },
+      CapturedSignals: isAuthOrMfa ? {} : capturedSignals,
       IsAuthOrMfaScreen: isAuthOrMfa,
       ActiveBackend: 'content-script',
       BrandSlug: BRAND_SLUG,
@@ -2263,7 +2371,17 @@ ${this.buildExternallyConnectableMatcherSource()}
     };
   }
 
+  // SECURITY (P0-1 & CWS Compliance): Evaluate portal origin allowlist BEFORE touching page DOM.
+  // NEVER stamp data-mj-extension-* attributes onto <html> of arbitrary third-party websites —
+  // ONLY expose the portal readiness handshake and main-world bridge on origins explicitly
+  // authorized in EXTERNALLY_CONNECTABLE_MATCHES.
+  const currentPageHref = (typeof window !== 'undefined' && window.location && window.location.href) || '';
+  const IS_ALLOWED_PORTAL_ORIGIN = matchesExternallyConnectable(currentPageHref, EXTERNALLY_CONNECTABLE_MATCHES);
+
   function ensureReadyAttributes() {
+    if (!IS_ALLOWED_PORTAL_ORIGIN) {
+      return;
+    }
     if (document.documentElement) {
       if (document.documentElement.getAttribute('data-mj-extension-content-script') !== 'ready') {
         document.documentElement.setAttribute('data-mj-extension-content-script', 'ready');
@@ -2306,13 +2424,21 @@ ${this.buildExternallyConnectableMatcherSource()}
       if (!conversationId) {
         conversationId = urlObj.searchParams.get('conversationId') || urlObj.searchParams.get('ConversationID') || '';
       }
-      if (typeof sessionStorage !== 'undefined') {
-        const devToken = sessionStorage.getItem('mj_local_dev_token') || '';
-        if (devToken && devToken.split('.').length === 3) {
-          if (isFreshJwtToken(devToken)) {
-            idToken = devToken;
-          } else {
-            fallbackToken = devToken;
+      const directTokenSources = [
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_local_dev_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_local_dev_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_local_auth_token') : '',
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_local_auth_token') : '',
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_magic_link_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_magic_link_token') : '',
+      ];
+      for (const candidateToken of directTokenSources) {
+        if (candidateToken && candidateToken.split('.').length === 3) {
+          if (isFreshJwtToken(candidateToken)) {
+            idToken = candidateToken;
+            break;
+          } else if (!fallbackToken) {
+            fallbackToken = candidateToken;
           }
         }
       }
@@ -2352,12 +2478,19 @@ ${this.buildExternallyConnectableMatcherSource()}
       if (!idToken && fallbackToken) {
         idToken = fallbackToken;
       }
-      if (!graphQLUrl && window.location.hostname === 'localhost') {
+      if (!graphQLUrl && DEFAULT_PORTAL_URL && DEFAULT_SERVER_URL) {
+        try {
+          if (new URL(DEFAULT_PORTAL_URL).origin === window.location.origin) {
+            graphQLUrl = DEFAULT_SERVER_URL;
+          }
+        } catch {}
+      }
+      if (!graphQLUrl && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
         const portNum = Number(window.location.port || '0');
         if (portNum >= 4201 && portNum <= 4299) {
-          graphQLUrl = 'http://localhost:' + String(portNum - 100) + '/';
+          graphQLUrl = 'http://' + window.location.hostname + ':' + String(portNum - 200) + '/graphql';
         } else if (portNum === 4200) {
-          graphQLUrl = 'http://localhost:4000/graphql';
+          graphQLUrl = 'http://' + window.location.hostname + ':4000/graphql';
         }
       }
     } catch {}
@@ -2457,7 +2590,7 @@ ${this.buildExternallyConnectableMatcherSource()}
     const p = cmd.Payload || {};
     switch (cmd.Type) {
       case 'MJ_CS_GET_PAGE_STATE':
-        return extractPageState();
+        return extractPageState(p);
       case 'MJ_CS_HIGHLIGHT_ELEMENT':
         return highlightElement(p);
       case 'MJ_CS_CLEAR_HIGHLIGHTS':
@@ -2486,22 +2619,15 @@ ${this.buildExternallyConnectableMatcherSource()}
     }
   }
 
-  ensureReadyAttributes();
-  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-    const attrObserver = new MutationObserver(() => ensureReadyAttributes());
-    attrObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-mj-extension-content-script', 'data-mj-extension-brand']
-    });
-  }
-
-  // SECURITY (P0-1): Only attach main-world DOM portal handoff bridges on origins explicitly
-  // authorized in EXTERNALLY_CONNECTABLE_MATCHES, and NEVER permit MJ_CS_*, MJ_EXT_FORWARD_TO_ACTIVE_TAB,
-  // MJ_EXT_GET_ACTIVE_TAB, or MJ_EXT_CDP_* from any web page.
-  const currentPageHref = (typeof window !== 'undefined' && window.location && window.location.href) || '';
-  const IS_ALLOWED_PORTAL_ORIGIN = matchesExternallyConnectable(currentPageHref, EXTERNALLY_CONNECTABLE_MATCHES);
-
   if (IS_ALLOWED_PORTAL_ORIGIN) {
+    ensureReadyAttributes();
+    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+      const attrObserver = new MutationObserver(() => ensureReadyAttributes());
+      attrObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-mj-extension-content-script', 'data-mj-extension-brand']
+      });
+    }
     // Forward live host portal conversation & realtime session updates (mj-ext-host-sync) to the extension
     document.addEventListener('mj-ext-host-sync', (ev) => {
       const detail = (ev && ev.detail) || {};
@@ -3762,10 +3888,11 @@ globalThis.__MJ_EXTENSION_BRAND_PROFILE__ = ${JSON.stringify(profile, null, 2)};
         const pageTitle = this.escapeHtml(profile.SidePanelHeaderTitle ?? profile.BrandName);
         const safeSlug = this.escapeHtml(profile.BrandSlug);
         return `<!DOCTYPE html>
-<html lang="en" data-theme="light" data-theme-overlay="${safeSlug}">
+<html lang="en" data-theme-overlay="${safeSlug}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>${pageTitle}</title>
   <base href="./sidepanel-app/" />
   <link rel="stylesheet" href="styles.css" />
@@ -3836,10 +3963,11 @@ try {
         const safeSlug = this.escapeHtml(profile.BrandSlug);
         const safeAssistantName = this.escapeHtml(profile.AssistantDisplayName);
         return `<!DOCTYPE html>
-<html lang="en" data-theme="light" data-theme-overlay="${safeSlug}">
+<html lang="en" data-theme-overlay="${safeSlug}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Enable Microphone — ${safeAssistantName}</title>
   <link rel="stylesheet" href="brand-theme.css" />
   <style>

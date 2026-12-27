@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import {
     IsValidChromeManifestVersion,
+    IsValidContextProviderAllowlistKey,
     ValidateBrandProfileSchema,
     ValidateExtensionRelativeAssetPath,
     type ExtensionBrandProfile,
@@ -204,8 +205,19 @@ export const ExtensionBrandProfileSchema = z.object({
     ExternallyConnectableMatches: z.array(ExternallyConnectableMatchPatternSchema),
     BlockedDomains: z.array(z.string()),
     SourceIconSvgPath: createSourceIconAssetPathSchema('BrandProfile.SourceIconSvgPath').optional(),
-    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
-    EnabledContextProviders: z.array(z.string().trim().min(1)).optional(),
+    /** Runtime allowlist of enabled context provider keys, Open App slugs, or shorthand aliases. */
+    EnabledContextProviders: z
+        .array(
+            z
+                .string()
+                .trim()
+                .min(1)
+                .refine(
+                    IsValidContextProviderAllowlistKey,
+                    'Provider key must be a valid alphanumeric slug or key (e.g. "linkedin-person", "bizapps-sales", "inbox-capture", or alias "linkedin")'
+                )
+        )
+        .optional(),
     ThemeSeeds: z.object({
         primary: z.string().regex(HexColorRegex, 'primary seed must be a valid hex color (#RRGGBB)'),
         accent: z

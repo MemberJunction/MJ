@@ -3543,5 +3543,51 @@ describe('@memberjunction/browser-extension-builder', () => {
                 'https://*/*',
             ]);
         });
+
+        it('embeds DEFAULT_PORTAL_URL/DEFAULT_SERVER_URL and uses -200 localhost port offset + mj_local_auth_token fallback in generated content-script.js', () => {
+            const builder = new ExtensionBrandBuilder();
+            const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-local-auth-'));
+            try {
+                const res = builder.BuildBrandedExtension({
+                    BrandSource: {
+                        BrandSlug: 'more-cheese-test',
+                        BrandName: 'More Cheese Agent',
+                        ShortName: 'More Cheese',
+                        Version: '6.3.0',
+                        Description: 'Local dev smoke test brand',
+                        AssistantDisplayName: 'More Cheese Agent',
+                        PortalDisplayName: 'More Cheese Explorer',
+                        PlatformDisplayName: 'MemberJunction',
+                        Tagline: 'Context-aware browser companion',
+                        DefaultServerUrl: 'http://localhost:4085/graphql',
+                        DefaultPortalUrl: 'http://localhost:4285',
+                        DefaultControlBackend: 'content-script',
+                        IncludeDebuggerPermission: false,
+                        Icons: {
+                            Icon16: 'icons/icon-16.png',
+                            Icon32: 'icons/icon-32.png',
+                            Icon48: 'icons/icon-48.png',
+                            Icon128: 'icons/icon-128.png',
+                        },
+                        HostPermissions: ['<all_urls>'],
+                        ExternallyConnectableMatches: ['http://localhost:4285/*', 'http://127.0.0.1:4285/*'],
+                        BlockedDomains: [],
+                        ThemeSeeds: { primary: '#264FAF', accent: '#F59E0B' },
+                    },
+                    OutputRootDir: outRoot,
+                    TargetBrowser: 'chrome',
+                    CreateZipArchive: false,
+                });
+                const cs = fs.readFileSync(path.join(res.UnpackedDir, 'content-script.js'), 'utf8');
+                expect(cs).toContain('const DEFAULT_PORTAL_URL = "http://localhost:4285";');
+                expect(cs).toContain('const DEFAULT_SERVER_URL = "http://localhost:4085/graphql";');
+                expect(cs).toContain("String(portNum - 200) + '/graphql'");
+                expect(cs).not.toContain('portNum - 100');
+                expect(cs).toContain('mj_local_dev_token');
+                expect(cs).toContain('mj_local_auth_token');
+            } finally {
+                fs.rmSync(outRoot, { recursive: true, force: true });
+            }
+        });
     });
 });
