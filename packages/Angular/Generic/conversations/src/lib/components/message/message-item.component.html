@@ -3,10 +3,22 @@
      [style.--mj-handoff-target]="HandedOffFrom ? TargetAccentVar : null"
      [style.--mj-handoff-source]="HandedOffFrom ? HandedOffFromAccentVar : null"
      (click)="onMessageBubbleClick($event)"
-     (keydown)="OnMessageBubbleKeydown($event)">
+     (keydown)="OnMessageBubbleKeydown($event)"
+     (mouseover)="OnMessageBubbleMouseOver($event)"
+     (mouseout)="OnMessageBubbleMouseOut($event)"
+     (focusin)="OnMessageBubbleFocusIn($event)"
+     (focusout)="OnMessageBubbleFocusOut($event)">
   <div class="message-avatar">
     <div class="avatar-circle" [class.ai-avatar]="isAIMessage" [class.user-avatar]="isUserMessage"
-         [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null">
+         [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null"
+         [class.agent-preview-trigger]="PreviewableAgentID !== null"
+         [attr.tabindex]="PreviewableAgentID ? 0 : null"
+         [attr.aria-haspopup]="PreviewableAgentID ? 'dialog' : null"
+         [attr.data-agent-id]="PreviewableAgentID"
+         (mouseenter)="OnAgentHeaderPreviewEnter($event, false)"
+         (mouseleave)="OnAgentHeaderPreviewLeave($event)"
+         (focus)="OnAgentHeaderPreviewEnter($event, true)"
+         (blur)="OnAgentHeaderPreviewLeave($event)">
       @if (isUserMessage) {
         @if (userAvatarUrl) {
           <img [src]="userAvatarUrl" alt="User avatar" class="avatar-image" />
@@ -28,7 +40,16 @@
 
   <div class="message-content">
     <div class="message-header">
-      <span class="message-sender" [title]="isAIMessage ? (aiAgentInfo?.role || 'AI Assistant') : ''">
+      <span class="message-sender"
+            [class.agent-preview-trigger]="PreviewableAgentID !== null"
+            [attr.tabindex]="PreviewableAgentID ? 0 : null"
+            [attr.aria-haspopup]="PreviewableAgentID ? 'dialog' : null"
+            [attr.data-agent-id]="PreviewableAgentID"
+            [title]="isAIMessage ? (aiAgentInfo?.role || 'AI Assistant') : ''"
+            (mouseenter)="OnAgentHeaderPreviewEnter($event, false)"
+            (mouseleave)="OnAgentHeaderPreviewLeave($event)"
+            (focus)="OnAgentHeaderPreviewEnter($event, true)"
+            (blur)="OnAgentHeaderPreviewLeave($event)">
         {{ isAIMessage ? (aiAgentInfo?.name || 'AI Assistant') : messageSenderName }}
       </span>
       @if (isAIMessage && HandedOffFrom) {
