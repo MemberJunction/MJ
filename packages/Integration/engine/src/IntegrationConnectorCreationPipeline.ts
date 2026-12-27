@@ -1,6 +1,6 @@
 import type { DatabaseProviderBase, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { LogError, Metadata, RunView } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import type {
     MJCompanyIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -17,7 +17,7 @@ import {
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
 import { BuildCatalogWriter, ResolveCatalogSource } from './CatalogSource.js';
-import { LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope } from './CatalogScope.js';
+import { LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope, UnpinCatalogObjects, WarmCatalogObjects } from './CatalogScope.js';
 import { IntegrationSchemaSync, type PersistSchemaOptions, type PersistSchemaResult } from './IntegrationSchemaSync.js';
 import type { IntrospectSchemaOptions, SourceObjectInfo, SourceSchemaInfo } from './types.js';
 import { MergeDeclaredWithSample } from './DeclaredSampleMerge.js';
@@ -721,13 +721,63 @@ export class IntegrationConnectorCreationPipeline {
     ): Promise<void> {
         emitter.stageStart('ConnectionTest', 'Validating credentials before heavy work');
         const startMs = Date.now();
-        const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
-        if (!result.Success) {
-            emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
-            throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+        const pinned = await this.warmConnectionTestFields(opts);
+        try {
+            const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
+            if (!result.Success) {
+                emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
+                throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+            }
+            emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
+            emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+        } finally {
+            UnpinCatalogObjects(pinned);
         }
-        emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
-        emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+    }
+
+    /**
+     * Warms per-connection catalog object fields before `TestConnection` runs.
+     *
+     * `LoadCatalogScope` loads objects and dependency edges, NOT field rows. On a cold process
+     * (first discovery after restart) for a connection that already has rows in
+     * `CompanyIntegrationObject`/`CompanyIntegrationObjectField`, a connector's `TestConnection`
+     * that calls `GetCachedFields` against one of those objects would otherwise receive `[]` and
+     * fail before contacting the external system.
+     *
+     * Objects are warmed in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence active
+     * object and Declared objects prioritized first, then unpinned in `stageConnectionTest`'s
+     * `finally` block.
+     */
+    private async warmConnectionTestFields(opts: ConnectorCreationPipelineOptions): Promise<string[]> {
+        const companyIntegrationID = opts.CompanyIntegration?.ID;
+        if (!companyIntegrationID) return [];
+        const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (activeObjects.length === 0) return [];
+        const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
+        return WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
+    }
+
+    /**
+     * Orders active per-connection objects so the objects a `TestConnection` probe is most likely
+     * to query are warmed first: lowest-Sequence active object, then Declared objects (in Sequence
+     * order), then remaining active objects (in Sequence order).
+     */
+    private prioritizeObjectsForConnectionTest(activeObjects: readonly MJIntegrationObjectEntity[]): string[] {
+        const ordered: string[] = [];
+        const seen = new UUIDSet();
+        const push = (obj: MJIntegrationObjectEntity): void => {
+            if (!obj.ID || seen.Has(obj.ID)) return;
+            seen.Add(obj.ID);
+            ordered.push(obj.ID);
+        };
+        if (activeObjects.length > 0) push(activeObjects[0]);
+        for (const obj of activeObjects) {
+            if (obj.MetadataSource === 'Declared') push(obj);
+        }
+        for (const obj of activeObjects) {
+            push(obj);
+        }
+        return ordered;
     }
 
     // ── Stage 2: introspect ──────────────────────────────────────────────

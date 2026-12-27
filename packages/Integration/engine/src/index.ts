@@ -181,12 +181,13 @@ export {
     LoadCatalogScope,
     RefreshCatalogScope,
     WarmCatalogObject,
+    WarmCatalogObjects,
     UnpinCatalogObjects,
     EvictCatalogScope,
     CatalogFieldCacheStats,
     FIELD_ROW_BUDGET,
 } from './CatalogScope.js';
-export type { CatalogScopeState } from './CatalogScope.js';
+export type { CatalogScopeState, WarmCatalogObjectsOptions } from './CatalogScope.js';
 export { CatalogRow, CompanyIntegrationCatalogStore } from './CompanyIntegrationCatalogStore.js';
 export { BuildCatalogWriter, GlobalCatalogSourceOverride, ResolveCatalogSource } from './CatalogSource.js';
 export type { CatalogSource } from './CatalogSource.js';

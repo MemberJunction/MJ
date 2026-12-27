@@ -77,6 +77,12 @@ const storage = new AsyncLocalStorage<CatalogScopeState>();
 export const FIELD_ROW_BUDGET = 10_000;
 /** Owner ids per edge-set statement. A large catalog is a handful of statements, not one huge one. */
 const EDGE_READ_CHUNK = 200;
+/**
+ * Objects per batched field-warming query. Keeps each `IN (...)` read to a modest slice of
+ * {@link FIELD_ROW_BUDGET} (~20 × ~117 avg fields ≈ 2.3k rows on a wide catalog) so a budget-capped
+ * warm stops near the ceiling without issuing one query per object.
+ */
+const FIELD_WARM_BATCH_SIZE = 20;
 
 interface CatalogEntry {
     Objects: BaseEntity[];
@@ -287,7 +293,182 @@ export async function WarmCatalogObject(objectID: string, contextUser?: UserInfo
     }
 }
 
-/** Release pins taken by {@link WarmCatalogObject}; the rows stay until the budget needs the room. */
+/** Options controlling {@link WarmCatalogObjects}. */
+export interface WarmCatalogObjectsOptions {
+    /**
+     * When true, stop fetching further batches once the rows warmed by this call reach
+     * {@link FIELD_ROW_BUDGET}. Used by callers that warm a prioritized list of candidate objects
+     * (such as discovery's ConnectionTest) so a wide catalog never blows past the row budget.
+     */
+    StopAtBudget?: boolean;
+}
+
+interface NormalizedObjectRef {
+    id: string;
+    key: string;
+}
+
+/** Deduplicates object IDs by normalized UUID while preserving priority order. */
+function dedupeObjectIDs(objectIDs: readonly string[]): NormalizedObjectRef[] {
+    const unique: NormalizedObjectRef[] = [];
+    const seen = new Set<string>();
+    for (const id of objectIDs) {
+        const key = NormalizeUUID(id);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        unique.push({ id, key });
+    }
+    return unique;
+}
+
+/** Pins an object in the warm cache and refreshes its recency when already resident. */
+function pinOne(key: string): WarmEntry | undefined {
+    pins.set(key, (pins.get(key) ?? 0) + 1);
+    const warm = fieldCache.get(key);
+    if (warm) {
+        fieldCache.delete(key);
+        fieldCache.set(key, warm);
+    }
+    return warm;
+}
+
+/**
+ * Reads field rows for one batch of per-connection objects in a single `RunView` query, files each
+ * object's rows into the cache (including empty arrays for fieldless objects), and trims unpinned
+ * rows to {@link FIELD_ROW_BUDGET}.
+ */
+async function readFieldsBatch(
+    items: readonly NormalizedObjectRef[],
+    owner: string,
+    contextUser: UserInfo | undefined,
+): Promise<void> {
+    const filter = items.length === 1
+        ? `CompanyIntegrationObjectID = '${EscapeSQLString(items[0].id)}'`
+        : `CompanyIntegrationObjectID IN (${items.map(i => `'${EscapeSQLString(i.id)}'`).join(',')})`;
+    const rows = await readRows<BaseEntity>({
+        EntityName: ENTITY_COMPANY_INTEGRATION_OBJECT_FIELDS,
+        ExtraFilter: filter,
+        Fields: [...CATALOG_FIELD_COLUMNS],
+        ResultType: 'entity_object',
+    }, contextUser ?? engineUser());
+
+    const byObject = new Map<string, BaseEntity[]>();
+    for (const item of items) byObject.set(item.key, []);
+    for (const row of rows) {
+        const oid = row.Get('CompanyIntegrationObjectID');
+        if (oid == null) continue;
+        const bucket = byObject.get(NormalizeUUID(String(oid)));
+        if (bucket) bucket.push(row);
+    }
+    for (const item of items) {
+        storeFields(item.key, byObject.get(item.key) ?? [], owner);
+    }
+    evictFieldsToBudget();
+}
+
+/**
+ * Warms and pins a chunk of objects, reusing any rows that became warm or in-flight while an
+ * earlier chunk awaited, and batching the remaining cold IDs into one `RunView` query. On any
+ * failure, releases every pin acquired by this chunk before rethrowing.
+ */
+async function warmColdChunk(
+    chunk: readonly NormalizedObjectRef[],
+    owner: string,
+    contextUser: UserInfo | undefined,
+): Promise<string[]> {
+    const chunkPinned: string[] = [];
+    const inFlight: Promise<void>[] = [];
+    const toFetch: NormalizedObjectRef[] = [];
+
+    for (const item of chunk) {
+        const warm = pinOne(item.key);
+        chunkPinned.push(item.id);
+        if (warm) continue;
+        const existingLoad = fieldLoads.get(item.key);
+        if (existingLoad) {
+            inFlight.push(existingLoad);
+        } else {
+            toFetch.push(item);
+        }
+    }
+
+    try {
+        const promises = [...inFlight];
+        if (toFetch.length > 0) {
+            const batchLoad = readFieldsBatch(toFetch, owner, contextUser)
+                .finally(() => {
+                    for (const item of toFetch) {
+                        if (fieldLoads.get(item.key) === batchLoad) fieldLoads.delete(item.key);
+                    }
+                });
+            for (const item of toFetch) fieldLoads.set(item.key, batchLoad);
+            promises.push(batchLoad);
+        }
+        if (promises.length > 0) await Promise.all(promises);
+        return chunkPinned;
+    } catch (err) {
+        UnpinCatalogObjects(chunkPinned);
+        throw err;
+    }
+}
+
+/**
+ * Warm and pin multiple per-connection objects' field rows in batched queries (avoiding N+1 reads),
+ * returning the object IDs pinned so the caller can release them with {@link UnpinCatalogObjects}.
+ *
+ * When `options.StopAtBudget` is true, stops fetching additional batches once the rows warmed by
+ * this call reach {@link FIELD_ROW_BUDGET}, keeping wide catalogs bounded in memory while ensuring
+ * higher-priority objects (earlier in `objectIDs`) are warmed first.
+ */
+export async function WarmCatalogObjects(
+    objectIDs: readonly string[],
+    contextUser?: UserInfo,
+    options?: WarmCatalogObjectsOptions,
+): Promise<string[]> {
+    const unique = dedupeObjectIDs(objectIDs);
+    if (unique.length === 0) return [];
+
+    const owner = NormalizeUUID(CurrentCatalogCI());
+    const stopAtBudget = options?.StopAtBudget === true;
+    const pinned: string[] = [];
+    let warmedRowsInCall = 0;
+
+    const flushChunk = async (chunk: NormalizedObjectRef[]): Promise<void> => {
+        const chunkPinned = await warmColdChunk(chunk, owner, contextUser);
+        pinned.push(...chunkPinned);
+        for (const item of chunk) {
+            warmedRowsInCall += fieldCache.get(item.key)?.rows.length ?? 0;
+        }
+    };
+
+    try {
+        let pendingCold: NormalizedObjectRef[] = [];
+        for (const item of unique) {
+            if (stopAtBudget && warmedRowsInCall >= FIELD_ROW_BUDGET) break;
+            if (fieldCache.has(item.key)) {
+                const warm = pinOne(item.key);
+                pinned.push(item.id);
+                warmedRowsInCall += warm?.rows.length ?? 0;
+                continue;
+            }
+            pendingCold.push(item);
+            if (pendingCold.length >= FIELD_WARM_BATCH_SIZE) {
+                const batch = pendingCold;
+                pendingCold = [];
+                await flushChunk(batch);
+            }
+        }
+        if (pendingCold.length > 0) {
+            await flushChunk(pendingCold);
+        }
+        return pinned;
+    } catch (err) {
+        UnpinCatalogObjects(pinned);
+        throw err;
+    }
+}
+
+/** Release pins taken by {@link WarmCatalogObject} or {@link WarmCatalogObjects}; the rows stay until the budget needs the room. */
 export function UnpinCatalogObjects(objectIDs: readonly string[]): void {
     for (const id of objectIDs) unpinOne(NormalizeUUID(id));
     evictFieldsToBudget();
