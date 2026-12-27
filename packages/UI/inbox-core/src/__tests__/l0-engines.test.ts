@@ -981,10 +981,10 @@ describe('Connected record identity', () => {
 describe('Self-sent email reply fallback', () => {
   it('falls back to keeping selfAddress on Reply and Reply All when stripping self leaves 0 recipients', () => {
     const selfThread = makeThread({
-      SenderName: 'Amith Nagarajan',
-      SenderAddress: 'amith@bluecypress.io',
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
       Participants: [
-        { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: false },
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false },
       ],
       Messages: [
         {
@@ -992,12 +992,12 @@ describe('Self-sent email reply fallback', () => {
           ThreadID: 'thread-1',
           MessageKind: 'Original',
           Direction: 'Inbound',
-          SenderName: 'Amith Nagarajan',
-          SenderAddress: 'amith@bluecypress.io',
+          SenderName: 'Claire Dubois',
+          SenderAddress: 'claire@cheese-federation.org',
           Recipients: [
-            { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: false },
+            { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false },
           ],
-          Subject: 'Amith Q1 focus',
+          Subject: 'Claire Q1 Priorities',
           BodyPlainText: 'Notes to self.',
           SentOrReceivedAt: '2026-12-26T10:00:00.000Z',
           IsExternalAudience: false,
@@ -1008,10 +1008,10 @@ describe('Self-sent email reply fallback', () => {
     const replyDraft = CreateThreadReplyDraft(
       selfThread,
       'reply',
-      'amith@bluecypress.io',
-      'amith@bluecypress.io',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
     );
-    expect(replyDraft.To.map((r) => r.Address)).toEqual(['amith@bluecypress.io']);
+    expect(replyDraft.To.map((r) => r.Address)).toEqual(['claire@cheese-federation.org']);
     replyDraft.BodyPlainText = 'Adding Q1 follow-up item.';
     const gov = {
       EffectivePolicy: CreateFailClosedGovernancePolicy(),
@@ -1024,10 +1024,10 @@ describe('Self-sent email reply fallback', () => {
     const replyAllDraft = CreateThreadReplyDraft(
       selfThread,
       'replyAll',
-      'amith@bluecypress.io',
-      'amith@bluecypress.io',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
     );
-    expect(replyAllDraft.To.map((r) => r.Address)).toEqual(['amith@bluecypress.io']);
+    expect(replyAllDraft.To.map((r) => r.Address)).toEqual(['claire@cheese-federation.org']);
   });
 });
 
@@ -1037,18 +1037,18 @@ describe('Inbox Pass 2 L0 engines (chat replies, account domain, and connected-r
       ChannelShape: 'Conversation',
       ChannelDriverClass: 'TeamsDelegatedChat',
       SourceChannelKind: 'Teams',
-      Subject: 'BCHQ SLT',
+      Subject: 'ICF Leadership',
       Participants: [
-        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', IsExternal: false },
+        { Name: 'Rob Barnes', Address: 'marco@cheese-federation.org', IsExternal: false },
         { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', IsExternal: false },
       ],
     });
     expect(IsChatChannelThread(teamsThread)).toBe(true);
     expect(IsAddressExternal('5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', [])).toBe(false);
-    expect(IsAddressExternal('rob@bluecypress.io', [], 'amith@bluecypress.io')).toBe(false);
-    expect(IsAddressExternal('partner@outside.org', [], 'amith@bluecypress.io')).toBe(true);
+    expect(IsAddressExternal('marco@cheese-federation.org', [], 'claire@cheese-federation.org')).toBe(false);
+    expect(IsAddressExternal('partner@outside.org', [], 'claire@cheese-federation.org')).toBe(true);
 
-    const draft = CreateThreadReplyDraft(teamsThread, 'reply', 'amith@bluecypress.io', 'amith@bluecypress.io');
+    const draft = CreateThreadReplyDraft(teamsThread, 'reply', 'claire@cheese-federation.org', 'claire@cheese-federation.org');
     expect(draft.IsChatReply).toBe(true);
     expect(draft.To.some((r) => r.Address.includes('5a3ab9cd'))).toBe(false);
     const val = ValidateComposerDraft(

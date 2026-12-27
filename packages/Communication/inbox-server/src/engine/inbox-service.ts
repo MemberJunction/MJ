@@ -859,7 +859,7 @@ const CONSUMER_EMAIL_DOMAINS = new Set([
 
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
- * email domain (e.g. `bluecypress.io` for `amith@bluecypress.io`) so replying to yourself or a
+ * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
  * colleague on the same work domain doesn't falsely trigger the External recipient warning.
  */
 export function ResolveEffectiveInternalDomains(
