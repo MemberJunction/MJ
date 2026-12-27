@@ -744,11 +744,17 @@ export class IntegrationConnectorCreationPipeline {
      * that calls `GetCachedFields` against one of those objects would otherwise receive `[]` and
      * fail before contacting the external system.
      *
-     * Objects are warmed in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence active
-     * object and Declared objects prioritized first, then unpinned in `stageConnectionTest`'s
-     * `finally` block. When the row budget stops warming before every active object is cached, a
-     * warning is emitted naming how many objects were left cold so a probe against an unwarmed
-     * object is never silent.
+     * Consults the connector's optional {@link BaseIntegrationConnector.GetConnectionTestObjectNames}
+     * hook first:
+     * - An empty array `[]` skips pre-warming entirely.
+     * - A non-empty list warms those specific per-connection objects directly (bypassing the
+     *   speculative batch budget so declared probe objects stay warm even on wide catalogs).
+     * - `undefined` (or when no declared names exist in this connection's catalog) falls back to
+     *   warming active objects in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence
+     *   active object and Declared objects prioritized first, emitting a warning if any active
+     *   objects remain cold.
+     *
+     * All pins are released in `stageConnectionTest`'s `finally` block.
      */
     private async warmConnectionTestFields(
         emitter: IntegrationProgressEmitter,
@@ -756,28 +762,91 @@ export class IntegrationConnectorCreationPipeline {
     ): Promise<string[]> {
         const companyIntegrationID = opts.CompanyIntegration?.ID;
         if (!companyIntegrationID) return [];
+        const allObjects = IntegrationEngineBase.Instance.GetCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (allObjects.length === 0) return [];
+
+        const declaredNames = await opts.Connector.GetConnectionTestObjectNames?.(
+            opts.CompanyIntegration,
+            opts.ContextUser
+        );
+        if (declaredNames != null) {
+            if (declaredNames.length === 0) return [];
+            const matchedIDs = this.resolveCatalogObjectIDsByName(declaredNames, allObjects);
+            if (matchedIDs.length > 0) {
+                return WarmCatalogObjects(matchedIDs, opts.ContextUser);
+            }
+        }
+
         const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
         if (activeObjects.length === 0) return [];
         const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
         const pinned = await WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
         const coldCount = orderedIDs.length - pinned.length;
         if (coldCount > 0) {
-            emitter.Warning(
-                'ConnectionTest',
-                'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM',
-                `ConnectionTest field pre-warming stopped at the ${FIELD_ROW_BUDGET}-row cache budget: ` +
-                `${pinned.length} of ${orderedIDs.length} active per-connection object(s) were warmed and ` +
-                `${coldCount} object(s) were left cold. If TestConnection probes an unwarmed object by ` +
-                `name, GetCachedFields will return [].`,
-                {
-                    warmedCount: pinned.length,
-                    coldCount,
-                    totalActiveObjects: orderedIDs.length,
-                    fieldRowBudget: FIELD_ROW_BUDGET,
-                }
-            );
+            this.emitPartialWarmWarning(emitter, pinned.length, orderedIDs.length, coldCount);
         }
         return pinned;
+    }
+
+    /**
+     * Resolves connector-declared object names to per-connection catalog object IDs, preferring
+     * exact name matches over case-insensitive matches and Active rows over non-Active rows while
+     * preserving the connector's declared order.
+     */
+    private resolveCatalogObjectIDsByName(
+        objectNames: readonly string[],
+        catalogObjects: readonly MJIntegrationObjectEntity[]
+    ): string[] {
+        const byExactName = new Map<string, MJIntegrationObjectEntity>();
+        const byLowerName = new Map<string, MJIntegrationObjectEntity>();
+        for (const obj of catalogObjects) {
+            if (!obj.Name) continue;
+            const prevExact = byExactName.get(obj.Name);
+            if (!prevExact || (prevExact.Status !== 'Active' && obj.Status === 'Active')) {
+                byExactName.set(obj.Name, obj);
+            }
+            const lower = obj.Name.toLowerCase();
+            const prevLower = byLowerName.get(lower);
+            if (!prevLower || (prevLower.Status !== 'Active' && obj.Status === 'Active')) {
+                byLowerName.set(lower, obj);
+            }
+        }
+
+        const matched: string[] = [];
+        const seen = new UUIDSet();
+        for (const rawName of objectNames) {
+            const trimmed = rawName.trim();
+            if (!trimmed) continue;
+            const obj = byExactName.get(trimmed) ?? byLowerName.get(trimmed.toLowerCase());
+            if (!obj?.ID?.trim() || seen.Has(obj.ID)) continue;
+            seen.Add(obj.ID);
+            matched.push(obj.ID);
+        }
+        return matched;
+    }
+
+    /** Emits a structured warning when budget-capped default pre-warming leaves active objects cold. */
+    private emitPartialWarmWarning(
+        emitter: IntegrationProgressEmitter,
+        warmedCount: number,
+        totalActiveObjects: number,
+        coldCount: number
+    ): void {
+        emitter.Warning(
+            'ConnectionTest',
+            'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM',
+            `ConnectionTest field pre-warming stopped at the ${FIELD_ROW_BUDGET}-row cache budget: ` +
+            `${warmedCount} of ${totalActiveObjects} active per-connection object(s) were warmed and ` +
+            `${coldCount} object(s) were left cold. If TestConnection probes an unwarmed object by ` +
+            `name, GetCachedFields will return []. Override GetConnectionTestObjectNames() on the ` +
+            `connector to declare the specific object(s) TestConnection needs.`,
+            {
+                warmedCount,
+                coldCount,
+                totalActiveObjects,
+                fieldRowBudget: FIELD_ROW_BUDGET,
+            }
+        );
     }
 
     /**

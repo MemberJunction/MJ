@@ -1150,6 +1150,37 @@ export abstract class BaseIntegrationConnector {
     ): Promise<ConnectionTestResult>;
 
     /**
+     * Optional hook naming the catalog object(s) whose fields {@link TestConnection} reads
+     * (for example via `GetCachedFields`).
+     *
+     * On a cold start after a process restart, per-connection catalog fields
+     * (`CompanyIntegrationObjectField`) are not resident in memory. Before calling
+     * `TestConnection`, `IntegrationConnectorCreationPipeline` enters the connection's catalog
+     * scope, loads its objects, and invokes this hook:
+     * - Return `undefined` (the default) to let the pipeline warm active per-connection objects
+     *   in default priority order (lowest-Sequence active object, then `Declared` objects, then
+     *   remaining active objects) up to `FIELD_ROW_BUDGET`.
+     * - Return one or more source object names (matching `IntegrationObject.Name`) so those
+     *   objects are warmed specifically — guaranteeing their fields are resident even on wide
+     *   catalogs exceeding `FIELD_ROW_BUDGET`.
+     * - Return an empty array `[]` to signal that `TestConnection` reads no catalog fields at
+     *   all, skipping field pre-warming.
+     *
+     * Subclasses may return synchronously or asynchronously (`Promise`).
+     *
+     * @param _companyIntegration - The company integration entity being tested
+     * @param _contextUser - User context for authorization
+     * @returns Object names whose fields `TestConnection` needs, `[]` if none, or `undefined` to
+     *   use default priority warming
+     */
+    public GetConnectionTestObjectNames(
+        _companyIntegration: MJCompanyIntegrationEntity,
+        _contextUser: UserInfo
+    ): Promise<readonly string[] | undefined> | readonly string[] | undefined {
+        return undefined;
+    }
+
+    /**
      * Discovers available objects/tables in the external system.
      * @param companyIntegration - The company integration entity with connection credentials
      * @param contextUser - User context for authorization

@@ -489,4 +489,190 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         expect(connector.ExternalProbeReached).toBe(false);
         expect(CatalogFieldCacheStats().Pinned).toBe(0);
     });
+
+    it('warms objects declared by GetConnectionTestObjectNames on a wide catalog past FIELD_ROW_BUDGET without partial-warm warning', async () => {
+        const objects: MockRow[] = [];
+        for (let i = 1; i <= 49; i++) {
+            const id = `BBBBBBBB-0000-0000-0000-${String(i).padStart(12, '0')}`;
+            objects.push(makeObjectRow(id, CI_ID, `Discovered_${i}`, i, 'Discovered'));
+            fieldsByObject[id] = makeBulkFieldRows(id, 600);
+        }
+        const customID = 'BBBBBBBB-0000-0000-0000-000000000050';
+        objects.push(makeObjectRow(customID, CI_ID, 'CustomLateObject', 50, 'Custom'));
+        fieldsByObject[customID] = makeBulkFieldRows(customID, 600);
+        objectsByConnection[CI_ID] = objects;
+
+        let hookSawCatalogNames: string[] = [];
+        class HookedProbeConnector extends FieldProbingRESTConnector {
+            public override async GetConnectionTestObjectNames(
+                companyIntegration: MJCompanyIntegrationEntity,
+                _contextUser: UserInfo,
+            ): Promise<readonly string[]> {
+                hookSawCatalogNames = IntegrationEngineBase.Instance
+                    .GetActiveIntegrationObjects(companyIntegration.IntegrationID)
+                    .map(o => o.Name);
+                return ['CustomLateObject'];
+            }
+        }
+
+        const connector = new HookedProbeConnector('CustomLateObject');
+        const result = await runPipeline(connector);
+
+        expect(result.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+        expect(connector.ExternalProbeReached).toBe(true);
+        expect(connector.ObservedColumns).toHaveLength(600);
+        expect(hookSawCatalogNames).toContain('CustomLateObject');
+
+        // Targeted warm: exactly 1 query for ONLY CustomLateObject (not a 20-object batch)
+        const warmQueries = fieldWarmQueries();
+        expect(warmQueries).toHaveLength(1);
+        expect(parseObjectIDsFromFilter(warmQueries[0].ExtraFilter ?? '')).toEqual([customID]);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+        expect(readRunWarnings(rootDir, result.RunID)).toEqual([]);
+    });
+
+    it('skips field pre-warming entirely when GetConnectionTestObjectNames returns an empty array', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_MEMBERS, CI_ID, 'Members', 1, 'Declared'),
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 2, 'Declared'),
+        ];
+        fieldsByObject[OBJ_MEMBERS] = [makeFieldRow('m-1', OBJ_MEMBERS, 'MemberKey', 1)];
+        fieldsByObject[OBJ_INDIVIDUAL] = [makeFieldRow('i-1', OBJ_INDIVIDUAL, 'IndividualKey', 1)];
+
+        class NoCatalogProbeConnector extends FieldProbingRESTConnector {
+            public override GetConnectionTestObjectNames(): readonly string[] {
+                return [];
+            }
+
+            public override async TestConnection(): Promise<ConnectionTestResult> {
+                this.ExternalProbeReached = true;
+                return { Success: true, Message: 'Ping endpoint OK' };
+            }
+        }
+
+        const connector = new NoCatalogProbeConnector('Individual');
+        const result = await runPipeline(connector);
+
+        expect(result.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+        expect(connector.ExternalProbeReached).toBe(true);
+        expect(fieldWarmQueries()).toHaveLength(0);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+        expect(readRunWarnings(rootDir, result.RunID)).toEqual([]);
+    });
+
+    it('warms all objects declared by GetConnectionTestObjectNames across batches even past FIELD_ROW_BUDGET and evicts on unpin', async () => {
+        // 21 declared objects × 600 fields = 12,600 rows across 2 batches (20 + 1), exceeding
+        // FIELD_ROW_BUDGET (10,000). Every explicitly declared object must still be warm during
+        // TestConnection, then evicted back down to FIELD_ROW_BUDGET once unpinned in finally.
+        const objects: MockRow[] = [];
+        const declaredNames: string[] = [];
+        for (let i = 1; i <= 21; i++) {
+            const id = `BBBBBBBB-0000-0000-0000-${String(i).padStart(12, '0')}`;
+            const name = `ProbeObj_${i}`;
+            objects.push(makeObjectRow(id, CI_ID, name, i, 'Custom'));
+            fieldsByObject[id] = makeBulkFieldRows(id, 600);
+            declaredNames.push(name);
+        }
+        objectsByConnection[CI_ID] = objects;
+
+        let observedFirstAndLast: number[] = [];
+        class MultiBatchProbeConnector extends FieldProbingRESTConnector {
+            public override GetConnectionTestObjectNames(): readonly string[] {
+                return declaredNames;
+            }
+
+            public override async TestConnection(
+                companyIntegration: MJCompanyIntegrationEntity,
+            ): Promise<ConnectionTestResult> {
+                const first = this.GetCachedObject(companyIntegration.IntegrationID, 'ProbeObj_1');
+                const last = this.GetCachedObject(companyIntegration.IntegrationID, 'ProbeObj_21');
+                observedFirstAndLast = [
+                    this.GetCachedFields(first.ID).length,
+                    this.GetCachedFields(last.ID).length,
+                ];
+                this.ExternalProbeReached = true;
+                return { Success: observedFirstAndLast.every(c => c > 0), Message: 'All declared objects warm' };
+            }
+        }
+
+        const connector = new MultiBatchProbeConnector('ProbeObj_21');
+        const result = await runPipeline(connector);
+
+        expect(result.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+        expect(observedFirstAndLast).toEqual([600, 600]);
+        expect(fieldWarmQueries()).toHaveLength(2);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+        expect(CatalogFieldCacheStats().Rows).toBeLessThanOrEqual(FIELD_ROW_BUDGET);
+        expect(readRunWarnings(rootDir, result.RunID)).toEqual([]);
+    });
+
+    it('matches GetConnectionTestObjectNames case-insensitively and falls back to default warming when none match', async () => {
+        const objects: MockRow[] = [];
+        for (let i = 1; i <= 49; i++) {
+            const id = `BBBBBBBB-0000-0000-0000-${String(i).padStart(12, '0')}`;
+            objects.push(makeObjectRow(id, CI_ID, `Discovered_${i}`, i, 'Discovered'));
+            fieldsByObject[id] = makeBulkFieldRows(id, 600);
+        }
+        const customID = 'BBBBBBBB-0000-0000-0000-000000000050';
+        objects.push(makeObjectRow(customID, CI_ID, 'CustomLateObject', 50, 'Custom'));
+        fieldsByObject[customID] = makeBulkFieldRows(customID, 600);
+        objectsByConnection[CI_ID] = objects;
+
+        class MixedCaseHookConnector extends FieldProbingRESTConnector {
+            public override GetConnectionTestObjectNames(): readonly string[] {
+                return ['NotInCatalog', '  customlateobject  '];
+            }
+        }
+
+        const mixedConnector = new MixedCaseHookConnector('CustomLateObject');
+        const mixedResult = await runPipeline(mixedConnector);
+
+        expect(mixedResult.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+        expect(mixedConnector.ObservedColumns).toHaveLength(600);
+        expect(fieldWarmQueries()).toHaveLength(1);
+        expect(parseObjectIDsFromFilter(fieldWarmQueries()[0].ExtraFilter ?? '')).toEqual([customID]);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+
+        // When NONE of the declared names exist in the per-connection catalog, fall back to
+        // default prioritized warming so a connector whose TestConnection falls back to the first
+        // active object still has warm fields.
+        const ciFallback = 'CCCCCCCC-0000-0000-0000-000000006956';
+        objectsByConnection[ciFallback] = [
+            makeObjectRow(OBJ_MEMBERS, ciFallback, 'Members', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_MEMBERS] = [makeFieldRow('m-1', OBJ_MEMBERS, 'MemberKey', 1)];
+
+        class UnmatchedHookConnector extends FieldProbingRESTConnector {
+            public override GetConnectionTestObjectNames(): readonly string[] {
+                return ['RenamedAwayObject'];
+            }
+        }
+
+        const fallbackConnector = new UnmatchedHookConnector('Members');
+        const fallbackResult = await runPipeline(fallbackConnector, ciFallback);
+
+        expect(fallbackResult.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+        expect(fallbackConnector.ObservedColumns).toEqual(['MemberKey']);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+    });
+
+    it('fails the run cleanly and leaks zero pins when GetConnectionTestObjectNames rejects', async () => {
+        objectsByConnection[CI_ID] = [makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared')];
+        fieldsByObject[OBJ_INDIVIDUAL] = [makeFieldRow('i-1', OBJ_INDIVIDUAL, 'IndividualKey', 1)];
+
+        class ThrowingHookConnector extends FieldProbingRESTConnector {
+            public override async GetConnectionTestObjectNames(): Promise<readonly string[]> {
+                throw new Error('hook config lookup failed');
+            }
+        }
+
+        const connector = new ThrowingHookConnector('Individual');
+        const result = await runPipeline(connector);
+
+        expect(result.Success).toBe(false);
+        expect(result.FailureMessage).toContain('hook config lookup failed');
+        expect(connector.ExternalProbeReached).toBe(false);
+        expect(fieldWarmQueries()).toHaveLength(0);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+    });
 });
