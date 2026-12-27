@@ -2526,7 +2526,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (54 classes)
+// @memberjunction/server (52 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2575,8 +2575,6 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4655,14 +4653,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
-    TestingControlCanaryOperation,
-    TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
@@ -4703,7 +4699,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2021;
+export const CLASS_REGISTRATIONS_COUNT = 2019;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
