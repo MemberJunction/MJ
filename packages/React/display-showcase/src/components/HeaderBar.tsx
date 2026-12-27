@@ -10,9 +10,11 @@ export interface HeaderBarProps {
   Theme: ShowcaseTheme;
   ShowConnectionBar: boolean;
   ShowPropertySheet: boolean;
+  ShowHtmlEditor: boolean;
   OnToggleConnectionBar: () => void;
   OnToggleTheme: () => void;
   OnTogglePropertySheet: () => void;
+  OnToggleHtmlEditor: () => void;
 }
 
 function getStatusLabel(
@@ -48,9 +50,11 @@ export function HeaderBar(props: HeaderBarProps) {
     Theme,
     ShowConnectionBar,
     ShowPropertySheet,
+    ShowHtmlEditor,
     OnToggleConnectionBar,
     OnToggleTheme,
     OnTogglePropertySheet,
+    OnToggleHtmlEditor,
   } = props;
 
   const statusLabel = getStatusLabel(Status, UserName, EntityCount, QueryCount);
@@ -81,6 +85,16 @@ export function HeaderBar(props: HeaderBarProps) {
           <span className="showcase-status-dot" aria-hidden="true" />
           {statusLabel}
         </span>
+
+        <button
+          type="button"
+          className="showcase-btn"
+          aria-pressed={ShowHtmlEditor}
+          onClick={OnToggleHtmlEditor}
+          data-testid="toggle-html-editor-btn"
+        >
+          HTML Editor
+        </button>
 
         <button
           type="button"
