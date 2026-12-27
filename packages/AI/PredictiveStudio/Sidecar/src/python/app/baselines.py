@@ -1,6 +1,6 @@
 """Fixed baselines, fitted on the development rows of every run.
 
-  dummy                base rate (binary), class prior (multiclass), training mean (regression families)
+  dummy                base rate (binary), class prior (multiclass), empirical quantiles or training mean
   one-feature          the source column whose single-column GLM has the lowest pooled out-of-fold primary score on
                        the SAME repeat-0 inner folds the candidates used, refitted on all development rows
   glm                  the family's GLM on every kept column: L2 logistic / multinomial, ridge, Poisson, Tweedie
@@ -31,7 +31,8 @@ from .trainer_schemas import CandidateSpec, EvaluationProtocol
 # The GLM each task family's GLM baseline fits. `poisson_glm` and `tweedie_glm` are baseline-only drivers: a request
 # candidate never names them.
 GLM_DRIVER: Dict[TabularFamily, str] = {"binary": "logistic_regression", "multiclass": "logistic_regression",
-                                        "continuous": "ridge", "count": "poisson_glm", "non-negative": "tweedie_glm"}
+                                        "continuous": "ridge", "count": "poisson_glm", "non-negative": "tweedie_glm",
+                                        "quantile": "quantile_linear"}
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 # Gate member names: reserved, so a candidate may neither use one nor start with HEURISTIC_PREFIX.
 DUMMY_MEMBER = "dummy"
@@ -54,11 +55,14 @@ class ConstantPredictor(BaseEstimator):  # type: ignore[misc]  # sklearn has no 
 class ColumnScorePredictor(BaseEstimator):  # type: ignore[misc]  # sklearn has no stubs: BaseEstimator is Any
     """The incumbent heuristic: its prediction is the snapshot's incumbent-score column, read as is."""
 
-    def __init__(self, column: str) -> None:
+    def __init__(self, column: str, quantile_count: int = 0) -> None:
         self.column = column
+        self.quantile_count = quantile_count
 
     def predict(self, X: pd.DataFrame) -> FArr:
-        return np.asarray(X[self.column], dtype=np.float64)
+        values = np.asarray(X[self.column], dtype=np.float64)
+        # A scalar heuristic represents a point mass, with every quantile at the same value.
+        return np.repeat(values[:, None], self.quantile_count, axis=1) if self.quantile_count else values
 
 
 BaselinePredictor = Union[TrainedPredictor, ConstantPredictor, ColumnScorePredictor]
@@ -84,6 +88,8 @@ def glm_spec(family: TabularFamily) -> CandidateSpec:
 
 def dummy(enc: EncodedLabel) -> ConstantPredictor:
     """The class prior (multiclass) or the label mean (binary base rate, regression mean) of the fitted rows."""
+    if enc.quantiles is not None:
+        return ConstantPredictor(np.quantile(np.asarray(enc.y, dtype=np.float64), enc.quantiles))
     if enc.family == "multiclass" and enc.class_order is not None:
         yi = np.asarray(enc.y, dtype=np.int64)
         return ConstantPredictor(np.bincount(yi, minlength=len(enc.class_order)).astype(np.float64) / len(yi))
@@ -99,7 +105,7 @@ def one_feature(protocol: EvaluationProtocol, columns: Sequence[encoding.ColumnS
     Raises:
         ValueError: When no fold is in repeat 0, no source column is usable, or a fit fails.
     """
-    primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power)
+    primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power, enc.quantiles)
     spec = glm_spec(enc.family)
     first_repeat = [f for f in folds if f.repeat == 0]
     if not first_repeat:
@@ -145,7 +151,8 @@ def fit_all(protocol: EvaluationProtocol, columns: Sequence[encoding.ColumnSpec]
         elif b.kind == "incumbent-heuristic":
             if incumbent_column is None:
                 raise ValueError("the protocol declares an incumbent heuristic but the snapshot has no incumbent-score column")
-            out.append(FittedBaseline(f"{HEURISTIC_PREFIX}{b.name}", "simple", i, ColumnScorePredictor(incumbent_column)))
+            predictor = ColumnScorePredictor(incumbent_column, len(enc.quantiles or []))
+            out.append(FittedBaseline(f"{HEURISTIC_PREFIX}{b.name}", "simple", i, predictor))
     if not any(f.role == "dummy" for f in out):
         raise ValueError("the protocol declares no dummy baseline; the gate needs its no-signal yardstick")
     return out

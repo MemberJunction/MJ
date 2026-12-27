@@ -21,6 +21,7 @@ import {
     type RealtimeTimelineSourceDetail,
 } from '@memberjunction/conversations-runtime';
 import { MentionsToPlainText } from './mention-display';
+import { StripMarkdownForPreview } from '@/chat/progress/progress-parser';
 
 /**
  * Derive the single uppercase avatar initial from an agent/participant name.
@@ -91,8 +92,8 @@ export function AdaptConversationToSummary(
         // derived from a message that opened with a mention, and a snippet that IS the last message,
         // would otherwise show the raw `@{"type":…}` wire format in the list. Converting at display
         // also repairs conversations already named that way in the database.
-        Title: MentionsToPlainText(conv.Name) || '(untitled)',
-        Snippet: MentionsToPlainText(item.LatestSnippet) || '(no messages yet)',
+        Title: StripMarkdownForPreview(MentionsToPlainText(conv.Name)) || '(untitled)',
+        Snippet: StripMarkdownForPreview(MentionsToPlainText(item.LatestSnippet)) || '(no messages yet)',
         Timestamp: relativeTimeLabel(item.LatestAt),
         Agents: agents,
         MessageCount: item.messageCount,

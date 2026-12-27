@@ -1,5 +1,5 @@
 /**
- * @fileoverview Registry absorbing all 26 Core MJ world seeder modules from
+ * @fileoverview Registry absorbing all 27 Core MJ world seeder modules from
  * `packages/IntegrationTests/world/*.mjs` with explicit IDs, exported-symbol metadata,
  * and `noTeardown` execution semantics.
  * @module @memberjunction/testing-integration
@@ -16,7 +16,7 @@ import type {
 /** Default manifest layer slug for Core MJ world seeders. */
 const DEFAULT_MANIFEST_LAYER = 'core-mj';
 
-/** Canonical descriptors for all 26 Core MJ world seeders under `packages/IntegrationTests/world/`. */
+/** Canonical descriptors for all 27 Core MJ world seeders under `packages/IntegrationTests/world/`. */
 export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
     {
         Id: 'core-mj/brand-core',
@@ -362,6 +362,18 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         RequiresDeterministicUuids: true,
         UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededVisitorWorldRecords',
+    },
+    {
+        Id: 'core-mj/unified-inbox-v3',
+        FileName: 'unified-inbox-world.mjs',
+        RelativePath: 'packages/IntegrationTests/world/unified-inbox-world.mjs',
+        Domain: 'inbox',
+        Description: 'Deterministic multi-source fixtures for Unified Inbox v3 primitive, governance, redaction, outbox, and cross-channel driver verification.',
+        ExportedSymbols: ['UNIFIED_INBOX_FIXTURE_PATH', 'UNIFIED_INBOX_WORLD', 'loadUnifiedInboxFixture', 'countSeededUnifiedInboxWorldRecords', 'buildLoomAppendItems'],
+        HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
+        CountFunctionName: 'countSeededUnifiedInboxWorldRecords',
     },
     {
         Id: 'core-mj/web-studio-seed',

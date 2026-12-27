@@ -1,0 +1,74 @@
+{
+  "TestId": "F9F87101-2E18-4186-94CB-1174F768079D",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "d6affbd4",
+  "RecordedAt": "2026-12-27T00:06:10.030Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already in Video Studio. There is a 'Welcome to MemberJunction' tour modal covering the page. I will click 'Not now' to dismiss it and then click the 'Archetypes' tab in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+      }
+    },
+    {
+      "Instruction": "We are already in Video Studio. There is a 'Welcome to MemberJunction' tour modal covering the page. I will click 'Not now' to dismiss it and then click the 'Archetypes' tab in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Archetypes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 577,
+            "YMin": 13,
+            "XMax": 715,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/video-studio/Archetypes"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/video-studio/Archetypes",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

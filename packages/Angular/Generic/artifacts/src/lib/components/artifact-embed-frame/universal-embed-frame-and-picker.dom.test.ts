@@ -101,11 +101,13 @@ class StubQueryViewerComponent {
 @Component({
   standalone: true,
   selector: 'mj-react-component',
-  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''" [attr.data-has-provider]="Provider ? 'true' : 'false'"></div>`,
+  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''" [attr.data-has-provider]="Provider ? 'true' : 'false'" [attr.data-component-props]="ComponentProps ? (ComponentProps | json) : ''"></div>`,
+  imports: [CommonModule],
 })
 class StubReactComponent {
   @Input() Provider: IMetadataProvider | null = null;
   @Input() component: { name?: string; code?: string } | null = null;
+  @Input() ComponentProps: Record<string, unknown> | null = null;
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
 }
 
@@ -858,6 +860,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
       inputs: {
         Provider: provider,
         Spec: { SourceKind: 'component_spec', TargetId: compId, DisplayMode: 'live' },
+        QueryParameters: { CompanyID: 'comp-1', ForecastRunID: 'run-1' },
       },
     });
 
@@ -868,6 +871,11 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(fComp, '[data-testid="stub-react-component"]')?.getAttribute('data-component-name')).toBe(
       'ExecutiveScorecard',
     );
+    const forwardedProps = JSON.parse(
+      query(fComp, '[data-testid="stub-react-component"]')?.getAttribute('data-component-props') || '{}',
+    ) as { Parameters?: Record<string, unknown>; Input?: Record<string, unknown> };
+    expect(forwardedProps.Parameters).toEqual({ CompanyID: 'comp-1', ForecastRunID: 'run-1' });
+    expect(forwardedProps.Input).toEqual({ CompanyID: 'comp-1', ForecastRunID: 'run-1' });
     expect(queriedEntities).toContain('MJ: Components');
     expect(queriedEntities).not.toContain('MJ: Artifacts');
     expect(queriedEntities).not.toContain('MJ: Artifact Versions');

@@ -126,11 +126,20 @@ export function IsInBoundApprovalAttachScope(
     );
 }
 
+/** Optional context flags passed by {@link MJAIAgentRequestEntityServer} to {@link ValidateBoundApprovalIntegrity}. */
+export interface BoundApprovalValidationOptions {
+    /** True ONLY when `Save()` verified an authentic human-task provider response mark. */
+    readonly AnsweredByHumanTaskProvider?: boolean;
+}
+
 /**
- * Enforces create-time and post-decision immutability invariants on `MJ: AI Agent Requests`:
+ * Enforces create-time, human-approval, and post-decision immutability invariants on `MJ: AI Agent Requests`:
  * - Refuses direct creation in `Approved` status.
  * - Requires {@link BOUND_APPROVAL_REQUEST_CREATE_OPERATION} to write binding markers on create or update.
  * - Freezes `Request` and `Comments` on content-bound requests after creation.
+ * - Refuses `Requested -> Approved` on content-bound requests unless executed as a direct human client
+ *   request ({@link ServerOperationScopeManager.IsInDirectClientCrud}) or a verified human-task provider
+ *   response ({@link BoundApprovalValidationOptions.AnsweredByHumanTaskProvider}).
  * - Once `Status` has left `Requested`, freezes `Request`, `Comments`, `Status`, and `ResponseData`,
  *   permitting `ResponseData` updates solely inside {@link BOUND_APPROVAL_REQUEST_CONSUME_OPERATION}
  *   bound to the exact record ID while `Status` remains `Approved`.
@@ -138,7 +147,8 @@ export function IsInBoundApprovalAttachScope(
 export function ValidateBoundApprovalIntegrity(
     entity: BoundApprovalValidatableEntity,
     storedStatus: MJAIAgentRequestEntity['Status'] | null,
-    result: ValidationResult
+    result: ValidationResult,
+    options?: BoundApprovalValidationOptions
 ): void {
     const refuse = (field: string, message: string, value: unknown): void => {
         if (result.Errors.some((e) => e.Source === field)) {
@@ -209,6 +219,18 @@ export function ValidateBoundApprovalIntegrity(
             'Content-bound approval requests cannot alter Request or Comments after creation.',
             entity.Comments
         );
+    }
+    if (wasBound && statusField?.Dirty && entity.Status === 'Approved') {
+        const isHumanAct =
+            ServerOperationScopeManager.Instance.IsInDirectClientCrud() ||
+            Boolean(options?.AnsweredByHumanTaskProvider);
+        if (!isHumanAct) {
+            refuse(
+                'Status',
+                'Content-bound approval requests can only be approved by a direct human client request or a verified human-task provider response.',
+                entity.Status
+            );
+        }
     }
 
     if (!IsInBoundApprovalCreateScope(entity.ContextCurrentUser)) {

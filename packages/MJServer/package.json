@@ -174,6 +174,7 @@
     "@memberjunction/network-utils": "6.3.0-edge.7",
     "@memberjunction/ng-communications": "6.3.0-edge.7",
     "@memberjunction/notifications": "6.3.0-edge.7",
+    "@memberjunction/inbox-server": "6.3.0-edge.7",
     "@memberjunction/postgresql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/public-pages-core": "6.3.0-edge.7",
     "@memberjunction/queue": "6.3.0-edge.7",

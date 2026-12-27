@@ -362,6 +362,7 @@
         <mj-react-component
           [Provider]="ProviderToUse"
           [component]="ResolvedComponentSpec"
+          [ComponentProps]="EffectiveComponentProps"
           (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
         ></mj-react-component>
       </div>

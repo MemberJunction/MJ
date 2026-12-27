@@ -119,6 +119,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         const stateStore = new InMemoryDesktopStateStore();
 
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fakeBackend.Backend,
             WindowFactory: winFactory,
@@ -207,6 +208,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
     it('blocks Keychain Access, 1Password, macOS SecurityAgent, Windows UAC, banking titles, and AXSecureTextField password inputs', async () => {
         const fakeBackend = createFakeNativeBackend();
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fakeBackend.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -265,6 +267,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         const fakeBackend = createFakeNativeBackend({ Cursor: { X: 300, Y: 300 } });
         const shortcuts = new FakeGlobalShortcutHost();
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fakeBackend.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -345,6 +348,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         });
 
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fakeBackend.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -409,6 +413,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         const delivered: ControlAuditLogEntry[] = [];
 
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fakeBackend.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -478,6 +483,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             ],
         });
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fake.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -556,6 +562,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         });
 
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fake.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -616,6 +623,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
     it('preserves and flushes persisted offline audit entries across DesktopControlHostManager restarts (P1-2)', async () => {
         const stateStore = new InMemoryDesktopStateStore();
         const first = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: createFakeNativeBackend().Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -636,6 +644,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
 
         const delivered: ControlAuditLogEntry[] = [];
         const restarted = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: createFakeNativeBackend().Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -717,6 +726,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         const screenHost = new FakeScreenHost();
         const stateStore = new InMemoryDesktopStateStore();
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fake.Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -776,6 +786,7 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
         const winFactory = new FakeBrowserWindowFactory();
         const screenHost = new FakeScreenHost();
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: fake.Backend,
             WindowFactory: winFactory,

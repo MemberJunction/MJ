@@ -1248,6 +1248,81 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Inbox Governance Policies (Default Triage Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultTriagePromptID"
+        SectionName="Inbox Governance Policies (Default Triage Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultTriagePromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultTriagePromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultTriagePromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultTriagePromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultTriagePromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies (Default Draft Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultDraftPromptID"
+        SectionName="Inbox Governance Policies (Default Draft Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultDraftPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultDraftPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultDraftPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultDraftPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultDraftPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies (Default Entity Link Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultEntityLinkPromptID"
+        SectionName="Inbox Governance Policies (Default Entity Link Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultEntityLinkPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultEntityLinkPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultEntityLinkPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultEntityLinkPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultEntityLinkPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

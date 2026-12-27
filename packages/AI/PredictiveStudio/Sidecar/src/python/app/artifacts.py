@@ -108,6 +108,10 @@ PREDICTOR_V2_GLOBALS: FrozenSet[Tuple[str, str]] = frozenset(
         # the trainer's own classes and the module-level functions its pipeline steps reference
         ("app.trainer", "TrainedPredictor"),
         ("app.calibration", "Calibrator"),
+        ("app.calibration", "ConformalQuantileCalibrator"),
+        ("app.algorithms", "QuantileLGBMRegressor"),
+        ("app.algorithms", "QuantileLinearRegressor"),
+        ("sklearn.linear_model._quantile", "QuantileRegressor"),
         ("app.encoding", "ColumnSpec"),
         ("app.encoding", "NumericEncoding"),
         ("app.encoding", "CategoricalEncoding"),
@@ -120,6 +124,7 @@ PREDICTOR_V2_GLOBALS: FrozenSet[Tuple[str, str]] = frozenset(
         ("app.encoding", "_onehot_name"),
         # a forecast's series model and series baselines
         ("app.temporal", "SeriesModel"),
+        ("app.temporal", "ETSState"),
         ("app.temporal", "SeriesBaseline"),
     }
 )
@@ -378,6 +383,11 @@ def load_v2_shippable(envelope_bytes: bytes) -> Tuple[ShippablePredictor, Predic
     except (binascii.Error, UnicodeEncodeError) as exc:
         raise ArtifactRefusedError(f"Malformed ps-predictor/v2 envelope: {type(exc).__name__}: {exc}") from exc
     predictor = _bytes_to_model(payload)
+    if isinstance(predictor, TrainedPredictor) and (predictor.family == "quantile" or envelope.taskKind == "quantile"):
+        grid = getattr(predictor.pipeline.steps[-1][1], "quantiles", ())
+        if (predictor.family != envelope.taskKind or envelope.classOrder is not None
+                or envelope.quantiles != list(grid)):
+            raise ArtifactRefusedError("Quantile predictor and envelope must declare the same grid")
     if isinstance(predictor, SHIPPABLE_TYPES):
         return predictor, envelope
     raise NotATrainerPredictorError(f"The v2 payload is a {type(predictor).__name__}, neither a trainer predictor nor "

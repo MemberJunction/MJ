@@ -1,0 +1,385 @@
+# Extensible Inbox Triage, Declarative Provider Actions & Compiled Workflow Engine
+
+> **Zero database migrations.** Every capability in this architecture layers cleanly onto existing Unified Inbox v3 tables and JSON columns (`InboxGovernancePolicy.ConfigJSON`, `InboxRule.ConditionsJSON`/`ActionsJSON`, `InboxMessage.MetadataJSON`, `InboxChannelType.CapabilitiesJSON`, `MJ: User Settings`, `MJ: Actions`, `MJ: AI Prompts`).
+
+---
+
+## 1. The Streamlined 3-Part Model
+
+MemberJunction's Inbox triage and workflow architecture separates **non-negotiable organizational safety**, **fast default classification**, and **user-tuned compiled automation**:
+
+1. **Part 1 — Hard Org Safety Ceilings (`InboxGovernancePolicyEngine`):** Monotonic `Organization → Department → Role → User` ceilings stored in `MJ: Inbox Governance Policies.ConfigJSON`. Lower tiers can only tighten (never loosen) capabilities, allowlists, or confirmation gates.
+2. **Part 2 — Declarative Provider-Specific Action Plugins (`BaseInboxChannelProvider`):** Channel drivers declare strongly typed capabilities (`ProviderActionDescriptor`) with cross-provider semantic aliases (`MoveBucket`, `FlagForFollowUp`, `SyncCategory`, `React`, etc.), risk classifications (`ReadOnly`, `LocalMutation`, `ExternalBroadcast`), and optional `UndoToken` receipts.
+3. **Part 3 — Rich Decision Envelope, Compiled Workflows & Smart-Model Final Override:**
+   - **$0 Deterministic Rules (`MJ: Inbox Rules`)** run first and can apply tags/categories/priorities, `Collapse`, set `SkipAITriage: true`, invoke declarative `ProviderActions`, trigger `MJ: Actions` (`TriggerActionID`) or Flow Agents (`TriggerAgentID`), or escalate to a Smart-Model Override.
+   - **Fast Default AI Triage (`AIPromptRunner`)** runs once with safe T0 resolved entity display names (`EntityName: DisplayName`) and emits an optional rich Decision Envelope (disposition, follow-up commitment, draft proposal, recommended actions, reasoning, confidence).
+   - **Smart-Model Final Override (`RunSmartOverride`)** optionally performs a high-precision second pass on low-confidence (`< 0.7`), VIP, or rule/user-configured threads while strictly honoring Org Lock rules and governance ceilings.
+   - **Conversational Coach Lifecycle (`SimulateTriagePlan` → `ApplyTriagePlan` → `RollbackTriagePlan` → `ExplainThreadTriage`)** lets users and AI agents preview plan changes read-only against real threads, apply them atomically with rollback snapshots, and explain any thread's classification at `$0`.
+
+### End-to-End Ingestion & Triage Pipeline
+
+```mermaid
+flowchart TD
+    A["Inbound Message Synced"] --> B{"AuthoredBy == 'Agent Auto Send'?"}
+    B -- "Yes (Loop Guard)" --> C["Persist Only (Skip Workflows)"]
+    B -- "No" --> D["Load Org -> Dept -> Role -> User Ceilings & Inbox/UserSettings"]
+    D --> E["Stage 1: $0 Deterministic Rules (MJ: Inbox Rules)"]
+    E --> F["Stage 2: T0 Entity Resolution (Safe EntityName: DisplayName)"]
+    F --> G{"SkipAITriage && No SmartOverride?"}
+    G -- "Yes ($0 Fast Path)" --> J["Stage 5: Compiled Workflows (Idempotent)"]
+    G -- "No" --> H["Stage 3: Fast AI Triage (Fenced untrusted_message)"]
+    H --> I{"Smart Override Triggered & Allowed?"}
+    I -- "Yes" --> I2["Stage 4: Smart-Model Final Override"]
+    I -- "No" --> J
+    I2 --> J
+    J --> K["Sanitize & Persist triageProvenance + executedAutomationKeys"]
+    K --> L["Optional Source Sync (Tags & Correlation ID)"]
+```
+
+### Conversational Coach Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant U as User / Coach Agent
+    participant OP as Inbox Remote Op / MJ Action
+    participant SVC as InboxService
+    participant DB as MJ Database (Principal RLS)
+
+    U->>OP: Inbox.SimulateTriagePlan (ProposedRules, Steering, SampleSize=20)
+    OP->>SVC: SimulateTriagePlan (100% READ-ONLY)
+    SVC->>DB: Read caller's last N threads (0 writes, 0 provider calls)
+    SVC-->>U: Before -> After diff table + Warnings + WouldSkipAI counts
+
+    U->>OP: Inbox.ApplyTriagePlan (ProposedRules, Steering, Summary)
+    OP->>SVC: ApplyTriagePlan
+    SVC->>DB: Save Rollback Snapshot (Inbox/TriagePlanSnapshots, max 10)
+    SVC->>DB: Save User Rules & Inbox/UserSettings (Triage.SteeringInstructions)
+    SVC-->>U: PlanRevisionID + CreatedRuleIDs + UpdatedRuleIDs
+
+    U->>OP: Inbox.ExplainThreadTriage (ThreadID)
+    OP->>SVC: ExplainThreadTriage ($0 instant lookup)
+    SVC-->>U: triageProvenance + LockedByTier + AvailableProviderActions
+
+    U->>OP: Inbox.RollbackTriagePlan (RevisionID)
+    OP->>SVC: RollbackTriagePlan
+    SVC->>DB: Deactivate newly created rules & restore exact prior rules + steering
+    SVC-->>U: RolledBackRevisionID + RestoredRuleIDs + DeactivatedRuleIDs
+```
+
+---
+
+## 2. Decision Envelope & Prompt-Injection Defense Model
+
+The single fast triage prompt (`metadata/prompts/templates/inbox/inbox-categorize-prioritize.template.md`) emits a 100% backward-compatible JSON payload:
+
+```json
+{
+  "categoryName": "Executive",
+  "priority": "High",
+  "summary": "Board member requested Q2 renewal deck by Friday.",
+  "needsReply": true,
+  "tags": ["Renewals", "Board"],
+  "disposition": "Keep",
+  "snoozeUntilIso": null,
+  "followUp": {
+    "dueAtIso": "2026-03-20T17:00:00.000Z",
+    "owner": "Me",
+    "commitmentText": "Send Q2 renewal deck"
+  },
+  "draftProposal": {
+    "shouldPropose": true,
+    "intentSummary": "Confirm Friday delivery of the Q2 renewal deck",
+    "tone": "concise",
+    "replyKind": "Reply"
+  },
+  "recommendedActions": [
+    {
+      "kind": "ProviderAction",
+      "key": "outlook.setFlag",
+      "label": "Flag for Follow-Up",
+      "params": { "flagStatus": "flagged" },
+      "requiresConfirmation": false
+    }
+  ],
+  "reasoning": "Sender matched People: Henri Dubois and referenced Order Headers: R-904.",
+  "confidence": 0.94
+}
+```
+
+### Compact Provenance Persistence (`MetadataJSON.triageProvenance`)
+
+After triage completes, `InboxService` writes a compact `InboxTriageProvenance` object onto the thread's latest message `MetadataJSON.triageProvenance`:
+
+| Field | Type | Description |
+|---|---|---|
+| `MatchedRuleIDs` / `MatchedRuleNames` | `string[]` | Deterministic rules that matched this message. |
+| `Reasoning` | `string \| null` | Sanitized rationale (capped at 240 characters). |
+| `Confidence` | `number \| null` | Clamped to `[0, 1]`. |
+| `Disposition` | `'Keep' \| 'Archive' \| 'Snooze' \| 'Collapse' \| 'BundleDigest' \| null` | Applied only when `EffectivePolicy.AllowAutoDisposition === true`. |
+| `FollowUp` | `InboxTriageFollowUp \| null` | Extracted due date, owner (`Me` / `Them` / `Team`), and commitment text. |
+| `DraftProposal` | `InboxTriageDraftProposal \| null` | Advisory reply draft intent/tone/kind (never auto-sends). |
+| `RecommendedActions` | `InboxRecommendedAction[]` | Server-sanitized action chips surfaced in the Provenance Popover. |
+| `SmartOverrideApplied` | `boolean` | `true` when the second-pass Smart-Model Override refined the result. |
+| `PromptRunID` | `string \| null` | Audit link to `MJ: AI Prompt Runs`. |
+| `ExecutedActions` | `InboxExecutedAutomationSummary[]` | Audit trail of compiled workflow steps executed on this message. |
+
+### Prompt-Injection Defenses (Defense-in-Depth)
+
+1. **Tag Fencing:** All untrusted sender, subject, and body fields are stripped of closing fence breakout tags (`</untrusted_message>`, `</user_preferences>`, `</smart_override>`) via `SanitizeUntrustedMessageField` before prompt rendering.
+2. **Safe T0 Entity Context:** Only `EntityName: DisplayName` strings from non-dismissed, principal-readable `MJ: Inbox Entity Links` are passed — never raw sensitive entity field values.
+3. **Server-Side Action Sanitization (`SanitizeRecommendedActions`):**
+   - Drops any action key matching destructive or outbound-send patterns (`send`, `reply`, `forward`, `broadcast`, `delete`, `purge`, `erase`).
+   - Drops any `ProviderAction` key that is not declared by the thread's channel driver, not in `AllowedProviderActionKeys`, or classified as `ExternalBroadcast`.
+   - Always forces `RequiresConfirmation: true` on LLM-recommended `MJAction` and `FlowAgent` items.
+4. **Org Shared Isolation:** Personal `SteeringInstructions` and user-level Smart Overrides are strictly disabled on `Org Shared` mailboxes.
+
+---
+
+## 3. Declarative Provider-Specific Action Plugins
+
+Channel drivers extending `BaseInboxChannelProvider` expose native actions via three virtual methods:
+
+- `GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor>`
+- `ResolveActionKeyBySemanticAlias(alias: ProviderActionSemanticAlias): ProviderActionDescriptor | null`
+- `ExecuteProviderAction(ctx, input): Promise<InboxExecuteProviderActionResult>`
+
+### Built-In Provider Action Catalog
+
+| Driver | `ActionKey` | `SemanticAlias` | `RiskLevel` | Graph / Runtime Behavior |
+|---|---|---|---|---|
+| `OutlookGraph` & `SharedMailbox` | `outlook.moveToFolder` | `MoveBucket` | `LocalMutation` | Resolves folder by ID or display name via `ListAccountFolders` → `POST .../messages/{id}/move` |
+| `OutlookGraph` & `SharedMailbox` | `outlook.setFlag` | `FlagForFollowUp` | `LocalMutation` | `PATCH .../messages/{id}` with `{ flag: { flagStatus, dueDateTime? } }` |
+| `OutlookGraph` & `SharedMailbox` | `outlook.setCategories` | `SyncCategory` | `LocalMutation` | Delegates to `SetSourceTags` (preserving existing user categories) |
+| `TeamsDelegatedChat` | `teams.addReaction` | `React` | `LocalMutation` | Delegates to `ToggleReaction` (`setReaction` / `unsetReaction`) |
+| `LocalJsonMultiSource` | `local.moveToFolder`, `local.setFlag`, `local.setCategories`, `local.addReaction` | `MoveBucket`, `FlagForFollowUp`, `SyncCategory`, `React` | `LocalMutation` | Deterministic in-memory overlays with `UndoToken` for testing & demo |
+
+> `OutlookGraphInboxProvider` and `SharedMailboxInboxProvider` also implement bidirectional `ApplyAction` (`MarkRead`/`MarkUnread` via `PATCH { isRead }`, `Star`/`Unstar` via `PATCH { flag }`, `Archive`/`Reopen` via `POST /move` to `archive`/`inbox`).
+
+### Authoring a Custom Provider Action Plugin
+
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import {
+  BaseInboxChannelProvider,
+  type InboxChannelProviderContext,
+  type InboxExecuteProviderActionInput,
+  type InboxExecuteProviderActionResult,
+  type ProviderActionDescriptor,
+} from '@memberjunction/inbox-server';
+
+const ZENDESK_ACTIONS: ReadonlyArray<ProviderActionDescriptor> = [
+  {
+    ActionKey: 'zendesk.transitionStatus',
+    DisplayName: 'Transition Ticket Status',
+    Description: 'Move a Zendesk ticket to open, pending, or solved.',
+    SemanticAlias: 'TransitionStatus',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      {
+        Name: 'status',
+        Label: 'Ticket Status',
+        Type: 'enum',
+        Required: true,
+        Options: [
+          { Value: 'open', Label: 'Open' },
+          { Value: 'pending', Label: 'Pending' },
+          { Value: 'solved', Label: 'Solved' },
+        ],
+      },
+    ],
+  },
+];
+
+@RegisterClass(BaseInboxChannelProvider, 'ZendeskTickets')
+export class ZendeskTicketsInboxProvider extends BaseInboxChannelProvider {
+  public readonly DriverClass = 'ZendeskTickets';
+  // ... Capabilities, SyncAccount, DispatchMessage ...
+
+  public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return ZENDESK_ACTIONS;
+  }
+
+  public override async ExecuteProviderAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    if (input.ActionKey === 'zendesk.transitionStatus') {
+      const nextStatus = String(input.Params?.['status'] ?? 'pending');
+      // Call Zendesk API using ctx.Principal / delegated credential...
+      return {
+        Success: true,
+        PropagatedToSource: true,
+        UndoToken: { previousStatus: 'open', status: nextStatus },
+      };
+    }
+    return super.ExecuteProviderAction(ctx, input);
+  }
+}
+```
+
+---
+
+## 4. Compiled Workflows, Loop Prevention & Idempotency
+
+`MJ: Inbox Rules` supports extended JSON conditions and actions without any schema changes:
+
+### Extended `ConditionsJSON`
+
+- `RecipientAddressContains?: string` — matches any To/CC/BCC recipient address (case-insensitive substring).
+- `HasAttachments?: boolean` — matches whether the message has non-empty attachments.
+- `AccountID?: string` — scopes a rule to a single connected `MJ: Inbox Accounts` ID (`UUIDsEqual`).
+- `TargetRoleNames?: string[]` — matches when the caller holds any listed role in `user.UserRoles`.
+
+### Extended `ActionsJSON`
+
+- `SkipAITriage?: boolean` — bypasses AI triage completely (`$0` cost) when this deterministic rule matches.
+- `Collapse?: boolean` — collapses noisy threads by incrementing `CollapsedCount`.
+- `ProviderActions?: Array<{ ActionKey?: string; SemanticAlias?: ProviderActionSemanticAlias; Params?: Record<string, string | number | boolean> }>` — executes declarative provider actions (resolved portably by `SemanticAlias` or explicitly by `ActionKey`).
+- `TriggerActionID?: string` — invokes an `MJ: Actions` record via `ActionEngineServer` under `principal.ContextUser`.
+- `TriggerAgentID?: string` — invokes an `MJ: AI Agents` Flow Agent via core `'Execute Agent'` under `principal.ContextUser` (gated by `AllowedWorkflowAgentIDs`).
+- `SmartOverrideInstructions?: string` / `SmartOverridePromptID?: string` — forces a Smart-Model Final Override pass on matched threads.
+
+### Loop Prevention & Idempotency Guarantees
+
+1. **Agent Auto-Send Loop Guard:** Messages with `AuthoredBy === 'Agent Auto Send'` NEVER trigger compiled workflow actions (`ProviderActions`, `TriggerActionID`, `TriggerAgentID`).
+2. **Per-Message Idempotency Key:** Every executed workflow step records `${accountId}:${messageId}:${ruleId}:${actionKey}` in `InboxMessage.MetadataJSON.executedAutomationKeys`. Re-syncing or re-running ingestion on the same message NEVER executes the same automation twice.
+
+---
+
+## 5. Unified `InboxUserSettings` (`MJ: User Settings`)
+
+Personal Inbox preferences live in a single strongly typed JSON document stored in `MJ: User Settings` under key **`Inbox/UserSettings`** (`INBOX_USER_SETTINGS_KEY`):
+
+```typescript
+export interface InboxUserSettings {
+  Version: 1;
+  Layout: {
+    RailMode: 'full' | 'slim' | 'hidden';
+    RailWidthPx: number;
+    ListWidthPx: number;
+    InspectorOpen: boolean;
+    InspectorWidthPx: number;
+    ThreadViewStyle: 'classic' | 'timeline';
+    Density: 'comfortable' | 'compact';
+    EmailBackground: 'theme' | 'light';
+  };
+  Sending: {
+    ConfirmExternalSend: boolean;        // default: false
+    UndoSendDelaySeconds: number;        // default: 0 (Immediate)
+  };
+  Sync: {
+    AutoSyncIntervalSeconds: number;     // default: 90 (0 = off)
+    SyncTagsToSource: boolean;           // default: true
+    WriteCorrelationIdToSource: boolean; // default: true
+  };
+  Triage: {
+    SteeringInstructions: string;        // personal plain-English triage instructions (max 1500 chars)
+    EnableSmartModelOverride: boolean;   // default: false
+    SmartOverrideInstructions?: string;  // optional final-layer override instructions
+    PreferredSmartPromptID?: string;     // optional smarter MJ: AI Prompt ID
+  };
+}
+```
+
+### Transparent Backward-Compatible Migration
+
+Both `MJInboxConnectedWorkspaceComponent` (via `UserInfoEngine`) and `InboxService.LoadUserInboxSettings(...)` read `Inbox/UserSettings` first. When absent, `ParseInboxUserSettings(raw, legacyLayoutRaw, legacySteeringRaw)` transparently migrates existing `Inbox/LayoutState` and `Inbox/TriageSteering` rows, and writes the consolidated `Inbox/UserSettings` payload on the next save. Global `Sync.SyncTagsToSource` and `Sync.WriteCorrelationIdToSource` apply across all active supported providers (and newly connected accounts automatically inherit them) unless overridden on an individual account's `SyncPolicyJSON`.
+
+---
+
+## 6. Conversational Coach API (TypeScript & GraphQL)
+
+All 5 Coach & Provider Action primitives are exposed identically as **RO-3 Remote Operations** (`BaseRemotableOperation`) and first-class **`MJ: Actions`** (`BaseAction`):
+
+| Remote Operation Key | `MJ: Action` Name | Purpose |
+|---|---|---|
+| `Inbox.SimulateTriagePlan` | `Simulate Inbox Triage Plan` | 100% read-only dry-run replay over the caller's last `1..50` threads (`0` DB writes, `0` provider calls). |
+| `Inbox.ApplyTriagePlan` | `Apply Inbox Triage Plan` | Saves a rollback snapshot (`Inbox/TriagePlanSnapshots`, max 10) and applies proposed user rules + steering. |
+| `Inbox.RollbackTriagePlan` | `Rollback Inbox Triage Plan` | 1-click restores exact prior rules + steering and deactivates rules created by that revision. |
+| `Inbox.ExplainThreadTriage` | `Explain Inbox Thread Triage` | `$0` instant lookup returning `InboxTriageProvenance`, `LockedByTier`, and governance-filtered `AvailableProviderActions`. |
+| `Inbox.ExecuteProviderAction` | `Execute Inbox Provider Action` | Principal-scoped execution of any declared provider action (by `ActionKey` or `SemanticAlias`) with ceiling enforcement. |
+
+### TypeScript Example (Client Adapter / L3 Workspace)
+
+```typescript
+import { InboxRemoteDataAdapter } from '@memberjunction/ng-inbox-workspace';
+
+const adapter = new InboxRemoteDataAdapter(provider);
+
+// 1. Read-only dry-run over the user's last 20 threads
+const preview = await adapter.SimulateTriagePlan({
+  SampleSize: 20,
+  ProposedSteeringText: 'Flag board members and enterprise renewals as High priority.',
+  ProposedRules: [
+    {
+      Name: 'Auto-Archive Vendor Digests',
+      ConditionsJSON: JSON.stringify({ SenderDomain: 'digest.vendor.io' }),
+      ActionsJSON: JSON.stringify({ Archive: true, AddTags: ['Digest'], SkipAITriage: true }),
+    },
+  ],
+});
+
+// 2. Apply with automatic rollback snapshot
+if (preview.Success && preview.ChangedThreadCount > 0) {
+  const applied = await adapter.ApplyTriagePlan({
+    Summary: 'Archive vendor digests and prioritize board emails',
+    ProposedSteeringText: 'Flag board members and enterprise renewals as High priority.',
+    ProposedRules: [
+      {
+        Name: 'Auto-Archive Vendor Digests',
+        ConditionsJSON: JSON.stringify({ SenderDomain: 'digest.vendor.io' }),
+        ActionsJSON: JSON.stringify({ Archive: true, AddTags: ['Digest'], SkipAITriage: true }),
+      },
+    ],
+  });
+
+  // 3. 1-click rollback if needed
+  // await adapter.RollbackTriagePlan(applied.PlanRevisionID);
+}
+
+// 4. $0 instant provenance lookup + provider action execution
+const explanation = await adapter.ExplainThreadTriage(threadId);
+const flagResult = await adapter.ExecuteProviderAction({
+  ThreadID: threadId,
+  SemanticAlias: 'FlagForFollowUp',
+  Params: { flagStatus: 'flagged' },
+});
+```
+
+### GraphQL Example (`ExecuteRemoteOperation`)
+
+```graphql
+mutation SimulateInboxPlan($input: String!) {
+  ExecuteRemoteOperation(
+    operationKey: "Inbox.SimulateTriagePlan"
+    inputJSON: $input
+  ) {
+    Success
+    OutputJSON
+    ErrorMessage
+  }
+}
+```
+
+With variables:
+
+```json
+{
+  "input": "{\"SampleSize\":20,\"IncludeAITriage\":false,\"ProposedSteeringText\":\"Treat board emails as High priority.\"}"
+}
+```
+
+---
+
+## 7. Governance Ceilings & Security Posture
+
+| Policy Field (`ConfigJSON`) | Default (Org Ceiling) | Monotonic Merge Rule | Security Invariant |
+|---|---|---|---|
+| `AllowAutoDisposition` | `false` | Logical `AND` | Gates AI-initiated `Archive` / `Snooze` / `Collapse` dispositions; user tier can never opt in if Org locks `false`. |
+| `AllowAutoWorkflows` | `true` | Logical `AND` | Disabling at Org/Dept/Role halts autonomous `ProviderActions`, `TriggerActionID`, and `TriggerAgentID` during ingestion. |
+| `AllowSmartModelOverride` | `true` | Logical `AND` | Disabling prevents any second-pass smart-model escalation regardless of rules or `InboxUserSettings`. |
+| `AllowProviderWriteback` | `true` | Logical `AND` | Disabling blocks all `LocalMutation` and `ExternalBroadcast` provider write-back calls. |
+| `AllowedProviderActionKeys` | `null` (all non-broadcast) | Case-insensitive set intersection | Non-null allowlist restricts provider actions strictly to intersection; malformed values fail closed to `[]`. |
+| `AllowedWorkflowAgentIDs` | `null` (any permitted agent) | UUID set intersection | Restricts `TriggerAgentID` strictly to intersection; malformed values fail closed to `[]`. |
+| `ExternalBroadcast` actions | Always `RequiresConfirmation: true` | Immutable fail-closed | Can **never** execute autonomously in ingestion and **never** bypass `EvaluateSendGovernance` or human confirmation. |

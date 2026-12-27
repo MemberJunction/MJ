@@ -343,7 +343,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (659 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -715,6 +715,17 @@ import {
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -1612,7 +1623,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1675,6 +1686,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -2428,6 +2440,73 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
+// @memberjunction/inbox-server (63 classes)
+import {
+    ApplyInboxTriagePlanAction,
+    AttachInboxMessageToRecordAction,
+    BizAppsActivitySink,
+    BizAppsCollaborationSink,
+    CategorizeAndTagInboxThreadAction,
+    CoreInboxSnapshotSink,
+    DeterministicT0Resolver,
+    DraftInboxReplyAction,
+    ExecuteInboxProviderActionAction,
+    ExplainInboxThreadTriageAction,
+    GetInboxThreadAction,
+    InboxApplyTriagePlanServerOperation,
+    InboxArchiveOrSnoozeServerOperation,
+    InboxAttachToRecordServerOperation,
+    InboxCancelUndoOutboxServerOperation,
+    InboxDiscardDraftServerOperation,
+    InboxDraftReplyServerOperation,
+    InboxExecuteProviderActionServerOperation,
+    InboxExplainThreadTriageServerOperation,
+    InboxGenerateDraftReplyServerOperation,
+    InboxGetAgentSlotContributionsServerOperation,
+    InboxGetAttachmentContentServerOperation,
+    InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetParticipantAvatarServerOperation,
+    InboxGetThreadServerOperation,
+    InboxListAccountFoldersServerOperation,
+    InboxListChannelsServerOperation,
+    InboxListRulesServerOperation,
+    InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsServerOperation,
+    InboxMarkReadServerOperation,
+    InboxPreviewAudienceServerOperation,
+    InboxPreviewPromotionServerOperation,
+    InboxReplyToThreadServerOperation,
+    InboxResolveEntityHovercardServerOperation,
+    InboxRollbackTriagePlanServerOperation,
+    InboxSaveGovernancePolicyServerOperation,
+    InboxSaveRuleServerOperation,
+    InboxSearchServerOperation,
+    InboxSendDraftServerOperation,
+    InboxSendMessageServerOperation,
+    InboxSetStarredServerOperation,
+    InboxSetThreadTagsServerOperation,
+    InboxSimulateTriagePlanServerOperation,
+    InboxSubmitLinkFeedbackServerOperation,
+    InboxSyncAccountServerOperation,
+    InboxToggleMessageReactionServerOperation,
+    InboxTriageThreadServerOperation,
+    InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateDraftServerOperation,
+    LocalJsonMultiSourceInboxProvider,
+    MJCollaborationInboxProvider,
+    MJInboxEntityLinkEntityServer,
+    MJInboxMessageEntityServer,
+    MJInboxThreadEntityServer,
+    OutlookGraphInboxProvider,
+    RollbackInboxTriagePlanAction,
+    SearchInboxMessagesAction,
+    SendInboxMessageAction,
+    SharedMailboxInboxProvider,
+    SimulateInboxTriagePlanAction,
+    SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChatInboxProvider,
+} from '@memberjunction/inbox-server';
+
 // @memberjunction/work-queue-engine (14 classes)
 import {
     DatabaseTransportDriverFactory,
@@ -3057,6 +3136,17 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -3136,6 +3226,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOAuthTokenEntity,
     MJOpenAppDependencyEntity,
     MJOpenAppEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
@@ -3147,10 +3241,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
@@ -3340,6 +3430,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ParentArtifactPermissionDelegate,
     ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -3351,10 +3445,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     MJEntityActionEntityExtended,
     LiveKitBridge,
     RingCentralBridge,
@@ -3544,6 +3634,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GoogleGeocodingProvider,
     HereGeocodingProvider,
     AiProviderReadinessProbe,
@@ -3555,10 +3649,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HealthPreviewSharePackageOperation,
     HealthRecentRingBufferEventsOperation,
     HealthRunCheckOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     HealthTelemetryAggregatesOperation,
     LiveEntityCrudProbe,
     MetadataCacheParityProbe,
@@ -3748,6 +3838,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
     MeetingControlsChannelServer,
@@ -3759,16 +3853,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     NotetakerPublishNoteToArtifactOperation,
     NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3951,6 +4042,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
@@ -3963,10 +4058,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
@@ -4155,6 +4246,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTourStepEntityServer,
     MJTourVersionEntityServer,
     QueryReturnsRowsPredicate,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     StartTourForUserAction,
     SuggestToursAction,
     ToursClaimGuestRunsServerOperation,
@@ -4167,10 +4262,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     VideoStudioArtDirectorAgent,
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
@@ -4359,6 +4450,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
     ReadRSSFeedAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -4371,10 +4466,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
@@ -4436,6 +4527,69 @@ const CLASS_REGISTRATIONS_9: any[] = [
     BuildCanonConceptProfilesAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
+    ApplyInboxTriagePlanAction,
+    AttachInboxMessageToRecordAction,
+    BizAppsActivitySink,
+    BizAppsCollaborationSink,
+    CategorizeAndTagInboxThreadAction,
+    CoreInboxSnapshotSink,
+    DeterministicT0Resolver,
+    DraftInboxReplyAction,
+    ExecuteInboxProviderActionAction,
+    ExplainInboxThreadTriageAction,
+    GetInboxThreadAction,
+    InboxApplyTriagePlanServerOperation,
+    InboxArchiveOrSnoozeServerOperation,
+    InboxAttachToRecordServerOperation,
+    InboxCancelUndoOutboxServerOperation,
+    InboxDiscardDraftServerOperation,
+    InboxDraftReplyServerOperation,
+    InboxExecuteProviderActionServerOperation,
+    InboxExplainThreadTriageServerOperation,
+    InboxGenerateDraftReplyServerOperation,
+    InboxGetAgentSlotContributionsServerOperation,
+    InboxGetAttachmentContentServerOperation,
+    InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetParticipantAvatarServerOperation,
+    InboxGetThreadServerOperation,
+    InboxListAccountFoldersServerOperation,
+    InboxListChannelsServerOperation,
+    InboxListRulesServerOperation,
+    InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsServerOperation,
+    InboxMarkReadServerOperation,
+    InboxPreviewAudienceServerOperation,
+    InboxPreviewPromotionServerOperation,
+    InboxReplyToThreadServerOperation,
+    InboxResolveEntityHovercardServerOperation,
+    InboxRollbackTriagePlanServerOperation,
+    InboxSaveGovernancePolicyServerOperation,
+    InboxSaveRuleServerOperation,
+    InboxSearchServerOperation,
+    InboxSendDraftServerOperation,
+    InboxSendMessageServerOperation,
+    InboxSetStarredServerOperation,
+    InboxSetThreadTagsServerOperation,
+    InboxSimulateTriagePlanServerOperation,
+    InboxSubmitLinkFeedbackServerOperation,
+    InboxSyncAccountServerOperation,
+    InboxToggleMessageReactionServerOperation,
+    InboxTriageThreadServerOperation,
+    InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateDraftServerOperation,
+    LocalJsonMultiSourceInboxProvider,
+    MJCollaborationInboxProvider,
+    MJInboxEntityLinkEntityServer,
+    MJInboxMessageEntityServer,
+    MJInboxThreadEntityServer,
+    OutlookGraphInboxProvider,
+    RollbackInboxTriagePlanAction,
+    SearchInboxMessagesAction,
+    SendInboxMessageAction,
+    SharedMailboxInboxProvider,
+    SimulateInboxTriagePlanAction,
+    SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -4500,6 +4654,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
@@ -4520,7 +4678,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueServerExtension,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -4532,13 +4689,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_7,
     ...CLASS_REGISTRATIONS_8,
     ...CLASS_REGISTRATIONS_9,
+    ...CLASS_REGISTRATIONS_10,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1943;
+export const CLASS_REGISTRATIONS_COUNT = 2018;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4681,6 +4839,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/web-search-engine',
     '@memberjunction/core-actions',
     '@memberjunction/actions-content-autotag',
+    '@memberjunction/inbox-server',
     '@memberjunction/work-queue-engine',
     '@memberjunction/server',
     '@memberjunction/diagnostics-server',

@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox",
+      "Description": "Unified Inbox v3 core primitive actions for searching, reading, drafting, governance-checked sending, categorizing, tagging, attaching, and snoozing/archiving messages.",
+      "ParentID": "@lookup:MJ: Action Categories.Name=Communication&ParentID=null",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "6706AD33-2DDE-4A5D-8A62-F2561567B2D0"
+    }
+  }
+]

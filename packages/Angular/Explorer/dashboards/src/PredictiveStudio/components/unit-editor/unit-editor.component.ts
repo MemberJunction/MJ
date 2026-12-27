@@ -19,7 +19,7 @@ const TASK_KIND_OPTIONS = ['binary', 'multiclass', 'continuous', 'count', 'non-n
 /**
  * L1 widget: edits a Prediction Unit version (or version 1 when `Base` is null) into the next version's draft through
  * `UnitEdits.ApplyUnitEdits`, shows its error and the label version the draft will carry, and emits the draft. Rules
- * the form cannot express (a grain-x-periods row rule, a next-period or child-event outcome, a forecast task) are shown
+ * the form cannot express (a grain-x-periods row rule, a next-period or child-event outcome, a forecast or quantile task) are shown
  * read-only and carried over. Saving is the host's job; the server re-checks the label version and references.
  */
 @Component({
@@ -45,7 +45,8 @@ const TASK_KIND_OPTIONS = ['binary', 'multiclass', 'continuous', 'count', 'non-n
       <input class="mj-input" id="ps-unit-window" type="number" min="1" name="window" data-testid="ps-unit-window" [(ngModel)]="Form.WindowDays" (ngModelChange)="Recompute()" />
       <label for="ps-unit-gap">Gap before the window (days)</label><input class="mj-input" id="ps-unit-gap" type="number" min="0" name="gap" [(ngModel)]="Form.GapDays" (ngModelChange)="Recompute()" />
       <label for="ps-unit-task">Task</label>
-      <select class="mj-input" id="ps-unit-task" name="task" data-testid="ps-unit-task" [disabled]="IsForecast" [(ngModel)]="Form.TaskKind" (ngModelChange)="Recompute()">
+      <select class="mj-input" id="ps-unit-task" name="task" data-testid="ps-unit-task" [disabled]="IsForecast || Form.TaskKind === 'quantile'" [(ngModel)]="Form.TaskKind" (ngModelChange)="Recompute()">
+        @if (Form.TaskKind === 'quantile') { <option value="quantile">Quantile ({{ Form.Quantiles?.join(', ') }})</option> }
         @for (k of TaskKinds; track k) { <option [value]="k">{{ k }}</option> }
       </select>
       @if (IsClassification) {

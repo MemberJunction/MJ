@@ -1,0 +1,248 @@
+/**
+ * Pure L0 Inbox stream state machine: views, channel filter, unread-only, density,
+ * busy-chat collapse (`DecideSurface`), and keyboard `j`/`k` navigation.
+ */
+
+import type {
+  InboxDensity,
+  InboxMessageModel,
+  InboxThreadModel,
+  InboxViewKey,
+} from '../types/inbox-models.js';
+
+/**
+ * Return `true` when `message` represents a real received or sent message — excluding
+ * drafts (`IsDraft` or `MessageKind === 'Draft'`) and messages in `Queued`, `Sending`,
+ * `Pending Approval`, `Cancelled`, or `Failed` outbox state.
+ */
+export function IsRealInboxMessage(
+  message: Pick<InboxMessageModel, 'IsDraft' | 'OutboxState' | 'MessageKind'>,
+): boolean {
+  if (message.IsDraft || message.MessageKind === 'Draft') {
+    return false;
+  }
+  const state = message.OutboxState;
+  if (state !== undefined && state !== 'None' && state !== 'Sent') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Return the latest real (received or sent) message in `thread`, or `null` when the thread
+ * has no sent or received messages (for example, an unsent compose thread or a thread
+ * containing only drafts/cancelled/queued/pending/failed rows).
+ */
+export function GetLatestRealInboxMessage(
+  thread: Pick<InboxThreadModel, 'Messages'> | null | undefined,
+): InboxMessageModel | null {
+  if (!thread || !Array.isArray(thread.Messages) || thread.Messages.length === 0) {
+    return null;
+  }
+  for (let i = thread.Messages.length - 1; i >= 0; i--) {
+    const candidate = thread.Messages[i];
+    if (candidate && IsRealInboxMessage(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Default messages/hour threshold above which unmentioned busy chats collapse. */
+export const DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD = 5; // aligns with governance policy BusyChatCollapseThreshold default
+
+/** Surface decision returned by {@link DecideSurface} for a thread. */
+export interface InboxSurfaceDecision {
+  ShouldCollapse: boolean;
+  VisibleTailCount: number;
+  HiddenCount: number;
+  Reason: string | null;
+}
+
+/** Immutable snapshot of stream filter & navigation state. */
+export interface InboxStreamFilterState {
+  ActiveView: InboxViewKey;
+  ChannelTypeID: string | null;
+  AccountID: string | null;
+  UnreadOnly: boolean;
+  Density: InboxDensity;
+  SelectedThreadID: string | null;
+  BusyChatCollapseThreshold: number;
+}
+
+/** Per-view counts rendered in the left navigation rail. */
+export interface InboxViewCounts {
+  Inbox: number;
+  NeedsReply: number;
+  Starred: number;
+  Snoozed: number;
+  Archive: number;
+  Sent: number;
+}
+
+/** Human-readable display labels for every Inbox view. */
+export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
+  inbox: 'Inbox',
+  needsReply: 'Needs Reply',
+  starred: 'Starred',
+  snoozed: 'Snoozed',
+  archive: 'Archive',
+  sent: 'Sent',
+};
+
+/** Ordered list of views displayed in the left navigation rail. */
+export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
+  'inbox',
+  'needsReply',
+  'starred',
+  'snoozed',
+  'archive',
+  'sent',
+];
+
+/** Create a default initial stream filter state. */
+export function CreateInitialStreamState(
+  overrides?: Partial<InboxStreamFilterState>,
+): InboxStreamFilterState {
+  return {
+    ActiveView: overrides?.ActiveView ?? 'inbox',
+    ChannelTypeID: overrides?.ChannelTypeID ?? null,
+    AccountID: overrides?.AccountID ?? null,
+    UnreadOnly: overrides?.UnreadOnly ?? false,
+    Density: overrides?.Density ?? 'comfortable',
+    SelectedThreadID: overrides?.SelectedThreadID ?? null,
+    BusyChatCollapseThreshold:
+      overrides?.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+  };
+}
+
+/**
+ * Deterministic `$0` busy-chat collapse engine (`DecideSurface`).
+ * Collapses noisy conversation rooms when message velocity exceeds threshold
+ * and the current user is not directly mentioned.
+ */
+export function DecideSurface(
+  thread: InboxThreadModel,
+  threshold: number = DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+): InboxSurfaceDecision {
+  const safeThreshold = Math.max(1, threshold);
+  const tailCount = 2; // always keep the latest 2 messages visible for immediate context
+  if (
+    thread.ChannelShape === 'Conversation' &&
+    !thread.MentionsCurrentUser &&
+    thread.MessagesPerHour > safeThreshold &&
+    thread.MessageCount > tailCount
+  ) {
+    return {
+      ShouldCollapse: true,
+      VisibleTailCount: tailCount,
+      HiddenCount: Math.max(0, thread.MessageCount - tailCount),
+      Reason: `Busy channel (${thread.MessagesPerHour} msgs/hr, no @mention) collapsed to latest ${tailCount} messages.`,
+    };
+  }
+  return {
+    ShouldCollapse: false,
+    VisibleTailCount: thread.MessageCount,
+    HiddenCount: 0,
+    Reason: null,
+  };
+}
+
+/** Check whether a thread matches a specific Inbox view. */
+export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey): boolean {
+  switch (view) {
+    case 'inbox':
+      return thread.Status === 'Open';
+    case 'needsReply':
+      return thread.Status === 'Open' && thread.NeedsReply;
+    case 'starred':
+      return thread.IsStarred && thread.Status !== 'Trash';
+    case 'snoozed':
+      return thread.Status === 'Snoozed';
+    case 'archive':
+      return thread.Status === 'Archived';
+    case 'sent':
+      return thread.HasSentMessage && thread.Status !== 'Trash';
+    default:
+      return false;
+  }
+}
+
+/** Filter and sort threads for the current stream state. */
+export function SelectVisibleThreads(
+  threads: ReadonlyArray<InboxThreadModel>,
+  state: InboxStreamFilterState,
+): InboxThreadModel[] {
+  return threads
+    .filter((thread) => {
+      if (!ThreadMatchesView(thread, state.ActiveView)) {
+        return false;
+      }
+      if (state.ChannelTypeID && thread.ChannelTypeID.toLowerCase() !== state.ChannelTypeID.toLowerCase()) {
+        return false;
+      }
+      if (state.AccountID && thread.AccountID.toLowerCase() !== state.AccountID.toLowerCase()) {
+        return false;
+      }
+      if (state.UnreadOnly && thread.IsRead) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => Date.parse(b.LastActivityAt) - Date.parse(a.LastActivityAt));
+}
+
+/** Compute per-view badge counts for the left navigation rail. */
+export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): InboxViewCounts {
+  const counts: InboxViewCounts = {
+    Inbox: 0,
+    NeedsReply: 0,
+    Starred: 0,
+    Snoozed: 0,
+    Archive: 0,
+    Sent: 0,
+  };
+  for (const thread of threads) {
+    if (ThreadMatchesView(thread, 'inbox')) counts.Inbox++;
+    if (ThreadMatchesView(thread, 'needsReply')) counts.NeedsReply++;
+    if (ThreadMatchesView(thread, 'starred')) counts.Starred++;
+    if (ThreadMatchesView(thread, 'snoozed')) counts.Snoozed++;
+    if (ThreadMatchesView(thread, 'archive')) counts.Archive++;
+    if (ThreadMatchesView(thread, 'sent')) counts.Sent++;
+  }
+  return counts;
+}
+
+/** Resolve next or previous thread ID for `j` / `k` keyboard navigation. */
+export function ResolveAdjacentThreadID(
+  visibleThreads: ReadonlyArray<InboxThreadModel>,
+  currentThreadID: string | null,
+  direction: 'next' | 'prev',
+): string | null {
+  if (visibleThreads.length === 0) {
+    return null;
+  }
+  const currentIndex = currentThreadID
+    ? visibleThreads.findIndex((t) => t.ID.toLowerCase() === currentThreadID.toLowerCase())
+    : -1;
+  if (currentIndex === -1) {
+    return visibleThreads[0]?.ID ?? null;
+  }
+  const delta = direction === 'next' ? 1 : -1;
+  const nextIndex = Math.max(0, Math.min(visibleThreads.length - 1, currentIndex + delta));
+  return visibleThreads[nextIndex]?.ID ?? null;
+}
+
+/** Validate an incoming query-param string into a safe {@link InboxViewKey}. */
+export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey {
+  switch (raw) {
+    case 'needsReply':
+    case 'starred':
+    case 'snoozed':
+    case 'archive':
+    case 'sent':
+      return raw;
+    default:
+      return 'inbox';
+  }
+}

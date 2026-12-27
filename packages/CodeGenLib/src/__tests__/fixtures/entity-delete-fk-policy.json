@@ -552,6 +552,13 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "InboxEntityLink",
+      "column": "TargetEntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "IntegrationURLFormat",
       "column": "EntityID",
       "nullable": false,

@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (11 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (12 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -167,7 +167,7 @@ const loadNgDashboardsVideoStudioDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/video-studio-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./work-queue-dashboards.module (1 entries) ---
+// --- @memberjunction/ng-dashboards → ./work-queue-dashboards.module (2 entries) ---
 const loadNgDashboardsWorkQueueDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/work-queue-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/work-queue-dashboards.module').then(() => {})
@@ -384,6 +384,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AgentRelayTeamsResource': loadNgDashboardsModule,
   'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
+  'BaseResourceComponent::InboxResource': loadNgDashboardsModule,
   'BaseResourceComponent::PagesResource': loadNgDashboardsModule,
   'BaseResourceComponent::SplitTestsResource': loadNgDashboardsModule,
   'BaseResourceComponent::VisitorsResource': loadNgDashboardsModule,
@@ -433,6 +434,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
   // @memberjunction/ng-dashboards → ./work-queue-dashboards.module
   'BaseDashboard::WorkQueueDashboard': loadNgDashboardsWorkQueueDashboardsModule,
+  'BaseResourceComponent::WorkQueueDashboard': loadNgDashboardsWorkQueueDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./workflows-dashboards.module
   'BaseDashboard::WorkflowsDashboard': loadNgDashboardsWorkflowsDashboardsModule,
@@ -450,4 +452,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 202;
+export const LAZY_FEATURE_CONFIG_COUNT = 203;

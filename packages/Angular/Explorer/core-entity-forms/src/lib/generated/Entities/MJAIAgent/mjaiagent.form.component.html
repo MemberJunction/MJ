@@ -1845,6 +1845,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Inbox Agent Extensions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxAgentExtensions"
+        SectionName="Inbox Agent Extensions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxAgentExtensions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Agent Extensions','AIAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Agent Extensions','AIAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxAgentExtensions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxAgentExtensions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

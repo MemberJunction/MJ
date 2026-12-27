@@ -11,6 +11,11 @@ import { AgentPicker } from '@/components/AgentPicker';
 import { Env } from '@/config/env';
 import { FormatAppVersionFooter } from '@/config/app-version';
 import {
+    ResolveActiveWorkspaceUrl,
+    ResolveProfileDisplayName,
+    ResolveProfileInitials,
+} from '@/config/profile-identity';
+import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_LABEL,
@@ -46,9 +51,9 @@ function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): str
  * Voice responses controls live spoken agent audio output in LiveKit calls.
  */
 export default function ProfileScreen() {
-    const { Colors, Appearance, CycleAppearance } = UseTheme();
+    const { Colors, Appearance, SetAppearance, CycleAppearance, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { signOut, authMethod, status } = useMJ();
+    const { signOut, authMethod, status, activeServerUrl } = useMJ();
     const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
     // Reactive preferences — synced with UserInfoEngine (`MJ: User Settings`) via preferences.ts.
@@ -91,16 +96,11 @@ export default function ProfileScreen() {
         return new Metadata().CurrentUser ?? null;  // global-provider-ok: single-provider mobile client
     }, [status]);
 
-    const displayName = user?.Name || [user?.FirstName, user?.LastName].filter(Boolean).join(' ') || 'MJ User';
+    const displayName = ResolveProfileDisplayName(user, BrandDisplayName);
     const email = user?.Email || '—';
     const title = user?.Title || 'Member';
-    const initials = (() => {
-        const f = user?.FirstName?.charAt(0) ?? '';
-        const l = user?.LastName?.charAt(0) ?? '';
-        const fromName = (user?.Name ?? '').trim().charAt(0);
-        return (f + l).toUpperCase() || fromName.toUpperCase() || 'MJ';
-    })();
-    const workspaceUrl = Env.graphqlUrl;
+    const initials = ResolveProfileInitials(user, BrandDisplayName);
+    const workspaceUrl = ResolveActiveWorkspaceUrl(activeServerUrl, Env.graphqlUrl);
     const connectionLabel = formatConnectionStatus(status);
 
     const handleWorkspacePress = () => {
@@ -127,15 +127,12 @@ export default function ProfileScreen() {
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <View style={styles.header}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
-                    <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
-                </Pressable>
-                <Text style={styles.title}>Profile & settings</Text>
-                <View style={styles.iconBtn} />
+                <Text style={styles.title}>Profile &amp; settings</Text>
+                <Text style={styles.headerSub}>{connectionLabel} · {BrandDisplayName}</Text>
             </View>
 
-            <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-                <View style={styles.profileBlock}>
+            <ScrollView style={styles.body} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+                <View style={styles.profileCard}>
                     <View style={styles.avBig}><Text style={styles.avBigText}>{initials}</Text></View>
                     <Text style={styles.name}>{displayName}</Text>
                     <Text style={styles.email}>{email}</Text>
@@ -148,20 +145,47 @@ export default function ProfileScreen() {
                 <Text style={styles.sectionLabel}>PREFERENCES</Text>
                 <View style={styles.group}>
                     <SettingRow
-                        icon={<Icons.Sparkle size={16} color={Colors.ink2} strokeWidth={2} />}
+                        first
+                        icon={<Icons.Sparkle size={16} color={Colors.brand} strokeWidth={2} />}
                         label="Default agent"
                         sub="Who answers when you don't @mention"
                         value={defaultAgentName || 'Auto'}
                         onPress={() => setAgentPickerOpen(true)}
                     />
-                    <SettingRow
-                        testID="setting-appearance"
-                        icon={<Icons.Sliders size={16} color={Colors.ink2} strokeWidth={2} />}
-                        label="Appearance"
-                        sub="Follows system or pins light / dark palette"
-                        value={APPEARANCE_LABEL[Appearance]}
-                        onPress={() => CycleAppearance()}
-                    />
+                    <View style={styles.appearanceBlock}>
+                        <Pressable
+                            testID="setting-appearance"
+                            style={styles.appearanceHeader}
+                            onPress={() => CycleAppearance()}
+                        >
+                            <View style={styles.rowIcon}>
+                                <Icons.Sliders size={16} color={Colors.brand} strokeWidth={2} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.rowLabel}>Appearance</Text>
+                                <Text style={styles.rowSub}>Theme palette for light &amp; dark mode</Text>
+                            </View>
+                            <Text style={styles.rowValue}>{APPEARANCE_LABEL[Appearance]}</Text>
+                        </Pressable>
+                        <View style={styles.segmentTrack}>
+                            {(['system', 'light', 'dark'] as const).map((mode) => {
+                                const selected = Appearance === mode;
+                                return (
+                                    <Pressable
+                                        key={mode}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected }}
+                                        style={[styles.segmentPill, selected && styles.segmentPillActive]}
+                                        onPress={() => SetAppearance(mode)}
+                                    >
+                                        <Text style={[styles.segmentText, selected && styles.segmentTextActive]}>
+                                            {APPEARANCE_LABEL[mode]}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    </View>
                     <ToggleRow
                         icon={<Icons.Mic size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Voice responses"
@@ -181,7 +205,8 @@ export default function ProfileScreen() {
                 <Text style={styles.sectionLabel}>ACCOUNT</Text>
                 <View style={styles.group}>
                     <ToggleRow
-                        icon={<Icons.Pin size={16} color={Colors.ink2} />}
+                        first
+                        icon={<Icons.Shield size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Face ID app lock"
                         sub={biometricAvailable ? 'Lock when app goes to background' : 'Not available on this device'}
                         value={!!faceIdOn && biometricAvailable}
@@ -189,7 +214,7 @@ export default function ProfileScreen() {
                         onToggle={handleFaceIdToggle}
                     />
                     <SettingRow
-                        icon={<Icons.Database size={16} color={Colors.ink2} strokeWidth={2} />}
+                        icon={<Icons.Server size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Connected workspace"
                         sub={workspaceUrl}
                         value={connectionLabel}
@@ -197,12 +222,12 @@ export default function ProfileScreen() {
                     />
                 </View>
 
-                <Pressable style={styles.signOut} onPress={handleSignOut}>
+                <Pressable style={({ pressed }) => [styles.signOut, pressed && styles.rowPressed]} onPress={handleSignOut}>
                     <Text style={styles.signOutText}>Sign out</Text>
                 </Pressable>
 
                 <Text style={styles.versionFooter}>
-                    {FormatAppVersionFooter(authMethod)}
+                    {FormatAppVersionFooter(authMethod, { BrandDisplayName })}
                 </Text>
             </ScrollView>
 
@@ -221,7 +246,7 @@ export default function ProfileScreen() {
     );
 }
 
-function SettingRow({ icon, label, sub, value, arrow, onPress, testID }: {
+function SettingRow({ icon, label, sub, value, arrow, onPress, testID, first }: {
     icon: React.ReactNode;
     label: string;
     sub?: string;
@@ -229,11 +254,17 @@ function SettingRow({ icon, label, sub, value, arrow, onPress, testID }: {
     arrow?: boolean;
     onPress?: () => void;
     testID?: string;
+    first?: boolean;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable testID={testID} style={styles.row} onPress={onPress} disabled={!onPress}>
+        <Pressable
+            testID={testID}
+            style={({ pressed }) => [styles.row, !first && styles.rowDivider, pressed && styles.rowPressed]}
+            onPress={onPress}
+            disabled={!onPress}
+        >
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>
@@ -245,17 +276,27 @@ function SettingRow({ icon, label, sub, value, arrow, onPress, testID }: {
     );
 }
 
-function ToggleRow({ icon, label, sub, value, onToggle, disabled }: {
+function ToggleRow({ icon, label, sub, value, onToggle, disabled, first }: {
     icon: React.ReactNode;
     label: string;
     sub?: string;
     value: boolean;
     onToggle: () => void;
     disabled?: boolean;
+    first?: boolean;
 }) {
     const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable style={[styles.row, disabled && styles.rowDisabled]} onPress={onToggle} disabled={disabled}>
+        <Pressable
+            style={({ pressed }) => [
+                styles.row,
+                !first && styles.rowDivider,
+                disabled && styles.rowDisabled,
+                pressed && !disabled && styles.rowPressed,
+            ]}
+            onPress={onToggle}
+            disabled={disabled}
+        >
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>
@@ -269,37 +310,125 @@ function ToggleRow({ icon, label, sub, value, onToggle, disabled }: {
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
-    safe: { flex: 1, backgroundColor: Colors.bg },
-    header: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
-    iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
-    title: { flex: 1, textAlign: 'center', fontSize: 15, fontWeight: Type.semibold, color: Colors.ink },
+    safe: { flex: 1, backgroundColor: Colors.surface },
+    body: { flex: 1, backgroundColor: Colors.bg },
+    scrollContent: { paddingTop: 14, paddingBottom: 36 },
+    header: {
+        paddingHorizontal: 18,
+        paddingTop: 10,
+        paddingBottom: 12,
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
+    },
+    title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    headerSub: { fontSize: 12.5, color: Colors.ink3, marginTop: 2 },
 
-    profileBlock: { alignItems: 'center', paddingHorizontal: 24, paddingBottom: 18 },
-    avBig: { width: 78, height: 78, borderRadius: 39, backgroundColor: Colors.warn, alignItems: 'center', justifyContent: 'center', ...Shadow.cardLarge },
-    avBigText: { color: Colors.inverse, fontSize: 30, fontWeight: '700' },
-    name: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4, marginTop: 14, color: Colors.ink },
-    email: { fontSize: 13.5, color: Colors.ink3, marginTop: 4 },
-    orgPill: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, paddingHorizontal: 11, paddingVertical: 6, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: 999 },
-    orgDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: Colors.brand },
-    orgText: { fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
+    profileCard: {
+        alignItems: 'center',
+        marginHorizontal: 16,
+        paddingVertical: 22,
+        paddingHorizontal: 20,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        ...Shadow.card,
+    },
+    avBig: {
+        width: 74,
+        height: 74,
+        borderRadius: 37,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+        ...Shadow.cardLarge,
+    },
+    avBigText: { color: Colors.inverse, fontSize: 28, fontWeight: '700' },
+    name: { fontSize: 21, fontWeight: '700', letterSpacing: -0.4, marginTop: 12, color: Colors.ink },
+    email: { fontSize: 13.5, color: Colors.ink2, marginTop: 3 },
+    orgPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 12,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        backgroundColor: Colors.bg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: 999,
+    },
+    orgDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Colors.positive },
+    orgText: { fontSize: 12, color: Colors.ink2, fontWeight: Type.semibold },
 
-    sectionLabel: { paddingHorizontal: 22, paddingTop: 16, paddingBottom: 8, fontSize: 11, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.4 },
-    group: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, marginHorizontal: 14, marginBottom: 12, ...Shadow.card, overflow: 'hidden' },
+    sectionLabel: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8, fontSize: 11.5, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.3 },
+    group: {
+        backgroundColor: Colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: Radius.lg,
+        marginHorizontal: 16,
+        ...Shadow.card,
+        overflow: 'hidden',
+    },
 
-    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, paddingHorizontal: 14 },
+    rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    rowPressed: { backgroundColor: Colors.surface2 },
     rowDisabled: { opacity: 0.5 },
-    rowIcon: { width: 30, height: 30, borderRadius: 8, backgroundColor: Colors.surface2, alignItems: 'center', justifyContent: 'center' },
+    rowIcon: { width: 32, height: 32, borderRadius: 9, backgroundColor: Colors.surface2, alignItems: 'center', justifyContent: 'center' },
     rowLabel: { fontSize: 14.5, fontWeight: Type.medium, color: Colors.ink },
     rowSub: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
-    rowValue: { fontSize: 13, color: Colors.ink3 },
+    rowValue: { fontSize: 13, fontWeight: Type.medium, color: Colors.ink2 },
 
-    toggle: { width: 42, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
+    appearanceBlock: {
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+        paddingVertical: 13,
+        paddingHorizontal: 14,
+        gap: 10,
+    },
+    appearanceHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    segmentTrack: {
+        flexDirection: 'row',
+        backgroundColor: Colors.surface2,
+        borderRadius: Radius.md,
+        padding: 3,
+        gap: 3,
+    },
+    segmentPill: {
+        flex: 1,
+        paddingVertical: 7,
+        borderRadius: Radius.sm,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    segmentPillActive: {
+        backgroundColor: Colors.brand,
+        ...Shadow.card,
+    },
+    segmentText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.ink2 },
+    segmentTextActive: { color: Colors.inverse },
+
+    toggle: { width: 44, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
     toggleOff: { backgroundColor: Colors.line3 },
-    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: Colors.surface, alignSelf: 'flex-end', ...Shadow.card },
+    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#ffffff', alignSelf: 'flex-end', ...Shadow.card },
     toggleKnobOff: { alignSelf: 'flex-start' },
 
-    signOut: { margin: 14, padding: 14, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, alignItems: 'center' },
+    signOut: {
+        marginHorizontal: 16,
+        marginTop: 22,
+        marginBottom: 12,
+        padding: 14,
+        backgroundColor: Colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: Radius.lg,
+        alignItems: 'center',
+        ...Shadow.card,
+    },
     signOutText: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.danger },
 
-    versionFooter: { textAlign: 'center', fontSize: 11, color: Colors.ink3, marginTop: 8 },
+    versionFooter: { textAlign: 'center', fontSize: 11.5, color: Colors.ink3, marginTop: 4 },
 });

@@ -215,7 +215,7 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartC
   }
 
   private emitCategoryDrilldown(rawCategory: unknown, index: number): void {
-    const field = this.Config.categoryField;
+    const field = this.Model.CategoryField;
     if (!field) return;
     const scalar = NormalizeDrilldownScalarValue(rawCategory);
     const isBlank = scalar === null || scalar === '(Blank)';

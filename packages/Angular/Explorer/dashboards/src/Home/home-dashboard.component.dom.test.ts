@@ -3197,7 +3197,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 
@@ -3235,7 +3234,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
       expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
       expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
@@ -3372,7 +3370,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 
