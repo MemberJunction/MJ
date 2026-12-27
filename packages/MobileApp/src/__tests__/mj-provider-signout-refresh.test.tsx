@@ -203,8 +203,10 @@ vi.mock('@/components/home/approvals-store', () => ({
     MobileApprovalsStore: { Instance: { Reset: vi.fn() } },
 }));
 
+import { ClearFreshLoginRequired, IsFreshLoginRequired } from '@/auth/fresh-login';
+import { ConsumePendingChatHandoff, SetPendingChatHandoff } from '@/data/pending-chat-handoff';
 import { MobileInboxStore } from '@/inbox/inbox-store';
-import { MJProviderRoot, UseMJ } from '@/providers/mj-provider';
+import { GetMobileLocalStorageProvider, MJProviderRoot, UseMJ } from '@/providers/mj-provider';
 
 type MJContextSnapshot = ReturnType<typeof UseMJ>;
 
@@ -653,6 +655,52 @@ describe('MJProviderRoot sign-out token refresh during authenticated cleanup (Cy
             await flushMicrotasks();
         });
         expect(stateRef.current?.status).toBe('no-token');
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('raises fresh-login flag, clears staged chat handoff, wipes MMKV cache, and bounds hung UnregisterDeviceToken on signOut()', async () => {
+        ClearFreshLoginRequired();
+        const convId = '11111111-2222-3333-4444-555555555555';
+        SetPendingChatHandoff(convId, 'Unsent prompt', null);
+        await GetMobileLocalStorageProvider().SetItem('cached-key', { value: 42 }, 'DatasetCache');
+
+        // Simulate a hung UnregisterDeviceToken (MJAPI unreachable) so signOut must not wedge.
+        mocks.unregisterDeviceToken.mockImplementation(() => new Promise<boolean>(() => undefined));
+
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await flushMicrotasks();
+        });
+
+        try {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            await TestRenderer.act(async () => {
+                const signOutPromise = stateRef.current!.signOut();
+                await vi.advanceTimersByTimeAsync(3_500);
+                await signOutPromise;
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+
+        expect(stateRef.current?.status).toBe('no-token');
+        expect(IsFreshLoginRequired()).toBe(true);
+        expect(ConsumePendingChatHandoff(convId)).toBeNull();
+        expect(await GetMobileLocalStorageProvider().GetItem('cached-key', 'DatasetCache')).toBeNull();
 
         await TestRenderer.act(async () => {
             renderer.unmount();

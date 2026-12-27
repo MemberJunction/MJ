@@ -547,7 +547,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
         ResetMentionCaches();
         resetRegisteredEnginesForTestIsolation();
         StartupManager.Instance.Reset();
-        await GetMobileLocalStorageProvider().ClearCategory('__all__').catch(() => undefined);
+        GetMobileLocalStorageProvider().ClearAll();
         // Clear any leftover global GraphQLDataProvider / Metadata.Provider singletons between tests.
         const g = GetGlobalObjectStore();
         if (g) {
@@ -796,11 +796,11 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
     });
 
     it('F-1a: forces full reload on Workspace B after first boot on A is cancelled by signOut and A resolves late in the background', async () => {
-        // Hold A's first GetCurrentUser inside setupGraphQLClient until after signOut() cancels the boot.
+        // Hold A's first GetAllMetadata inside setupGraphQLClient until after signOut() cancels the boot.
         let releaseFirstBootA!: () => void;
         let heldOnce = false;
-        const originalGetCurrentUser = getCurrentUserSpy.getMockImplementation()!;
-        getCurrentUserSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+        const originalGetAllMetadata = getAllMetadataSpy.getMockImplementation()!;
+        getAllMetadataSpy.mockImplementation(async function (this: GraphQLDataProvider) {
             const fixture = resolveFixtureForProvider(this);
             if (fixture === WORKSPACE_A && !heldOnce) {
                 heldOnce = true;
@@ -808,7 +808,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                     releaseFirstBootA = resolve;
                 });
             }
-            return originalGetCurrentUser.call(this);
+            return originalGetAllMetadata.call(this);
         });
 
         const stateRef: { current: MJContextSnapshot | null } = { current: null };
@@ -882,8 +882,8 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                 notifyReachedHook = resolve;
             });
             let timedOutOnce = false;
-            const originalGetCurrentUser = getCurrentUserSpy.getMockImplementation()!;
-            getCurrentUserSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+            const originalGetAllMetadata = getAllMetadataSpy.getMockImplementation()!;
+            getAllMetadataSpy.mockImplementation(async function (this: GraphQLDataProvider) {
                 const fixture = resolveFixtureForProvider(this);
                 if (fixture === WORKSPACE_A && !timedOutOnce) {
                     timedOutOnce = true;
@@ -892,7 +892,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                         releaseTimedOutA = resolve;
                     });
                 }
-                return originalGetCurrentUser.call(this);
+                return originalGetAllMetadata.call(this);
             });
 
             const stateRef: { current: MJContextSnapshot | null } = { current: null };
