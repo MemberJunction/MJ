@@ -5811,7 +5811,7 @@ describe('Canvas workspace layout and connected records', () => {
     const ctrl = new MJInboxWorkspaceController({ Data: data, Callbacks: { OnLayoutChange: changed } });
     ctrl.Mount(host);
     try {
-      const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!;
+      const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock [data-testid="inbox-composer-textarea"]')!;
       draft.value = 'Keep my reply';
       draft.dispatchEvent(new Event('input', { bubbles: true }));
       expect(host.querySelector('.mj-inbox-classic')).toBeTruthy();
@@ -5828,7 +5828,7 @@ describe('Canvas workspace layout and connected records', () => {
       element(host, 'inbox-view-mode-classic').click();
       element(host, 'inbox-utility-close').click();
       expect(ctrl.GetLayoutPrefs()).toMatchObject({ ThreadViewMode: 'classic', Density: 'compact' });
-      expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!.value).toBe('Keep my reply');
+      expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock [data-testid="inbox-composer-textarea"]')!.value).toBe('Keep my reply');
     } finally { ctrl.Destroy(); }
   });
 
@@ -5892,7 +5892,7 @@ describe('Canvas workspace layout and connected records', () => {
     ctrl.Mount(host);
     const before = document.body.style.userSelect;
     try {
-      expect(host.querySelectorAll('[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
+      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
       expect(host.querySelector('[data-testid="inbox-composer-resizer"]')?.getAttribute('aria-orientation')).toBe('horizontal');
       expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
       for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {

@@ -6620,7 +6620,7 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
       enforceOwnerThreadReadRls: true,
     });
 
-    // 1. UpdateDraft editing only BodyPlainText clears BodyHTML so SendDraft never sends old HTML.
+    // 1. UpdateDraft editing only BodyPlainText clears stale BodyHTML; SendDraft then renders fresh safe HTML.
     const updRes = await svc.UpdateDraft(provider, alice, draftUpdatePathId, {
       BodyPlainText: 'Corrected $100',
     });
@@ -6630,16 +6630,16 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
     expect(sendAfterUpd.Success).toBe(true);
     const call1 = dispatched.find((d) => d.Subject === 'Wire amount');
     expect(call1?.BodyPlainText).toBe('Corrected $100');
-    expect(call1?.BodyHTML ?? null).toBeNull();
+    expect(call1?.BodyHTML).toBe('<p>Corrected $100</p>');
 
-    // 2. SendDraft inline editing only BodyPlainText clears BodyHTML before dispatch.
+    // 2. SendDraft inline editing only BodyPlainText replaces stale BodyHTML with freshly rendered HTML before dispatch.
     const sendInlineRes = await svc.SendDraft(provider, alice, draftSendInlinePathId, {
       BodyPlainText: 'Corrected inline $200',
     });
     expect(sendInlineRes.Success).toBe(true);
     const call2 = dispatched.find((d) => d.Subject === 'Inline wire amount');
     expect(call2?.BodyPlainText).toBe('Corrected inline $200');
-    expect(call2?.BodyHTML ?? null).toBeNull();
+    expect(call2?.BodyHTML).toBe('<p>Corrected inline $200</p>');
 
     // 3. Unchanged BodyPlainText preserves existing BodyHTML.
     const noopUpd = await svc.UpdateDraft(provider, alice, draftPreserveHtmlId, {
@@ -7120,10 +7120,10 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
       expect(cancelledEntity.BodyHTML).toBeNull();
       expect(tables['MJ: Inbox Messages'][0].BodyHTML).toBeNull();
 
-      // SendDraft must dispatch the corrected text with null HTML — old HTML never reaches DispatchMessage.
+      // SendDraft must dispatch the corrected text with freshly rendered safe HTML — old HTML never reaches DispatchMessage.
       const sendRes = await svc.SendDraft(provider, alice, cancelledDraftId);
       expect(sendRes.Success).toBe(true);
-      expect(dispatched).toEqual([{ Subject: 'Wire amount', BodyPlainText: 'Corrected $100', BodyHTML: null }]);
+      expect(dispatched).toEqual([{ Subject: 'Wire amount', BodyPlainText: 'Corrected $100', BodyHTML: '<p>Corrected $100</p>' }]);
 
       // 2. Editing BOTH BodyPlainText and BodyHTML preserves the newly supplied BodyHTML.
       const bothEntity = loadSavedEntity(tables['MJ: Inbox Messages'][1]);
