@@ -283,7 +283,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'Angular/Generic/agent-requests/src/lib/panels/agent-request-panel/agent-request-panel.component.ts': 3,
     'Angular/Generic/artifacts/src/lib/components/artifact-viewer-panel.component.ts': 1,
     'Angular/Generic/artifacts/src/lib/components/context-menu/mj-context-menu.component.ts': 2,
-    'Angular/Generic/artifacts/src/lib/services/document-collaboration.service.ts': 1,
     'Angular/Generic/artifacts/src/lib/utils/artifact-dom-capture.ts': 4,
     'Angular/Generic/base-forms/src/lib/comments/record-comments.component.ts': 3,
     'Angular/Generic/base-forms/src/lib/field/default-fk-lookup-strategy.ts': 1,
