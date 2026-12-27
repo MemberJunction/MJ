@@ -625,6 +625,7 @@ export class AgentSpecSync {
             ID: agent.ID,
             Name: agent.Name || '',
             Description: agent.Description || undefined,
+            CategoryID: agent.CategoryID || undefined,
             TypeID: agent.TypeID || undefined,
             Status: agent.Status || undefined,
             IconClass: agent.IconClass || undefined,
@@ -663,6 +664,7 @@ export class AgentSpecSync {
             ChatHandlingOption: agent.ChatHandlingOption || undefined,
             MaxSubAgentConsultRounds: agent.MaxSubAgentConsultRounds ?? undefined,
             TypeConfiguration: agent.TypeConfiguration,
+            AgentTypePromptParams: this.parseJsonField<Record<string, unknown>>(agent.AgentTypePromptParams) ?? undefined,
             Isolation: agent.Isolation ?? 'InProcess',
             DefaultArtifactTypeID: agent.DefaultArtifactTypeID || undefined,
             OwnerUserID: agent.OwnerUserID || undefined,
@@ -977,6 +979,9 @@ export class AgentSpecSync {
         // Map spec to entity fields
         agentEntity.Name = this.Spec.Name;
         agentEntity.Description = this.Spec.Description || null;
+        if (this.Spec.CategoryID !== undefined) {
+            agentEntity.CategoryID = this.Spec.CategoryID || null;
+        }
         agentEntity.IconClass = this.Spec.IconClass || null;
         agentEntity.LogoURL = this.Spec.LogoURL || null;
         agentEntity.ParentID = this.Spec.ParentID || null;
@@ -1030,6 +1035,13 @@ export class AgentSpecSync {
         agentEntity.ChatHandlingOption = this.Spec.ChatHandlingOption || null;
         agentEntity.MaxSubAgentConsultRounds = this.Spec.MaxSubAgentConsultRounds ?? null;
         if (this.Spec.TypeConfiguration !== undefined) agentEntity.TypeConfiguration = this.Spec.TypeConfiguration;
+        if (this.Spec.AgentTypePromptParams !== undefined) {
+            agentEntity.AgentTypePromptParams = this.Spec.AgentTypePromptParams === null
+                ? null
+                : typeof this.Spec.AgentTypePromptParams === 'string'
+                    ? this.Spec.AgentTypePromptParams
+                    : JSON.stringify(this.Spec.AgentTypePromptParams);
+        }
         if (this.Spec.Isolation !== undefined) {
             agentEntity.Isolation = this.Spec.Isolation;
         }

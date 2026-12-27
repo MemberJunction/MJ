@@ -518,6 +518,68 @@ describe('AgentSpecSync', () => {
       await internals.saveRelatedSubAgent('agent-1', mappedRel);
       expect(savedRelEntity.ChatHandlingOption).toBe('Consult');
     });
+
+    it('should round-trip CategoryID and AgentTypePromptParams and preserve them when omitted on update', async () => {
+      const savedAgentEntity: Record<string, unknown> = {
+        ID: '00000000-0000-4000-8000-000000000010',
+        CategoryID: '00000000-0000-4000-8000-000000000020',
+        AgentTypePromptParams: JSON.stringify({ enableBindingRequests: true }),
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        Validate: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
+      };
+
+      const mockProvider = {
+        GetEntityObject: vi.fn().mockResolvedValue(savedAgentEntity),
+      } as unknown as import('@memberjunction/core').IMetadataProvider;
+
+      const mockUser = { ID: 'user-1' } as unknown as import('@memberjunction/core').UserInfo;
+      const sync = new AgentSpecSync({ Name: 'VIP Draft Agent' }, mockUser, mockProvider);
+      const internals = sync as unknown as {
+        mapEntitiesToRawSpec: (...args: unknown[]) => import('@memberjunction/ai-core-plus').AgentSpec;
+        saveAgentEntity: (validate: boolean) => Promise<string>;
+      };
+
+      const mapped = internals.mapEntitiesToRawSpec(
+        {
+          ID: '00000000-0000-4000-8000-000000000010',
+          Name: 'VIP Draft Agent',
+          CategoryID: '00000000-0000-4000-8000-000000000020',
+          AgentTypePromptParams: JSON.stringify({ enableBindingRequests: true }),
+          Status: 'Active',
+          InvocationMode: 'Any',
+        },
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+      );
+
+      expect(mapped.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
+      expect(mapped.AgentTypePromptParams).toEqual({ enableBindingRequests: true });
+
+      const saveSync = new AgentSpecSync(mapped, mockUser, mockProvider);
+      await (saveSync as unknown as typeof internals).saveAgentEntity(false);
+      expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
+      expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
+
+      // Omitting CategoryID and AgentTypePromptParams on an update must preserve existing entity values
+      const updateWithoutOptional = new AgentSpecSync(
+        {
+          ID: '00000000-0000-4000-8000-000000000010',
+          Name: 'VIP Draft Agent Renamed',
+          StartingPayloadValidationMode: 'Fail',
+        },
+        mockUser,
+        mockProvider,
+      );
+      await (updateWithoutOptional as unknown as typeof internals).saveAgentEntity(false);
+      expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
+      expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
+    });
   });
 
   describe('spec with prompts', () => {

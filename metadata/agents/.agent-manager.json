@@ -13,6 +13,9 @@
       "PayloadSelfWritePaths": [
         "ID"
       ],
+      "AgentTypePromptParams": {
+        "enableBindingRequests": true
+      },
       "TypeConfiguration": {
         "realtime": {
           "directActions": {
@@ -56,6 +59,85 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:33.698Z",
             "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "CONNECTED_ACCOUNT_TYPES",
+            "Description": "Available User Connected Account Types (Microsoft 365, Google, Slack, etc.) so Agent Manager grounds integration and binding guidance to real configured providers",
+            "SourceType": "RunView",
+            "EntityName": "MJ: User Connected Account Types",
+            "ExtraFilter": "Status = 'Active'",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Code",
+              "Category",
+              "Description",
+              "IsEnabledForOrg"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 2,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "089AB1C4-E156-49C6-AE76-BCCA946BADA5"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AGENT_CATEGORIES",
+            "Description": "Real MJ: AI Agent Categories so newly created agents are grounded to valid CategoryIDs",
+            "SourceType": "RunView",
+            "EntityName": "MJ: AI Agent Categories",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Description"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 3,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "8FD38A51-9E98-45A8-8927-802398247AA6"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AGENT_TYPES",
+            "Description": "Real MJ: AI Agent Types (Loop, Flow, etc.) with authoritative GUIDs",
+            "SourceType": "RunView",
+            "EntityName": "MJ: AI Agent Types",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Description"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 4,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "D88AB3A2-B442-400E-9BFD-98FDE58C5CC8"
           }
         }
       ],
@@ -391,6 +473,85 @@
                   "lastModified": "2025-12-30T23:07:33.900Z",
                   "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
                 }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "CONNECTED_ACCOUNT_TYPES",
+                  "Description": "Available User Connected Account Types for least-privilege provider and scope design",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: User Connected Account Types",
+                  "ExtraFilter": "Status = 'Active'",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Code",
+                    "Category",
+                    "Description",
+                    "IsEnabledForOrg"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 2,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "DC6FDBDF-87E3-49AB-8A7B-E67CA4ACE7E2"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_CATEGORIES",
+                  "Description": "Available MJ: AI Agent Categories for grounding CategoryID",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Categories",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 3,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "B1944561-5D03-47E9-A2BA-E9CFECA8A654"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_TYPES",
+                  "Description": "Available MJ: AI Agent Types (Loop, Flow, etc.) with real GUIDs",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Types",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 4,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "238C72B7-EB65-405B-B1A7-242B8971368B"
+                }
               }
             ],
             "MJ: AI Agent Prompts": [
@@ -576,6 +737,56 @@
                   "lastModified": "2025-12-30T23:07:34.027Z",
                   "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
                 }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_CATEGORIES",
+                  "Description": "Real MJ: AI Agent Categories for validating CategoryID",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Categories",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 2,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "4E9306D5-20E8-4055-B9CD-449689C8218B"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_TYPES",
+                  "Description": "Real MJ: AI Agent Types for grounding TypeID GUIDs",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Types",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 3,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "4154B101-9246-4113-A1EA-248753DC1CE8"
+                }
               }
             ],
             "MJ: AI Agent Prompts": [
@@ -687,6 +898,24 @@
           "sync": {
             "lastModified": "2026-08-20T22:30:09.013Z",
             "checksum": "2987bdd9ee2664d341badc9a4cf948345176e603d40994f43692a8451898140c"
+          }
+        }
+      ],
+      "MJ: AI Agent Rubrics": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "RubricID": "@lookup:MJ: Rubrics.Name=Agent Manager Quality",
+            "Purpose": "Evaluation",
+            "IsDefault": true,
+            "Status": "Active",
+            "EvaluatorConfig": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Agent Manager"
+            }
+          },
+          "primaryKey": {
+            "ID": "4CFB2C2D-DA9B-4824-8F70-B5ACFD07BEAB"
           }
         }
       ]

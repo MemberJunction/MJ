@@ -10,6 +10,18 @@ import type { SubAgentOutputMapping } from './sub-agent-output-mapping';
 export interface AgentSpec {
     /** Serialized type-specific JSON, e.g. IFlowAgentTypeConfiguration for Flow agents. */
     TypeConfiguration?: string | null;
+
+    /**
+     * Optional `MJ: AI Agent Categories` ID grounding the agent into a real category.
+     */
+    CategoryID?: string;
+
+    /**
+     * Agent-type prompt parameter overrides (e.g. `{ enableBindingRequests: true }` for Loop
+     * agents that surface `#8305` Universal Binding Request Cards inline in chat). Accepts
+     * either an object or its serialized JSON string; persisted as JSON text.
+     */
+    AgentTypePromptParams?: string | Record<string, unknown> | null;
     /**
      * Detailed markdown formatted requirements that explain the business goals of the agent without
      * specific technical implementation details.
@@ -186,9 +198,10 @@ export interface AgentSpec {
     OwnerUserID?: string;
 
     /**
-    * Controls how the agent can be invoked: Any (default - can be top-level or sub-agent), Top-Level (only callable as primary agent), Sub-Agent (only callable as sub-agent). Used to filter available agents in tools like Sage.
-    */
-    InvocationMode?: 'Any' | 'Sub-Agent' | 'Top-Level';
+     * Controls how the agent can be invoked. Derived from `MJAIAgentEntity['InvocationMode']`
+     * so valid values stay in lockstep with the database CHECK constraint.
+     */
+    InvocationMode?: MJAIAgentEntity['InvocationMode'];
 
     /**
      * Array of actions that are included within this agent
