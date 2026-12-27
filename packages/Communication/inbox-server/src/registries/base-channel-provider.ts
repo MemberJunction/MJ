@@ -642,6 +642,10 @@ export interface InboxDispatchInput {
   Attachments?: ReadonlyArray<InboxOutboundAttachment>;
   ComposeTarget?: InboxComposeTarget | null;
   CalendarResponse?: InboxCalendarRsvpResponse | null;
+  /** Optional MJ Inbox Thread ID stamped onto outbound headers (e.g., Gmail X-MJ-Thread-ID). */
+  CorrelationThreadID?: string | null;
+  /** Optional MJ Inbox Message ID stamped onto outbound headers (e.g., Gmail X-MJ-Message-ID). */
+  CorrelationMessageID?: string | null;
 }
 
 /**
@@ -721,6 +725,7 @@ export function DeriveSourceChannelKind(
     case 'SharedMailbox':
       return 'Shared Mailbox';
     case 'OutlookGraph':
+    case 'GmailOAuth':
     case 'LocalJsonMultiSource':
       return 'Email';
     default:
@@ -1231,7 +1236,7 @@ export class InboxChannelRegistry {
 }
 
 /** Shared base helper providing fail-closed audience hashing. */
-abstract class AudienceAwareChannelProviderBase extends BaseInboxChannelProvider {
+export abstract class AudienceAwareChannelProviderBase extends BaseInboxChannelProvider {
   public ResolveReplyAudience(
     recipients: ReadonlyArray<InboxRecipient>,
     secret: string,
@@ -1964,7 +1969,7 @@ function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArra
  * Callers MUST only invoke this when the provider explicitly declared HTML AND has not
  * already converted the body to plain text (F-20).
  */
-function stripHtmlToPlainText(html: string): string {
+export function StripHtmlToPlainText(html: string): string {
   if (!html) return '';
   return html
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
@@ -4104,7 +4109,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         }
         const rawContent = m.body?.content ?? '';
         const isHtml = (m.body?.contentType ?? '').trim().toLowerCase() === 'html';
-        const plainText = isHtml ? stripHtmlToPlainText(rawContent) : rawContent.trim();
+        const plainText = isHtml ? StripHtmlToPlainText(rawContent) : rawContent.trim();
         if (!plainText && !rawContent.trim()) continue;
 
         const senderId = m.from?.user?.id?.trim() || '';
@@ -4798,7 +4803,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       existingIds.add(normalizedDetailId);
     }
 
-    return persistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
+    return PersistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
   }
 
   public override async ValidateOutboundDispatch(
@@ -5559,7 +5564,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       };
     });
 
-    return persistNormalizedSyncItems(ctx, syncItems, 'LocalJsonMultiSourceInboxProvider.SyncAccount');
+    return PersistNormalizedSyncItems(ctx, syncItems, 'LocalJsonMultiSourceInboxProvider.SyncAccount');
   }
 
   private async loadExistingProviderMessageIds(ctx: InboxChannelProviderContext): Promise<Set<string>> {
@@ -6537,7 +6542,7 @@ function sortMessagesChronologically(messages: ReadonlyArray<GetMessageMessage>)
     .map((entry) => entry.raw);
 }
 
-interface NormalizedSyncItem {
+export interface NormalizedSyncItem {
   ProviderThreadID: string;
   ProviderMessageID: string;
   InternetMessageID?: string | null;
@@ -6571,7 +6576,7 @@ interface NormalizedSyncItem {
  * the incremental cursor strictly before the earliest failed message's timestamp so dedupe
  * handles re-fetch and retries succeed on the next incremental sync.
  */
-async function persistNormalizedSyncItems(
+export async function PersistNormalizedSyncItems(
   ctx: InboxChannelProviderContext,
   items: ReadonlyArray<NormalizedSyncItem>,
   logContext: string,
@@ -6696,7 +6701,7 @@ async function persistFetchedMessages(
     const extractedHtml = isDeclaredHtml ? declared.Content : null;
     const plainBody =
       isDeclaredHtml && rawBody === declared.Content
-        ? stripHtmlToPlainText(declared.Content)
+        ? StripHtmlToPlainText(declared.Content)
         : rawBody;
     const rawTime = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
     const receivedAt = rawTime ?? new Date();
@@ -6726,7 +6731,7 @@ async function persistFetchedMessages(
     });
   }
 
-  return persistNormalizedSyncItems(ctx, items, 'persistFetchedMessages');
+  return PersistNormalizedSyncItems(ctx, items, 'persistFetchedMessages');
 }
 
 interface DispatchCommunicationOptions {

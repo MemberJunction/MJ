@@ -44,6 +44,47 @@
   },
   {
     "fields": {
+      "Name": "GmailOAuth",
+      "DisplayName": "Gmail",
+      "Description": "First-party Gmail mail channel via delegated Google OAuth (Gmail REST API v1 with incremental historyId sync, bidirectional labels/read/archive/star, and X-MJ-Thread-ID outbound correlation headers).",
+      "DriverClass": "GmailOAuth",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=google",
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": true
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": false,
+        "PushTransport": "PubSub",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 180,
+        "DeletionSemantics": "ProbeConfirmed",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsSourceTags": true,
+        "SupportsSourceCorrelationMetadata": false
+      },
+      "Icon": "fa-solid fa-envelope",
+      "BrandToken": "--mj-inbox-channel-gmail",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 180,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C260BFB6-136E-483A-AB12-48CEDFC22B3F"
+    }
+  },
+  {
+    "fields": {
       "Name": "TeamsDelegatedChat",
       "DisplayName": "Teams",
       "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API via /me/chats; never app-only export).",
