@@ -68,6 +68,10 @@ export interface InboxComposeModalControllerOptions {
   OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
   /** Internal workspace hook invoked when an existing Compose draft was re-queued in place via `OnSendDraft`. */
   OnDraftResentInPlace?: (draftMessageID: string, result: InboxSendResultModel) => void;
+  /** User preference: whether external sends require explicit confirmation checkbox (default false). */
+  RequireExternalConfirmation?: boolean;
+  /** User preference: configured Undo Send delay in seconds (`0` = send immediately, default `0`). */
+  UndoSendDelaySeconds?: number;
 }
 
 /** Standalone L1 Vanilla DOM New Message Compose Modal controller. */
@@ -166,6 +170,9 @@ export class MJInboxComposeModalController {
 
     // Skip clobbering active text inputs if the modal is already open and caller only updated background data.
     if (wasOpen && this.options.IsOpen && next.IsOpen === undefined) {
+      if (this.container) {
+        this.renderGuardrailInPlace(this.container.ownerDocument);
+      }
       this.updateSubmitButton();
       return;
     }
@@ -384,16 +391,33 @@ export class MJInboxComposeModalController {
     return true;
   }
 
+  private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
+    return ValidateComposerDraft(draft, this.options.Governance, {
+      RequireExternalConfirmation: this.options.RequireExternalConfirmation,
+    });
+  }
+
+  private getEffectiveUndoSeconds(): number {
+    return Math.max(
+      0,
+      this.options.Governance.EffectivePolicy.UndoWindowSeconds ?? 0,
+      this.options.UndoSendDelaySeconds ?? 0,
+    );
+  }
+
   private buildHeader(doc: Document): HTMLElement {
     const header = CreateEl(doc, 'div', 'mj-inbox-modal-header');
     const titleWrap = CreateEl(doc, 'div');
+    const undoSec = this.getEffectiveUndoSeconds();
     titleWrap.append(
       CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'New Message'),
       CreateEl(
         doc,
         'p',
         'mj-inbox-modal-sub',
-        'Dispatched through your connected account with Server Undo Outbox.',
+        undoSec > 0
+          ? `Dispatched through your connected account with ${undoSec}s Undo.`
+          : 'Dispatched immediately through your connected account.',
       ),
     );
     const closeBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '×', 'inbox-compose-close');
@@ -427,7 +451,7 @@ export class MJInboxComposeModalController {
       };
       const unbacked = FindUnbackedAttachments(this.draft);
       if (unbacked.length > 0) {
-        this.errorMessage = ValidateComposerDraft(this.draft, this.options.Governance).BlockingReason;
+        this.errorMessage = this.validateDraft(this.draft).BlockingReason;
       } else {
         this.errorMessage = null;
       }
@@ -926,7 +950,7 @@ export class MJInboxComposeModalController {
     this.guardrailListeners.Clear();
     ClearEl(host);
 
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
     if (!validation.RequiresExternalAck) {
       return;
     }
@@ -958,7 +982,7 @@ export class MJInboxComposeModalController {
   private syncAudienceAreaInPlace(): void {
     if (!this.container || !this.options.IsOpen) return;
     const doc = this.container.ownerDocument;
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
 
     // Refresh chip external styling in place without rebuilding any input elements
     const roleLists: Record<RecipientRoleKey, InboxComposerDraftState['To']> = {
@@ -999,8 +1023,9 @@ export class MJInboxComposeModalController {
   }
 
   private buildFooter(doc: Document): HTMLElement {
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
+    const undoSec = this.getEffectiveUndoSeconds();
 
     // MJ Convention: Primary action on LEFT, Cancel on RIGHT
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
@@ -1008,8 +1033,12 @@ export class MJInboxComposeModalController {
       doc,
       'mj-inbox-btn-primary',
       this.isSending
-        ? 'Queueing...'
-        : `Send (${this.options.Governance.EffectivePolicy.UndoWindowSeconds}s Undo)`,
+        ? undoSec > 0
+          ? 'Queueing...'
+          : 'Sending...'
+        : undoSec > 0
+          ? `Send (${undoSec}s Undo)`
+          : 'Send',
       'inbox-compose-send-btn',
     );
     sendBtn.disabled = !this.canAttemptSend(validation);
@@ -1057,11 +1086,16 @@ export class MJInboxComposeModalController {
       '[data-testid="inbox-compose-send-btn"]',
     );
     if (!btn) return;
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
+    const undoSec = this.getEffectiveUndoSeconds();
     btn.disabled = !this.canAttemptSend(validation);
     btn.textContent = this.isSending
-      ? 'Queueing...'
-      : `Send (${this.options.Governance.EffectivePolicy.UndoWindowSeconds}s Undo)`;
+      ? undoSec > 0
+        ? 'Queueing...'
+        : 'Sending...'
+      : undoSec > 0
+        ? `Send (${undoSec}s Undo)`
+        : 'Send';
   }
 
   private commitPendingRecipientsBeforeSend(): {
@@ -1143,7 +1177,7 @@ export class MJInboxComposeModalController {
       return;
     }
 
-    let validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    let validation = this.validateDraft(this.draft);
     if (!validation.CanSend) {
       this.showValidationBlockingError(validation.BlockingReason, commitResult.CommittedAny);
       return;
@@ -1182,7 +1216,7 @@ export class MJInboxComposeModalController {
         if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
           return;
         }
-        validation = ValidateComposerDraft(this.draft, this.options.Governance);
+        validation = this.validateDraft(this.draft);
         if (!validation.CanSend) {
           this.errorMessage = validation.BlockingReason;
           return;
@@ -1269,17 +1303,23 @@ export class MJInboxComposeModalController {
     payload: InboxComposeSubmission,
   ): Promise<InboxSendResultModel> {
     try {
+      const undoSec = this.getEffectiveUndoSeconds();
       return this.options.OnSendMessage
         ? await this.options.OnSendMessage(payload)
-        : {
-            Success: true,
-            MessageID: `compose-${Date.now()}`,
-            OutboxState: 'Queued',
-            OutboxSendsAt: new Date(
-              Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
-            ).toISOString(),
-            AudienceHash: payload.ExpectedAudienceHash ?? undefined,
-          };
+        : undoSec > 0
+          ? {
+              Success: true,
+              MessageID: `compose-${Date.now()}`,
+              OutboxState: 'Queued',
+              OutboxSendsAt: new Date(Date.now() + undoSec * 1000).toISOString(),
+              AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+            }
+          : {
+              Success: true,
+              MessageID: `compose-${Date.now()}`,
+              OutboxState: 'Sent',
+              AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+            };
     } catch (err) {
       return {
         Success: false,

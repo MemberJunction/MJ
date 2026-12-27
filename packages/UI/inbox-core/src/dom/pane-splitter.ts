@@ -23,6 +23,10 @@ export class InboxPaneSplitters {
     private readonly commit: () => void,
   ) {}
 
+  public IsDragging(): boolean {
+    return Boolean(this.endDrag);
+  }
+
   public Destroy(): void {
     this.endDrag?.();
     this.listeners.Clear();

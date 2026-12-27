@@ -5299,9 +5299,11 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
       area.value = 'INTERNAL: strictly confidential - our walk-away price is 40k.';
       area.dispatchEvent(new Event('input'));
-      const extAck = el.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
-      extAck.checked = true;
-      extAck.dispatchEvent(new Event('change'));
+      const extAck = el.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]');
+      if (extAck) {
+        extAck.checked = true;
+        extAck.dispatchEvent(new Event('change'));
+      }
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
       await Promise.resolve();
       await Promise.resolve();
@@ -5735,7 +5737,9 @@ describe('Connected Inbox layout preferences', () => {
     });
     const next: InboxWorkspaceLayoutPrefs = {
       NavMode: 'slim', NavCollapsed: false, NavWidth: 226, ListCollapsed: true, ListWidth: 333,
-      InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline', HtmlEmailCanvasMode: 'match-theme',
+      InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline',
+      HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
+      AutoSyncIntervalSeconds: 90,
     };
     try {
       const first = mount();
@@ -5765,6 +5769,108 @@ describe('Connected Inbox layout preferences', () => {
     } finally {
       read.mockRestore();
       save.mockRestore();
+    }
+  });
+
+  it('batches OnSyncAllAccounts with a single in-place refresh (no IsLoading flash, no success toast) and runs silent background auto-sync', async () => {
+    vi.useFakeTimers();
+    const syncCalls: string[] = [];
+    let listThreadsCalls = 0;
+    const provider = createMockProvider(async (opKey, input) => {
+      if (opKey === 'Inbox.ListChannels') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ChannelTypesJSON: JSON.stringify([
+              {
+                ID: 'ch-outlook',
+                Name: 'OutlookGraph',
+                DisplayName: 'Outlook',
+                DriverClass: 'OutlookGraph',
+                Category: 'First Party',
+                AuthMode: 'OAuthDelegated',
+                CapabilitiesJSON: '{}',
+                Icon: 'fa-solid fa-envelope',
+                IsActive: true,
+              },
+            ]),
+            AccountsJSON: JSON.stringify([
+              {
+                ID: 'acct-1',
+                ChannelTypeID: 'ch-outlook',
+                AccountScope: 'Personal',
+                DisplayLabel: 'Work Outlook',
+                AddressOrHandle: 'amith@bluecypress.io',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+              {
+                ID: 'acct-2',
+                ChannelTypeID: 'ch-outlook',
+                AccountScope: 'Personal',
+                DisplayLabel: 'Second Account',
+                AddressOrHandle: 'amith2@bluecypress.io',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+            ]),
+          },
+        };
+      }
+      if (opKey === 'Inbox.ListThreads') {
+        listThreadsCalls++;
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ThreadsJSON: '[]', ThreadSummariesJSON: '[]', TotalCount: 0 } };
+      }
+      if (opKey === 'Inbox.ListRules') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+      }
+      if (opKey === 'Inbox.GetEffectiveGovernancePolicy') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+        };
+      }
+      if (opKey === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+      }
+      if (opKey === 'Inbox.SyncAccount') {
+        syncCalls.push((input as { AccountID: string }).AccountID);
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { Success: true, AccountID: (input as { AccountID: string }).AccountID, SyncedThreads: 2, SyncedMessages: 2 },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const notifications: Array<{ Message: string; Style: string }> = [];
+    const sub = fixture.componentInstance.Notification.subscribe((e) => notifications.push(e));
+    try {
+      fixture.detectChanges();
+      await vi.advanceTimersByTimeAsync(0);
+      const listBeforeSync = listThreadsCalls;
+
+      await fixture.componentInstance.SyncAllActiveAccounts({ Silent: false });
+      expect(syncCalls).toEqual(['acct-1', 'acct-2']);
+      expect(listThreadsCalls - listBeforeSync).toBe(1);
+      expect(fixture.componentInstance.WorkspaceData.IsLoading).toBe(false);
+      expect(notifications).toEqual([]);
+
+      syncCalls.length = 0;
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(syncCalls).toEqual(['acct-1', 'acct-2']);
+      expect(notifications).toEqual([]);
+    } finally {
+      sub.unsubscribe();
+      fixture.destroy();
+      vi.useRealTimers();
     }
   });
 });

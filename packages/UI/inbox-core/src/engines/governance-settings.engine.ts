@@ -11,8 +11,8 @@ import type {
   InboxLockedByTierMap,
 } from '../types/inbox-models.js';
 
-/** Default undo window in seconds when no policy rows exist. */
-export const DEFAULT_GOVERNANCE_UNDO_SECONDS = 10; // safe human cancel grace period per Unified Inbox v3 spec
+/** Default undo window in seconds when no policy rows exist (0 = send immediately). */
+export const DEFAULT_GOVERNANCE_UNDO_SECONDS = 0; // immediate send by default; users or admins may configure an undo delay
 
 /** Default read dwell in milliseconds before marking a thread read. */
 export const DEFAULT_GOVERNANCE_READ_DWELL_MS = 1500; // prevents accidental mark-read while skimming
@@ -37,6 +37,7 @@ export function CreateFailClosedGovernancePolicy(): InboxGovernancePolicyModel {
     AllowInternalAutoSend: false,
     AllowAgentDrafting: true,
     RequireApprovalForExternal: true,
+    RequireExternalSendConfirm: false,
     MaxAutoSendsPerHour: 0,
     UndoWindowSeconds: DEFAULT_GOVERNANCE_UNDO_SECONDS,
     ReadDwellMs: DEFAULT_GOVERNANCE_READ_DWELL_MS,
@@ -83,6 +84,7 @@ export function ResolveMonotonicGovernancePolicy(
     AllowInternalAutoSend: true,
     AllowAgentDrafting: true,
     RequireApprovalForExternal: false,
+    RequireExternalSendConfirm: false,
     MaxAutoSendsPerHour: Number.MAX_SAFE_INTEGER,
     UndoWindowSeconds: 0,
     EnableAITriage: true,
@@ -146,6 +148,12 @@ function applyTierRow(
     effective.RequireApprovalForExternal = true;
     if (!lockedByTier.RequireApprovalForExternal && scope !== 'User') {
       lockedByTier.RequireApprovalForExternal = scope;
+    }
+  }
+  if (patch.RequireExternalSendConfirm === true) {
+    effective.RequireExternalSendConfirm = true;
+    if (!lockedByTier.RequireExternalSendConfirm && scope !== 'User') {
+      lockedByTier.RequireExternalSendConfirm = scope;
     }
   }
 

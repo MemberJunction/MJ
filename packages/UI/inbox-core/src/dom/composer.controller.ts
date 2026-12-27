@@ -90,6 +90,10 @@ export interface InboxComposerControllerOptions {
   CustomHeightPx?: number | null;
   /** Invoked when the user drags the top composer resize handle or double-clicks to reset. */
   OnResizeHeight?: (heightPx: number | null) => void;
+  /** User preference: whether external sends require explicit confirmation checkbox (default false). */
+  RequireExternalConfirmation?: boolean;
+  /** User preference: configured Undo Send delay in seconds (`0` = send immediately, default `0`). */
+  UndoSendDelaySeconds?: number;
 }
 
 interface SavedForwardModeState {
@@ -197,6 +201,8 @@ export class MJInboxComposerController {
     const prevThread = this.options.Thread;
     const prevGov = this.options.Governance;
     const prevExpanded = Boolean(this.options.IsExpanded);
+    const prevReqExt = Boolean(this.options.RequireExternalConfirmation);
+    const prevUndoDelay = this.options.UndoSendDelaySeconds ?? 0;
     this.options = { ...this.options, ...next };
     const nextThread = next.Thread !== undefined ? next.Thread : this.options.Thread;
     const nextId = nextThread?.ID ?? null;
@@ -245,7 +251,11 @@ export class MJInboxComposerController {
         prevGov.EffectivePolicy.AllowAgentDrafting !==
           this.options.Governance.EffectivePolicy.AllowAgentDrafting ||
         prevGov.EffectivePolicy.UndoWindowSeconds !==
-          this.options.Governance.EffectivePolicy.UndoWindowSeconds;
+          this.options.Governance.EffectivePolicy.UndoWindowSeconds ||
+        Boolean(prevGov.EffectivePolicy.RequireExternalSendConfirm) !==
+          Boolean(this.options.Governance.EffectivePolicy.RequireExternalSendConfirm) ||
+        prevReqExt !== Boolean(this.options.RequireExternalConfirmation) ||
+        prevUndoDelay !== (this.options.UndoSendDelaySeconds ?? 0);
       if (isTyping && !govChanged && !expandChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
         this.updateSendButtonState();
         return;
@@ -486,7 +496,7 @@ export class MJInboxComposerController {
     }
 
     const draft = this.draft;
-    const validation = ValidateComposerDraft(draft, this.options.Governance);
+    const validation = this.validateDraft(draft);
     const card = CreateEl(doc, 'section', 'mj-inbox-composer-card');
     card.setAttribute('aria-label', 'Reply composer');
     card.dataset['testid'] = 'inbox-composer';
@@ -1338,6 +1348,20 @@ export class MJInboxComposerController {
     return banner;
   }
 
+  private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
+    return ValidateComposerDraft(draft, this.options.Governance, {
+      RequireExternalConfirmation: this.options.RequireExternalConfirmation,
+    });
+  }
+
+  private getEffectiveUndoSeconds(): number {
+    return Math.max(
+      0,
+      this.options.Governance.EffectivePolicy.UndoWindowSeconds ?? 0,
+      this.options.UndoSendDelaySeconds ?? 0,
+    );
+  }
+
   private buildFooter(
     doc: Document,
     validation: ReturnType<typeof ValidateComposerDraft>,
@@ -1345,13 +1369,18 @@ export class MJInboxComposerController {
     const footer = CreateEl(doc, 'div', 'mj-inbox-composer-footer');
     const leftGroup = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
     const sending = this.isActiveThreadSending();
+    const undoSec = this.getEffectiveUndoSeconds();
 
     const sendBtn = CreateBtn(
       doc,
       'mj-inbox-btn-primary',
       sending
-        ? 'Queueing...'
-        : `Send (${this.options.Governance.EffectivePolicy.UndoWindowSeconds}s Undo)`,
+        ? undoSec > 0
+          ? 'Queueing...'
+          : 'Sending...'
+        : undoSec > 0
+          ? `Send (${undoSec}s Undo)`
+          : 'Send',
       'inbox-composer-send-btn',
     );
     sendBtn.disabled = sending || !validation.CanSend;
@@ -1398,7 +1427,7 @@ export class MJInboxComposerController {
       '[data-testid="inbox-composer-send-btn"]',
     );
     if (!sendBtn) return;
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
     sendBtn.disabled = this.isActiveThreadSending() || !validation.CanSend;
   }
 
@@ -1409,7 +1438,7 @@ export class MJInboxComposerController {
     const targetMode = this.draft.Mode;
     if (this.draft.IsDraftingAI || this.sendingThreadKeys.has(targetKey)) return;
 
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    const validation = this.validateDraft(this.draft);
     if (!validation.CanRequestAIDraft) {
       this.statusNotice = validation.AIDraftDisabledReason;
       this.Render();
@@ -1563,7 +1592,7 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
-    let validation = ValidateComposerDraft(capturedDraft, this.options.Governance);
+    let validation = this.validateDraft(capturedDraft);
     if (!validation.CanSend) {
       this.statusNotice = validation.BlockingReason;
       this.Render();
@@ -1600,7 +1629,7 @@ export class MJInboxComposerController {
         this.sendingThreadKeys.delete(targetKey);
         return;
       }
-      validation = ValidateComposerDraft(capturedDraft, this.options.Governance);
+      validation = this.validateDraft(capturedDraft);
       if (!validation.CanSend) {
         this.sendingThreadKeys.delete(targetKey);
         this.draftsByThread.set(targetKey, capturedDraft);
@@ -1633,18 +1662,25 @@ export class MJInboxComposerController {
         );
         result = await this.options.OnSendDraft(sendDraftPayload);
       } else {
+        const undoSec = this.getEffectiveUndoSeconds();
         result = this.options.OnSendReply
           ? await this.options.OnSendReply(payload)
-          : {
-              Success: true,
-              ThreadID: payload.ThreadID,
-              MessageID: `outbox-${Date.now()}`,
-              OutboxState: 'Queued',
-              OutboxSendsAt: new Date(
-                Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
-              ).toISOString(),
-              AudienceHash: payload.ExpectedAudienceHash ?? undefined,
-            };
+          : undoSec > 0
+            ? {
+                Success: true,
+                ThreadID: payload.ThreadID,
+                MessageID: `outbox-${Date.now()}`,
+                OutboxState: 'Queued',
+                OutboxSendsAt: new Date(Date.now() + undoSec * 1000).toISOString(),
+                AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+              }
+            : {
+                Success: true,
+                ThreadID: payload.ThreadID,
+                MessageID: `sent-${Date.now()}`,
+                OutboxState: 'Sent',
+                AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+              };
       }
     } catch (err) {
       result = {

@@ -150,6 +150,7 @@ export class MJInboxThreadDetailController {
   /** Optimistic local overrides for message reactions keyed by lowercase message ID. */
   private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
   private readonly pendingReactionKeys = new Set<string>();
+  private lastRenderedThreadId: string | null = null;
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -268,8 +269,20 @@ export class MJInboxThreadDetailController {
     return { Cancelled: false, Success: ok };
   }
 
+  private getScrollContainer(): HTMLElement | null {
+    if (!this.container) return null;
+    return this.container.closest<HTMLElement>('.mj-inbox-reader-scroll') ?? this.container;
+  }
+
   public Render(): void {
     if (!this.container || !this.contentHostEl) return;
+    const scrollEl = this.getScrollContainer();
+    const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const nextThreadId = this.options.Thread?.ID ?? null;
+    const threadChanged =
+      this.lastRenderedThreadId !== null && !InboxIdsEqual(this.lastRenderedThreadId, nextThreadId);
+    this.lastRenderedThreadId = nextThreadId;
+
     this.listeners.Clear();
     this.previewHost?.ClearRegisteredTriggers();
     this.records.Clear();
@@ -295,6 +308,7 @@ export class MJInboxThreadDetailController {
       );
       if (this.options.InspectorHost) empty.prepend(this.buildRecordsToggle(doc, 0));
       this.contentHostEl.appendChild(empty);
+      if (scrollEl) scrollEl.scrollTop = 0;
       return;
     }
 
@@ -307,6 +321,9 @@ export class MJInboxThreadDetailController {
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
+    if (scrollEl) {
+      scrollEl.scrollTop = threadChanged ? 0 : prevScrollTop;
+    }
   }
 
   public Destroy(): void {
@@ -450,7 +467,49 @@ export class MJInboxThreadDetailController {
     if (thread.TriagePriority || thread.TriageCategoryName || thread.TriageSummary) {
       header.appendChild(this.buildTriageStrip(doc, thread));
     }
+
+    // Surface attachments from multi-message threads directly in the header so files on
+    // collapsed earlier turns (e.g. initial email in a multi-reply thread) are 1-click accessible.
+    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
+    if (visibleMessages.length > 1) {
+      const threadAttachments = this.collectThreadAttachments(visibleMessages);
+      if (threadAttachments.length > 0) {
+        header.appendChild(this.buildThreadAttachmentsBar(doc, threadAttachments));
+      }
+    }
     return header;
+  }
+
+  private collectThreadAttachments(
+    messages: ReadonlyArray<InboxMessageModel>,
+  ): Array<{ Message: InboxMessageModel; Attachment: InboxAttachmentModel }> {
+    const out: Array<{ Message: InboxMessageModel; Attachment: InboxAttachmentModel }> = [];
+    for (const msg of messages) {
+      for (const att of msg.Attachments ?? []) {
+        if (att.IsInline === true) continue;
+        out.push({ Message: msg, Attachment: att });
+      }
+    }
+    return out;
+  }
+
+  private buildThreadAttachmentsBar(
+    doc: Document,
+    entries: ReadonlyArray<{ Message: InboxMessageModel; Attachment: InboxAttachmentModel }>,
+  ): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-thread-attachments');
+    bar.dataset['testid'] = 'inbox-thread-attachments';
+    for (const entry of entries) {
+      bar.appendChild(
+        this.buildAttachmentChip(
+          doc,
+          entry.Message,
+          entry.Attachment,
+          `inbox-thread-attachment-${entry.Attachment.ID}`,
+        ),
+      );
+    }
+    return bar;
   }
 
   private collectUniqueParticipants(thread: InboxThreadModel): InboxParticipantModel[] {
@@ -837,6 +896,20 @@ export class MJInboxThreadDetailController {
     left.append(avatar, sender, snippet);
 
     const right = CreateEl(doc, 'div', 'mj-inbox-msg-collapsed-right');
+    const attCount = (message.Attachments ?? []).filter((a) => a.IsInline !== true).length;
+    if (attCount > 0) {
+      const attBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-collapsed-att-chip');
+      attBadge.dataset['testid'] = `inbox-msg-collapsed-att-${message.ID}`;
+      const names = (message.Attachments ?? [])
+        .filter((a) => a.IsInline !== true)
+        .map((a) => `${a.FileName} (${FormatAttachmentSize(a.SizeBytes)})`)
+        .join(', ');
+      attBadge.title = names;
+      const clipIcon = CreateEl(doc, 'i', 'fa-solid fa-paperclip');
+      clipIcon.setAttribute('aria-hidden', 'true');
+      attBadge.append(clipIcon, doc.createTextNode(String(attCount)));
+      right.appendChild(attBadge);
+    }
     right.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(message.SentOrReceivedAt)));
     const chev = CreateEl(doc, 'i', 'fa-solid fa-chevron-down');
     chev.setAttribute('aria-hidden', 'true');
@@ -1302,45 +1375,48 @@ export class MJInboxThreadDetailController {
     const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
     attRow.dataset['testid'] = `inbox-msg-attachments-${message.ID}`;
     for (const att of message.Attachments ?? []) {
-      const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
-      const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
-      const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent);
-
-      const chip = CreateBtn(
-        doc,
-        'mj-inbox-attachment-chip',
-        '',
-        `inbox-msg-attachment-${att.ID}`,
+      attRow.appendChild(
+        this.buildAttachmentChip(doc, message, att, `inbox-msg-attachment-${att.ID}`),
       );
-      chip.disabled = !canDownload || isDownloading;
-      chip.title = canDownload
-        ? `Open or download ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
-        : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
-
-      const fileIcon = CreateEl(
-        doc,
-        'i',
-        isDownloading ? 'fa-solid fa-circle-notch fa-spin' : this.resolveAttachmentIcon(att),
-      );
-      fileIcon.setAttribute('aria-hidden', 'true');
-      const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
-      const metaText = [
-        FormatAttachmentSize(att.SizeBytes),
-        att.ScanStatus ?? null,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      const metaSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText);
-      chip.append(fileIcon, nameSpan, metaSpan);
-
-      if (canDownload) {
-        this.listeners.Add(chip, 'click', () => {
-          void this.handleOpenAttachment(doc, message, att);
-        });
-      }
-      attRow.appendChild(chip);
     }
     return attRow;
+  }
+
+  private buildAttachmentChip(
+    doc: Document,
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+    testId: string,
+  ): HTMLButtonElement {
+    const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
+    const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
+    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent);
+
+    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip', '', testId);
+    chip.disabled = !canDownload || isDownloading;
+    chip.title = canDownload
+      ? `Open or download ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
+      : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
+
+    const fileIcon = CreateEl(
+      doc,
+      'i',
+      isDownloading ? 'fa-solid fa-circle-notch fa-spin' : this.resolveAttachmentIcon(att),
+    );
+    fileIcon.setAttribute('aria-hidden', 'true');
+    const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
+    const metaText = [FormatAttachmentSize(att.SizeBytes), att.ScanStatus ?? null]
+      .filter(Boolean)
+      .join(' · ');
+    const metaSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText);
+    chip.append(fileIcon, nameSpan, metaSpan);
+
+    if (canDownload) {
+      this.listeners.Add(chip, 'click', () => {
+        void this.handleOpenAttachment(doc, message, att);
+      });
+    }
+    return chip;
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {

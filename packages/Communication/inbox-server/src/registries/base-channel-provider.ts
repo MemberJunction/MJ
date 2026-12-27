@@ -3258,8 +3258,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     }
 
     const endpoint = input.Action === 'remove' ? 'unsetReaction' : 'setReaction';
-    const reactionType = NormalizeReactionTypeForTeams(input.ReactionType);
-    const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const normalizedType = NormalizeReactionTypeForTeams(input.ReactionType);
+    // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... and requires a Unicode emoji reactionType.
+    const reactionType = MapTeamsReactionTypeToEmoji(normalizedType);
+    const url = `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {

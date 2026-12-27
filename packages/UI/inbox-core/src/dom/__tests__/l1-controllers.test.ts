@@ -202,6 +202,8 @@ function createFixtureData(overrides: Partial<InboxWorkspaceData> = {}): InboxWo
     Governance: {
       EffectivePolicy: {
         ...CreateFailClosedGovernancePolicy(),
+        UndoWindowSeconds: 10,
+        RequireExternalSendConfirm: true,
         InternalDomains: ['acme.internal'],
       },
       LockedByTier: {
@@ -2796,6 +2798,19 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             CachePolicy: 'NoCache',
             ExternalAudienceAware: true,
           },
+        },
+      ],
+      Accounts: [
+        ...base.Accounts,
+        {
+          ...base.Accounts[0]!,
+          ID: 'acct-local',
+          ChannelTypeID: 'ch-local',
+          ChannelTypeName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          DisplayLabel: 'Executive Multi-Source',
+          AddressOrHandle: 'exec@acme.internal',
+          IsActive: true,
         },
       ],
       Threads: [
@@ -5973,11 +5988,11 @@ describe('Canvas workspace layout and connected records', () => {
       element(host, 'inbox-composer-expand-btn').click();
       expect(host.querySelector('.mj-inbox-reader-pane')?.getAttribute('data-composer-expanded')).toBeNull();
 
-      // 6. 1-click Sync button in left rail syncs active accounts and displays toast
+      // 6. 1-click Sync button in left rail syncs active accounts quietly (no success toast)
       element(host, 'inbox-sync-all-btn').click();
       await flushMicrotasks();
       expect(syncSpy).toHaveBeenCalledWith(data.Accounts[0]!.ID);
-      expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain('3 threads');
+      expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent ?? '').toBe('');
     } finally {
       document.documentElement.removeAttribute('data-theme');
       ctrl.Destroy();
@@ -6005,6 +6020,19 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
         DisplayName: 'Microsoft Teams Chat',
         DriverClass: 'TeamsDelegatedChat',
         Capabilities: { ...data.ChannelTypes[0]!.Capabilities, Shape: 'Conversation', SupportsReactions: true },
+      },
+    ];
+    data.Accounts = [
+      ...data.Accounts,
+      {
+        ...data.Accounts[0]!,
+        ID: 'acct-teams',
+        ChannelTypeID: 'ch-teams',
+        ChannelTypeName: 'Microsoft Teams Chat',
+        DriverClass: 'TeamsDelegatedChat',
+        DisplayLabel: 'Amith — Teams',
+        AddressOrHandle: 'amith@bluecypress.io',
+        IsActive: true,
       },
     ];
     data.Categories = [{ ID: 'cat-1', Name: 'Key Sponsors', Description: 'Executive sponsors' }];
@@ -6143,6 +6171,231 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-triage-steering-btn"]')!.click();
       await flushMicrotasks();
       expect(saveSteering).toHaveBeenCalledWith('Flag SLT threads High');
+    } finally {
+      ctrl.Destroy();
+    }
+  });
+});
+
+describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default immediate send, external confirmation pref, gear icon, quiet sync, hide inactive accounts)', () => {
+  it('surfaces attachments from collapsed earlier messages in thread header + collapsed bar and downloads on click', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    const baseMsg = data.Threads[0]!.Messages[0]!;
+    data.Threads[0]!.MessageCount = 3;
+    data.Threads[0]!.Messages = [
+      {
+        ...baseMsg,
+        ID: 'msg-att-original',
+        Subject: 'Amith Q1 focus',
+        BodyPlainText: 'Attached is the Q1 focus doc.',
+        BodyHTML: null,
+        Attachments: [
+          {
+            ID: 'att-docx-1',
+            FileName: 'Own your data article and leadership move signals.docx',
+            ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            SizeBytes: 15904,
+            IsInline: false,
+          },
+        ],
+      },
+      { ...baseMsg, ID: 'msg-reply-1', Subject: 'Re: Amith Q1 focus', BodyPlainText: 'Thanks!', BodyHTML: null, Attachments: [] },
+      { ...baseMsg, ID: 'msg-reply-2', Subject: 'Re: Amith Q1 focus', BodyPlainText: 'Sounds good.', BodyHTML: null, Attachments: [] },
+    ];
+    const getAttachmentSpy = vi.fn(async () => ({
+      Success: true,
+      Name: 'Own your data article and leadership move signals.docx',
+      ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      Base64Content: btoa('fake-docx'),
+      SizeBytes: 15904,
+    }));
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: { OnGetAttachmentContent: getAttachmentSpy },
+    });
+    ctrl.Mount(host);
+    try {
+      const headerChip = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-docx-1"]')!;
+      expect(headerChip).not.toBeNull();
+      expect(headerChip.textContent).toContain('Own your data article and leadership move signals.docx');
+      expect(headerChip.textContent).toContain('15.5 KB');
+
+      const collapsedBadge = host.querySelector('[data-testid="inbox-msg-collapsed-att-msg-att-original"]');
+      expect(collapsedBadge).not.toBeNull();
+      expect(collapsedBadge?.textContent).toContain('1');
+
+      headerChip.click();
+      await flushMicrotasks();
+      expect(getAttachmentSpy).toHaveBeenCalledWith('msg-att-original', 'att-docx-1');
+    } finally {
+      ctrl.Destroy();
+    }
+  });
+
+  it('preserves scrollTop on thread list click and on reaction click, resetting detail scrollTop only when ThreadID changes', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    data.Threads[0]!.SupportsReactions = true;
+    data.Threads[0]!.SourceChannelKind = 'Teams';
+    data.Threads[0]!.Messages[0]!.Reactions = [
+      { Emoji: '👍', ReactionType: 'like', Count: 1, Users: [{ Name: 'Rob' }], ReactedByMe: false },
+    ];
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnToggleMessageReaction: async (req) => ({
+          Success: true,
+          MessageID: req.MessageID,
+          Reactions: [{ Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Rob' }, { Name: 'You' }], ReactedByMe: true }],
+        }),
+      },
+    });
+    ctrl.Mount(host);
+    try {
+      const readerScroll = host.querySelector<HTMLElement>('.mj-inbox-reader-scroll')!;
+      readerScroll.scrollTop = 310;
+
+      // Reaction click preserves reader scrollTop!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-1-like"]')!.click();
+      await flushMicrotasks();
+      expect(readerScroll.scrollTop).toBe(310);
+
+      // Thread list click preserves stream list scrollTop AND resets reader scrollTop because ThreadID changed!
+      const listBefore = host.querySelector<HTMLElement>('.mj-inbox-stream-list')!;
+      listBefore.scrollTop = 240;
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-2"]')!.click();
+      await flushMicrotasks();
+      const listAfter = host.querySelector<HTMLElement>('.mj-inbox-stream-list')!;
+      expect(listAfter.scrollTop).toBe(240);
+      expect(readerScroll.scrollTop).toBe(0);
+    } finally {
+      ctrl.Destroy();
+    }
+  });
+
+  it('defaults external confirmation OFF and immediate send (0s) ON, configures both in Display & Layout, uses gear icon, hides inactive accounts/channels, and runs quiet batched sync', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData({
+      Governance: {
+        EffectivePolicy: {
+          ...CreateFailClosedGovernancePolicy(),
+          InternalDomains: ['acme.internal'],
+        },
+        LockedByTier: {
+          AllowExternalAutoSend: 'Organization',
+          RequireApprovalForExternal: 'Organization',
+        },
+        AppliedPolicyIDs: ['org-1'],
+      },
+      ChannelTypes: [
+        ...createFixtureData().ChannelTypes,
+        {
+          ID: 'ch-icf',
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'ICF Demo',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          AuthMode: 'Local',
+          Icon: 'fa-solid fa-database',
+          IsActive: true,
+          Capabilities: {
+            Shape: 'Mail',
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: 'LocalOnly',
+            CachePolicy: 'EncryptedBodyCache',
+            ExternalAudienceAware: true,
+          },
+        },
+      ],
+      Accounts: [
+        ...createFixtureData().Accounts,
+        {
+          ...createFixtureData().Accounts[0]!,
+          ID: 'acct-icf-hidden',
+          ChannelTypeID: 'ch-icf',
+          ChannelTypeName: 'ICF Demo',
+          DriverClass: 'LocalJsonMultiSource',
+          DisplayLabel: 'ICF Executive Inbox',
+          AddressOrHandle: 'demo@morecheese.org',
+          IsActive: false,
+        },
+      ],
+    });
+    const sendReplySpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 'thread-1',
+      MessageID: 'sent-1',
+      OutboxState: 'Sent' as const,
+    }));
+    const saveGovSpy = vi.fn(async (patch: Partial<InboxWorkspaceData['Governance']['EffectivePolicy']>) => ({
+      Success: true,
+      Governance: {
+        ...data.Governance,
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, ...patch },
+      },
+    }));
+    const syncAllSpy = vi.fn(async () => {});
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSendReply: sendReplySpy,
+        OnSaveGovernance: saveGovSpy,
+        OnSyncAllAccounts: syncAllSpy,
+      },
+    });
+    ctrl.Mount(host);
+    try {
+      // 1. Gear icon Settings button (no word "Settings")
+      const settingsBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!;
+      expect(settingsBtn.textContent?.trim()).toBe('');
+      expect(settingsBtn.querySelector('i.fa-solid.fa-gear')).not.toBeNull();
+      expect(settingsBtn.getAttribute('aria-label')).toBe('Inbox Settings');
+
+      // 2. Inactive account and empty channel group ("ICF Demo") are hidden from left rail, visible in Accounts & Plugins
+      const rail = host.querySelector('.mj-inbox-rail')!;
+      expect(rail.textContent).not.toContain('ICF Demo');
+      expect(rail.textContent).not.toContain('ICF Executive Inbox');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-accounts-btn"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-channel-registry-modal"]')?.textContent).toContain('ICF Executive Inbox');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-close"]')!.click();
+
+      // 3. Default external confirmation OFF (no amber checkbox) and immediate send ("Send" button)
+      expect(host.querySelector('[data-testid="inbox-external-guardrail"]')).toBeNull();
+      const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!;
+      expect(sendBtn.textContent).toBe('Send');
+      const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      textarea.value = 'Sending immediately without extra friction!';
+      textarea.dispatchEvent(new Event('input'));
+      expect(sendBtn.disabled).toBe(false);
+      sendBtn.click();
+      await flushMicrotasks();
+      expect(sendReplySpy).toHaveBeenCalledTimes(1);
+      expect(sendReplySpy.mock.calls[0]![0].ExternalAcknowledged).toBe(true);
+
+      // 4. Settings -> Display & Layout lets user toggle External Confirmation ON and configure Undo Send Delay
+      settingsBtn.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-ext-confirm-on"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-external-guardrail"]')).not.toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-undo-delay-15"]')!.click();
+      await flushMicrotasks();
+      expect(saveGovSpy).toHaveBeenCalledWith({ UndoWindowSeconds: 15 });
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.textContent).toBe(
+        'Send (15s Undo)',
+      );
+
+      // 5. Quiet batched Sync All invokes OnSyncAllAccounts once with zero sync success toasts
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-utility-close"]')!.click();
+      const toastsBefore = host.querySelector('[data-testid="inbox-toast-region"]')?.textContent ?? '';
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-sync-all-btn"]')!.click();
+      await flushMicrotasks();
+      expect(syncAllSpy).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent ?? '').toBe(toastsBefore);
     } finally {
       ctrl.Destroy();
     }

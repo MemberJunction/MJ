@@ -58,6 +58,7 @@ export class MJInboxThreadListController {
   private container: HTMLElement | null = null;
   private options: InboxThreadListControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
+  private lastStreamScopeKey: string | null = null;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -79,6 +80,12 @@ export class MJInboxThreadListController {
 
   public Render(): void {
     if (!this.container) return;
+    const prevListEl = this.container.querySelector<HTMLElement>('.mj-inbox-stream-list');
+    const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
+    const scopeKey = `${this.options.ActiveView}|${this.options.ActiveChannelLabel ?? ''}`;
+    const scopeChanged = this.lastStreamScopeKey !== null && this.lastStreamScopeKey !== scopeKey;
+    this.lastStreamScopeKey = scopeKey;
+
     this.listeners.Clear();
     ClearEl(this.container);
 
@@ -91,9 +98,11 @@ export class MJInboxThreadListController {
     if (this.options.ActiveChannelLabel) {
       pane.appendChild(this.buildActiveFilterBar(doc, this.options.ActiveChannelLabel));
     }
-    pane.appendChild(this.buildList(doc));
+    const listEl = this.buildList(doc);
+    pane.appendChild(listEl);
 
     this.container.appendChild(pane);
+    listEl.scrollTop = scopeChanged ? 0 : prevScrollTop;
   }
 
   public Destroy(): void {

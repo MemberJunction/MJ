@@ -97,6 +97,9 @@ export class MJInboxConnectedWorkspaceComponent
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
   private isDestroyed = false;
+  private isSyncingAll = false;
+  private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private autoSyncTimerIntervalSec = -1;
 
   // Per-thread hydration sequence & in-flight map prevent cross-thread discards while dropping stale same-thread responses.
   private readonly hydrateSeqByThread = new UUIDMap<number>();
@@ -194,6 +197,7 @@ export class MJInboxConnectedWorkspaceComponent
     void this.loadLayoutPrefsFromUserSettings();
     void this.loadCategoriesForSettings();
     await this.Refresh();
+    this.configureAutoSyncTimer();
   }
 
   private resolveUserInfoEngine(): UserInfoEngine | null {
@@ -237,6 +241,7 @@ export class MJInboxConnectedWorkspaceComponent
       if (raw?.trim()) {
         const parsed: Partial<InboxWorkspaceLayoutPrefs> | null = JSON.parse(raw);
         this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed);
+        this.configureAutoSyncTimer();
       }
       const rawSteering = engine.GetSetting(INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
       if (typeof rawSteering === 'string' && rawSteering.trim()) {
@@ -270,6 +275,7 @@ export class MJInboxConnectedWorkspaceComponent
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
     this.LayoutPrefs = normalized;
+    this.configureAutoSyncTimer();
     this.cdr.markForCheck();
     const engine = this.resolveUserInfoEngine();
     const provider = this.resolveProvider();
@@ -287,6 +293,98 @@ export class MJInboxConnectedWorkspaceComponent
 
   public ngOnDestroy(): void {
     this.isDestroyed = true;
+    this.clearAutoSyncTimer();
+  }
+
+  private clearAutoSyncTimer(): void {
+    if (this.autoSyncTimer !== null) {
+      clearInterval(this.autoSyncTimer);
+      this.autoSyncTimer = null;
+    }
+    this.autoSyncTimerIntervalSec = -1;
+  }
+
+  private configureAutoSyncTimer(): void {
+    if (this.isDestroyed) {
+      this.clearAutoSyncTimer();
+      return;
+    }
+    const intervalSec = this.LayoutPrefs.AutoSyncIntervalSeconds ?? 90;
+    if (intervalSec === this.autoSyncTimerIntervalSec && (intervalSec === 0 || this.autoSyncTimer !== null)) {
+      return;
+    }
+    this.clearAutoSyncTimer();
+    this.autoSyncTimerIntervalSec = intervalSec;
+    if (intervalSec <= 0) {
+      return;
+    }
+    this.autoSyncTimer = setInterval(() => {
+      this.onAutoSyncTick();
+    }, intervalSec * 1000);
+  }
+
+  private onAutoSyncTick(): void {
+    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (this.workspaceComp?.IsDraggingSplitter()) return;
+    if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
+    void this.SyncAllActiveAccounts({ Silent: true });
+  }
+
+  /**
+   * Sync all active accounts sequentially, then refresh workspace data ONCE in place
+   * (zero `IsLoading` flashing, zero scroll jumps, zero success toasts).
+   */
+  public async SyncAllActiveAccounts(options?: { Silent?: boolean }): Promise<void> {
+    if (this.isDestroyed || this.isSyncingAll) return;
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    if (activeAccounts.length === 0) return;
+
+    this.isSyncingAll = true;
+    const errors: string[] = [];
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      for (const acct of activeAccounts) {
+        if (this.isDestroyed) break;
+        try {
+          const res = await adapter.SyncAccount(acct.ID);
+          if (!res.Success) {
+            const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
+            errors.push(res.ErrorMessage || `Failed to sync ${label}.`);
+          }
+        } catch (err) {
+          const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
+          errors.push(err instanceof Error ? err.message : `Failed to sync ${label}.`);
+        }
+      }
+      if (!this.isDestroyed) {
+        await this.refreshWorkspaceInPlace();
+        if (!options?.Silent && errors.length > 0) {
+          this.Notification.emit({
+            Message: errors[0]!,
+            Style: 'error',
+          });
+        }
+      }
+    } finally {
+      this.isSyncingAll = false;
+    }
+  }
+
+  /**
+   * Refresh the active view's threads and (if updated) the selected thread cleanly in place
+   * without setting `IsLoading: true` or clearing slot contributions.
+   */
+  private async refreshWorkspaceInPlace(): Promise<void> {
+    if (this.isDestroyed) return;
+    await this.loadThreadsForActiveView(false, true);
+    if (this.isDestroyed) return;
+    const selectedId = this.getCurrentSelectedThreadID();
+    if (selectedId) {
+      await this.hydrateOrFetchThreadByID(selectedId, false);
+    }
   }
 
   /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
@@ -1162,12 +1260,7 @@ export class MJInboxConnectedWorkspaceComponent
         const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
         const res = await getAdapter().SyncAccount(accountID);
         if (res.Success) {
-          await this.Refresh();
-          const msg =
-            res.SyncedThreads > 0
-              ? `Synced ${label} — ${res.SyncedThreads} ${res.SyncedThreads === 1 ? 'thread' : 'threads'}`
-              : `Synced ${label} — up to date`;
-          this.Notification.emit({ Message: msg, Style: 'success' });
+          await this.refreshWorkspaceInPlace();
         } else {
           this.Notification.emit({
             Message: res.ErrorMessage || `Failed to sync ${label}.`,
@@ -1176,6 +1269,7 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnSyncAllAccounts: () => this.SyncAllActiveAccounts({ Silent: false }),
       OnGetAttachmentContent: async (messageID, attachmentID) => {
         const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
         if (!res.Success) {

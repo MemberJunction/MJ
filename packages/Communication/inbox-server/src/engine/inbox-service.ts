@@ -1033,9 +1033,11 @@ export class InboxService {
         const name =
           typeof rec['FileName'] === 'string'
             ? rec['FileName']
-            : typeof rec['name'] === 'string'
-              ? rec['name']
-              : '';
+            : typeof rec['Name'] === 'string'
+              ? rec['Name']
+              : typeof rec['name'] === 'string'
+                ? rec['name']
+                : '';
         if (!key || !name) continue;
         out.push({
           AttachmentKey: key,
@@ -3133,7 +3135,7 @@ export class InboxService {
             },
           };
         }
-        if (!input.ExternalAcknowledged) {
+        if (resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !input.ExternalAcknowledged) {
           return {
             EarlyReturn: {
               Success: false,
@@ -3198,7 +3200,9 @@ export class InboxService {
       msg.ReceivedAt = new Date();
       msg.IsRead = true;
       msg.AudienceHash = audienceHash;
-      msg.ExternalAcknowledged = Boolean(input.ExternalAcknowledged);
+      msg.ExternalAcknowledged =
+        Boolean(input.ExternalAcknowledged) ||
+        (!isAgentInitiated && !resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm);
       msg.InitiatedByAgentRunID = input.TrustedAgentRunID ?? null;
       msg.SendAuthorizedByUserID = isAgentInitiated ? null : user.ID;
       msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
@@ -3772,7 +3776,15 @@ export class InboxService {
       if (options?.ExpectedAudienceHash && !VerifyAudienceHash(classified, options.ExpectedAudienceHash, this.hmacSecret)) {
         return { Success: false, OutboxState: 'None', AudienceHash: audienceHash, ErrorMessage: 'AudienceHash TOCTOU check failed.' };
       }
-      if (hasExternal && (!options?.ExpectedAudienceHash || !options?.ExternalAcknowledged)) {
+      if (hasExternal && !options?.ExpectedAudienceHash) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage: 'External draft send requires ExpectedAudienceHash.',
+        };
+      }
+      if (hasExternal && resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !options?.ExternalAcknowledged) {
         return {
           Success: false,
           OutboxState: 'None',
@@ -3861,7 +3873,9 @@ export class InboxService {
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
           record.RecipientsJSON = JSON.stringify(classified);
           record.AudienceHash = audienceHash;
-          record.ExternalAcknowledged = Boolean(options?.ExternalAcknowledged);
+          record.ExternalAcknowledged =
+            Boolean(options?.ExternalAcknowledged) ||
+            !resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm;
           record.SourceChannelKind = resolvedDraftChannelKind;
           record.AuthoredBy = record.AuthoredBy === 'Agent Draft Unedited' ? 'Agent Draft Edited' : 'Human';
           // Record human authorization separately while preserving InitiatedByAgentRunID for authoring audit (N-7).
@@ -5992,7 +6006,13 @@ export class InboxService {
     const isAgentSend =
       !msg.SendAuthorizedByUserID &&
       (msg.AuthoredBy === 'Agent Auto Send' || Boolean(msg.InitiatedByAgentRunID));
-    if (!isAgentSend && !approvedByHuman && hasExternal && !msg.ExternalAcknowledged) {
+    if (
+      !isAgentSend &&
+      !approvedByHuman &&
+      hasExternal &&
+      resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm &&
+      !msg.ExternalAcknowledged
+    ) {
       await this.cancelLoadedMessage(
         msg,
         'Dispatch blocked: external recipient(s) detected at dispatch without ExternalAcknowledged.',

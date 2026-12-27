@@ -80,6 +80,7 @@ export interface InboxRulesControllerOptions {
   Categories?: InboxCategoryOptionModel[];
   TriageSteering?: string | null;
   OnLayoutChange?: (patch: Partial<InboxWorkspaceLayoutPrefs>) => void;
+  OnUndoDelayChange?: (seconds: number) => void;
   OnResetLayout?: () => void;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnClose?: () => void;
@@ -389,6 +390,43 @@ export class MJInboxRulesController {
       ]),
     );
 
+    const extLocked = IsGovernanceFieldLocked(this.options.Governance, 'RequireExternalSendConfirm');
+    const reqExt = extLocked
+      ? true
+      : Boolean(prefs.RequireExternalConfirmation) ||
+        Boolean(this.options.Governance.EffectivePolicy.RequireExternalSendConfirm);
+    list.appendChild(this.buildExternalConfirmationPrefRow(doc, reqExt, extLocked));
+
+    const currentUndoDelay = Math.max(
+      0,
+      this.options.Governance.EffectivePolicy.UndoWindowSeconds ?? 0,
+      prefs.UndoSendDelaySeconds ?? 0,
+    );
+    list.appendChild(this.buildUndoDelayPrefRow(doc, currentUndoDelay));
+
+    const autoSyncEnabled = (prefs.AutoSyncIntervalSeconds ?? 90) > 0;
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Background Auto-Sync',
+        'Silently check connected accounts every 90 seconds while Inbox is open.',
+        [
+          {
+            Label: 'Every 90s',
+            Active: autoSyncEnabled,
+            TestId: 'inbox-pref-autosync-on',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoSyncIntervalSeconds: 90 }),
+          },
+          {
+            Label: 'Off',
+            Active: !autoSyncEnabled,
+            TestId: 'inbox-pref-autosync-off',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoSyncIntervalSeconds: 0 }),
+          },
+        ],
+      ),
+    );
+
     body.appendChild(list);
 
     const resetWrap = CreateEl(doc, 'div', 'mj-inbox-settings-reset-row');
@@ -428,6 +466,130 @@ export class MJInboxRulesController {
       group.appendChild(btn);
     }
     row.append(info, group);
+    return row;
+  }
+
+  private buildExternalConfirmationPrefRow(
+    doc: Document,
+    enabled: boolean,
+    lockedByOrg: boolean,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row');
+    row.dataset['testid'] = 'inbox-pref-ext-confirm-row';
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    const titleWrap = CreateEl(doc, 'div');
+    titleWrap.appendChild(CreateEl(doc, 'strong', undefined, 'External Send Confirmation'));
+    if (lockedByOrg) {
+      const tier = this.options.Governance.LockedByTier.RequireExternalSendConfirm ?? 'Organization';
+      titleWrap.appendChild(doc.createTextNode(' '));
+      titleWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-lock-badge', `Locked by ${tier}`));
+    }
+    info.append(
+      titleWrap,
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'Require checking a confirmation box before sending messages to external recipients.',
+      ),
+    );
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'External Send Confirmation');
+
+    const offBtn = CreateBtn(doc, 'mj-inbox-view-mode', 'Off', 'inbox-pref-ext-confirm-off');
+    offBtn.setAttribute('aria-pressed', String(!enabled));
+    offBtn.disabled = lockedByOrg;
+    this.listeners.Add(offBtn, 'click', () => {
+      if (enabled && !lockedByOrg) {
+        this.options.OnLayoutChange?.({ RequireExternalConfirmation: false });
+      }
+    });
+
+    const onBtn = CreateBtn(doc, 'mj-inbox-view-mode', 'On', 'inbox-pref-ext-confirm-on');
+    onBtn.setAttribute('aria-pressed', String(enabled));
+    onBtn.disabled = lockedByOrg;
+    this.listeners.Add(onBtn, 'click', () => {
+      if (!enabled && !lockedByOrg) {
+        this.options.OnLayoutChange?.({ RequireExternalConfirmation: true });
+      }
+    });
+
+    group.append(offBtn, onBtn);
+    row.append(info, group);
+    return row;
+  }
+
+  private buildUndoDelayPrefRow(doc: Document, currentSeconds: number): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row');
+    row.dataset['testid'] = 'inbox-pref-undo-delay-row';
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    info.append(
+      CreateEl(doc, 'strong', undefined, 'Undo Send Delay'),
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'Send immediately (0s) or hold outbound messages briefly so you can cancel before dispatch.',
+      ),
+    );
+
+    const controls = CreateEl(doc, 'div', 'mj-inbox-undo-delay-controls');
+    const presets: ReadonlyArray<{ Seconds: number; Label: string }> = [
+      { Seconds: 0, Label: 'Immediate (0s)' },
+      { Seconds: 5, Label: '5s' },
+      { Seconds: 10, Label: '10s' },
+      { Seconds: 15, Label: '15s' },
+      { Seconds: 30, Label: '30s' },
+    ];
+    const applyDelay = (nextSec: number): void => {
+      const clamped = Math.max(0, Math.min(120, Math.round(nextSec)));
+      if (this.options.OnUndoDelayChange) {
+        this.options.OnUndoDelayChange(clamped);
+      } else {
+        this.options.OnLayoutChange?.({ UndoSendDelaySeconds: clamped });
+      }
+    };
+
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Undo Send Delay');
+    for (const preset of presets) {
+      const btn = CreateBtn(
+        doc,
+        'mj-inbox-view-mode',
+        preset.Label,
+        `inbox-pref-undo-delay-${preset.Seconds}`,
+      );
+      btn.setAttribute('aria-pressed', String(currentSeconds === preset.Seconds));
+      this.listeners.Add(btn, 'click', () => {
+        if (currentSeconds !== preset.Seconds) {
+          applyDelay(preset.Seconds);
+        }
+      });
+      group.appendChild(btn);
+    }
+
+    const customWrap = CreateEl(doc, 'label', 'mj-inbox-undo-custom-wrap');
+    customWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'Custom (s):'));
+    const customInput = doc.createElement('input');
+    customInput.type = 'number';
+    customInput.min = '0';
+    customInput.max = '120';
+    customInput.className = 'mj-inbox-input mj-inbox-undo-custom-input';
+    customInput.value = String(currentSeconds);
+    customInput.dataset['testid'] = 'inbox-pref-undo-delay-custom';
+    customInput.setAttribute('aria-label', 'Custom undo send delay in seconds');
+    this.listeners.Add(customInput, 'change', () => {
+      const parsed = Number(customInput.value);
+      if (Number.isFinite(parsed)) {
+        applyDelay(parsed);
+      }
+    });
+    customWrap.appendChild(customInput);
+
+    controls.append(group, customWrap);
+    row.append(info, controls);
     return row;
   }
 

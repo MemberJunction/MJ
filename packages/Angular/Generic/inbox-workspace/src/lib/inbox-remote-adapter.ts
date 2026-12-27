@@ -2993,6 +2993,7 @@ export class InboxRemoteDataAdapter {
       ID?: string;
       id?: string;
       FileName?: string;
+      Name?: string;
       name?: string;
       ContentType?: string;
       contentType?: string;
@@ -3041,10 +3042,10 @@ export class InboxRemoteDataAdapter {
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
-        .filter((a) => Boolean(a.FileName || a.name) && a.IsInline !== true && a.isInline !== true)
+        .filter((a) => Boolean(a.FileName || a.Name || a.name) && a.IsInline !== true && a.isInline !== true)
         .map((a, idx) => ({
           ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
-          FileName: (a.FileName ?? a.name)!,
+          FileName: (a.FileName ?? a.Name ?? a.name)!,
           ContentType: a.ContentType ?? a.contentType ?? 'application/octet-stream',
           SizeBytes:
             typeof a.SizeBytes === 'number'

@@ -1860,7 +1860,8 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     ]);
     expect(userOnly.EffectivePolicy.AllowExternalAutoSend).toBe(false);
     expect(userOnly.EffectivePolicy.RequireApprovalForExternal).toBe(true);
-    expect(userOnly.EffectivePolicy.UndoWindowSeconds).toBe(10);
+    expect(userOnly.EffectivePolicy.RequireExternalSendConfirm).toBe(false);
+    expect(userOnly.EffectivePolicy.UndoWindowSeconds).toBe(0);
     expect(userOnly.EffectivePolicy.InternalDomains).toEqual([]);
 
     // Malformed allowlist JSON fails closed
@@ -2027,10 +2028,17 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect((await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID, MessageKind: 'Original', Recipients: extRecipients, Subject: 'Ext', BodyPlainText: 'Hi', ExpectedAudienceHash: staleHash, ExternalAcknowledged: true,
     })).ErrorMessage).toMatch(/TOCTOU/i);
-    // TOCTOU: ExternalAcknowledged=false rejected
+    // TOCTOU: when org policy explicitly enables RequireExternalSendConfirm, ExternalAcknowledged=false is rejected
+    const orgPolicyRow = tables['MJ: Inbox Governance Policies'][0]!;
+    const prevConfigJson = orgPolicyRow.ConfigJSON;
+    orgPolicyRow.ConfigJSON = JSON.stringify({
+      InternalDomains: ['acme.internal'],
+      RequireExternalSendConfirm: true,
+    });
     expect((await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID, MessageKind: 'Original', Recipients: extRecipients, Subject: 'Ext', BodyPlainText: 'Hi', ExpectedAudienceHash: validHash, ExternalAcknowledged: false,
     })).ErrorMessage).toMatch(/ExternalAcknowledged/i);
+    orgPolicyRow.ConfigJSON = prevConfigJson;
     // TOCTOU: valid hash + acknowledged queues message, then CancelUndoOutbox cancels before flush
     const queued = await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID, MessageKind: 'Original', Recipients: extRecipients, Subject: 'Ext', BodyPlainText: 'Hi', ExpectedAudienceHash: validHash, ExternalAcknowledged: true,
@@ -15491,5 +15499,149 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     );
     expect(aud.HasExternalRecipient).toBe(false);
     expect(aud.AudienceHash).toBeTruthy();
+  });
+
+  it('TeamsDelegatedChatInboxProvider.ToggleReaction calls root /v1.0/chats/{chatId}/messages/{id}/setReaction & unsetReaction with Unicode emoji reactionType', async () => {
+    const driver = new TeamsDelegatedChatInboxProvider();
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    const tokenSpy = vi
+      .spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider')
+      .mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: 'uca-teams-1',
+      } as Awaited<
+        ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>
+      >);
+
+    try {
+      const ctx = {
+        Provider: createStrictInMemoryProvider({ tables: {} }),
+        Principal: { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false },
+        ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        Account: {
+          ID: ACCOUNT_ID,
+          DisplayLabel: 'Amith — Teams',
+          AddressOrHandle: 'amith@bluecypress.io',
+          UserConnectedAccountID: 'uca-teams-1',
+          IsActive: true,
+        } as unknown as MJInboxAccountEntity,
+        HmacSecret: TEST_SECRET,
+        InternalDomains: ['bluecypress.io'],
+      };
+
+      const addRes = await driver.ToggleReaction(ctx, {
+        ThreadProviderID: 'teams-19:chat-abc@thread.v2',
+        ProviderMessageID: 'teams-19:chat-abc@thread.v2-1711111111',
+        ReactionType: 'like',
+        Action: 'add',
+      });
+      expect(addRes).toEqual({ Success: true, PropagatedToSource: true });
+
+      const removeRes = await driver.ToggleReaction(ctx, {
+        ThreadProviderID: 'teams-19:chat-abc@thread.v2',
+        ProviderMessageID: 'teams-19:chat-abc@thread.v2-1711111111',
+        ReactionType: '❤️',
+        Action: 'remove',
+      });
+      expect(removeRes).toEqual({ Success: true, PropagatedToSource: true });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0]!.url).toBe(
+        'https://graph.microsoft.com/v1.0/chats/19%3Achat-abc%40thread.v2/messages/1711111111/setReaction',
+      );
+      expect(calls[0]!.url).not.toContain('/me/chats/');
+      expect(calls[0]!.body).toBe(JSON.stringify({ reactionType: '👍' }));
+
+      expect(calls[1]!.url).toBe(
+        'https://graph.microsoft.com/v1.0/chats/19%3Achat-abc%40thread.v2/messages/1711111111/unsetReaction',
+      );
+      expect(calls[1]!.body).toBe(JSON.stringify({ reactionType: '❤️' }));
+    } finally {
+      tokenSpy.mockRestore();
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('defaults UndoWindowSeconds to 0 (immediate send) and RequireExternalSendConfirm to false while honoring explicit org lock', async () => {
+    const defaultPolicy = ResolveEffectiveInboxPolicy({ UserID: USER_ALICE_ID }, []);
+    expect(defaultPolicy.EffectivePolicy.UndoWindowSeconds).toBe(0);
+    expect(defaultPolicy.EffectivePolicy.RequireExternalSendConfirm).toBe(false);
+
+    const lockedPolicy = ResolveEffectiveInboxPolicy({ UserID: USER_ALICE_ID }, [
+      makePolicy({
+        ID: ORG_POLICY_ID,
+        ScopeLevel: 'Organization',
+        UndoWindowSeconds: 0,
+        ConfigJSON: JSON.stringify({ InternalDomains: ['acme.internal'], RequireExternalSendConfirm: true }),
+      }),
+    ]);
+    expect(lockedPolicy.EffectivePolicy.RequireExternalSendConfirm).toBe(true);
+    expect(lockedPolicy.LockedByTier.RequireExternalSendConfirm).toBe('Organization');
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          ID: ORG_POLICY_ID,
+          ScopeLevel: 'Organization',
+          UndoWindowSeconds: 0,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['acme.internal'] }),
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true } as FakeRecord,
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          AccountScope: 'Personal',
+          OwnerUserID: USER_ALICE_ID,
+          DisplayLabel: 'Alice Work',
+          AddressOrHandle: 'alice@acme.internal',
+          IsActive: true,
+        } as FakeRecord,
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const dispatchSpy = vi.fn().mockResolvedValue({
+      ProviderMessageID: 'sent-immediate-1',
+      ProviderThreadID: 'thr-immediate-1',
+      SentAt: new Date().toISOString(),
+    });
+    const realTeams = new TeamsDelegatedChatInboxProvider();
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+      DriverClass: 'OutlookGraph',
+      Capabilities: { Shape: 'Mail', SupportsAttachments: true, SupportsRichHtml: true },
+      ResolveReplyAudience: realTeams.ResolveReplyAudience.bind(realTeams),
+      DispatchMessage: dispatchSpy,
+    } as unknown as BaseInboxChannelProvider);
+
+    const extRecipients = [{ Address: 'partner@external.io', Role: 'To' as const, IsExternal: true }];
+    const validHash = ComputeAudienceHash(extRecipients, TEST_SECRET);
+    const res = await svc.SendOrReply(provider, makeUser(), {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: extRecipients,
+      Subject: 'Immediate send test',
+      BodyPlainText: 'Dispatches immediately without 10s wait.',
+      ExpectedAudienceHash: validHash,
+      ExternalAcknowledged: false,
+    });
+    expect(res.Success).toBe(true);
+    expect(res.OutboxState).toBe('Sent');
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
   });
 });

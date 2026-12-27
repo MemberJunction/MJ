@@ -2735,4 +2735,38 @@
     justify-content: flex-end;
   }
 
+  .mj-inbox-thread-attachments {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .mj-inbox-collapsed-att-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--mj-inbox-text-secondary);
+  }
+
+  .mj-inbox-undo-delay-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mj-inbox-undo-custom-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mj-inbox-undo-custom-input {
+    width: 70px;
+    height: 28px;
+    padding: 0 8px;
+  }
+
 }

@@ -177,7 +177,20 @@ export interface InboxWorkspaceLayoutPrefs {
   Density: InboxDensity;
   ThreadViewMode: InboxThreadViewMode;
   HtmlEmailCanvasMode?: InboxHtmlEmailCanvasMode;
+  /** Whether sending to external recipients prompts for explicit confirmation (default false). */
+  RequireExternalConfirmation?: boolean;
+  /** User-configured Undo Send delay in seconds (`0` = send immediately, default `0`). */
+  UndoSendDelaySeconds?: number;
+  /** Silent background auto-sync interval in seconds (`0` = Off, default `90`). */
+  AutoSyncIntervalSeconds?: number;
 }
+
+/** Default Undo Send delay in seconds (0 = send immediately). */
+export const DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS = 0; // immediate send by default; users may opt into a delayed undo queue
+/** Maximum configurable Undo Send delay in seconds. */
+export const MAX_INBOX_UNDO_SEND_DELAY_SECONDS = 120; // caps outbox hold window to 2 minutes
+/** Default silent background auto-sync interval in seconds. */
+export const DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS = 90; // gentle 90s refresh when Inbox is visible without hammering APIs
 
 /** Default left navigation rail width in pixels. */
 export const DEFAULT_INBOX_NAV_WIDTH_PX = 248; // comfortable width for view labels, counts, and channel names
@@ -222,6 +235,19 @@ export function NormalizeInboxLayoutPrefs(
   const density = raw?.Density ?? raw?.density;
   const view = raw?.ThreadViewMode ?? raw?.threadViewMode;
   const htmlCanvas = raw?.HtmlEmailCanvasMode ?? raw?.htmlEmailCanvasMode;
+  const reqExt = raw?.RequireExternalConfirmation ?? raw?.requireExternalConfirmation;
+  const rawUndo = raw?.UndoSendDelaySeconds ?? raw?.undoSendDelaySeconds;
+  const undoDelay =
+    typeof rawUndo === 'number' && Number.isFinite(rawUndo)
+      ? Math.round(Math.max(0, Math.min(MAX_INBOX_UNDO_SEND_DELAY_SECONDS, rawUndo)))
+      : previous?.UndoSendDelaySeconds ?? DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS;
+  const rawAutoSync = raw?.AutoSyncIntervalSeconds ?? raw?.autoSyncIntervalSeconds;
+  const autoSync =
+    typeof rawAutoSync === 'number' && Number.isFinite(rawAutoSync)
+      ? rawAutoSync <= 0
+        ? 0
+        : Math.round(Math.max(15, Math.min(3600, rawAutoSync)))
+      : previous?.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS;
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -236,6 +262,10 @@ export function NormalizeInboxLayoutPrefs(
       htmlCanvas === 'light-paper' || htmlCanvas === 'match-theme'
         ? htmlCanvas
         : previous?.HtmlEmailCanvasMode ?? 'match-theme',
+    RequireExternalConfirmation:
+      typeof reqExt === 'boolean' ? reqExt : previous?.RequireExternalConfirmation ?? false,
+    UndoSendDelaySeconds: undoDelay,
+    AutoSyncIntervalSeconds: autoSync,
   };
 }
 
@@ -538,6 +568,8 @@ export interface InboxGovernancePolicyModel {
   AllowInternalAutoSend: boolean;
   AllowAgentDrafting: boolean;
   RequireApprovalForExternal: boolean;
+  /** Whether human outbound sends to external recipients require explicit confirmation (default false). */
+  RequireExternalSendConfirm?: boolean;
   MaxAutoSendsPerHour: number;
   UndoWindowSeconds: number;
   ReadDwellMs: number;

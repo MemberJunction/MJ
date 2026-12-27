@@ -184,14 +184,23 @@ describe('L0 Compose & Reply Engine (F-1 & F-2 invariants)', () => {
     expect(replyAll.ServerAudienceHash).toBeNull();
     replyAll.BodyPlainText = 'Renewal confirmed!';
 
-    const unacked = ValidateComposerDraft(replyAll, defaultGov);
+    // By default (RequireExternalConfirmation OFF), external recipients do not require the confirmation checkbox
+    const defaultValid = ValidateComposerDraft(replyAll, defaultGov);
+    expect(defaultValid.HasExternalRecipients).toBe(true);
+    expect(defaultValid.RequiresExternalAck).toBe(false);
+    expect(defaultValid.CanSend).toBe(true);
+    expect(BuildReplySubmission(replyAll, defaultValid).ExternalAcknowledged).toBe(true);
+
+    // When RequireExternalConfirmation is explicitly enabled, unacknowledged external sends are blocked
+    const unacked = ValidateComposerDraft(replyAll, defaultGov, { RequireExternalConfirmation: true });
     expect(unacked.HasExternalRecipients).toBe(true);
+    expect(unacked.RequiresExternalAck).toBe(true);
     expect(unacked.CanSend).toBe(false);
     expect(unacked.EffectiveAudienceHash).toBeNull();
     expect(unacked.PreviewFingerprint).toBe(ComputePreviewAudienceHash([...replyAll.To, ...replyAll.CC]));
 
     replyAll.ExternalAcknowledged = true;
-    const acked = ValidateComposerDraft(replyAll, defaultGov);
+    const acked = ValidateComposerDraft(replyAll, defaultGov, { RequireExternalConfirmation: true });
     expect(acked.CanSend).toBe(true);
     expect(acked.EffectiveAudienceHash).toBeNull();
 
@@ -868,10 +877,14 @@ describe('Inbox layout preferences', () => {
     expect(old).toEqual({
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, ThreadViewMode: 'classic',
-      HtmlEmailCanvasMode: 'match-theme',
+      HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
+      AutoSyncIntervalSeconds: 90,
     });
-    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline' }, old);
-    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact' });
+    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0 }, old);
+    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0 });
+    expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: 999 }).UndoSendDelaySeconds).toBe(120);
+    expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: -5 }).UndoSendDelaySeconds).toBe(0);
+    expect(NormalizeInboxLayoutPrefs({ AutoSyncIntervalSeconds: 0 }).AutoSyncIntervalSeconds).toBe(0);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);
     expect(NormalizeInboxLayoutPrefs({ NavCollapsed: false }, old).NavMode).toBe('full');

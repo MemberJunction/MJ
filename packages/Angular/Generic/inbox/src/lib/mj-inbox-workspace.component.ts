@@ -213,6 +213,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     this.controller?.OpenGovernanceSettings();
   }
 
+  public IsDraggingSplitter(): boolean {
+    return this.controller?.IsDraggingSplitter() ?? false;
+  }
+
   private buildMergedCallbacks(): InboxWorkspaceControllerCallbacks {
     const cb = this.callbacks;
     return {

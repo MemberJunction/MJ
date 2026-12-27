@@ -484,10 +484,17 @@ export function FindUnbackedAttachments(draft: InboxComposerDraftState): InboxAt
   return draft.Attachments.filter((att) => !HasBackedAttachmentContent(att, draft));
 }
 
+/** Optional user-preference flags evaluated alongside governance in {@link ValidateComposerDraft}. */
+export interface InboxComposerValidationOptions {
+  /** Whether the user enabled external-recipient confirmation in Inbox Settings (default false). */
+  RequireExternalConfirmation?: boolean;
+}
+
 /** Evaluate send readiness, external-audience guardrail, and AI drafting eligibility. */
 export function ValidateComposerDraft(
   draft: InboxComposerDraftState,
   governance: InboxEffectiveGovernanceState,
+  options?: InboxComposerValidationOptions,
 ): InboxComposerValidation {
   const isChatReply = Boolean(draft.IsChatReply);
   const internalDomains = governance.EffectivePolicy.InternalDomains ?? [];
@@ -510,7 +517,10 @@ export function ValidateComposerDraft(
     return Boolean(r.IsExternal);
   });
   const hasExternal = externalRecipients.length > 0;
-  const requiresExternalAck = hasExternal;
+  const requireExternalConfirm =
+    Boolean(governance.EffectivePolicy.RequireExternalSendConfirm) ||
+    Boolean(options?.RequireExternalConfirmation);
+  const requiresExternalAck = hasExternal && requireExternalConfirm;
   const effectiveAudienceHash =
     draft.ServerAudienceHash && draft.ServerAudienceHash.trim().length > 0
       ? draft.ServerAudienceHash.trim()
@@ -581,7 +591,7 @@ export function BuildComposeSubmission(
     BodyPlainText: draft.BodyPlainText.trim(),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
-    ExternalAcknowledged: draft.ExternalAcknowledged,
+    ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
   };
 }
 
@@ -600,7 +610,7 @@ export function BuildReplySubmission(
     BodyPlainText: draft.BodyPlainText.trim(),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
-    ExternalAcknowledged: draft.ExternalAcknowledged,
+    ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
   };
 }
 
@@ -627,6 +637,6 @@ export function BuildSendDraftSubmission(
     BodyPlainText: draft.BodyPlainText.trim(),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
-    ExternalAcknowledged: draft.ExternalAcknowledged,
+    ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
   };
 }

@@ -24,6 +24,8 @@ export interface InboxGovernancePolicyRecord {
   AllowInternalAutoSend: boolean;
   AllowAgentDrafting: boolean;
   RequireApprovalForExternal: boolean;
+  /** Whether human outbound sends to external recipients require explicit confirmation (ConfigJSON.RequireExternalSendConfirm, default false). */
+  RequireExternalSendConfirm: boolean;
   MaxAutoSendsPerHour: number;
   UndoWindowSeconds: number;
   ReadDwellMs: number;
@@ -47,6 +49,8 @@ export interface EffectiveInboxPolicy {
   AllowInternalAutoSend: boolean;
   AllowAgentDrafting: boolean;
   RequireApprovalForExternal: boolean;
+  /** Whether human outbound sends to external recipients require explicit confirmation (ConfigJSON.RequireExternalSendConfirm, default false). */
+  RequireExternalSendConfirm: boolean;
   MaxAutoSendsPerHour: number;
   UndoWindowSeconds: number;
   ReadDwellMs: number;
@@ -118,8 +122,8 @@ export interface SendGovernanceDecision {
   AppliedPolicyIDs: string[];
 }
 
-/** Fallback default undo window in seconds when no policy rows exist. */
-const DEFAULT_UNDO_WINDOW_SECONDS = 10; // safe human cancel grace period per Inbox v3 spec
+/** Fallback default undo window in seconds when no policy rows exist (0 = send immediately). */
+const DEFAULT_UNDO_WINDOW_SECONDS = 0; // immediate send by default; users or admins may configure an undo delay
 
 /** Fallback default read dwell duration in milliseconds when no policy rows exist. */
 export const DEFAULT_INBOX_READ_DWELL_MS = 1500; // prevents accidental mark-read while skimming threads
@@ -164,6 +168,7 @@ function buildFailClosedBaseline(): EffectiveInboxPolicy {
     AllowInternalAutoSend: false,
     AllowAgentDrafting: true,
     RequireApprovalForExternal: true,
+    RequireExternalSendConfirm: false,
     MaxAutoSendsPerHour: 0,
     UndoWindowSeconds: DEFAULT_UNDO_WINDOW_SECONDS,
     ReadDwellMs: DEFAULT_INBOX_READ_DWELL_MS,
@@ -263,6 +268,7 @@ export function ResolveEffectiveInboxPolicy(
       AllowInternalAutoSend: firstOrg.AllowInternalAutoSend,
       AllowAgentDrafting: firstOrg.AllowAgentDrafting,
       RequireApprovalForExternal: firstOrg.RequireApprovalForExternal,
+      RequireExternalSendConfirm: extractRequireExternalSendConfirm(firstOrg.ConfigJSON),
       MaxAutoSendsPerHour: firstOrg.MaxAutoSendsPerHour,
       UndoWindowSeconds: firstOrg.UndoWindowSeconds,
       ReadDwellMs: firstOrg.ReadDwellMs,
@@ -313,6 +319,7 @@ function recordInitialLocks(
   if (!effective.AllowAgentDrafting) locked.AllowAgentDrafting = policy.ScopeLevel;
   if (!effective.EnableAITriage) locked.EnableAITriage = policy.ScopeLevel;
   if (effective.RequireApprovalForExternal) locked.RequireApprovalForExternal = policy.ScopeLevel;
+  if (effective.RequireExternalSendConfirm) locked.RequireExternalSendConfirm = policy.ScopeLevel;
   if (effective.AllowedChannelTypeIDs !== null) locked.AllowedChannelTypeIDs = policy.ScopeLevel;
   locked.MaxAutoSendsPerHour = policy.ScopeLevel;
   locked.UndoWindowSeconds = policy.ScopeLevel;
@@ -332,10 +339,14 @@ function applyNextPolicyMonotonically(
   applyBooleanCapability(policy, 'AllowAgentDrafting', effective, locked, isUpperTier);
   applyBooleanCapability(policy, 'EnableAITriage', effective, locked, isUpperTier);
 
-  // Logical OR for safety requirements (lower tier can require approval, NEVER disable it)
+  // Logical OR for safety requirements (lower tier can require approval/confirmation, NEVER disable it)
   if (!effective.RequireApprovalForExternal && policy.RequireApprovalForExternal) {
     effective.RequireApprovalForExternal = true;
     if (isUpperTier) locked.RequireApprovalForExternal = policy.ScopeLevel;
+  }
+  if (!effective.RequireExternalSendConfirm && extractRequireExternalSendConfirm(policy.ConfigJSON)) {
+    effective.RequireExternalSendConfirm = true;
+    if (isUpperTier) locked.RequireExternalSendConfirm = policy.ScopeLevel;
   }
 
   // MIN for numeric ceilings
@@ -507,6 +518,14 @@ function parseConfigObject(configJson: string | null | undefined): Record<string
   } catch {
     return null;
   }
+}
+
+function extractRequireExternalSendConfirm(configJson: string | null | undefined): boolean {
+  const parsed = parseConfigObject(configJson);
+  if (!parsed) {
+    return false;
+  }
+  return parsed['RequireExternalSendConfirm'] === true || parsed['RequireExternalConfirmation'] === true;
 }
 
 function hasInternalDomainsField(configJson: string | null | undefined): boolean {

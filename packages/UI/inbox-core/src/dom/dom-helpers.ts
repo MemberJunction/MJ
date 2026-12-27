@@ -221,11 +221,12 @@ export interface SandboxedHtmlFrameOptions {
   ForceLightCanvas?: boolean;
 }
 
-/** Format an attachment size in bytes into a concise human-readable label (e.g. `248 KB`, `1.4 MB`). */
+/** Format an attachment size in bytes into a concise human-readable label (e.g. `15.5 KB`, `248 KB`, `1.4 MB`). */
 export function FormatAttachmentSize(sizeBytes: number): string {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return '0 KB';
   const kb = sizeBytes / 1024;
   if (kb < 1) return '< 1 KB';
+  if (kb < 100) return `${kb.toFixed(1).replace(/\.0$/, '')} KB`;
   if (kb < 1024) return `${Math.round(kb)} KB`;
   const mb = kb / 1024;
   return `${mb.toFixed(1)} MB`;
