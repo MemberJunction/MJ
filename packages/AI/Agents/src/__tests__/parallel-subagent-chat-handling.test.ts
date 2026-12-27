@@ -78,6 +78,7 @@ const USER_ID = 'aaaaaaaa-0000-4000-8000-000000000008';
 
 const CHILD_A_ID = 'bbbbbbbb-0000-4000-8000-000000000101';
 const CHILD_B_ID = 'bbbbbbbb-0000-4000-8000-000000000102';
+const CHILD_C_ID = 'bbbbbbbb-0000-4000-8000-000000000103';
 const RELATED_ID = 'cccccccc-0000-4000-8000-000000000101';
 const RELATIONSHIP_ID = 'dddddddd-0000-4000-8000-000000000101';
 
@@ -326,6 +327,8 @@ function makeAgentRow(overrides: Record<string, unknown> = {}): Record<string, u
         ChatHandlingOption: null,
         MaxSubAgentConsultRounds: null,
         FinalPayloadValidation: null,
+        FinalPayloadValidationMode: 'Retry',
+        FinalPayloadValidationMaxRetries: 3,
         StartingPayloadValidation: null,
         InjectNotes: false,
         InjectExamples: false,
@@ -418,12 +421,15 @@ class HarnessAgent extends BaseAgent {
 
 const TEST_USER = { ID: USER_ID, Name: 'Parallel Tester', Email: 'parallel@test.mj' } as unknown as UserInfo;
 
-function makeAgent(script: Array<(params: AIPromptParams, callIndex: number) => AIPromptRunResult>): {
-    agent: HarnessAgent;
+function makeAgent<TAgent extends HarnessAgent = HarnessAgent>(
+    script: Array<(params: AIPromptParams, callIndex: number) => AIPromptRunResult>,
+    agentInstance?: TAgent
+): {
+    agent: TAgent;
     runner: ScriptedPromptRunner;
     flushSteps: () => Promise<unknown>;
 } {
-    const agent = new HarnessAgent();
+    const agent = agentInstance ?? (new HarnessAgent() as TAgent);
     const runner = new ScriptedPromptRunner(script);
     const internals = agent as unknown as {
         _promptRunner: ScriptedPromptRunner;
@@ -525,6 +531,7 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
         chatHandlingOption: MJAIAgentEntity['ChatHandlingOption'];
         depth?: number;
         maxSubAgentConsultRounds?: number | null;
+        relatedChatHandlingOption?: MJAIAgentEntity['ChatHandlingOption'];
         validateChatNextStep?: (
             params: ExecuteAgentParams,
             step: BaseAgentNextStep,
@@ -549,6 +556,30 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
             PayloadDownstreamPaths: JSON.stringify(['*']),
             PayloadUpstreamPaths: JSON.stringify(['*']),
         }) as unknown as MJAIAgentEntityExtended;
+        const gamma = makeAgentRow({
+            ID: CHILD_C_ID,
+            Name: 'ChildGamma',
+            ParentID: AGENT_ID,
+            PayloadDownstreamPaths: JSON.stringify(['*']),
+            PayloadUpstreamPaths: JSON.stringify(['*']),
+        }) as unknown as MJAIAgentEntityExtended;
+        const relatedGamma = makeAgentRow({
+            ID: RELATED_ID,
+            Name: 'RelatedGamma',
+            ParentID: null,
+        }) as unknown as MJAIAgentEntityExtended;
+        const relatedRel = {
+            ID: RELATIONSHIP_ID,
+            AgentID: AGENT_ID,
+            SubAgentID: RELATED_ID,
+            SubAgent: 'RelatedGamma',
+            Status: 'Active',
+            SubAgentInputMapping: JSON.stringify({ '*': '*' }),
+            SubAgentOutputMapping: JSON.stringify({ '*': '*' }),
+            SubAgentContextPaths: null,
+            ChatHandlingOption: options.relatedChatHandlingOption ?? null,
+            ConfigurationPresetID: null,
+        } as unknown as MJAIAgentRelationshipEntity;
 
         const parentAgent = makeAgentRow({
             ChatHandlingOption: options.chatHandlingOption,
@@ -587,6 +618,8 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
                 ResolveSubAgentByName: (_p, name) => {
                     if (name === 'ChildAlpha') return { subAgentEntity: alpha };
                     if (name === 'ChildBeta') return { subAgentEntity: beta };
+                    if (name === 'ChildGamma') return { subAgentEntity: gamma };
+                    if (name === 'RelatedGamma') return { subAgentEntity: relatedGamma, relationship: relatedRel };
                     return undefined;
                 },
                 ResolveSubAgentChatHandlingOption: (parent, rel) =>
@@ -618,6 +651,8 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
             params,
             alpha,
             beta,
+            gamma,
+            relatedGamma,
             createdSteps,
             validateChatSpy,
             raiseFeedbackRequest,
@@ -1033,6 +1068,320 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
         expect(nextStep.actionableCommands).toHaveLength(2);
         expect(nextStep.automaticCommands).toHaveLength(1);
     });
+
+    it('preserves modified newPayload returned by ValidateChatNextStep for Chat and threads payload across multiple Chat children', async () => {
+        // Single Chat child whose validator transforms newPayload (e.g. QueryBuilderAgent formatting SQL)
+        {
+            const { helper, ctx, params, alpha, raiseFeedbackRequest } = buildIsolatedHelperContext({
+                chatHandlingOption: null,
+                depth: 0,
+                validateChatNextStep: async (_p, step, payload) => ({
+                    ...step,
+                    newPayload: {
+                        ...(payload as Record<string, unknown>),
+                        sql: String((payload as Record<string, unknown>).sql).toUpperCase(),
+                        normalized: true,
+                    },
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async () =>
+                makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000161',
+                    agentId: alpha.ID,
+                    agentName: alpha.Name,
+                    message: 'Confirm formatted query?',
+                    payload: { sql: 'select id from users' },
+                })
+            );
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [{ name: 'ChildAlpha', message: 'Build query', terminateAfter: true }],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(nextStep.step).toBe('Chat');
+            expect(nextStep.newPayload).toEqual({ sql: 'SELECT ID FROM USERS', normalized: true });
+            expect(raiseFeedbackRequest).toHaveBeenCalledWith(
+                params,
+                expect.anything(),
+                expect.objectContaining({
+                    newPayload: { sql: 'SELECT ID FROM USERS', normalized: true },
+                })
+            );
+        }
+
+        // Multiple Chat children: each validation receives the previous validated payload and returns the last one
+        {
+            const { helper, ctx, params, alpha, beta, validateChatSpy } = buildIsolatedHelperContext({
+                chatHandlingOption: null,
+                depth: 0,
+                validateChatNextStep: async (_p, step, payload) => {
+                    const current = payload as { trace?: string[]; a?: number; b?: number };
+                    return {
+                        ...step,
+                        newPayload: {
+                            ...current,
+                            trace: [...(current.trace ?? []), step.message ?? 'unknown'],
+                        },
+                    };
+                },
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) =>
+                makeSubAgentChatResult({
+                    runId:
+                        req.name === 'ChildAlpha'
+                            ? 'bbbbbbbb-2222-4000-8000-000000000162'
+                            : 'bbbbbbbb-2222-4000-8000-000000000163',
+                    agentId: req.name === 'ChildAlpha' ? alpha.ID : beta.ID,
+                    agentName: req.name,
+                    message: req.name === 'ChildAlpha' ? 'Q-Alpha' : 'Q-Beta',
+                    payload: req.name === 'ChildAlpha' ? { a: 1 } : { b: 2 },
+                })
+            );
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [
+                    { name: 'ChildAlpha', message: 'Check A', terminateAfter: true },
+                    { name: 'ChildBeta', message: 'Check B', terminateAfter: true },
+                ],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(validateChatSpy).toHaveBeenCalledTimes(2);
+            expect(validateChatSpy.mock.calls[1][2]).toEqual({ a: 1, b: 2, trace: ['Q-Alpha'] });
+            expect(nextStep.step).toBe('Chat');
+            expect(nextStep.newPayload).toEqual({ a: 1, b: 2, trace: ['Q-Alpha', 'Q-Beta'] });
+        }
+    });
+
+    it('preserves modified newPayload for Success-remapped Chat and falls back to mergedPayload when Retry validator omits newPayload', async () => {
+        // Success-remapped Chat whose validator returns a modified newPayload (e.g. AgentArchitectAgent correctedSpec)
+        {
+            const { helper, ctx, params, alpha } = buildIsolatedHelperContext({
+                chatHandlingOption: 'Success',
+                depth: 0,
+                validateChatNextStep: async (_p, step, payload) => ({
+                    ...step,
+                    step: 'Success',
+                    newPayload: {
+                        ...(payload as Record<string, unknown>),
+                        correctedSpec: true,
+                    },
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async () =>
+                makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000164',
+                    agentId: alpha.ID,
+                    agentName: alpha.Name,
+                    message: 'Spec drafted',
+                    payload: { specName: 'InvoiceAgent' },
+                })
+            );
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [{ name: 'ChildAlpha', message: 'Design spec', terminateAfter: false }],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(nextStep.step).toBe('Success');
+            expect(nextStep.newPayload).toEqual({ specName: 'InvoiceAgent', correctedSpec: true });
+        }
+
+        // Retry returned with undefined newPayload (e.g. minimum execution violation) falls back to mergedPayload
+        {
+            const { helper, ctx, params, alpha } = buildIsolatedHelperContext({
+                chatHandlingOption: 'Success',
+                depth: 0,
+                validateChatNextStep: async () => ({
+                    step: 'Retry',
+                    terminate: false,
+                    errorMessage: 'Minimum execution requirements not met',
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async () =>
+                makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000165',
+                    agentId: alpha.ID,
+                    agentName: alpha.Name,
+                    message: 'Partial output',
+                    payload: { partialKey: 'preserved' },
+                })
+            );
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [{ name: 'ChildAlpha', message: 'Work', terminateAfter: true }],
+                { step: 'Sub-Agent', terminate: false, newPayload: { base: true } }
+            );
+
+            expect(nextStep.step).toBe('Retry');
+            expect(nextStep.terminate).toBe(false);
+            expect(nextStep.newPayload).toEqual({ base: true, partialKey: 'preserved' });
+            expect(ctx.AgentRun?.FinalPayloadObject).toEqual({ base: true, partialKey: 'preserved' });
+        }
+    });
+
+    it('runs parent Success validation at most once per parallel batch and skips it when a sibling has an active Consult or has failed', async () => {
+        // Multiple Success-remapped Chat siblings trigger only ONE ValidateChatNextStep call
+        {
+            const { helper, ctx, params, alpha, beta, gamma, validateChatSpy } = buildIsolatedHelperContext({
+                chatHandlingOption: 'Success',
+                depth: 0,
+                validateChatNextStep: async (_p, step) => ({
+                    ...step,
+                    step: 'Retry',
+                    terminate: false,
+                    retryInstructions: 'Final payload validation failed: missing approvedSummary',
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) => {
+                const map: Record<string, { id: string; payload: Record<string, unknown> }> = {
+                    ChildAlpha: { id: alpha.ID, payload: { a: 1 } },
+                    ChildBeta: { id: beta.ID, payload: { b: 2 } },
+                    ChildGamma: { id: gamma.ID, payload: { c: 3 } },
+                };
+                const entry = map[req.name];
+                return makeSubAgentChatResult({
+                    runId: `bbbbbbbb-2222-4000-8000-${entry.id.slice(-12)}`,
+                    agentId: entry.id,
+                    agentName: req.name,
+                    message: `${req.name} needs review`,
+                    payload: entry.payload,
+                });
+            });
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [
+                    { name: 'ChildAlpha', message: 'Task A', terminateAfter: false },
+                    { name: 'ChildBeta', message: 'Task B', terminateAfter: false },
+                    { name: 'ChildGamma', message: 'Task C', terminateAfter: false },
+                ],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(validateChatSpy).toHaveBeenCalledTimes(1);
+            expect(validateChatSpy.mock.calls[0][2]).toEqual({ a: 1, b: 2, c: 3 });
+            expect(validateChatSpy.mock.calls[0][5]).toBe('Success');
+            expect(nextStep.step).toBe('Retry');
+            expect(nextStep.terminate).toBe(false);
+            expect(nextStep.retryInstructions).toBe('Final payload validation failed: missing approvedSummary');
+        }
+
+        // Active in-cap Consult on ChildAlpha skips Success validation for RelatedGamma
+        {
+            const { helper, ctx, params, alpha, relatedGamma, validateChatSpy } = buildIsolatedHelperContext({
+                chatHandlingOption: 'Consult',
+                relatedChatHandlingOption: 'Success',
+                maxSubAgentConsultRounds: 2,
+                depth: 0,
+                validateChatNextStep: async (_p, step) => ({
+                    ...step,
+                    step: 'Failed',
+                    terminate: true,
+                    message: 'Fail-mode validation must not run during active Consult',
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) => {
+                if (req.name === 'ChildAlpha') {
+                    return makeSubAgentChatResult({
+                        runId: 'bbbbbbbb-2222-4000-8000-000000000171',
+                        agentId: alpha.ID,
+                        agentName: alpha.Name,
+                        message: 'Which region for Alpha?',
+                        payload: { alphaPartial: true },
+                    });
+                }
+                return makeSubAgentChatResult({
+                    runId: 'cccccccc-2222-4000-8000-000000000172',
+                    agentId: relatedGamma.ID,
+                    agentName: relatedGamma.Name,
+                    message: 'Gamma done',
+                    payload: { gammaDone: true },
+                });
+            });
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [
+                    { name: 'ChildAlpha', message: 'Run Alpha', terminateAfter: true },
+                    { name: 'RelatedGamma', message: 'Run Gamma', terminateAfter: true },
+                ],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(validateChatSpy).not.toHaveBeenCalled();
+            expect(nextStep.step).toBe('Retry');
+            expect(nextStep.terminate).toBe(false);
+        }
+
+        // Failed sibling skips Success validation so Fail-mode validation does not override non-terminating failure
+        {
+            const { helper, ctx, params, alpha, beta, validateChatSpy } = buildIsolatedHelperContext({
+                chatHandlingOption: 'Success',
+                depth: 0,
+                validateChatNextStep: async (_p, step) => ({
+                    ...step,
+                    step: 'Failed',
+                    terminate: true,
+                    message: 'Fail-mode validation must not run when sibling failed',
+                }),
+            });
+
+            ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) => {
+                if (req.name === 'ChildAlpha') {
+                    return {
+                        success: false,
+                        errorMessage: 'Transient upstream error',
+                        payload: {},
+                        agentRun: {
+                            ID: 'bbbbbbbb-2222-4000-8000-000000000173',
+                            AgentID: alpha.ID,
+                            FinalStep: 'Failed',
+                            ErrorMessage: 'Transient upstream error',
+                            Steps: [],
+                        } as unknown as MJAIAgentRunEntityExtended,
+                    };
+                }
+                return makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000174',
+                    agentId: beta.ID,
+                    agentName: beta.Name,
+                    message: 'Beta ready',
+                });
+            });
+
+            const nextStep = await helper.ExecuteParallelSubAgents(
+                ctx,
+                params,
+                [
+                    { name: 'ChildAlpha', message: 'Fetch A', terminateAfter: false },
+                    { name: 'ChildBeta', message: 'Fetch B', terminateAfter: false },
+                ],
+                { step: 'Sub-Agent', terminate: false, newPayload: {} }
+            );
+
+            expect(validateChatSpy).not.toHaveBeenCalled();
+            expect(nextStep.step).toBe('Failed');
+            expect(nextStep.terminate).toBe(false);
+        }
+    });
 });
 
 // ============================================================================
@@ -1363,5 +1712,318 @@ describe('Issue #6711: Parallel sub-agent Chat handling in BaseAgent.Execute() l
         expect(result.agentRun.Message).toBe('Related consult question (round 2)?');
         expect(harness.requests).toHaveLength(1);
         expect(harness.requests[0].IsSaved).toBe(true);
+    });
+
+    it('preserves modified newPayload from subclass validateChatNextStep (Chat) and validateSuccessNextStep (remapped Success)', async () => {
+        // Part 1: Chat step normalized by subclass validateChatNextStep (mirrors QueryBuilderAgent)
+        {
+            class FormattingChatAgent extends HarnessAgent {
+                protected override async validateChatNextStep<P>(
+                    params: ExecuteAgentParams,
+                    nextStep: BaseAgentNextStep<P>,
+                    currentPayload: P,
+                    agentRun: MJAIAgentRunEntityExtended,
+                    currentStep: MJAIAgentRunStepEntityExtended,
+                    chatHandlingOption?: MJAIAgentEntity['ChatHandlingOption']
+                ): Promise<BaseAgentNextStep<P>> {
+                    const baseResult = await super.validateChatNextStep(
+                        params,
+                        nextStep,
+                        currentPayload,
+                        agentRun,
+                        currentStep,
+                        chatHandlingOption
+                    );
+                    if (baseResult.step !== 'Chat') {
+                        return baseResult;
+                    }
+                    const raw = (baseResult.newPayload ?? currentPayload) as Record<string, unknown>;
+                    return {
+                        ...baseResult,
+                        newPayload: {
+                            ...raw,
+                            sql: typeof raw.sql === 'string' ? raw.sql.toUpperCase() : raw.sql,
+                            formattedByValidator: true,
+                        } as P,
+                    };
+                }
+            }
+
+            harness.agent.ChatHandlingOption = null;
+            const childA = registerChildSubAgent({ ID: CHILD_A_ID, Name: 'ChildAlpha' });
+            harness.executeSubAgentHandler = async () =>
+                makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000231',
+                    agentId: childA.ID,
+                    agentName: childA.Name,
+                    message: 'Should I run this query?',
+                    payload: { sql: 'select * from orders' },
+                });
+
+            const { agent, flushSteps } = makeAgent(
+                [
+                    () =>
+                        llmEnvelope({
+                            taskComplete: false,
+                            message: 'Delegating via parallel subAgents array',
+                            nextStep: {
+                                type: 'Sub-Agent',
+                                subAgents: [{ name: 'ChildAlpha', message: 'Draft SQL', terminateAfter: true }],
+                            },
+                        }),
+                ],
+                new FormattingChatAgent()
+            );
+
+            const result = await agent.Execute(makeParams({ payload: {} }));
+            await flushSteps();
+
+            expect(result.success).toBe(true);
+            expect(result.agentRun.FinalStep).toBe('Chat');
+            expect(result.agentRun.Status).toBe('AwaitingFeedback');
+            expect(result.payload).toEqual({
+                sql: 'SELECT * FROM ORDERS',
+                formattedByValidator: true,
+            });
+        }
+
+        // Part 2: Chat remapped to Success modified by subclass validateSuccessNextStep (mirrors AgentArchitectAgent)
+        {
+            harness = new ParallelChatHarness();
+            class AutoCorrectingSuccessAgent extends HarnessAgent {
+                protected override async validateSuccessNextStep<P>(
+                    params: ExecuteAgentParams,
+                    nextStep: BaseAgentNextStep<P>,
+                    currentPayload: P,
+                    agentRun: MJAIAgentRunEntityExtended,
+                    currentStep: MJAIAgentRunStepEntityExtended
+                ): Promise<BaseAgentNextStep<P>> {
+                    const baseResult = await super.validateSuccessNextStep(
+                        params,
+                        nextStep,
+                        currentPayload,
+                        agentRun,
+                        currentStep
+                    );
+                    if (baseResult.step !== 'Success') {
+                        return baseResult;
+                    }
+                    const raw = (baseResult.newPayload ?? currentPayload) as Record<string, unknown>;
+                    return {
+                        ...baseResult,
+                        newPayload: {
+                            ...raw,
+                            correctedSpec: true,
+                        } as P,
+                    };
+                }
+            }
+
+            harness.agent.ChatHandlingOption = 'Success';
+            const childA = registerChildSubAgent({ ID: CHILD_A_ID, Name: 'ChildAlpha' });
+            harness.executeSubAgentHandler = async () =>
+                makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000232',
+                    agentId: childA.ID,
+                    agentName: childA.Name,
+                    message: 'Draft spec ready',
+                    payload: { specVersion: 1 },
+                });
+
+            const { agent, flushSteps } = makeAgent(
+                [
+                    () =>
+                        llmEnvelope({
+                            taskComplete: false,
+                            message: 'Delegating via parallel subAgents array',
+                            nextStep: {
+                                type: 'Sub-Agent',
+                                subAgents: [{ name: 'ChildAlpha', message: 'Draft spec', terminateAfter: false }],
+                            },
+                        }),
+                ],
+                new AutoCorrectingSuccessAgent()
+            );
+
+            const result = await agent.Execute(makeParams({ payload: {} }));
+            await flushSteps();
+
+            expect(result.success).toBe(true);
+            expect(result.agentRun.FinalStep).toBe('Success');
+            expect(result.agentRun.Status).toBe('Completed');
+            expect(result.payload).toEqual({
+                specVersion: 1,
+                correctedSpec: true,
+            });
+        }
+    });
+
+    it('three parallel Success-remapped Chat children under Retry-mode FinalPayloadValidation consume only 1 retry and allow turn 2 recovery', async () => {
+        harness.agent.ChatHandlingOption = 'Success';
+        harness.agent.FinalPayloadValidation = JSON.stringify({
+            approvedSummary: 'string',
+        });
+        harness.agent.FinalPayloadValidationMode = 'Retry';
+        harness.agent.FinalPayloadValidationMaxRetries = 3;
+
+        const childA = registerChildSubAgent({ ID: CHILD_A_ID, Name: 'ChildAlpha' });
+        const childB = registerChildSubAgent({ ID: CHILD_B_ID, Name: 'ChildBeta' });
+        const childC = registerChildSubAgent({ ID: CHILD_C_ID, Name: 'ChildGamma' });
+
+        harness.executeSubAgentHandler = async (_req, subAgent) => {
+            if (subAgent.ID === childA.ID) {
+                return makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000241',
+                    agentId: childA.ID,
+                    agentName: childA.Name,
+                    message: 'Alpha draft ready',
+                    payload: { a: 1 },
+                });
+            }
+            if (subAgent.ID === childB.ID) {
+                return makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000242',
+                    agentId: childB.ID,
+                    agentName: childB.Name,
+                    message: 'Beta draft ready',
+                    payload: { b: 2 },
+                });
+            }
+            return makeSubAgentChatResult({
+                runId: 'bbbbbbbb-2222-4000-8000-000000000243',
+                agentId: childC.ID,
+                agentName: childC.Name,
+                message: 'Gamma draft ready',
+                payload: { c: 3 },
+            });
+        };
+
+        const { agent, runner, flushSteps } = makeAgent([
+            () =>
+                llmEnvelope({
+                    taskComplete: false,
+                    message: 'Dispatching three parallel sub-agents',
+                    nextStep: {
+                        type: 'Sub-Agent',
+                        subAgents: [
+                            { name: 'ChildAlpha', message: 'Draft A', terminateAfter: false },
+                            { name: 'ChildBeta', message: 'Draft B', terminateAfter: false },
+                            { name: 'ChildGamma', message: 'Draft C', terminateAfter: false },
+                        ],
+                    },
+                }),
+            () =>
+                llmEnvelope({
+                    taskComplete: true,
+                    message: 'Added required approvedSummary after validation retry',
+                    payloadChangeRequest: { newElements: { approvedSummary: 'All sections verified' } },
+                }),
+        ]);
+
+        const result = await agent.Execute(makeParams({ payload: {} }));
+        await flushSteps();
+
+        expect(runner.Calls).toHaveLength(2);
+        expect(result.success).toBe(true);
+        expect(result.agentRun.Status).toBe('Completed');
+        expect(result.agentRun.FinalStep).toBe('Success');
+        expect(result.payload).toMatchObject({
+            a: 1,
+            b: 2,
+            c: 3,
+            approvedSummary: 'All sections verified',
+        });
+    });
+
+    it('sibling active in-cap Consult is not ended by Fail-mode FinalPayloadValidation from a Success-remapped sibling', async () => {
+        harness.agent.ChatHandlingOption = 'Consult';
+        harness.agent.MaxSubAgentConsultRounds = 2;
+        harness.agent.FinalPayloadValidation = JSON.stringify({
+            alphaAnswer: 'string',
+            betaAnswer: 'string',
+        });
+        harness.agent.FinalPayloadValidationMode = 'Fail';
+
+        const childA = registerChildSubAgent({ ID: CHILD_A_ID, Name: 'ChildAlpha' });
+        const { subAgent: related } = registerRelatedSubAgent({}, { ChatHandlingOption: 'Success' });
+
+        const consultChildRunId = 'bbbbbbbb-2222-4000-8000-000000000251';
+        let alphaCalls = 0;
+        harness.executeSubAgentHandler = async (req, subAgent) => {
+            if (subAgent.ID === childA.ID) {
+                alphaCalls += 1;
+                if (alphaCalls === 1) {
+                    return makeSubAgentChatResult({
+                        runId: consultChildRunId,
+                        agentId: childA.ID,
+                        agentName: childA.Name,
+                        message: 'Which region should Alpha analyze?',
+                        payload: { alphaPartial: true },
+                    });
+                }
+                expect(req.resumeRunId).toBe(consultChildRunId);
+                return makeSubAgentSuccessResult({
+                    runId: consultChildRunId,
+                    agentId: childA.ID,
+                    agentName: childA.Name,
+                    payload: { alphaPartial: true, alphaAnswer: 'us-east-1' },
+                });
+            }
+            return makeSubAgentChatResult({
+                runId: 'cccccccc-2222-4000-8000-000000000252',
+                agentId: related.ID,
+                agentName: related.Name,
+                message: 'Related work ready',
+                payload: { betaAnswer: 'complete' },
+            });
+        };
+
+        const { agent, runner, flushSteps } = makeAgent([
+            () =>
+                llmEnvelope({
+                    taskComplete: false,
+                    message: 'Dispatching Consult child alongside Success-remapped related sibling',
+                    nextStep: {
+                        type: 'Sub-Agent',
+                        subAgents: [
+                            { name: 'ChildAlpha', message: 'Analyze region', terminateAfter: false },
+                            { name: 'RelatedGamma', message: 'Compute beta', terminateAfter: false },
+                        ],
+                    },
+                }),
+            () =>
+                llmEnvelope({
+                    taskComplete: false,
+                    message: 'Answering ChildAlpha consult question',
+                    nextStep: {
+                        type: 'Sub-Agent',
+                        subAgent: {
+                            name: 'ChildAlpha',
+                            message: 'Use us-east-1',
+                            resumeRunId: consultChildRunId,
+                            terminateAfter: false,
+                        },
+                    },
+                }),
+            () =>
+                llmEnvelope({
+                    taskComplete: true,
+                    message: 'Both sub-agents finished with complete payload',
+                }),
+        ]);
+
+        const result = await agent.Execute(makeParams({ payload: {} }));
+        await flushSteps();
+
+        expect(alphaCalls).toBe(2);
+        expect(runner.Calls).toHaveLength(3);
+        expect(result.success).toBe(true);
+        expect(result.agentRun.Status).toBe('Completed');
+        expect(result.agentRun.FinalStep).toBe('Success');
+        expect(result.payload).toMatchObject({
+            alphaPartial: true,
+            betaAnswer: 'complete',
+            alphaAnswer: 'us-east-1',
+        });
     });
 });

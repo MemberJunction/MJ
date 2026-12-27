@@ -24,11 +24,9 @@ import { GroupByUUID, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/g
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
 import { BuildToolResultTurn } from '../../native-tools/tool-result-turns';
-import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import {
     FormatResponseFormSummary,
     GetMaxSubAgentConsultRounds,
-    type SubAgentConsultRecord,
 } from '../../sub-agent-consult';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -37,12 +35,14 @@ import {
     type ParallelSubAgentDispatch,
     type ParallelSubAgentExecution,
 } from '../base-agent-types';
+import { AgentParallelSubAgentChatHelper } from './AgentParallelSubAgentChatHelper';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 
 /**
  * Collaborator handling sub-agent routing, resolution, and bounded parallel fan-out.
  */
 export class AgentParallelSubAgentHelper {
+    private readonly _chatHelper = new AgentParallelSubAgentChatHelper();
     public async ProcessSubAgentStep<SC = unknown, SR = unknown>(
         ctx: AgentRunContext,
         subAgentHelper: BaseAgentSubAgentHelper,
@@ -571,7 +571,7 @@ export class AgentParallelSubAgentHelper {
             if (execution.result.fileOutputs?.length) ctx.FileOutputs.push(...execution.result.fileOutputs);
 
             if (execution.result.agentRun?.FinalStep === 'Chat') {
-                this.recordParallelConsultState(ctx, subAgentHelper, params, execution);
+                this._chatHelper.RecordParallelConsultState(ctx, subAgentHelper, params, execution);
             }
 
             const { mergedPayload: newMerged, stepPayloadAtEnd } = this.MergeParallelSubAgentResult(
@@ -706,7 +706,7 @@ export class AgentParallelSubAgentHelper {
             };
         }
 
-        const chatOutcome = await this.resolveParallelChatOutcome<SC, SR>(
+        const chatOutcome = await this._chatHelper.ResolveParallelChatOutcome<SC, SR>(
             ctx,
             subAgentHelper,
             params,
@@ -735,223 +735,5 @@ export class AgentParallelSubAgentHelper {
             newPayload: mergedPayload,
             previousPayload: previousDecision.newPayload,
         };
-    }
-
-    /**
-     * Tracks Consult round counts and open consult records for a parallel child that ended in `Chat`.
-     * In-cap rounds (`round <= maxRounds`) attach `execution.consult`; over-cap rounds attach
-     * `execution.EscalatedConsult` so `OutputData.consult` is still persisted for resume reload
-     * while the step escalates through `ValidateChatNextStep`.
-     */
-    private recordParallelConsultState<SC, SR>(
-        ctx: AgentRunContext,
-        subAgentHelper: BaseAgentSubAgentHelper,
-        params: ExecuteAgentParams<SC>,
-        execution: ParallelSubAgentExecution<SR>
-    ): void {
-        const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(
-            params.agent,
-            execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity)
-        );
-        if (!subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
-            return;
-        }
-        const round = (ctx.SubAgentConsultRounds.get(execution.subAgentEntity.ID) ?? 0) + 1;
-        ctx.SubAgentConsultRounds.set(execution.subAgentEntity.ID, round);
-        const maxRounds =
-            SafeResolveEffectiveAgentProperties(params.agent)?.MaxSubAgentConsultRounds ??
-            params.agent.MaxSubAgentConsultRounds ??
-            GetMaxSubAgentConsultRounds();
-        const childRunId = execution.result.agentRun?.ID || '';
-        const question = execution.result.agentRun?.Message || null;
-        const consultRecord: SubAgentConsultRecord = {
-            childRunId,
-            subAgentId: execution.subAgentEntity.ID,
-            subAgentName: execution.request.name,
-            round,
-            question,
-        };
-        if (childRunId) {
-            ctx.OpenSubAgentConsults.set(childRunId, consultRecord);
-        }
-        if (round <= maxRounds) {
-            execution.consult = consultRecord;
-            execution.maxConsultRounds = maxRounds;
-        } else {
-            execution.EscalatedConsult = consultRecord;
-        }
-    }
-
-    /**
-     * Validates a single non-Consult or over-cap Consult parallel child `Chat` result via
-     * `ValidateChatNextStep`, mirroring `HandleSingleSubAgentChatStep`.
-     */
-    private async validateParallelChatExecution<SC, SR>(
-        ctx: AgentRunContext,
-        subAgentHelper: BaseAgentSubAgentHelper,
-        params: ExecuteAgentParams<SC>,
-        previousDecision: BaseAgentNextStep<SR, SC>,
-        execution: ParallelSubAgentExecution<SR>,
-        mergedPayload: SR
-    ): Promise<BaseAgentNextStep<SR, SC>> {
-        const chatRelationship =
-            execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity);
-        const childPayloadArtifactTypeID = execution.relationship
-            ? undefined
-            : ctx.Hooks.ResolveChildPayloadArtifactTypeID(execution.result, execution.subAgentEntity);
-        const chatStep: BaseAgentNextStep<SR, SC> = {
-            step: 'Chat',
-            terminate: true,
-            message: execution.result.agentRun?.Message || undefined,
-            previousPayload: previousDecision.newPayload,
-            newPayload: mergedPayload,
-            responseForm: execution.result.responseForm,
-            actionableCommands: execution.result.actionableCommands,
-            automaticCommands: execution.result.automaticCommands,
-            artifactDirective: previousDecision.artifactDirective ?? execution.result.artifactDirective,
-            payloadArtifactTypeID: previousDecision.payloadArtifactTypeID ?? childPayloadArtifactTypeID,
-        };
-        const effectiveOption = subAgentHelper.EffectiveSubAgentChatHandlingOption(
-            ctx,
-            params.agent,
-            chatRelationship,
-            params
-        );
-        return await ctx.Hooks.ValidateChatNextStep(
-            params,
-            chatStep,
-            mergedPayload,
-            ctx.AgentRun!,
-            execution.stepEntity!,
-            effectiveOption
-        );
-    }
-
-    /**
-     * Builds the parent `Chat` next step when one or more parallel children escalate to `Chat`,
-     * preserving full merged payload and combining messages when multiple siblings ask questions.
-     */
-    private buildPropagatedParallelChatStep<SC, SR>(
-        chatEntries: Array<{ execution: ParallelSubAgentExecution<SR>; validatedStep: BaseAgentNextStep<SR, SC> }>,
-        previousDecision: BaseAgentNextStep<SR, SC>,
-        mergedPayload: SR
-    ): BaseAgentNextStep<SR, SC> {
-        const primary = chatEntries[0].validatedStep;
-        if (chatEntries.length === 1) {
-            return {
-                ...primary,
-                newPayload: mergedPayload,
-                previousPayload: previousDecision.newPayload,
-            };
-        }
-        const combinedMessage =
-            chatEntries
-                .map((entry) => entry.validatedStep.message)
-                .filter((msg): msg is string => Boolean(msg && msg.trim()))
-                .join('\n\n') || undefined;
-        const firstResponseForm = chatEntries.find((entry) => entry.validatedStep.responseForm)?.validatedStep.responseForm;
-        const combinedActionable = chatEntries.flatMap((entry) => entry.validatedStep.actionableCommands ?? []);
-        const combinedAutomatic = chatEntries.flatMap((entry) => entry.validatedStep.automaticCommands ?? []);
-        return {
-            ...primary,
-            message: combinedMessage,
-            responseForm: firstResponseForm,
-            actionableCommands: combinedActionable.length > 0 ? combinedActionable : undefined,
-            automaticCommands: combinedAutomatic.length > 0 ? combinedAutomatic : undefined,
-            newPayload: mergedPayload,
-            previousPayload: previousDecision.newPayload,
-        };
-    }
-
-    /**
-     * Routes all non-Consult and over-cap Consult parallel child `Chat` results through
-     * `ValidateChatNextStep`, raises a single feedback request at root depth when propagating
-     * `Chat`, and reconciles sibling outcomes without breaking active in-cap Consult rounds.
-     */
-    private async resolveParallelChatOutcome<SC, SR>(
-        ctx: AgentRunContext,
-        subAgentHelper: BaseAgentSubAgentHelper,
-        params: ExecuteAgentParams<SC>,
-        previousDecision: BaseAgentNextStep<SR, SC>,
-        allExecutions: ParallelSubAgentExecution<SR>[],
-        mergedPayload: SR,
-        anyFailure: boolean
-    ): Promise<BaseAgentNextStep<SR, SC> | undefined> {
-        const unresolvedChats = allExecutions.filter(
-            (e) => e.result.agentRun?.FinalStep === 'Chat' && !e.consult
-        );
-        if (unresolvedChats.length === 0) {
-            return undefined;
-        }
-
-        const validatedEntries: Array<{
-            execution: ParallelSubAgentExecution<SR>;
-            validatedStep: BaseAgentNextStep<SR, SC>;
-        }> = [];
-        for (const execution of unresolvedChats) {
-            const validatedStep = await this.validateParallelChatExecution(
-                ctx,
-                subAgentHelper,
-                params,
-                previousDecision,
-                execution,
-                mergedPayload
-            );
-            execution.ValidatedChatStep = validatedStep as BaseAgentNextStep<SR, unknown>;
-            validatedEntries.push({ execution, validatedStep });
-        }
-
-        const chatEntries = validatedEntries.filter((entry) => entry.validatedStep.step === 'Chat');
-        if (chatEntries.length > 0) {
-            const finalChatStep = this.buildPropagatedParallelChatStep(chatEntries, previousDecision, mergedPayload);
-            const primaryStepEntity = chatEntries[0].execution.stepEntity;
-            if (ctx.Depth === 0 && primaryStepEntity) {
-                await ctx.Hooks.RaiseFeedbackRequest(params, primaryStepEntity, finalChatStep);
-            }
-            return finalChatStep;
-        }
-
-        const failedEntry = validatedEntries.find((entry) => entry.validatedStep.step === 'Failed');
-        if (failedEntry) {
-            return {
-                ...failedEntry.validatedStep,
-                newPayload: mergedPayload,
-                previousPayload: previousDecision.newPayload,
-            };
-        }
-
-        if (anyFailure) {
-            return undefined;
-        }
-
-        const retryEntry = validatedEntries.find((entry) => entry.validatedStep.step === 'Retry');
-        if (retryEntry) {
-            if (ctx.AgentRun) {
-                ctx.AgentRun.FinalPayloadObject = mergedPayload;
-            }
-            const subAgentNames = allExecutions.map((e) => e.request.name).join(', ');
-            return {
-                ...retryEntry.validatedStep,
-                step: 'Retry',
-                terminate: false,
-                retryReason: `Reviewing results from ${subAgentNames}`,
-                artifactDirective: previousDecision.artifactDirective,
-                payloadArtifactTypeID: previousDecision.payloadArtifactTypeID,
-                newPayload: mergedPayload,
-                previousPayload: previousDecision.newPayload,
-            };
-        }
-
-        const hasActiveConsult = allExecutions.some((e) => Boolean(e.consult));
-        const successEntry = validatedEntries.find((entry) => entry.validatedStep.step === 'Success');
-        if (successEntry && !hasActiveConsult) {
-            return {
-                ...successEntry.validatedStep,
-                newPayload: mergedPayload,
-                previousPayload: previousDecision.newPayload,
-            };
-        }
-
-        return undefined;
     }
 }
