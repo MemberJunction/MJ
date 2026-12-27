@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useMJ } from '@/providers/mj-provider';
 import { CreateConversation } from '@/data/services/agents';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -28,8 +28,9 @@ export default function DevChat() {
     const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     const [msg, setMsg] = useState('waiting for MJ…');
+    const isDevBuild = typeof __DEV__ !== 'undefined' && __DEV__;
     useEffect(() => {
-        if (status !== 'ready') return;
+        if (!isDevBuild || status !== 'ready') return;
         let cancelled = false;
         (async () => {
             try {
@@ -44,7 +45,10 @@ export default function DevChat() {
             }
         })();
         return () => { cancelled = true; };
-    }, [status]);
+    }, [isDevBuild, status]);
+    if (!isDevBuild) {
+        return <Redirect href="/" />;
+    }
     return (
         <View style={styles.c}>
             <ActivityIndicator color={Colors.brand} />

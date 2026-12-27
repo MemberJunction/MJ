@@ -273,15 +273,15 @@ describe('Spent one-shot routines read as fired, and sort below the live schedul
 
 describe('Email approval payload: the draft travels in the request Comments as JSON', () => {
     const comments = JSON.stringify({
-        Operation: 'Send', From: 'paul.christmann@rasa.io', To: 'amith@bluecypress.io', CCRecipients: ['jimmy@rasa.io'],
-        Subject: 'Q4 OKR status', Body: 'Hi Amith,\n\nOn track.\n\nPaul', MessageID: null,
+        Operation: 'Send', From: 'marco@cheese-federation.org', To: 'claire@cheese-federation.org', CCRecipients: ['guest@partner.example'],
+        Subject: 'Q4 OKR status', Body: 'Hi Claire,\n\nOn track.\n\nMarco', MessageID: null,
     }, null, 2);
 
     it('parses an outbound email approval into its parts', () => {
         const draft = ParseEmailApprovalPayload(comments);
         expect(draft).toEqual({
-            Operation: 'Send', From: 'paul.christmann@rasa.io', To: 'amith@bluecypress.io', CC: ['jimmy@rasa.io'],
-            Subject: 'Q4 OKR status', Body: 'Hi Amith,\n\nOn track.\n\nPaul',
+            Operation: 'Send', From: 'marco@cheese-federation.org', To: 'claire@cheese-federation.org', CC: ['guest@partner.example'],
+            Subject: 'Q4 OKR status', Body: 'Hi Claire,\n\nOn track.\n\nMarco',
         });
     });
 
@@ -303,7 +303,7 @@ describe('Email approval payload: the draft travels in the request Comments as J
         const draft = ParseEmailApprovalPayload(comments);
         expect(draft).not.toBeNull();
         expect(FormatEmailDraftForClipboard(draft!)).toBe(
-            'To: amith@bluecypress.io\nCC: jimmy@rasa.io\nSubject: Q4 OKR status\n\nHi Amith,\n\nOn track.\n\nPaul'
+            'To: claire@cheese-federation.org\nCC: guest@partner.example\nSubject: Q4 OKR status\n\nHi Claire,\n\nOn track.\n\nMarco'
         );
     });
 

@@ -14,6 +14,7 @@ import {
   CreateNewComposeDraft,
   FilterRecipientCandidates,
   FindUnbackedAttachments,
+  IsExternalSendConfirmationError,
   IsPlausibleRecipientAddress,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -42,6 +43,10 @@ import {
   InboxDomListenerBag,
   InboxIdsEqual,
 } from './dom-helpers.js';
+import {
+  CreateInboxRichEditor,
+  type InboxRichEditorHandle,
+} from './inbox-rich-editor.js';
 
 type RecipientRoleKey = 'To' | 'CC' | 'BCC';
 
@@ -120,6 +125,7 @@ export class MJInboxComposeModalController {
   private sendSessionSeq = 0;
   private sendingSessionSeq: number | null = null;
   private isPreviewingAudience = false;
+  private editorHandle: InboxRichEditorHandle | null = null;
   private errorMessage: string | null = null;
   private sourceDraftMessageId: string | null = null;
   private sourceDraftAccountId: string | null = null;
@@ -250,6 +256,7 @@ export class MJInboxComposeModalController {
       BCC: draft.BCC.map((r) => ({ ...r, Role: 'BCC' })),
       Subject: draft.Subject,
       BodyPlainText: draft.BodyPlainText,
+      BodyHTML: draft.BodyHTML ?? null,
       Attachments: draft.Attachments.map((a) => ({ ...a })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
@@ -332,6 +339,10 @@ export class MJInboxComposeModalController {
   }
 
   private clearDynamicHosts(): void {
+    if (this.editorHandle) {
+      this.editorHandle.Destroy();
+      this.editorHandle = null;
+    }
     this.listeners.Clear();
     this.guardrailListeners.Clear();
     this.recipientChipListeners.To.Clear();
@@ -492,18 +503,36 @@ export class MJInboxComposeModalController {
     this.renderGuardrailInPlace(doc);
     body.appendChild(guardrailHost);
 
-    // Message body
-    const bodyField = CreateEl(doc, 'label', 'mj-inbox-field', 'Message');
-    const textarea = doc.createElement('textarea');
-    textarea.className = 'mj-inbox-textarea';
-    textarea.dataset['testid'] = 'inbox-compose-body';
-    textarea.placeholder = 'Write your message...';
-    textarea.value = this.draft.BodyPlainText;
-    this.listeners.Add(textarea, 'input', () => {
-      this.draft = { ...this.draft, BodyPlainText: textarea.value };
-      this.updateSubmitButton();
+    // Message body powered by @memberjunction/html-editor-core (WYSIWYG toolbar + HTML & plain-text output)
+    const bodyField = CreateEl(doc, 'div', 'mj-inbox-field');
+    bodyField.appendChild(CreateEl(doc, 'span', undefined, 'Message'));
+
+    const editorBox = CreateEl(doc, 'div', 'mj-inbox-compose-editor-box');
+    this.editorHandle = CreateInboxRichEditor({
+      Document: doc,
+      Host: editorBox,
+      Listeners: this.listeners,
+      TestId: 'inbox-compose-body',
+      Placeholder: 'Write your message...',
+      AriaLabel: 'Message',
+      InitialPlainText: this.draft.BodyPlainText,
+      InitialHtml: this.draft.BodyHTML ?? null,
+      MinHeight: '7.5rem',
+      MaxHeight: '18rem',
+      Disabled: this.isSending,
+      OnBodyChange: (nextPlain, nextHtml) => {
+        this.draft = {
+          ...this.draft,
+          BodyPlainText: nextPlain,
+          BodyHTML: nextHtml,
+        };
+        this.updateSubmitButton();
+      },
+      OnSendShortcut: () => {
+        void this.handleSend();
+      },
     });
-    bodyField.appendChild(textarea);
+    bodyField.appendChild(editorBox);
     body.appendChild(bodyField);
 
     // Attachments picker + staged list
@@ -1335,10 +1364,10 @@ export class MJInboxComposeModalController {
       this.Close();
       return;
     }
-    if (result.AudienceHash) {
+    if (IsExternalSendConfirmationError(result)) {
       this.draft = {
         ...this.draft,
-        ServerAudienceHash: result.AudienceHash,
+        ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
       };
       this.errorMessage = `${result.ErrorMessage ?? 'Please confirm the verified external audience'} — re-check Acknowledge external audience and click Send again.`;

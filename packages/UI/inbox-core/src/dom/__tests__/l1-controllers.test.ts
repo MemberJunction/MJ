@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
   GetLatestRealInboxMessage,
+  IsExternalSendConfirmationError,
   IsRealInboxMessage,
   type InboxAttachSubmission,
   type InboxWorkspaceData,
@@ -53,7 +54,7 @@ function createFixtureData(overrides: Partial<InboxWorkspaceData> = {}): InboxWo
         DriverClass: 'OutlookGraph',
         Category: 'FirstParty',
         DisplayLabel: 'Work Outlook',
-        AddressOrHandle: 'amith@acme.internal',
+        AddressOrHandle: 'claire@cheese-federation.org',
         AccountScope: 'Personal',
         HealthStatus: 'Healthy',
         IsActive: true,
@@ -133,7 +134,7 @@ function createFixtureData(overrides: Partial<InboxWorkspaceData> = {}): InboxWo
             Direction: 'Inbound',
             SenderName: 'Elena Vance',
             SenderAddress: 'elena@memberorg.org',
-            Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false }],
+            Recipients: [{ Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false }],
             Subject: 'Renewal Contract Q1',
             BodyPlainText: 'SSN 123-45-6789 for Elena Vance contract review.',
             BodyHTML: '<p>Hello <b>Elena Vance</b></p>',
@@ -178,7 +179,7 @@ function createFixtureData(overrides: Partial<InboxWorkspaceData> = {}): InboxWo
             Direction: 'Inbound',
             SenderName: 'Alex Rivera',
             SenderAddress: 'alex@acme.internal',
-            Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false }],
+            Recipients: [{ Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false }],
             Subject: 'Internal Team Sync',
             BodyPlainText: 'Agenda for Friday.',
             SentOrReceivedAt: '2026-12-25T09:00:00.000Z',
@@ -381,7 +382,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxComposerController({
       Thread: data.Threads[0]!,
       Governance: data.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       OnPreviewAudience: previewSpy,
       OnSendReply: sendSpy,
       OnDraftReply: async () => ({ Success: true, BodyPlainText: 'Drafted by AI for human review.' }),
@@ -1150,7 +1151,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxComposerController({
       Thread: thread1,
       Governance: data.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       OnDraftReply: draftSpy,
     });
     ctrl.Mount(host);
@@ -1252,7 +1253,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxComposerController({
       Thread: thread1,
       Governance: data.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       OnSendReply: sendSpy,
       OnPreviewAudience: previewSpy,
     });
@@ -1598,7 +1599,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
     });
     ctrl.Mount(host);
 
@@ -1627,7 +1628,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       const composerCtrl = new MJInboxComposerController({
         Thread: data.Threads[1]!,
         Governance: data.Governance,
-        CurrentUserAddress: 'amith@acme.internal',
+        CurrentUserAddress: 'claire@cheese-federation.org',
       });
       const composerHost = document.createElement('div');
       composerCtrl.Mount(composerHost);
@@ -1918,7 +1919,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxComposerController({
       Thread: data.Threads[0]!,
       Governance: data.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       OnPreviewAudience: previewSpy,
     });
     ctrl.Mount(host);
@@ -2029,7 +2030,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             SenderName: 'Alice Mercer',
             SenderAddress: 'alice@partner.org',
             Recipients: [
-              { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+              { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To' as const, IsExternal: false },
               { Name: 'Dave Internal', Address: 'dave@acme.internal', Role: 'CC' as const, IsExternal: false },
             ],
             Subject: 'Renewal Contract Q1',
@@ -2063,7 +2064,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             SenderName: 'Bob Carter',
             SenderAddress: 'bob@client.io',
             Recipients: [
-              { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+              { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To' as const, IsExternal: false },
               { Name: 'Carol Peer', Address: 'carol@acme.internal', Role: 'CC' as const, IsExternal: false },
             ],
             Subject: 'Re: Renewal Contract Q1',
@@ -2088,7 +2089,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     });
     const wsCtrl = new MJInboxWorkspaceController({
       Data: { ...base, Threads: [threadAlice, base.Threads[1]!] },
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       Callbacks: { OnSendReply: wsSendSpy },
     });
     wsCtrl.Mount(wsHost);
@@ -2143,8 +2144,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const raCtrl = new MJInboxComposerController({
       Thread: threadAlice,
       Governance: base.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
-      AccountAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
       OnPreviewAudience: raPreviewSpy,
       OnSendReply: raSendSpy,
     });
@@ -2221,8 +2222,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const typedCtrl = new MJInboxComposerController({
       Thread: threadAlice,
       Governance: base.Governance,
-      CurrentUserAddress: 'amith@acme.internal',
-      AccountAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
       OnSendReply: typedSendSpy,
     });
     typedCtrl.Mount(typedHost);
@@ -3005,7 +3006,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
-      CurrentUserAddress: 'amith@acme.internal',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       Callbacks: {
         OnSendReply: sendReplySpy,
         OnCancelUndoOutbox: cancelSpy,
@@ -3050,8 +3051,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
                     ThreadID: 'thread-1',
                     MessageKind: 'Forward' as const,
                     Direction: 'Outbound' as const,
-                    SenderName: 'Amith',
-                    SenderAddress: 'amith@acme.internal',
+                    SenderName: 'Claire',
+                    SenderAddress: 'claire@cheese-federation.org',
                     Recipients: [
                       { Name: 'legal@outside.example', Address: 'legal@outside.example', Role: 'To' as const, IsExternal: true },
                     ],
@@ -3115,7 +3116,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           DriverClass: 'OutlookGraph',
           Category: 'FirstParty',
           DisplayLabel: 'Work Outlook',
-          AddressOrHandle: 'amith@acme.internal',
+          AddressOrHandle: 'claire@cheese-federation.org',
           AccountScope: 'Personal',
           HealthStatus: 'Healthy',
           IsActive: true,
@@ -3333,8 +3334,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ThreadID: 'thread-1',
       MessageKind: 'Reply All' as const,
       Direction: 'Outbound' as const,
-      SenderName: 'Amith',
-      SenderAddress: 'amith@acme.internal',
+      SenderName: 'Claire',
+      SenderAddress: 'claire@cheese-federation.org',
       Recipients: [
         { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true },
         { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'CC' as const, IsExternal: false },
@@ -3430,7 +3431,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           DriverClass: 'OutlookGraph',
           Category: 'FirstParty',
           DisplayLabel: 'Work Outlook',
-          AddressOrHandle: 'amith@acme.internal',
+          AddressOrHandle: 'claire@cheese-federation.org',
           AccountScope: 'Personal',
           HealthStatus: 'Healthy',
           IsActive: true,
@@ -3459,8 +3460,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           ChannelShape: 'Mail',
           Subject: 'Signed Contract',
           Snippet: 'Please find contract attached.',
-          SenderName: 'Amith',
-          SenderAddress: 'amith@acme.internal',
+          SenderName: 'Claire',
+          SenderAddress: 'claire@cheese-federation.org',
           Participants: [
             { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
           ],
@@ -3483,8 +3484,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
               ThreadID: 'thread-compose-cancelled',
               MessageKind: 'Original',
               Direction: 'Outbound',
-              SenderName: 'Amith',
-              SenderAddress: 'amith@acme.internal',
+              SenderName: 'Claire',
+              SenderAddress: 'claire@cheese-federation.org',
               Recipients: [
                 { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
               ],
@@ -3604,8 +3605,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             ThreadID: 'thread-1',
             MessageKind: 'Reply',
             Direction: 'Outbound',
-            SenderName: 'Amith',
-            SenderAddress: 'amith@acme.internal',
+            SenderName: 'Claire',
+            SenderAddress: 'claire@cheese-federation.org',
             Recipients: [],
             Subject: 'Re: Renewal Contract Q1',
             BodyPlainText: 'Queued body',
@@ -3618,8 +3619,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             ThreadID: 'thread-1',
             MessageKind: 'Reply',
             Direction: 'Outbound',
-            SenderName: 'Amith',
-            SenderAddress: 'amith@acme.internal',
+            SenderName: 'Claire',
+            SenderAddress: 'claire@cheese-federation.org',
             Recipients: [],
             Subject: 'Re: Renewal Contract Q1',
             BodyPlainText: 'Sending body',
@@ -3632,8 +3633,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             ThreadID: 'thread-1',
             MessageKind: 'Reply',
             Direction: 'Outbound',
-            SenderName: 'Amith',
-            SenderAddress: 'amith@acme.internal',
+            SenderName: 'Claire',
+            SenderAddress: 'claire@cheese-federation.org',
             Recipients: [],
             Subject: 'Re: Renewal Contract Q1',
             BodyPlainText: 'Approval body',
@@ -3664,8 +3665,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           ThreadID: 'thread-2',
           MessageKind: 'Reply' as const,
           Direction: 'Outbound' as const,
-          SenderName: 'Amith',
-          SenderAddress: 'amith@acme.internal',
+          SenderName: 'Claire',
+          SenderAddress: 'claire@cheese-federation.org',
           Recipients: [{ Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false }],
           Subject: 'Re: Internal Team Sync',
           BodyPlainText: 'See you Friday.',
@@ -3679,8 +3680,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         ThreadID: 'thread-2',
         MessageKind: 'Reply' as const,
         Direction: 'Outbound' as const,
-        SenderName: 'Amith',
-        SenderAddress: 'amith@acme.internal',
+        SenderName: 'Claire',
+        SenderAddress: 'claire@cheese-federation.org',
         Recipients: [{ Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false }],
         Subject: 'Re: Internal Team Sync',
         BodyPlainText: 'See you Friday.',
@@ -3821,8 +3822,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ThreadID: 'thread-2',
       MessageKind: 'Reply' as const,
       Direction: 'Outbound' as const,
-      SenderName: 'Amith',
-      SenderAddress: 'amith@acme.internal',
+      SenderName: 'Claire',
+      SenderAddress: 'claire@cheese-federation.org',
       Recipients: [
         { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
       ],
@@ -3935,8 +3936,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ThreadID: 'thread-2',
       MessageKind: 'Reply' as const,
       Direction: 'Outbound' as const,
-      SenderName: 'Amith',
-      SenderAddress: 'amith@acme.internal',
+      SenderName: 'Claire',
+      SenderAddress: 'claire@cheese-federation.org',
       Recipients: [
         { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
       ],
@@ -3956,7 +3957,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       SenderName: 'Alex Rivera',
       SenderAddress: 'alex@acme.internal',
       Recipients: [
-        { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+        { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To' as const, IsExternal: false },
       ],
       Subject: 'Re: Internal Team Sync',
       BodyPlainText: 'Following up yesterday!',
@@ -4024,8 +4025,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ThreadID: 'thread-2',
       MessageKind: 'Reply' as const,
       Direction: 'Outbound' as const,
-      SenderName: 'Amith',
-      SenderAddress: 'amith@acme.internal',
+      SenderName: 'Claire',
+      SenderAddress: 'claire@cheese-federation.org',
       Recipients: [
         { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
       ],
@@ -4138,8 +4139,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           ThreadID: 'thread-ghost-compose',
           MessageKind: 'Original' as const,
           Direction: 'Outbound' as const,
-          SenderName: 'Amith',
-          SenderAddress: 'amith@acme.internal',
+          SenderName: 'Claire',
+          SenderAddress: 'claire@cheese-federation.org',
           Recipients: [
             { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true },
           ],
@@ -4255,7 +4256,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ID: 'msg-1',
       SenderName: 'Jordan',
       SenderAddress: 'jordan@acme.internal',
-      Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false }],
+      Recipients: [{ Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To' as const, IsExternal: false }],
       IsExternalAudience: false,
       BodyPlainText: 'Initial inbound inquiry.',
       OutboxState: 'None' as const,
@@ -4530,7 +4531,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         MessageKind: 'Original',
         SenderName: 'Elena Vance',
         SenderAddress: 'elena@memberorg.org',
-        Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false }],
+        Recipients: [{ Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false }],
         BodyPlainText: body,
         BodyHTML: null,
         IsExternalAudience: true,
@@ -4565,8 +4566,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
                 ThreadID: 'thread-c13-a',
                 Direction: 'Outbound',
                 MessageKind: 'Reply',
-                SenderName: 'Amith',
-                SenderAddress: 'amith@acme.internal',
+                SenderName: 'Claire',
+                SenderAddress: 'claire@cheese-federation.org',
                 BodyPlainText: payload.BodyPlainText,
                 IsDraft: false,
                 OutboxState: 'Sent',
@@ -5810,7 +5811,7 @@ describe('Canvas workspace layout and connected records', () => {
     const ctrl = new MJInboxWorkspaceController({ Data: data, Callbacks: { OnLayoutChange: changed } });
     ctrl.Mount(host);
     try {
-      const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!;
+      const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock [data-testid="inbox-composer-textarea"]')!;
       draft.value = 'Keep my reply';
       draft.dispatchEvent(new Event('input', { bubbles: true }));
       expect(host.querySelector('.mj-inbox-classic')).toBeTruthy();
@@ -5827,7 +5828,7 @@ describe('Canvas workspace layout and connected records', () => {
       element(host, 'inbox-view-mode-classic').click();
       element(host, 'inbox-utility-close').click();
       expect(ctrl.GetLayoutPrefs()).toMatchObject({ ThreadViewMode: 'classic', Density: 'compact' });
-      expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!.value).toBe('Keep my reply');
+      expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock [data-testid="inbox-composer-textarea"]')!.value).toBe('Keep my reply');
     } finally { ctrl.Destroy(); }
   });
 
@@ -5891,7 +5892,7 @@ describe('Canvas workspace layout and connected records', () => {
     ctrl.Mount(host);
     const before = document.body.style.userSelect;
     try {
-      expect(host.querySelectorAll('[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
+      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
       expect(host.querySelector('[data-testid="inbox-composer-resizer"]')?.getAttribute('aria-orientation')).toBe('horizontal');
       expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
       for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {
@@ -5927,13 +5928,13 @@ describe('Canvas workspace layout and connected records', () => {
     document.documentElement.setAttribute('data-theme', 'dark');
     const data = createFixtureData();
     data.Accounts[0]!.GroupLabel = 'ICF Demo';
-    data.Threads[0]!.Messages[0]!.BodyHTML = '<p style="color:#000;background:#fff">Q1 Focus Plan</p>';
+    data.Threads[0]!.Messages[0]!.BodyHTML = '<p style="color:#000;background:#fff">ICF Q1 Standards Plan</p>';
     data.Threads[0]!.Messages[0]!.Attachments = [
-      { ID: 'att-q1', FileName: 'Q1-Focus.pdf', ContentType: 'application/pdf', SizeBytes: 253952 },
+      { ID: 'att-q1', FileName: 'ICF-Q1-Standards.pdf', ContentType: 'application/pdf', SizeBytes: 253952 },
     ];
     const getAttachmentSpy = vi.fn().mockResolvedValue({
       Success: true,
-      Name: 'Q1-Focus.pdf',
+      Name: 'ICF-Q1-Standards.pdf',
       ContentType: 'application/pdf',
       Base64Content: btoa('PDF'),
       SizeBytes: 3,
@@ -5970,7 +5971,7 @@ describe('Canvas workspace layout and connected records', () => {
 
       // 3. Clickable attachment chip triggers OnGetAttachmentContent
       const attBtn = element(host, 'inbox-msg-attachment-att-q1');
-      expect(attBtn.textContent).toContain('Q1-Focus.pdf');
+      expect(attBtn.textContent).toContain('ICF-Q1-Standards.pdf');
       expect(attBtn.textContent).toContain('248 KB');
       attBtn.click();
       await flushMicrotasks();
@@ -6031,8 +6032,8 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
         ChannelTypeID: 'ch-teams',
         ChannelTypeName: 'Microsoft Teams Chat',
         DriverClass: 'TeamsDelegatedChat',
-        DisplayLabel: 'Amith — Teams',
-        AddressOrHandle: 'amith@bluecypress.io',
+        DisplayLabel: 'Claire — Teams',
+        AddressOrHandle: 'claire@cheese-federation.org',
         IsActive: true,
       },
     ];
@@ -6041,7 +6042,7 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
 
     const teamsThread = {
       ...data.Threads[0]!,
-      ID: 'thr-teams-slt',
+      ID: 'thr-teams-icf-leadership',
       AccountID: data.Accounts[0]!.ID,
       ChannelTypeID: 'ch-teams',
       ChannelDisplayName: 'Microsoft Teams Chat',
@@ -6049,43 +6050,43 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       ChannelShape: 'Conversation' as const,
       SourceChannelKind: 'Teams' as const,
       SupportsReactions: true,
-      Subject: 'BCHQ SLT',
+      Subject: 'ICF Leadership',
       IsExternalAudience: false,
       TriagePriority: 'Urgent' as const,
       TriageCategoryName: 'Key Sponsors',
       TriageSummary: null,
       TriagePromptRunID: null,
       Participants: [
-        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', IsExternal: false },
-        { Name: 'John Huisman', Address: 'john@bluecypress.io', IsExternal: false },
-        { Name: 'Sarah Chen', Address: 'sarah@bluecypress.io', IsExternal: false },
-        { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false, IsSelf: true },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', IsExternal: false },
+        { Name: 'Astrid Lindqvist', Address: 'astrid@cheese-federation.org', IsExternal: false },
+        { Name: 'Sarah Chen', Address: 'elena@cheese-federation.org', IsExternal: false },
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false, IsSelf: true },
       ],
       EntityLinks: [
         {
-          ID: 'link-p', ThreadID: 'thr-teams-slt', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
-          DisplayName: 'Rob Barnes', MatchedText: 'rob@bluecypress.io', State: 'Confirmed' as const, Confidence: 0.95,
+          ID: 'link-p', ThreadID: 'thr-teams-icf-leadership', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
+          DisplayName: 'Marco Bellini', MatchedText: 'marco@cheese-federation.org', State: 'Confirmed' as const, Confidence: 0.95,
         },
         {
-          ID: 'link-u', ThreadID: 'thr-teams-slt', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
-          DisplayName: 'Rob Barnes', MatchedText: 'rob@bluecypress.io', State: 'Active' as const, Confidence: 0.9,
+          ID: 'link-u', ThreadID: 'thr-teams-icf-leadership', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
+          DisplayName: 'Marco Bellini', MatchedText: 'marco@cheese-federation.org', State: 'Active' as const, Confidence: 0.9,
         },
       ],
       Messages: [
         {
           ...data.Threads[0]!.Messages[0]!,
           ID: 'msg-teams-1',
-          ThreadID: 'thr-teams-slt',
+          ThreadID: 'thr-teams-icf-leadership',
           SourceChannelKind: 'Teams' as const,
-          SenderName: 'Rob Barnes',
-          SenderAddress: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
-          SenderExternalUserID: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
+          SenderName: 'Marco Bellini',
+          SenderAddress: '00000000-0000-4000-8000-00000000a001',
+          SenderExternalUserID: '00000000-0000-4000-8000-00000000a001',
           Recipients: [],
-          BodyPlainText: 'Agenda ready for BCHQ SLT.',
+          BodyPlainText: 'Agenda ready for ICF Leadership.',
           BodyHTML: null,
           IsExternalAudience: false,
           Reactions: [
-            { Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }], ReactedByMe: false },
+            { Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Astrid Lindqvist' }, { Name: 'Sarah Chen' }], ReactedByMe: false },
           ],
         },
       ],
@@ -6096,7 +6097,7 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       Success: true,
       MessageID: 'msg-teams-1',
       Reactions: [
-        { Emoji: '👍', ReactionType: 'like', Count: 3, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }, { Name: 'Amith' }], ReactedByMe: true },
+        { Emoji: '👍', ReactionType: 'like', Count: 3, Users: [{ Name: 'Astrid Lindqvist' }, { Name: 'Sarah Chen' }, { Name: 'Claire' }], ReactedByMe: true },
       ],
     }));
     const resolveAvatar = vi.fn(async () => 'data:image/jpeg;base64,/9j/4AAQ');
@@ -6104,7 +6105,7 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'claire@cheese-federation.org',
       Callbacks: {
         OnToggleMessageReaction: toggleReaction,
         OnResolveParticipantAvatar: resolveAvatar,
@@ -6123,17 +6124,17 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       // 2. Chat-native composer header (no email tabs, no raw To bar, no bogus external banner!)
       const chatHeader = host.querySelector('[data-testid="inbox-chat-composer-header"]');
       expect(chatHeader).toBeTruthy();
-      expect(chatHeader!.textContent).toContain('Reply in BCHQ SLT · 4 participants');
+      expect(chatHeader!.textContent).toContain('Reply in ICF Leadership · 4 participants');
       expect(host.querySelector('[data-testid="inbox-composer-mode-replyAll"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-composer-to-input"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-composer-external-guardrail"]')).toBeNull();
 
       // 3. Raw GUID never rendered in message subtitle
-      expect(host.querySelector('[data-testid="inbox-msg-msg-teams-1"]')!.textContent).not.toContain('5a3ab9cd-e395');
+      expect(host.querySelector('[data-testid="inbox-msg-msg-teams-1"]')!.textContent).not.toContain('00000000-0000-4000');
 
       // 4. Participant stack + popover
       const trigger = host.querySelector<HTMLButtonElement>('[data-testid="inbox-participants-trigger"]')!;
-      expect(trigger.textContent).toContain('Rob Barnes, John Huisman, Sarah Chen + 1 other');
+      expect(trigger.textContent).toContain('Marco Bellini, Astrid Lindqvist, Sarah Chen + 1 other');
       trigger.click();
       const popover = host.querySelector('[data-testid="inbox-participants-popover"]');
       expect(popover).toBeTruthy();
@@ -6167,11 +6168,11 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
       const steeringInput = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-triage-steering-input"]')!;
       expect(steeringInput.value).toBe('Prioritize board members.');
-      steeringInput.value = 'Flag SLT threads High';
+      steeringInput.value = 'Flag Leadership threads High';
       steeringInput.dispatchEvent(new Event('input'));
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-triage-steering-btn"]')!.click();
       await flushMicrotasks();
-      expect(saveSteering).toHaveBeenCalledWith('Flag SLT threads High');
+      expect(saveSteering).toHaveBeenCalledWith('Flag Leadership threads High');
     } finally {
       ctrl.Destroy();
     }
@@ -6188,25 +6189,25 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
       {
         ...baseMsg,
         ID: 'msg-att-original',
-        Subject: 'Amith Q1 focus',
-        BodyPlainText: 'Attached is the Q1 focus doc.',
+        Subject: 'Claire Q1 Priorities',
+        BodyPlainText: 'Attached is the ICF Q1 standards doc.',
         BodyHTML: null,
         Attachments: [
           {
             ID: 'att-docx-1',
-            FileName: 'Own your data article and leadership move signals.docx',
+            FileName: 'ICF Q1 Standards Review.docx',
             ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             SizeBytes: 15904,
             IsInline: false,
           },
         ],
       },
-      { ...baseMsg, ID: 'msg-reply-1', Subject: 'Re: Amith Q1 focus', BodyPlainText: 'Thanks!', BodyHTML: null, Attachments: [] },
-      { ...baseMsg, ID: 'msg-reply-2', Subject: 'Re: Amith Q1 focus', BodyPlainText: 'Sounds good.', BodyHTML: null, Attachments: [] },
+      { ...baseMsg, ID: 'msg-reply-1', Subject: 'Re: Claire Q1 Priorities', BodyPlainText: 'Thanks!', BodyHTML: null, Attachments: [] },
+      { ...baseMsg, ID: 'msg-reply-2', Subject: 'Re: Claire Q1 Priorities', BodyPlainText: 'Sounds good.', BodyHTML: null, Attachments: [] },
     ];
     const getAttachmentSpy = vi.fn(async () => ({
       Success: true,
-      Name: 'Own your data article and leadership move signals.docx',
+      Name: 'ICF Q1 Standards Review.docx',
       ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       Base64Content: btoa('fake-docx'),
       SizeBytes: 15904,
@@ -6220,7 +6221,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     try {
       const headerChip = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-docx-1"]')!;
       expect(headerChip).not.toBeNull();
-      expect(headerChip.textContent).toContain('Own your data article and leadership move signals.docx');
+      expect(headerChip.textContent).toContain('ICF Q1 Standards Review.docx');
       expect(headerChip.textContent).toContain('15.5 KB');
 
       const collapsedBadge = host.querySelector('[data-testid="inbox-msg-collapsed-att-msg-att-original"]');
@@ -6241,7 +6242,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     data.Threads[0]!.SupportsReactions = true;
     data.Threads[0]!.SourceChannelKind = 'Teams';
     data.Threads[0]!.Messages[0]!.Reactions = [
-      { Emoji: '👍', ReactionType: 'like', Count: 1, Users: [{ Name: 'Rob' }], ReactedByMe: false },
+      { Emoji: '👍', ReactionType: 'like', Count: 1, Users: [{ Name: 'Marco' }], ReactedByMe: false },
     ];
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
@@ -6249,7 +6250,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
         OnToggleMessageReaction: async (req) => ({
           Success: true,
           MessageID: req.MessageID,
-          Reactions: [{ Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Rob' }, { Name: 'You' }], ReactedByMe: true }],
+          Reactions: [{ Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Marco' }, { Name: 'You' }], ReactedByMe: true }],
         }),
       },
     });
@@ -6728,8 +6729,8 @@ describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities',
         ChannelTypeID: 'ch-outlook',
         ChannelTypeName: 'Microsoft Outlook',
         DriverClass: 'OutlookGraph',
-        DisplayLabel: 'Amith Nagarajan',
-        AddressOrHandle: 'amith@bluecypress.io',
+        DisplayLabel: 'Claire Dubois',
+        AddressOrHandle: 'claire@cheese-federation.org',
         IsActive: true,
         SyncTagsToSource: true,
         WriteCorrelationIdToSource: true,
@@ -6740,8 +6741,8 @@ describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities',
         ChannelTypeID: 'ch-teams',
         ChannelTypeName: 'Microsoft Teams Chat',
         DriverClass: 'TeamsDelegatedChat',
-        DisplayLabel: 'Amith Nagarajan',
-        AddressOrHandle: 'amith@bluecypress.io',
+        DisplayLabel: 'Claire Dubois',
+        AddressOrHandle: 'claire@cheese-federation.org',
         IsActive: true,
       },
       {
@@ -6793,14 +6794,14 @@ describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities',
       // 2. Connected Provider Capabilities shows active accounts ONLY formatted as "Provider — address"
       const capsSection = host.querySelector('[data-testid="inbox-provider-capabilities-section"]')!;
       expect(capsSection).not.toBeNull();
-      expect(capsSection.textContent).toContain('Outlook — amith@bluecypress.io');
+      expect(capsSection.textContent).toContain('Outlook — claire@cheese-federation.org');
       expect(capsSection.textContent).toContain('Move to Folder');
       expect(capsSection.textContent).toContain('Flag for Follow-Up');
       expect(capsSection.textContent).toContain('Sync Categories');
-      expect(capsSection.textContent).toContain('Teams — amith@bluecypress.io');
+      expect(capsSection.textContent).toContain('Teams — claire@cheese-federation.org');
       expect(capsSection.textContent).toContain('Emoji Reactions');
       expect(capsSection.textContent).not.toContain('ICF Demo');
-      expect(capsSection.textContent).not.toContain('Amith Nagarajan');
+      expect(capsSection.textContent).not.toContain('Claire Dubois');
 
       // 3. Dry-Run Preview calls OnSimulateTriagePlan and renders Before -> After diff table
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-dry-run-preview-btn"]')!.click();
@@ -7197,5 +7198,132 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       ctrl.Destroy();
       host.remove();
     }
+  });
+
+  it('IsExternalSendConfirmationError and composers NEVER append external-confirmation suffix on ChatMessage.Send or other permission errors', async () => {
+    const teamsPermError =
+      'Microsoft Teams reply requires the ChatMessage.Send permission — enable it on your Microsoft 365 app registration and reconnect in My Connected Accounts.';
+
+    // 1. Pure L0 predicate checks
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'Failed',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: teamsPermError,
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: teamsPermError,
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'Channel type is not permitted by active governance policy.',
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+      }),
+    ).toBe(true);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
+      }),
+    ).toBe(true);
+
+    // 2. MJInboxComposerController surfaces permission error cleanly without stray external-send suffix
+    const data = createFixtureData();
+    const host = document.createElement('div');
+    const sendSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'Failed' as const,
+        AudienceHash: 'hmac-teams-hash',
+        ErrorMessage: teamsPermError,
+      })
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-external-hash',
+        ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+      });
+
+    const composer = new MJInboxComposerController({
+      Thread: data.Threads[0]!,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: sendSpy,
+    });
+    composer.Mount(host);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    textarea.value = 'Testing Teams reply';
+    textarea.dispatchEvent(new Event('input'));
+
+    const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('change'));
+
+    // First send: Teams ChatMessage.Send failure with AudienceHash -> NO stray "Confirm external send" suffix!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    const noticeAfterPermErr = host.querySelector('[data-testid="inbox-composer-status"]')?.textContent ?? '';
+    expect(noticeAfterPermErr).toContain('ChatMessage.Send');
+    expect(noticeAfterPermErr).not.toContain('Confirm external send');
+
+    // Second send: Genuine external-recipient confirmation error -> DOES include "Confirm external send" suffix!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    const noticeAfterExtErr = host.querySelector('[data-testid="inbox-composer-status"]')?.textContent ?? '';
+    expect(noticeAfterExtErr).toContain('Confirm external send');
+    composer.Destroy();
+
+    // 3. MJInboxComposeModalController also omits stray external-audience suffix on permission errors
+    const modalHost = document.createElement('div');
+    const modalSendSpy = vi.fn().mockResolvedValueOnce({
+      Success: false,
+      OutboxState: 'Failed' as const,
+      AudienceHash: 'hmac-teams-modal-hash',
+      ErrorMessage: teamsPermError,
+    });
+    const modal = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: data.Accounts,
+      RecipientCandidates: data.RecipientCandidates,
+      Governance: data.Governance,
+      OnSendMessage: modalSendSpy,
+    });
+    modal.Mount(modalHost);
+    const toInput = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toInput.value = 'colleague@acme.internal';
+    toInput.dispatchEvent(new Event('input'));
+    const subj = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+    subj.value = 'Teams Check';
+    subj.dispatchEvent(new Event('input'));
+    const body = modalHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+    body.value = 'Hello Teams';
+    body.dispatchEvent(new Event('input'));
+    modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    const modalErrText = modalHost.querySelector('[data-testid="inbox-compose-error"]')?.textContent ?? '';
+    expect(modalErrText).toContain('ChatMessage.Send');
+    expect(modalErrText).not.toContain('Acknowledge external audience');
+    modal.Destroy();
   });
 });

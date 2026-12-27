@@ -1,6 +1,8 @@
 import { useCallback } from 'react';
 import { useAuthRequest, ResponseType } from 'expo-auth-session';
+import * as WebBrowser from 'expo-web-browser';
 import { AssertAuth0Configured, Env, IsAuth0Configured } from '@/config/env';
+import { IsFreshLoginRequired } from '@/auth/fresh-login';
 import {
     ExchangeAuth0Code,
     GetAuth0Discovery,
@@ -11,6 +13,9 @@ import {
     type Auth0Tokens,
 } from '@/auth/auth0';
 
+// Complete any pending Chrome Custom Tabs / web-browser auth session when the app resumes on Android/Web.
+WebBrowser.maybeCompleteAuthSession();
+
 /**
  * React hook for the Auth0 login flow. Supports both build-time `Env.auth0*`
  * configuration and dynamic per-workspace Auth0 configs discovered via `GET /auth/providers`.
@@ -18,6 +23,9 @@ import {
 export function UseAuth0Auth() {
     const configured = IsAuth0Configured();
     const discovery = configured ? GetAuth0Discovery() : null;
+    // After an explicit sign-out, force Auth0 to show the credentials form instead of silently
+    // reusing the previous user's SSO cookie (see src/auth/fresh-login.ts).
+    const freshLogin = IsFreshLoginRequired();
     const [request, , promptAsync] = useAuthRequest(
         {
             clientId: Env.auth0ClientId,
@@ -25,6 +33,7 @@ export function UseAuth0Auth() {
             redirectUri: GetAuth0RedirectUri(),
             responseType: ResponseType.Code,
             usePKCE: true,
+            extraParams: freshLogin ? { prompt: 'login' } : undefined,
         },
         discovery,
     );

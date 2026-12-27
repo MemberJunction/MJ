@@ -19,7 +19,7 @@ Framework-agnostic **L0 headless engines & models** (`@memberjunction/inbox-core
   - **Personal AI Triage Steering** persisted into unified `InboxUserSettings` (`Inbox/UserSettings`).
   - **Test & Dry-Run Triage Plan:** `Preview on Last 20 Threads` calls `OnSimulateTriagePlan` (read-only) and renders a `Before → After` diff table, `Skips AI ($0)` indicators, and `Undo Last Plan Change` (`OnRollbackTriagePlan`).
   - **Source Tag & Correlation Sync:** Two clean global toggles (`Sync MJ tags back to source` and `Write MJ correlation ID to source metadata`) updating all active supported accounts and saving user defaults.
-  - **Connected Provider Capabilities:** Lists active connected accounts formatted cleanly as `Provider — address` (e.g. `Outlook — amith@bluecypress.io`) with their declared action badges (`Move to Folder`, `Flag for Follow-Up`, `Sync Categories`, `Emoji Reactions`).
+  - **Connected Provider Capabilities:** Lists active connected accounts formatted cleanly as `Provider — address` (e.g. `Outlook — claire@cheese-federation.org`) with their declared action badges (`Move to Folder`, `Flag for Follow-Up`, `Sync Categories`, `Emoji Reactions`).
 
 ## Unified `InboxUserSettings` Usage
 

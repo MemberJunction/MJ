@@ -14,6 +14,7 @@ import type {
   ProviderActionSemanticAlias,
 } from '../registries/base-channel-provider.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
+import type { InboxAgentBindingDenial } from '../engine/inbox-agent-binding-gate.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
@@ -61,17 +62,72 @@ function fail(code: string, message: string): ActionResultSimple {
   return { Success: false, ResultCode: code, Message: message };
 }
 
+function failAgentNotBound(params: RunActionParams, denial: InboxAgentBindingDenial): ActionResultSimple {
+  const primary = denial.UnboundAccounts[0] ?? null;
+  const bindingRequestPayload = {
+    ErrorCode: denial.ErrorCode,
+    AgentID: denial.AgentID,
+    Message: denial.ErrorMessage,
+    AccountTypeCode: denial.PrimaryAccountTypeCode,
+    ConnectedAccountID: denial.PrimaryConnectedAccountID,
+    RequiredScopes: denial.RequiredScopes,
+    UnboundAccounts: denial.UnboundAccounts,
+  };
+  const structuredErrorPayload = {
+    Code: denial.ErrorCode,
+    PolicyField: 'ConnectedAccountBinding',
+    RemediationKind: 'bind_account',
+    AgentID: denial.AgentID,
+    ...(denial.PrimaryAccountTypeCode
+      ? {
+          AccountTypeCode: denial.PrimaryAccountTypeCode,
+          ProviderSlug: denial.PrimaryAccountTypeCode,
+        }
+      : {}),
+    ...(denial.PrimaryConnectedAccountID ? { ConnectedAccountID: denial.PrimaryConnectedAccountID } : {}),
+    RequiredScopes: denial.RequiredScopes,
+    Message: denial.ErrorMessage,
+    UserActionMessage: denial.ErrorMessage,
+    UnboundAccounts: denial.UnboundAccounts,
+  };
+  const actionableCommandPayload = {
+    type: 'open:resource',
+    label: primary
+      ? `Grant Access to ${primary.ProviderName} in Connected Accounts`
+      : 'Manage Agent Connected Accounts',
+    icon: 'fa-plug-circle-bolt',
+    resourceType: 'NavItem',
+    entityName: 'My Agents',
+    resourceId: 'Agents',
+    parameters: {
+      agent: denial.AgentID,
+      tab: 'connected-accounts',
+      ...(denial.PrimaryAccountTypeCode ? { provider: denial.PrimaryAccountTypeCode } : {}),
+    },
+  };
+  setOutputParam(params, 'BindingRequestJSON', bindingRequestPayload);
+  setOutputParam(params, 'StructuredErrorJSON', JSON.stringify(structuredErrorPayload));
+  setOutputParam(params, 'ActionableCommandJSON', JSON.stringify(actionableCommandPayload));
+  return fail('AGENT_NOT_BOUND', denial.ErrorMessage);
+}
+
 @RegisterClass(BaseAction, 'Search Inbox Messages')
 export class SearchInboxMessagesAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().Search(provider, params.ContextUser, {
+      AccountID: getParamValue<string>(params, 'AccountID'),
       Query: getParamValue<string>(params, 'Query'),
       Status: getParamValue<string>(params, 'Status'),
       CategoryID: getParamValue<string>(params, 'CategoryID'),
       Limit: Number(getParamValue<number | string>(params, 'Limit') ?? 25),
+      TrustedAgentID: trusted.AgentID,
     });
+    if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+      return failAgentNotBound(params, res.BindingDenial);
+    }
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
     const rawRows = res.Threads.map((t) => t.GetAll());
@@ -91,7 +147,11 @@ export class GetInboxThreadAction extends BaseAction {
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
     const provider = getProvider(params);
-    const res = await getActionInboxService().GetThread(provider, params.ContextUser, threadId);
+    const trusted = extractTrustedAgentContext(params);
+    const res = await getActionInboxService().GetThread(provider, params.ContextUser, threadId, trusted.AgentID);
+    if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+      return failAgentNotBound(params, res.BindingDenial);
+    }
     if (!res.Thread) return fail('NOT_FOUND', 'Thread not found or access denied.');
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     const messageEntity = provider.EntityByName('MJ: Inbox Messages');
@@ -119,13 +179,18 @@ export class DraftInboxReplyAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().DraftReply(getProvider(params), params.ContextUser, {
       ThreadID: threadId,
       MessageKind: getParamValue<string>(params, 'MessageKind'),
       Instructions: getParamValue<string>(params, 'Instructions'),
       PersistDraft: true,
+      TrustedAgentID: trusted.AgentID,
     });
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       return fail(res.ErrorCode ?? 'DRAFT_BLOCKED', res.ErrorMessage ?? 'Unable to generate draft.');
     }
     setOutputParam(params, 'DraftMessageID', res.DraftMessageID);
@@ -180,7 +245,10 @@ export class SendInboxMessageAction extends BaseAction {
     });
 
     if (!result.Success) {
-      return fail('SEND_FAILED', result.ErrorMessage ?? 'Failed to queue or draft message.');
+      if (result.ErrorCode === 'AGENT_NOT_BOUND' && result.BindingDenial) {
+        return failAgentNotBound(params, result.BindingDenial);
+      }
+      return fail(result.ErrorCode ?? 'SEND_FAILED', result.ErrorMessage ?? 'Failed to queue or draft message.');
     }
 
     setOutputParam(params, 'Outcome', result.OutboxState);
@@ -209,8 +277,10 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
     const provider = getProvider(params);
     const svc = getActionInboxService();
-    const access = await svc.LoadAccessibleThread(provider, params.ContextUser, threadId);
-    if (!access) return fail('NOT_FOUND', 'Thread not found.');
+    const trusted = extractTrustedAgentContext(params);
+    const access = await svc.CheckThreadAgentBinding(provider, params.ContextUser, threadId, trusted.AgentID);
+    if (access.Status === 'not_bound') return failAgentNotBound(params, access.Denial);
+    if (access.Status === 'not_found') return fail('NOT_FOUND', 'Thread not found.');
 
     const patch: {
       TriageCategoryID?: string;
@@ -229,8 +299,11 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
     const summary = getParamValue<string>(params, 'Summary');
     if (summary !== undefined) patch.TriageSummary = summary;
 
-    const updated = await svc.UpdateAccessibleThread(provider, params.ContextUser, threadId, patch);
+    const updated = await svc.UpdateAccessibleThread(provider, params.ContextUser, threadId, patch, trusted.AgentID);
     if (!updated.Success) {
+      if (updated.ErrorCode === 'AGENT_NOT_BOUND' && updated.BindingDenial) {
+        return failAgentNotBound(params, updated.BindingDenial);
+      }
       return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
     }
 
@@ -280,6 +353,7 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
     if (subjectSpans.Ok === false) return fail('INVALID_REDACTION_SPANS', subjectSpans.Message);
 
     const mode = getParamValue<string>(params, 'Mode') === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().AttachToRecord(provider, params.ContextUser, {
       ThreadID: threadId,
       MessageID: getParamValue<string>(params, 'MessageID') ?? undefined,
@@ -291,8 +365,12 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
       SubjectRedactionSpans: subjectSpans.Spans,
       // Never allow an agent/action caller to self-acknowledge Shared Snapshot pre-flight warnings.
       AcknowledgeWarnings: false,
+      TrustedAgentID: trusted.AgentID,
     });
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       const errorMessage =
         res.ErrorMessage && /Non-blocking pre-flight warnings/i.test(res.ErrorMessage)
           ? 'Shared Snapshot has pre-flight warnings that require human review. Publish it from the Inbox UI so the user can review and acknowledge the warnings.'
@@ -338,13 +416,18 @@ export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
         return fail('INVALID_OP', `Unsupported Operation '${op}'.`);
     }
 
+    const trusted = extractTrustedAgentContext(params);
     const updated = await getActionInboxService().UpdateAccessibleThread(
       getProvider(params),
       params.ContextUser,
       threadId,
       patch,
+      trusted.AgentID,
     );
     if (!updated.Success) {
+      if (updated.ErrorCode === 'AGENT_NOT_BOUND' && updated.BindingDenial) {
+        return failAgentNotBound(params, updated.BindingDenial);
+      }
       return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
     }
     return { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` };
@@ -380,14 +463,19 @@ export class SimulateInboxTriagePlanAction extends BaseAction {
     const includeAI = String(getParamValue<boolean | string>(params, 'IncludeAITriage') ?? 'false').toLowerCase() === 'true';
     const replaceUserRules = String(getParamValue<boolean | string>(params, 'ReplaceUserRules') ?? 'false').toLowerCase() === 'true';
 
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().SimulateTriagePlan(getProvider(params), params.ContextUser, {
       ProposedRules: parsedRules.Rules,
       ReplaceUserRules: replaceUserRules,
       ProposedSteeringText: getParamValue<string>(params, 'ProposedSteeringText'),
       SampleSize: sampleSize,
       IncludeAITriage: includeAI,
+      TrustedAgentID: trusted.AgentID,
     });
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       return fail('SIMULATE_FAILED', res.ErrorMessage ?? 'Triage plan simulation failed.');
     }
     setOutputParam(params, 'SimulationResultJSON', res);
@@ -454,11 +542,16 @@ export class ExplainInboxThreadTriageAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().ExplainThreadTriage(
       getProvider(params),
       params.ContextUser,
       threadId,
+      trusted.AgentID,
     );
+    if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+      return failAgentNotBound(params, res.BindingDenial);
+    }
     if (!res.Success || !res.Found) {
       return fail('NOT_FOUND', res.ErrorMessage ?? 'Thread not found or access denied.');
     }
@@ -495,6 +588,7 @@ export class ExecuteInboxProviderActionAction extends BaseAction {
       }
     }
     // Agent/Action callers can never self-confirm ExternalBroadcast actions.
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().ExecuteProviderAction(getProvider(params), params.ContextUser, {
       ThreadID: threadId,
       MessageID: getParamValue<string>(params, 'MessageID'),
@@ -502,8 +596,12 @@ export class ExecuteInboxProviderActionAction extends BaseAction {
       SemanticAlias: semanticAlias,
       Params: actionParams,
       ConfirmedByHuman: false,
+      TrustedAgentID: trusted.AgentID,
     });
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       return fail(
         res.RequiresConfirmation ? 'CONFIRMATION_REQUIRED' : 'PROVIDER_ACTION_FAILED',
         res.ErrorMessage ?? 'Failed to execute provider action.',

@@ -26,7 +26,13 @@ import {
     SealSignedLaunchTicket,
     SealSignedOAuthState,
 } from '../connectedAccountStateCrypto.js';
-import { ConnectedAccountOAuthError } from '../UserConnectedAccountOAuthHelpers.js';
+import {
+    CANONICAL_PROVIDER_SCOPE_ALLOWLIST,
+    ConnectedAccountOAuthError,
+    ResolveIncrementalOAuthScopes,
+    ResolveRequestedOAuthScopes,
+} from '../UserConnectedAccountOAuthHelpers.js';
+import { CONNECTED_ACCOUNT_PROVIDER_CATALOG } from '../connectedAccountCatalog.js';
 import {
     CreateConnectedAccountCorsMiddleware,
     ResolveAllowedConnectedAccountOrigin,
@@ -3150,5 +3156,57 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             HmacSecret: TEST_HMAC_SECRET,
         });
         expect(await inactiveService.ListProviderAvailability()).toHaveLength(0);
+    });
+
+    it('includes User.ReadBasic.All, shared-mailbox, and Teams delegated scopes in Microsoft 365 OAuth catalog, canonical scope allowlist, incremental consent, and UtilityMailboxesOnly non-mailbox filter', () => {
+        const m365Catalog = CONNECTED_ACCOUNT_PROVIDER_CATALOG.find((item) => item.Slug === 'microsoft365');
+        expect(m365Catalog?.DefaultScopes.split(' ')).toContain('User.ReadBasic.All');
+        const expectedScopes = [
+            'User.ReadBasic.All',
+            'Mail.ReadWrite.Shared',
+            'Mail.Send.Shared',
+            'ChannelMessage.Send',
+            'Chat.ReadWrite',
+            'ChatMessage.Send',
+        ];
+        for (const scope of expectedScopes) {
+            expect(m365Catalog?.AvailableScopes).toContain(scope);
+            expect(CANONICAL_PROVIDER_SCOPE_ALLOWLIST['microsoft365']).toContain(scope);
+        }
+
+        const incremental = ResolveIncrementalOAuthScopes({
+            TypeCode: 'microsoft365',
+            DefaultScopes: m365Catalog?.DefaultScopes,
+            ExistingGrantedScopes: 'openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Chat.Read',
+            RequestedScopes: ['ChatMessage.Send', 'Chat.ReadWrite', 'ChannelMessage.Send', 'Mail.ReadWrite.Shared', 'Mail.Send.Shared'],
+        });
+        const incrementalTokens = incremental.split(' ');
+        for (const scope of expectedScopes) {
+            expect(incrementalTokens).toContain(scope);
+        }
+
+        const requested = ResolveRequestedOAuthScopes(
+            {
+                TypeCode: 'microsoft365',
+                DefaultScopes: m365Catalog?.DefaultScopes,
+            },
+            'openid profile email offline_access User.Read User.ReadBasic.All Chat.Read Chat.ReadWrite ChatMessage.Send ChannelMessage.Send'
+        );
+        expect(requested.split(' ')).toContain('ChatMessage.Send');
+        expect(requested.split(' ')).toContain('User.ReadBasic.All');
+        expect(
+            AreScopesNonMailboxOnly([
+                'openid',
+                'profile',
+                'User.Read',
+                'User.ReadBasic.All',
+                'Chat.Read',
+                'Chat.ReadWrite',
+                'ChatMessage.Send',
+                'ChannelMessage.Send',
+            ])
+        ).toBe(true);
+        expect(AreScopesNonMailboxOnly(['User.Read', 'Mail.ReadWrite.Shared'])).toBe(false);
+        expect(AreScopesNonMailboxOnly(['User.Read', 'Mail.Send.Shared'])).toBe(false);
     });
 });

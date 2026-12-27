@@ -12,6 +12,7 @@ import {
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
   IsChatChannelThread,
+  IsExternalSendConfirmationError,
   IsUuidIdentifier,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -45,6 +46,10 @@ import {
   InboxIdsEqual,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
+import {
+  CreateInboxRichEditor,
+  type InboxRichEditorHandle,
+} from './inbox-rich-editor.js';
 
 /** Options controlling draft restoration into {@link MJInboxComposerController}. */
 export interface InboxRestoreDraftOptions {
@@ -98,6 +103,7 @@ export interface InboxComposerControllerOptions {
 
 interface SavedForwardModeState {
   BodyPlainText: string;
+  BodyHTML?: string | null;
   To: InboxComposerDraftState['To'];
   CC: InboxComposerDraftState['CC'];
   BCC: InboxComposerDraftState['BCC'];
@@ -107,6 +113,7 @@ interface SavedForwardModeState {
 
 interface ThreadModeMemory {
   ReplyBody: string;
+  ReplyBodyHtml?: string | null;
   ForwardState: SavedForwardModeState | null;
 }
 
@@ -181,6 +188,7 @@ export class MJInboxComposerController {
   private readonly sendingThreadKeys = new Set<string>();
   private readonly draftRequestSeqByThread = new Map<string, number>();
   private isPreviewingAudience = false;
+  private editorHandle: InboxRichEditorHandle | null = null;
   private previewSeq = 0;
   private isDestroyed = false;
   private pendingToInputValue = '';
@@ -243,10 +251,7 @@ export class MJInboxComposerController {
       }
 
       // Preserve focus & typing when only unrelated thread metadata changed (e.g. Star / MarkRead).
-      const textarea = this.container?.querySelector<HTMLTextAreaElement>(
-        '[data-testid="inbox-composer-textarea"]',
-      );
-      const isTyping = Boolean(textarea && this.container?.ownerDocument.activeElement === textarea);
+      const isTyping = Boolean(this.editorHandle?.HasFocus());
       const govChanged =
         prevGov.EffectivePolicy.AllowAgentDrafting !==
           this.options.Governance.EffectivePolicy.AllowAgentDrafting ||
@@ -327,21 +332,40 @@ export class MJInboxComposerController {
   }
 
   public InsertDraftText(text: string, expectedThreadID?: string | null): boolean {
+    return this.SetDraftBody(text, null, expectedThreadID);
+  }
+
+  /** Replace the active draft body with plain text and optional sanitized rich HTML. */
+  public SetDraftBody(
+    plainText: string,
+    html?: string | null,
+    expectedThreadID?: string | null,
+  ): boolean {
     if (!this.draft) return false;
     if (expectedThreadID !== undefined) {
       if (!expectedThreadID || !InboxIdsEqual(this.draft.ThreadID, expectedThreadID)) {
         return false;
       }
     }
-    this.draft = { ...this.draft, BodyPlainText: text };
+    this.draft = {
+      ...this.draft,
+      BodyPlainText: plainText,
+      BodyHTML: html && html.trim() ? html : null,
+    };
     this.saveActiveDraft();
     this.Render();
     return true;
   }
 
   public FocusEditor(): void {
-    const textarea = this.container?.querySelector('textarea');
-    textarea?.focus();
+    if (this.editorHandle) {
+      this.editorHandle.Focus();
+      return;
+    }
+    const surface = this.container?.querySelector<HTMLElement>(
+      '[data-testid="inbox-composer-textarea"]',
+    );
+    surface?.focus();
   }
 
   /** Clear any tracked source draft reference after that draft row was explicitly discarded. */
@@ -481,13 +505,9 @@ export class MJInboxComposerController {
   public Render(): void {
     if (!this.container) return;
     const doc = this.container.ownerDocument;
-    const prevTextarea = this.container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="inbox-composer-textarea"]',
-    );
-    const hadFocus = Boolean(prevTextarea && doc.activeElement === prevTextarea);
-    const selStart = prevTextarea?.selectionStart ?? null;
-    const selEnd = prevTextarea?.selectionEnd ?? null;
+    const hadFocus = Boolean(this.editorHandle?.HasFocus());
 
+    this.destroyEditor();
     this.listeners.Clear();
     ClearEl(this.container);
 
@@ -528,26 +548,50 @@ export class MJInboxComposerController {
       card.appendChild(this.buildStaleRecipientsBanner(doc, staleNotice));
     }
 
-    const textarea = doc.createElement('textarea');
-    textarea.className = 'mj-inbox-textarea';
-    textarea.dataset['testid'] = 'inbox-composer-textarea';
-    textarea.placeholder = isChatThread && this.options.Thread
-      ? `Message ${this.options.Thread.Subject || 'chat'}...`
-      : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
-    textarea.value = draft.BodyPlainText;
-    this.listeners.Add(textarea, 'input', () => {
-      if (!this.draft) return;
-      this.draft = { ...this.draft, BodyPlainText: textarea.value };
-      if (this.draft.Mode !== 'forward' && this.lastThreadId) {
-        const mem = this.modeMemoryByThread.get(this.lastThreadId.toLowerCase());
-        if (mem) {
-          mem.ReplyBody = textarea.value;
+    const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot');
+    const ariaLabel =
+      isChatThread && this.options.Thread
+        ? `Message ${this.options.Thread.Subject || 'chat'}`
+        : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}`;
+    const placeholder =
+      isChatThread && this.options.Thread
+        ? `Message ${this.options.Thread.Subject || 'chat'}...`
+        : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
+
+    this.editorHandle = CreateInboxRichEditor({
+      Document: doc,
+      Host: editorHost,
+      Listeners: this.listeners,
+      TestId: 'inbox-composer-textarea',
+      Placeholder: placeholder,
+      AriaLabel: ariaLabel,
+      InitialPlainText: draft.BodyPlainText,
+      InitialHtml: draft.BodyHTML ?? null,
+      MinHeight: this.options.IsExpanded ? '12rem' : '4.5rem',
+      MaxHeight: this.options.IsExpanded ? null : '14rem',
+      Disabled: this.isActiveThreadSending(),
+      OnBodyChange: (nextPlain, nextHtml) => {
+        if (!this.draft) return;
+        this.draft = {
+          ...this.draft,
+          BodyPlainText: nextPlain,
+          BodyHTML: nextHtml,
+        };
+        if (this.draft.Mode !== 'forward' && this.lastThreadId) {
+          const mem = this.modeMemoryByThread.get(this.lastThreadId.toLowerCase());
+          if (mem) {
+            mem.ReplyBody = nextPlain;
+            mem.ReplyBodyHtml = nextHtml;
+          }
         }
-      }
-      this.saveActiveDraft();
-      this.updateSendButtonState();
+        this.saveActiveDraft();
+        this.updateSendButtonState();
+      },
+      OnSendShortcut: () => {
+        void this.handleSend();
+      },
     });
-    card.appendChild(textarea);
+    card.appendChild(editorHost);
 
     if (draft.Attachments.length > 0) {
       card.appendChild(this.buildAttachmentsBar(doc, draft));
@@ -563,20 +607,25 @@ export class MJInboxComposerController {
     this.container.appendChild(card);
 
     if (hadFocus) {
-      textarea.focus();
-      if (selStart !== null && selEnd !== null) {
-        textarea.setSelectionRange(selStart, selEnd);
-      }
+      this.editorHandle.Focus();
     }
   }
 
   public Destroy(): void {
     this.isDestroyed = true;
     this.endResizeDrag?.();
+    this.destroyEditor();
     this.listeners.Clear();
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
+    }
+  }
+
+  private destroyEditor(): void {
+    if (this.editorHandle) {
+      this.editorHandle.Destroy();
+      this.editorHandle = null;
     }
   }
 
@@ -711,6 +760,7 @@ export class MJInboxComposerController {
           hasRecipients || hasUserEditedBody
             ? {
                 BodyPlainText: this.draft.BodyPlainText,
+                BodyHTML: this.draft.BodyHTML ?? null,
                 To: [...this.draft.To],
                 CC: [...this.draft.CC],
                 BCC: [...this.draft.BCC],
@@ -720,6 +770,7 @@ export class MJInboxComposerController {
             : null;
       } else {
         existing.ReplyBody = this.draft.BodyPlainText;
+        existing.ReplyBodyHtml = this.draft.BodyHTML ?? null;
       }
     }
     this.modeMemoryByThread.set(threadKey, existing);
@@ -749,6 +800,7 @@ export class MJInboxComposerController {
         return {
           ...nextDraft,
           BodyPlainText: savedForward.BodyPlainText,
+          BodyHTML: savedForward.BodyHTML ?? null,
           To: [...savedForward.To],
           CC: [...savedForward.CC],
           BCC: [...savedForward.BCC],
@@ -763,6 +815,7 @@ export class MJInboxComposerController {
     return {
       ...nextDraft,
       BodyPlainText: memory.ReplyBody,
+      BodyHTML: memory.ReplyBodyHtml ?? null,
       ServerAudienceHash: mode === 'reply' ? nextDraft.ServerAudienceHash : null,
     };
   }
@@ -1493,6 +1546,7 @@ export class MJInboxComposerController {
         ...storedDraft,
         IsDraftingAI: isLatestForThread ? false : storedDraft.IsDraftingAI,
         BodyPlainText: shouldApplyText ? result.BodyPlainText! : storedDraft.BodyPlainText,
+        BodyHTML: shouldApplyText ? null : storedDraft.BodyHTML,
       };
       this.draftsByThread.set(targetKey, updatedDraft);
       if (stillActive) {
@@ -1768,13 +1822,13 @@ export class MJInboxComposerController {
       return;
     }
 
-    if (result.AudienceHash) {
+    if (IsExternalSendConfirmationError(result)) {
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
       const updatedDraft: InboxComposerDraftState = {
         ...baseDraft,
-        ServerAudienceHash: result.AudienceHash,
+        ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
       };
       this.draftsByThread.set(targetKey, updatedDraft);

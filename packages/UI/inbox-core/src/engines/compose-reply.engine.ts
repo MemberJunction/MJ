@@ -12,8 +12,33 @@ import type {
   InboxRecipientCandidate,
   InboxReplySubmission,
   InboxSendDraftSubmission,
+  InboxSendResultModel,
   InboxThreadModel,
 } from '../types/inbox-models.js';
+
+const EXTERNAL_SEND_CONFIRMATION_ERROR_REGEX =
+  /external(?:acknowledged|\s+recipients?\s+detected|\s+sends?\s+require|\s+draft\s+send\s+requires)|expectedaudiencehash|audience\s*hash|audience\s+changed|toctou|confirm\s+the\s+verified\s+(?:external\s+)?audience/i;
+
+/**
+ * Returns `true` ONLY when a failed send result is genuinely an external-recipient /
+ * AudienceHash confirmation refusal — never on channel permission errors (such as missing
+ * `ChatMessage.Send`), governance denials, or provider dispatch failures (`OutboxState === 'Failed'`).
+ */
+export function IsExternalSendConfirmationError(
+  result: Pick<InboxSendResultModel, 'Success' | 'OutboxState' | 'AudienceHash' | 'ErrorMessage'>,
+): boolean {
+  if (result.Success || !result.AudienceHash) {
+    return false;
+  }
+  if (result.OutboxState === 'Failed') {
+    return false;
+  }
+  const message = (result.ErrorMessage ?? '').trim();
+  if (!message) {
+    return true;
+  }
+  return EXTERNAL_SEND_CONFIRMATION_ERROR_REGEX.test(message);
+}
 
 /** Maximum autocomplete suggestions returned per recipient input query. */
 export const MAX_RECIPIENT_SUGGESTIONS = 8; // keeps recipient popover compact and keyboard-scannable
@@ -28,6 +53,8 @@ export interface InboxComposerDraftState {
   BCC: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized rich HTML authored in the WYSIWYG composer. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   ExternalAcknowledged: boolean;
   IsDraftingAI: boolean;
@@ -589,6 +616,7 @@ export function BuildComposeSubmission(
     BCC: [...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
@@ -608,6 +636,7 @@ export function BuildReplySubmission(
     Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,
@@ -635,6 +664,7 @@ export function BuildSendDraftSubmission(
     Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
+    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: validation.RequiresExternalAck ? draft.ExternalAcknowledged : true,

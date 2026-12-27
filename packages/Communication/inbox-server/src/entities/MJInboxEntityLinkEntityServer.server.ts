@@ -1,6 +1,8 @@
 import {
   BaseEntity,
   BaseEntityResult,
+  CompositeKey,
+  type EntityDeleteOptions,
   type EntitySaveOptions,
   ValidationErrorInfo,
   ValidationErrorType,
@@ -9,6 +11,10 @@ import {
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJInboxEntityLinkEntity } from '@memberjunction/core-entities';
 import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
+import {
+  EnforceAgentInboxDirectLoad,
+  EnforceAgentInboxDirectWrite,
+} from './inbox-agent-binding-entity-guard.js';
 
 /**
  * Promotion, snapshot, anchor, and identity fields on `MJ: Inbox Entity Links` that may only
@@ -39,6 +45,23 @@ const PROTECTED_LINK_FIELDS: ReadonlyArray<string> = [
  */
 @RegisterClass(BaseEntity, 'MJ: Inbox Entity Links')
 export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
+  public override async Load(
+    ID: string,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Inbox Entity Links' has single primary key ID
+    return this.InnerLoad(key, EntityRelationshipsToLoad);
+  }
+
+  public override async InnerLoad(
+    compositeKey: CompositeKey,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Entity Links', () =>
+      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+    );
+  }
+
   public override Validate(): ValidationResult {
     const result = super.Validate();
     const violation = this.checkLinkIntegrity();
@@ -50,6 +73,7 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
   }
 
   public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Entity Links');
     const violation = this.checkLinkIntegrity();
     if (violation) {
       const result = new BaseEntityResult();
@@ -62,6 +86,11 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
       return false;
     }
     return super.Save(options);
+  }
+
+  public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Entity Links');
+    return super.Delete(options);
   }
 
   private checkLinkIntegrity(): ValidationErrorInfo | null {

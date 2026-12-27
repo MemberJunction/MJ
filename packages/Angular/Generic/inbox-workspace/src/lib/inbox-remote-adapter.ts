@@ -80,6 +80,8 @@ import {
   type InboxDraftResultModel,
   type InboxEffectiveGovernanceState,
   type InboxEntityLinkModel,
+  type InboxExecuteMessageActionRequest,
+  type InboxExecuteMessageActionResult,
   type InboxExecuteProviderActionRequest,
   type InboxExecuteProviderActionResult,
   type InboxExplainThreadTriageResult,
@@ -89,6 +91,9 @@ import {
   InboxEntityKeysEqual,
   InboxRecordKeysEqual,
   type InboxHovercardModel,
+  type InboxListMessageActionsResult,
+  type InboxMessageActionCreatedLinkModel,
+  type InboxMessageActionOfferModel,
   type InboxRecordPreviewSaveRequest,
   type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
@@ -212,6 +217,7 @@ export type InboxThreadRow = Omit<
   'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt' | 'TriagePriority' | 'TriageSummary' | 'TriageCategory'
 > & {
   ProviderThreadID?: string | null;
+  UnreadCount?: number | null;
   LastMessageAt?: WireDate;
   SnoozedUntil?: WireDate;
   __mj_UpdatedAt?: WireDate;
@@ -1029,6 +1035,43 @@ class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.GetParticipantAvatar';
 }
 
+class InboxListMessageActionsClientOperation extends BaseRemotableOperation<
+  { ThreadID: string; MessageID?: string | null },
+  {
+    Success: boolean;
+    ThreadID: string;
+    OffersJSON: string;
+    ErrorCode?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ListMessageActions';
+}
+
+class InboxExecuteMessageActionClientOperation extends BaseRemotableOperation<
+  {
+    ActionKey: string;
+    OfferID: string;
+    ThreadID: string;
+    MessageID?: string | null;
+    InputsJSON?: string | null;
+  },
+  {
+    Success: boolean;
+    ActionKey: string;
+    OfferID: string;
+    Message?: string;
+    ErrorCode?: string;
+    ErrorMessage?: string;
+    RefreshConnectedRecords: boolean;
+    CreatedLinksJSON: string;
+    CreatedRecordEntityName?: string;
+    CreatedRecordID?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ExecuteMessageAction';
+}
+
 /**
  * Typed client adapter routing all Unified Inbox v3 operations through `IMetadataProvider` (RO-3).
  * Never touches global `Metadata.Provider` or Angular Router.
@@ -1781,6 +1824,95 @@ export class InboxRemoteDataAdapter {
     }
   }
 
+  /** Discover eligible Axis 5 contextual downstream message actions via `Inbox.ListMessageActions`. */
+  public async ListMessageActions(
+    threadID: string,
+    messageID?: string | null,
+  ): Promise<InboxListMessageActionsResult> {
+    try {
+      const res = await new InboxListMessageActionsClientOperation().Execute(
+        {
+          ThreadID: threadID,
+          MessageID: messageID ?? undefined,
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          ThreadID: threadID,
+          Offers: [],
+          ErrorMessage: res.ErrorMessage ?? 'Failed to list message actions.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        ThreadID: res.Output.ThreadID || threadID,
+        Offers: safeParseArray<InboxMessageActionOfferModel>(res.Output.OffersJSON),
+        ErrorCode: res.Output.ErrorCode ?? null,
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ThreadID: threadID,
+        Offers: [],
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Execute an eligible Axis 5 contextual downstream message action via `Inbox.ExecuteMessageAction`. */
+  public async ExecuteMessageAction(
+    request: InboxExecuteMessageActionRequest,
+  ): Promise<InboxExecuteMessageActionResult> {
+    try {
+      const res = await new InboxExecuteMessageActionClientOperation().Execute(
+        {
+          ActionKey: request.ActionKey,
+          OfferID: request.OfferID,
+          ThreadID: request.ThreadID,
+          MessageID: request.MessageID ?? undefined,
+          InputsJSON: request.Inputs ? JSON.stringify(request.Inputs) : undefined,
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          ActionKey: request.ActionKey,
+          OfferID: request.OfferID,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to execute message action.',
+          RefreshConnectedRecords: false,
+          CreatedLinks: [],
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        ActionKey: res.Output.ActionKey || request.ActionKey,
+        OfferID: res.Output.OfferID || request.OfferID,
+        Message: res.Output.Message ?? null,
+        ErrorCode: res.Output.ErrorCode ?? null,
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+        RefreshConnectedRecords: Boolean(res.Output.RefreshConnectedRecords),
+        CreatedLinks: safeParseArray<InboxMessageActionCreatedLinkModel>(
+          res.Output.CreatedLinksJSON,
+        ),
+        CreatedRecordEntityName: res.Output.CreatedRecordEntityName ?? null,
+        CreatedRecordID: res.Output.CreatedRecordID ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ActionKey: request.ActionKey,
+        OfferID: request.OfferID,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
+  }
+
   /** Reload all visible Inbox rules via `Inbox.ListRules` (e.g. after ApplyTriagePlan or RollbackTriagePlan). */
   public async ListRules(): Promise<InboxRuleModel[]> {
     const res = await new InboxListRulesOperation().Execute(
@@ -1869,6 +2001,7 @@ export class InboxRemoteDataAdapter {
         AccountID: payload.AccountID,
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
+        ...(payload.BodyHTML && payload.BodyHTML.trim() ? { BodyHTML: payload.BodyHTML } : {}),
         RecipientsJSON: JSON.stringify(recipients),
         AttachmentsJSON: attachmentsResult.Json,
         ExpectedAudienceHash: expectedHash,
@@ -1912,6 +2045,7 @@ export class InboxRemoteDataAdapter {
         MessageKind: payload.MessageKind,
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
+        ...(payload.BodyHTML && payload.BodyHTML.trim() ? { BodyHTML: payload.BodyHTML } : {}),
         RecipientsJSON: JSON.stringify(payload.Recipients),
         AttachmentsJSON: attachmentsResult.Json,
         ExpectedAudienceHash: expectedHash,
@@ -1960,6 +2094,7 @@ export class InboxRemoteDataAdapter {
         MessageID: payload.MessageID,
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
+        ...(payload.BodyHTML && payload.BodyHTML.trim() ? { BodyHTML: payload.BodyHTML } : {}),
         MessageKind: payload.MessageKind,
         RecipientsJSON: JSON.stringify(payload.Recipients),
         AttachmentsJSON: attachmentsResult.Json,
@@ -3414,6 +3549,7 @@ export class InboxRemoteDataAdapter {
       LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
       Status: MapThreadStatus(row.Status),
       IsRead: Boolean(row.IsRead),
+      UnreadCount: typeof row.UnreadCount === 'number' ? row.UnreadCount : (row.IsRead ? 0 : 1),
       IsStarred: Boolean(row.IsStarred),
       NeedsReply: Boolean(row.NeedsReply),
       IsExternalAudience: Boolean(row.IsExternalAudience),

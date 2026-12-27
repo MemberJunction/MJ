@@ -2441,7 +2441,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (64 classes)
+// @memberjunction/inbox-server (68 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2461,6 +2461,7 @@ import {
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -2471,6 +2472,7 @@ import {
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
@@ -2496,8 +2498,10 @@ import {
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
+    MJInboxAccountEntityServer,
     MJInboxEntityLinkEntityServer,
     MJInboxMessageEntityServer,
+    MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
@@ -4548,6 +4552,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -4558,6 +4563,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
@@ -4583,8 +4589,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
+    MJInboxAccountEntityServer,
     MJInboxEntityLinkEntityServer,
     MJInboxMessageEntityServer,
+    MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
@@ -4652,14 +4660,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
-    RevokeGuestShareLinkServerOperation,
-    SequencedRoleBucketBroadcastProvider,
-    SynthesizeArtifactFromSourcesServerOperation,
-    TestingControlCanaryOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    RevokeGuestShareLinkServerOperation,
+    SequencedRoleBucketBroadcastProvider,
+    SynthesizeArtifactFromSourcesServerOperation,
+    TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
@@ -4701,7 +4709,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2020;
+export const CLASS_REGISTRATIONS_COUNT = 2024;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
