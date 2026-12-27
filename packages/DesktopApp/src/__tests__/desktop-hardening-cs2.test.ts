@@ -1494,8 +1494,12 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 UserDataDir: ghUserData,
             });
             try {
-                await new Promise((r) => setTimeout(r, 25));
-                expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                await vi.waitFor(
+                    () => {
+                        expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                    },
+                    { timeout: 2000, interval: 10 },
+                );
                 const callsBeforeManual = ghCheckUpdatesSpy.mock.calls.length;
                 await ghBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
                 expect(ghCheckUpdatesSpy.mock.calls.length).toBeGreaterThan(callsBeforeManual);
