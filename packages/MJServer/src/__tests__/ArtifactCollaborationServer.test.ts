@@ -198,6 +198,54 @@ it('H01 extracts a blank presentation from an initialized empty slide map during
     doc.destroy();
 });
 
+it('preserves concurrent deletion despite renumbering', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const e = SlideDeckEngine.Instance;
+    const d = e.CreateDefaultDeck();
+    d.Slides = d.Slides.slice(0, 2);
+
+    const raw = e.SerializeDeckSpec(d);
+    const doc = new Y.Doc();
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+
+    doc.getMap('slidesById').delete(d.Slides[1].SlideID);
+    doc.getArray('slideOrder').delete(1, 1);
+
+    server['syncSlideDeckStructuresIfPresent'](
+        doc,
+        e.SerializeDeckSpec({ ...d, Slides: [d.Slides[1]] }),
+        { baselineContent: raw, preserveConcurrentAdditions: true }
+    );
+
+    const result = server['extractRoomSerializedContent'](doc);
+    expect(e.ParseDeckSpec(result).Slides[0].Layout).toBe('Blank');
+    expect(doc.getMap('slidesById').size).toBe(0);
+    expect(doc.getArray('slideOrder').length).toBe(0);
+    doc.destroy();
+});
+
+it('keeps live edits on renumbered slides while applying incoming content edits', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const engine = SlideDeckEngine.Instance;
+    const deck = engine.CreateDefaultDeck();
+    const raw = engine.SerializeDeckSpec(deck);
+    const doc = new Y.Doc();
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    const [, second, third] = deck.Slides;
+    doc.getMap('slidesById').set(second.SlideID, JSON.stringify({ ...second, Title: 'Live' }));
+    server['syncSlideDeckStructuresIfPresent'](
+        doc,
+        engine.SerializeDeckSpec({ ...deck, Slides: [second, { ...third, Title: 'Incoming' }] }),
+        { baselineContent: raw, preserveConcurrentAdditions: true }
+    );
+    const result = engine.ParseDeckSpec(server['extractRoomSerializedContent'](doc));
+    expect(result.Slides).toMatchObject([
+        { SlideID: second.SlideID, SlideNumber: 1, Title: 'Live' },
+        { SlideID: third.SlideID, SlideNumber: 2, Title: 'Incoming' }
+    ]);
+    doc.destroy();
+});
+
 describe('ArtifactCollaborationServer server watermarks drop BaseVersionText once compacted', () => {
     type WatermarkRecorder = {
         recordServerWatermark(room: {

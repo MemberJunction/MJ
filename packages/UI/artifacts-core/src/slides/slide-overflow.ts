@@ -1,10 +1,10 @@
 import { PlanSlideTextFit, SlideBodyFontSize } from './slide-text-fit.js';
 import { ResolveSlideTokens } from './slide-visual-tokens.js';
 import { RegisterOutputPage } from './slide-block-occurrences.js';
-import { ParseDocumentBlocks, SerializeDocumentBlock, type DocumentBlockSpec } from '../docs/document-blocks.js';
+import { DocumentBlockColumnLabel, ParseDocumentBlocks, ResolveDocumentBlockTitle, SerializeDocumentBlock, type DocumentBlockSpec } from '../docs/document-blocks.js';
 import { HasSlideChartConfiguration } from './slide-chart-model.js';
 import { VerifyAndProjectFrozenBlockForExport, type FrozenBlockExportVerificationOptions, type SlideDeckSpec, type SlideRegionSpec, type SlideSpec, type StandaloneHtmlDeckOptions } from './slide-deck-engine.js';
-import { EstimateSlideTextLines as lines, ComputeImageFrames, ComputeMetricFrames, ComputeSlideGeometry, GetSlideRegionHeading, type SlideRect } from './slide-geometry.js';
+import { EstimateSlideTextLines as lines, ComputeImageFrames, ComputeMetricFrames, ComputeSlideGeometry, GetSlideRegionHeading, SlideRegionHeadingType, type SlideRect } from './slide-geometry.js';
 import { ParseSlidePaginationBlocks, SerializeSlideTableRow, type SlideMarkdownNode } from './slide-markdown.js';
 
 interface Piece {
@@ -34,16 +34,20 @@ function tablePieces(node: Extract<SlideMarkdownNode, { Type: 'table' }>, width:
     return node.Rows.map(row => ({ Header: heading, Source: SerializeSlideTableRow(row), Height: height(row) }));
 }
 
+function headingHeight(title: string, width: number): number {
+    const { Size, LineHeight, MarginBottom } = SlideRegionHeadingType;
+    return Math.ceil(lines(title, width, Size) * Size * LineHeight) + MarginBottom;
+}
+
 function textPieces(source: string, frame: SlideRect, font: number, visible?: string): Piece[] {
     const text = source.trim();
     if (!text) return [];
     const bullet = /^\s*(?:[-+*]|\d+[.)])\s+/.test(text);
     const heading = /^#{1,6}\s/.test(text);
     const width = frame.Width - (bullet ? 36 : 0);
-    const size = heading ? 24 : font;
-    const line = Math.ceil(size * 1.4);
-    const spacing = bullet ? 12 : heading ? 14 : 0;
-    const height = (value: string) => lines(value, width, size) * line + spacing;
+    const height = (value: string) => heading
+        ? headingHeight(value.replace(/^#{1,6}\s+/, ''), width)
+        : lines(value, width, font) * Math.ceil(font * 1.4) + (bullet ? 12 : 0);
     const measured = height(visible || text);
     if (measured <= frame.Height) return [{ Source: text, Height: measured }];
     // A single long paragraph can exceed a complete slide. Prefer sentence ends, then word boundaries.
@@ -113,15 +117,16 @@ function blockPiece(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBl
     const cell = (text: string) => [{ Text: text.replace(/[\r\n]+/g, ' ') }];
     const pieces = tablePieces({
         Type: 'table',
-        Header: snapshot.Columns.map(column => cell(column.DisplayName || column.Name)),
+        Header: snapshot.Columns.map(column => cell(DocumentBlockColumnLabel(column))),
         Rows: snapshot.Rows.map(item => snapshot.Columns.map(column => cell(String(item[column.Name] ?? ''))))
     }, frame.Width);
-    const height = 43 + (pieces[0]?.Header?.Height ?? 0) + pieces.reduce((sum, part) => sum + part.Height, 0);
+    const title = ResolveDocumentBlockTitle(block, region.Label).replace(/[\r\n]+/g, ' ');
+    const titleHeight = headingHeight(title, frame.Width);
+    const height = titleHeight + (pieces[0]?.Header?.Height ?? 0) + pieces.reduce((sum, part) => sum + part.Height, 0);
     if (height <= frame.Height && !region.MarkdownContent.replace(source, '').trim()) {
         return [{ Source: source, Height: height }];
     }
-    const title = block.Title || region.Label || block.Kind;
-    return [{ Source: '### ' + title.replace(/[\r\n]+/g, ' '), Height: 43 }, ...pieces];
+    return [{ Source: '### ' + title, Height: titleHeight }, ...pieces];
 }
 
 function regionPieces(slide: SlideSpec, region: SlideRegionSpec, frame: SlideRect, options?: FrozenBlockExportVerificationOptions) {
@@ -174,7 +179,7 @@ function pageRegion(slide: SlideSpec, region: SlideRegionSpec, bounds: SlideRect
     if (region.Kind === 'big-number') frame = ComputeMetricFrames(slide.Layout, bounds, slide.Regions.length).Narrative;
     if (region.Kind === 'image') frame = ComputeImageFrames(slide, bounds).Caption;
     const label = GetSlideRegionHeading(slide.Layout, region);
-    if (label) frame = { ...frame, Height: frame.Height - 14 - 29 * lines(label, frame.Width, 24) };
+    if (label) frame = { ...frame, Height: frame.Height - headingHeight(label, frame.Width) };
     if (region.Kind === 'quote' && region.QuoteAttribution) {
         const required = (slide.Layout === 'Quote' ? 32 : 12) + 27 * lines('— ' + region.QuoteAttribution, frame.Width, 19);
         const firstLine = region.MarkdownContent?.trim() ? (slide.Layout === 'Quote' ? 56 : 28) : 0;

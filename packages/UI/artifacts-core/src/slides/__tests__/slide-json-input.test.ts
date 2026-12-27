@@ -112,6 +112,18 @@ it('H01 does not resurrect the seed after concurrent deletes', () => {
     b.destroy();
 });
 
+it('M09 rejects a normalized collision with the retained blank before materializing either slide', () => {
+    const doc = new Y.Doc();
+    const engine = GetDefaultSlideDeckEngine();
+    InitializeSlideDeckMetadata(doc, engine.CreateDefaultDeck());
+    const deck = engine.ParseDeckSpec(ReadEffectiveContentFromYDoc(doc, true));
+    const duplicate = { ...deck.Slides[0], SlideID: 'BLANK-AFTER-DELETE' };
+    expect(() => UpdateSlideInYDoc(doc, duplicate, deck)).toThrow(/duplicate/i);
+    expect(doc.getMap('slidesById').size).toBe(0);
+    expect(doc.getArray('slideOrder').length).toBe(0);
+    doc.destroy();
+});
+
 it('M04 migrates malformed legacy timestamps once without using the current clock', () => {
     const doc = new Y.Doc();
     const engine = GetDefaultSlideDeckEngine();

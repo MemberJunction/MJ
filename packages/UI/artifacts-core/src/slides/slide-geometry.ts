@@ -86,6 +86,9 @@ function place(context: SlideLayoutContext, slots: SlideRect[], padding = 0): Sl
 /** The same unscaled line box governs compact cover selection, pagination and scene CSS. */
 export const SlideCoverBodyType = { Size: 17, Minimum: 15, LineHeight: 1.4 } as const;
 
+/** Shared unscaled typography for region, block and Markdown headings. */
+export const SlideRegionHeadingType = { Size: 24, Minimum: 19, LineHeight: 1.2, MarginBottom: 14 } as const;
+
 function cover(context: SlideLayoutContext): SlideGeometry {
     const { Frame: frame, Slide: slide, ScaleX: k } = context;
     const section = slide.Layout === 'SectionHeader';

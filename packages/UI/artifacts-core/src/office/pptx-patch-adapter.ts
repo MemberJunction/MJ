@@ -1,4 +1,4 @@
-import { ReadPptxRunStyle } from '../slides/slide-deck-pptx-engine.js';
+import { ReadPptxParagraphSemantics } from '../slides/slide-deck-pptx-engine.js';
 import { GetDefaultSlideDeckEngine, type FrozenBlockExportVerificationOptions, type SlideDeckSpec } from '../slides/slide-deck-engine.js';
 import {
     ReadPptxMetadata, ReplacePptxMetadata, type CustomPptxMeta, type CustomPptxMetaSlide
@@ -335,28 +335,21 @@ export class PptxPatchAdapter {
         return JSON.stringify(this.extractAllFullTags(body, 'a:p').map(paragraph => {
             const props = this.extractFullTag(paragraph, 'a:pPr') ?? '';
             const list = this.extractFullTag(props, 'a:buAutoNum') ?? this.extractFullTag(props, 'a:buChar');
-            const runs: { style: string; text: string }[] = [];
-            for (const run of this.extractAllFullTags(paragraph, 'a:r')) {
-                const text = DecodeOfficeXml(this.extractTagInner(run, 'a:t') ?? '');
-                if (!text) continue;
-                const properties = this.extractFullTag(run, 'a:rPr') ?? '';
-                const link = ReadOfficeXmlAttr(this.extractFullTag(properties, 'a:hlinkClick') ?? '', 'r:id');
-                const style = JSON.stringify([ReadPptxRunStyle(properties), link]);
-                const previous = runs.at(-1);
-                if (previous?.style === style) previous.text += text;
-                else runs.push({ style, text });
-            }
-            return [list, list && ReadOfficeXmlAttr(props, 'lvl'), ReadOfficeXmlAttr(props, 'algn'), runs];
+            return [list, list && ReadOfficeXmlAttr(props, 'lvl'), ReadOfficeXmlAttr(props, 'algn'),
+                ReadPptxParagraphSemantics(paragraph)];
         }));
     }
 
     private replacesNativeFormatting(before: string, after: string): boolean {
-        // Ignore changes to writer-supported emphasis, links and code. Any remaining old run
-        // formatting absent from the replacement (underline, highlighting, etc.) is a loss.
-        const styles = (body: string) => this.extractAllFullTags(body, 'a:rPr').map(props => props
-            .replace(/\s+(?:b|i|strike)=(?:"[^"]*"|'[^']*')/g, '')
-            .replace(/<a:hlinkClick\b[^>]*\/>/g, '')
-            .replace(/<a:latin\b[^>]*typeface="Consolas"[^>]*\/>/g, ''));
+        // Heading edits change the paragraph's base size. Keep detecting native run overrides.
+        const styles = (body: string) => this.extractAllFullTags(body, 'a:p').flatMap(paragraph => {
+            const baseSize = ReadOfficeXmlAttr(this.extractFullTag(paragraph, 'a:endParaRPr') ?? '', 'sz');
+            return this.extractAllFullTags(paragraph, 'a:rPr').map(props => props
+                .replace(/\s+sz=(["'])(\d+)\1/, (attr, _quote: string, size: string) => size === baseSize ? '' : attr)
+                .replace(/\s+(?:b|i|strike)=(?:"[^"]*"|'[^']*')/g, '')
+                .replace(/<a:hlinkClick\b[^>]*\/>/g, '')
+                .replace(/<a:latin\b[^>]*typeface="Consolas"[^>]*\/>/g, ''));
+        });
         const replacement = new Set(styles(after));
         return styles(before).some(style => !replacement.has(style));
     }

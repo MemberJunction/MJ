@@ -305,17 +305,32 @@ export function ParseSlidePaginationBlocks(source: string): PaginationBlock[] {
     return blocks;
 }
 
+function collectDefinitions(tokens: readonly Token[], missing: Set<string>, definitions: string[]): void {
+    for (const token of tokens) {
+        if (token.type === 'def' && typeof token.tag === 'string' && missing.delete(token.tag)) {
+            definitions.push(token.raw.trimEnd());
+        } else if (isPresentationToken(token)) {
+            if (token.type === 'blockquote') collectDefinitions(token.tokens, missing, definitions);
+            if (token.type === 'list') {
+                for (const item of token.items) collectDefinitions(item.tokens, missing, definitions);
+            }
+        }
+    }
+}
+
 /**
  * Link definitions have no DOM node. Restore their original spelling after mixed edits,
  * using lexer tokens so a definition inside a code sample never becomes an active link.
  */
 export function RestoreSlideMarkdownDefinitions(original: string, edited: string): string {
-    const definitions = parser.ParseToTokens(original).filter(
-        (token): token is Extract<Token, { type: 'def' }> => token.type === 'def');
-    if (!definitions.length || !edited) return edited;
-    const existing = parser.ParseToTokens(edited).links;
-    const missing = definitions.filter(token => !Object.hasOwn(existing, token.tag)).map(token => token.raw.trimEnd());
-    return [edited, ...missing].join('\n\n');
+    if (!edited) return edited;
+    const tokens = parser.ParseToTokens(original);
+    const missing = new Set(Object.keys(tokens.links));
+    if (!missing.size) return edited;
+    for (const tag of Object.keys(parser.ParseToTokens(edited).links)) missing.delete(tag);
+    const definitions: string[] = [];
+    if (missing.size) collectDefinitions(tokens, missing, definitions);
+    return [edited, ...definitions].join('\n\n');
 }
 
 /** Return original-source offsets at complete blocks or top-level list items. */

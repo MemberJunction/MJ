@@ -1,4 +1,5 @@
 import { UuidsEqual } from '../common/uuid.js';
+import { DocumentBlockColumnLabel, ResolveDocumentBlockTitle } from '../docs/document-blocks.js';
 import type { BlockDataValue, BlockRecord, DocumentBlockColumn, DocumentBlockSpec, FrozenBlockSnapshot } from '../docs/document-blocks.js';
 
 export interface ExtractedBlockChartData {
@@ -77,11 +78,14 @@ function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config:
     const label = category ? lookup(category) : snap.Columns.find(col =>
         !numeric.includes(col) && !measures.includes(col.Name) && snap.Rows.some(row => row[col.Name] != null)) ??
         (numeric.length > 1 && !measures.includes(numeric[0].Name) ? numeric[0] : undefined);
+    // An explicit measure may count (or aggregate) the category itself.
     const selected = measures.length ? measures.map(lookup).filter(col => col !== undefined) :
-        numeric.filter(col => col.Name !== secondaryField);
+        numeric.filter(col => col !== label && col.Name !== secondaryField);
     const hidden = new Set(fields(config.hiddenSeries).map(name => name.toLowerCase()));
-    const series = selected.filter(col => col !== label && !hidden.has(col.Name.toLowerCase()) && !hidden.has((col.DisplayName || col.Name).toLowerCase()));
     const pivot = field(config.seriesField);
+    // Pivot series are named by their projected groups, not the underlying measure.
+    const series = pivot ? selected : selected.filter(col =>
+        !hidden.has(col.Name.toLowerCase()) && !hidden.has(DocumentBlockColumnLabel(col).toLowerCase()));
     if ((category && !label) || (pivot && !lookup(pivot))) return null;
     // A column can serve both roles. The secondary measure has its own aggregation and visibility.
     const secondary = secondaryField ? lookup(secondaryField) : undefined;
@@ -171,7 +175,7 @@ function projectSeries(
     const { series, pivot, hidden, secondary, secondaryOp, implicitCount } = roles;
     if (!secondary && !implicitCount && !config.op && !pivot && !config.valueField && !config.dateBucket && !config.sortBy && !config.topN && !config.maxCategories) {
         return { Categories: categories, Series: series.map(col => ({
-            Name: col.DisplayName || col.Name, Values: rows.map(row => numericValue(row[col.Name]))
+            Name: DocumentBlockColumnLabel(col), Values: rows.map(row => numericValue(row[col.Name]))
         })) };
     }
     const op = field(config.op) || (config.chartType === 'combo' || !series.length ? 'count' : 'sum');
@@ -179,13 +183,13 @@ function projectSeries(
     const primary: DocumentBlockColumn[] = op === 'count' && !config.valueField
         ? [{ Name: 'Count', DisplayName: 'Count' }] : series;
     const ordered = orderAndLimitCategories(groups, config, primary, op);
-    const projected = names.filter(name => !hidden.has(name.toLowerCase())).flatMap(name => primary.map(col => ({
-        Name: name && primary.length === 1 ? name : [name, col.DisplayName || col.Name].filter(Boolean).join(' · '),
+    const projected = names.flatMap(name => primary.map(col => ({
+        Name: name && primary.length === 1 ? name : [name, DocumentBlockColumnLabel(col)].filter(Boolean).join(' · '),
         Values: ordered.map(group => aggregate(group.Series.get(name) ?? [], col.Name, op))
     })));
     if (secondary || implicitCount) {
         const automatic = secondary ? `${secondaryOp.toUpperCase()}(${secondary.Name})` : 'Count (Line)';
-        const name = field(config.secondarySeriesLabel) || (config.chartType === 'combo' ? automatic : secondary?.DisplayName || secondary?.Name || automatic);
+        const name = field(config.secondarySeriesLabel) || (config.chartType === 'combo' || !secondary ? automatic : DocumentBlockColumnLabel(secondary));
         projected.push({
             Name: name,
             Values: ordered.map(group => aggregate(group.Rows, secondary?.Name ?? '', secondaryOp))
@@ -198,6 +202,7 @@ function projectSeries(
 export function ExtractSlideChartDataFromSnapshot(block: DocumentBlockSpec, regionLabel: string): ExtractedBlockChartData | null {
     const snap = block.FrozenSnapshot;
     if (!snap || !Array.isArray(snap.Columns) || !Array.isArray(snap.Rows) || !snap.Rows.length) return null;
+    if (snap.Columns.some(col => !field(col?.Name))) return null;
     if (!HasSlideChartConfiguration(block)) return null;
     const config = signedConfig(snap);
     const roles = chartRoles(block, snap, config);
@@ -213,7 +218,7 @@ export function ExtractSlideChartDataFromSnapshot(block: DocumentBlockSpec, regi
         series[0].Values.some(v => v != null && v > 0);
     const type = block.ChartType ?? config.chartType;
     return {
-        Title: String(block.Title || regionLabel || 'Chart'),
+        Title: ResolveDocumentBlockTitle(block, regionLabel, 'Chart'),
         ChartType: type === 'line' || type === 'area' || (type === 'pie' && canSlice) ? type : 'bar',
         ...result
     };

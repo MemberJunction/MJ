@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BuildSafeZipArchive, DecodeOfficeXml, ExtractSafeZipArchive } from '../../office/office-zip-util.js';
 import { SlideDeckEngine } from '../slide-deck-engine.js';
+import { RenderSlideMarkdownHtml } from '../slide-markdown.js';
 
 const engine = new SlideDeckEngine();
 const table = '|A|B|\n|---|---|\n' + '|42|31|\n'.repeat(30);
@@ -79,6 +80,104 @@ describe('C03 physical slide identity', () => {
 });
 
 describe('H08 semantic DrawingML patches', () => {
+    it('keeps literal delimiters out of native runs', () => {
+        const d = fixture();
+        d.Slides[0].Regions[0].MarkdownContent = '# Quarterly **revenue**';
+
+        const bytes = engine.ExportDeckToPptxBytes(d);
+        const imported = engine.ImportDeckFromPptxBytes(bytes);
+        imported.Slides[0].Title = 'Edited';
+
+        const patched = engine.PatchDeckPptxBytes(bytes, imported);
+
+        expect(readXml(patched.Bytes, 'ppt/slides/slide1.xml')).not.toContain('**');
+    });
+
+    const path = 'ppt/slides/slide1.xml';
+    function bodyFor(xml: string, word: string) {
+        return xml.match(/<p:txBody>[\s\S]*?<\/p:txBody>/g)?.find(body => body.includes('<a:t>' + word + '</a:t>'));
+    }
+
+    it.each(['**Net***profit*', '~~Net**profit**~~', '**Net*profit***'])(
+        'H08 keeps adjacent style transitions in %s', source => {
+            const d = fixture();
+            d.Slides[0].Title = 'Review';
+            d.Slides[0].Regions[0].MarkdownContent = source;
+            const bytes = engine.ExportDeckToPptxBytes(d);
+            const imported = engine.ImportDeckFromPptxBytes(bytes);
+            expect(RenderSlideMarkdownHtml(imported.Slides[0].Regions[0].MarkdownContent)).toBe(RenderSlideMarkdownHtml(source));
+            imported.Slides[0].Title = 'Edited';
+            const patched = engine.PatchDeckPptxBytes(bytes, imported);
+            expect(readXml(patched.Bytes, path)).toContain(bodyFor(readXml(bytes, path), 'profit'));
+        }
+    );
+
+    it('H08 merges compatible native runs and moves whitespace outside emphasis', () => {
+        const d = fixture();
+        d.Slides[0].Title = 'Review';
+        d.Slides[0].Regions[0].MarkdownContent = '**Budget**';
+        const native = editXml(engine.ExportDeckToPptxBytes(d), path, xml =>
+            xml.replace(/<a:r>(<a:rPr [^>]*>(?:(?!<\/a:rPr>).)*<\/a:rPr>)<a:t>Budget<\/a:t><\/a:r>/,
+                (_, props: string) => '<a:r>' + props + '<a:t>Quarterly </a:t></a:r><a:r>' +
+                    props.replace('<a:rPr ', '<a:rPr u="dbl" ') + '<a:t>revenue</a:t></a:r>' +
+                    '<a:r>' + props.replace(' b="1"', ' i="1"') + '<a:t> forecast</a:t></a:r>'));
+        const imported = engine.ImportDeckFromPptxBytes(native);
+        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe('**Quarterly revenue** *forecast*');
+        imported.Slides[0].Title = 'Edited';
+        const patched = engine.PatchDeckPptxBytes(native, imported);
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        expect(readXml(patched.Bytes, path)).toContain(bodyFor(readXml(native, path), 'revenue'));
+    });
+
+    it('H08 preserves native punctuation that cannot take Markdown emphasis inside a word', () => {
+        const d = fixture();
+        d.Slides[0].Title = 'Review';
+        d.Slides[0].Regions[0].MarkdownContent = 'Price **USD** 100';
+        const bytes = editXml(engine.ExportDeckToPptxBytes(d), path, xml => xml
+            .replace('Price </a:t>', 'Price</a:t>').replace('>USD</a:t>', '>$</a:t>').replace('> 100</a:t>', '>100</a:t>'));
+        const imported = engine.ImportDeckFromPptxBytes(bytes);
+        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe('Price$100');
+        imported.Slides[0].Title = 'Edited';
+        const patched = engine.PatchDeckPptxBytes(bytes, imported);
+        expect(readXml(patched.Bytes, path)).toContain(bodyFor(readXml(bytes, path), '$'));
+    });
+
+    it.each(['Quote', 'BigNumber', 'FullBleedImage'] as const)('M01 retains the native %s narrative on a title-only patch', layout => {
+        const d = fixture();
+        const s = engine.CreateSlide(layout);
+        d.Slides = [s];
+        s.Title = 'Review';
+        s.Regions[0].MarkdownContent = 'Net **profit** and *loss*';
+        const bytes = engine.ExportDeckToPptxBytes(d);
+        const imported = engine.ImportDeckFromPptxBytes(bytes);
+        imported.Slides[0].Title = 'Edited';
+        const patched = engine.PatchDeckPptxBytes(bytes, imported);
+        const body = bodyFor(readXml(bytes, path), 'profit');
+        expect(body).toBeDefined();
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        expect(readXml(patched.Bytes, path)).toContain(body);
+        const html = RenderSlideMarkdownHtml(imported.Slides[0].Regions[0].MarkdownContent);
+        expect(html).toContain('<strong>profit</strong>');
+        if (layout !== 'Quote') expect(html).toContain('<em>loss</em>');
+    });
+
+    it.each([['**Revenue**', '## Revenue'], ['## Revenue', '**Revenue**']])(
+        'M10 updates heading size and spacing from %s to %s', (before, after) => {
+            const d = fixture();
+            d.Slides[0].Regions[0].MarkdownContent = before;
+            const bytes = engine.ExportDeckToPptxBytes(d);
+            const imported = engine.ImportDeckFromPptxBytes(bytes);
+            for (const deck of [d, imported]) {
+                deck.Slides[0].Regions[0].MarkdownContent = after;
+                const patched = engine.PatchDeckPptxBytes(bytes, deck);
+                expect(patched.Report.UsedLosslessPatch).toBe(true);
+                expect(patched.Report.Warnings).toEqual([]);
+                const clean = engine.ExportDeckToPptxBytes(deck);
+                expect(bodyFor(readXml(patched.Bytes, path), 'Revenue')).toBe(bodyFor(readXml(clean, path), 'Revenue'));
+            }
+        }
+    );
+
     it('removes an obsolete hyperlink when patching prose', () => {
         const d = fixture();
         const r = d.Slides[0].Regions[0];

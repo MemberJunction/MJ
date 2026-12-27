@@ -6878,8 +6878,11 @@ export class SlideDeckArtifactViewerComponent
     this.Deck = proposed;
     this.ActiveSlideID = added.SlideID;
     this.FocusedRegionID = added.Regions[0]?.RegionID ?? 'main';
-    this.session?.UpdateSlideInDeck(added, proposed);
-    this.session?.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
+    const session = this.session;
+    session?.Doc.transact(() => {
+      session.UpdateSlideInDeck(added, proposed);
+      session.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
+    }, 'local');
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }

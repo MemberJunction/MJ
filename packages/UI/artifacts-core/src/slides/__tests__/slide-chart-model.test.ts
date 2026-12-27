@@ -156,6 +156,59 @@ it.each(['Revenue', undefined])('H07 preserves sum and secondary count with fiel
     expect(BuildSlideChartModel(b, '')?.Series.map((x) => x.Values)).toEqual([[40], [2]]);
 });
 
+it('counts the category on the primary axis', () => {
+    const b = block();
+    const s = b.FrozenSnapshot!;
+
+    s.Rows = [
+        { Market: 'A', Revenue: 10 },
+        { Market: 'A', Revenue: 30 }
+    ];
+
+    s.DisplayState = {
+        chartType: 'combo',
+        categoryField: 'Market',
+        valueField: 'Market',
+        op: 'count',
+        secondaryValueField: 'Revenue',
+        secondaryOp: 'sum'
+    };
+
+    expect(BuildSlideChartModel(b, '')?.Series.map(x => x.Values))
+        .toEqual([[2], [40]]);
+});
+
+it('excludes the numeric category only during automatic discovery', () => {
+    const b = block();
+    const s = b.FrozenSnapshot!;
+    s.DisplayState = { categoryField: 'Budget' };
+    expect(BuildSlideChartModel(b, '')?.Series.map(x => x.Name)).toEqual(['Revenue']);
+    s.DisplayState = { categoryField: 'Budget', valueField: 'Budget', op: 'sum' };
+    expect(BuildSlideChartModel(b, '')?.Series.map(x => x.Name)).toEqual(['Budget']);
+});
+
+it('checks visibility against the pivot series name when counting the category', () => {
+    const b = block();
+    const s = b.FrozenSnapshot!;
+    s.Rows = [{ Market: 'A', Code: 'North' }, { Market: 'A', Code: 'South' }];
+    s.DisplayState = {
+        categoryField: 'Market', valueField: 'Market', op: 'count',
+        seriesField: 'Code', hiddenSeries: ['Market', 'South']
+    };
+    expect(BuildSlideChartModel(b, '')?.Series).toEqual([{ Name: 'North', Values: [1] }]);
+});
+
+it('falls back to text labels for malformed legacy chart titles and series names', () => {
+    const b = block();
+    const snapshot = b.FrozenSnapshot!;
+    Object.assign(b, { Title: 52 });
+    for (const column of snapshot.Columns) Object.assign(column, { DisplayName: 52 });
+    snapshot.DisplayState = { categoryField: 'Market', valueField: 'Revenue', op: 'sum', secondaryValueField: 'Budget' };
+    const chart = BuildSlideChartModel(b, 'Markets');
+    expect(chart?.Title).toBe('Markets');
+    expect(chart?.Series.map(series => series.Name)).toEqual(['Revenue', 'Budget']);
+});
+
 it('H07 defaults an unspecified combo secondary measure to a per-category count', () => {
     const spec = block();
     spec.FrozenSnapshot!.DisplayState = { chartType: 'combo', categoryField: 'Market', valueField: 'Revenue', op: 'sum' };

@@ -476,6 +476,15 @@ export function PopulateSlideDeckCrdt(doc: Y.Doc, rawContent: string): void {
   }
 }
 
+const EMPTY_DECK_SLIDE_ID = 'blank-after-delete';
+
+function emptyDeckSlide(): SlideSpec {
+  return {
+    SlideID: EMPTY_DECK_SLIDE_ID, SlideNumber: 1, Layout: 'Blank', Title: '', SpeakerNotes: '',
+    Regions: GetDefaultSlideDeckEngine().BuildRegionsForLayout('Blank'),
+  };
+}
+
 /** Reconstructs canonical `SlideDeckSpec` JSON from `doc`'s `slideOrder`/`slidesById`/`deckMeta` CRDTs. */
 export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
   const slideOrder = doc.getArray<string>('slideOrder');
@@ -517,12 +526,7 @@ export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
   const errors = SlideIdentityErrors(slides);
   if (errors.length || slides.length !== slidesById.size) throw new Error(errors[0] ?? 'Invalid collaborative slide');
   // Project an empty room without writing during a read. All peers edit the same stable blank ID.
-  if (!slides.length) {
-    slides.push({
-      SlideID: 'blank-after-delete', SlideNumber: 1, Layout: 'Blank', Title: '', SpeakerNotes: '',
-      Regions: GetDefaultSlideDeckEngine().BuildRegionsForLayout('Blank'),
-    });
-  }
+  if (!slides.length) slides.push(emptyDeckSlide());
   // Only a validated timestamp may come from a legacy mirror. Its slides and title can be stale.
   const theme = deckMeta.get('Theme');
   const master = deckMeta.get('Master');
@@ -563,11 +567,22 @@ export function SyncContentTextFromSlideCrdt(doc: Y.Doc): Y.Text {
   return mirror;
 }
 
-function prepareDeckForScopedWrite(doc: Y.Doc, fallback?: SlideDeckSpec): void {
-  if (!HasStructuredSlideDeck(doc) && fallback) {
-    PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fallback));
-  } else {
-    InitializeSlideDeckMetadata(doc);
+function retainsProjectedBlank(doc: Y.Doc, proposal?: SlideDeckSpec): boolean {
+  return !doc.getMap('slidesById').size && HasStructuredSlideDeck(doc) &&
+    !!proposal?.Slides.some(s => s.SlideID === EMPTY_DECK_SLIDE_ID);
+}
+
+function prepareDeckForScopedWrite(doc: Y.Doc, fallback?: SlideDeckSpec, retainBlank = false): void {
+  if (!HasStructuredSlideDeck(doc)) {
+    if (fallback) PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fallback));
+    return;
+  }
+  InitializeSlideDeckMetadata(doc);
+  // Only materialize the projected blank. Other slides in a stale fallback may have been deleted.
+  if (retainBlank) {
+    doc.getMap<string>('slidesById').set(EMPTY_DECK_SLIDE_ID, JSON.stringify(emptyDeckSlide()));
+    const order = doc.getArray<string>('slideOrder');
+    if (!order.toArray().includes(EMPTY_DECK_SLIDE_ID)) order.push([EMPTY_DECK_SLIDE_ID]);
   }
 }
 
@@ -580,12 +595,14 @@ export function UpdateSlideInYDoc(
 ): void {
   const existing = doc.getMap<string>('slidesById');
   const ids = HasStructuredSlideDeck(doc) ? [...existing.keys()] : fullDeckFallback?.Slides.map(item => item.SlideID) ?? [];
+  const retainBlank = slide.SlideID !== EMPTY_DECK_SLIDE_ID && retainsProjectedBlank(doc, fullDeckFallback);
+  if (retainBlank) ids.push(EMPTY_DECK_SLIDE_ID);
   const errors = SlideIdentityErrors([slide]);
   if (errors.length || !slide.SlideID?.trim() || ids.some(id => id !== slide.SlideID && NormalizeUuid(id) === NormalizeUuid(slide.SlideID))) {
     throw new Error(errors[0] ?? 'Invalid or duplicate SlideID');
   }
   doc.transact(() => {
-    prepareDeckForScopedWrite(doc, fullDeckFallback);
+    prepareDeckForScopedWrite(doc, fullDeckFallback, retainBlank);
     const slidesById = doc.getMap<string>('slidesById');
     const slideOrder = doc.getArray<string>('slideOrder');
     slidesById.set(slide.SlideID, JSON.stringify(slide));
@@ -615,7 +632,7 @@ export function ReorderSlidesInYDoc(
     throw new Error(errors[0] ?? 'Invalid SlideID');
   }
   doc.transact(() => {
-    prepareDeckForScopedWrite(doc, fullDeckFallback);
+    prepareDeckForScopedWrite(doc, fullDeckFallback, requested.has(EMPTY_DECK_SLIDE_ID) && retainsProjectedBlank(doc, fullDeckFallback));
     slideOrder.delete(0, slideOrder.length);
     slideOrder.insert(0, nextOrder);
     if (syncContentText) {

@@ -1983,10 +1983,10 @@ describe('Slide edit and repair integrity', () => {
     expect(html).toContain('*new* | [not](https://example.org)');
   });
 
-  it('H05 preserves references across mixed table and prose edits', () => {
+  it.each(['', '> ', '- '])('H05 preserves references across mixed table and prose edits with definition prefix "%s"', prefix => {
     const d = denseDeck();
     d.Slides[0].Regions[0].MarkdownContent =
-      'Before.\n\n|Claim|Amount|\n|---|---|\n|[Market][url]|42|\n\n[url]: https://example.org/a(b)';
+      'Before.\n\n|Claim|Amount|\n|---|---|\n|[Market][url]|42|\n\n' + prefix + '[url]: https://example.org/a(b)';
     const f = makeDeckFixture({ customDeck: d });
     const v = f.componentInstance;
     const el = query(f, '[data-testid="editable-region-content-detail"]')!;
@@ -2056,6 +2056,37 @@ describe('Slide edit and repair integrity', () => {
     viewer.DeleteSlideById(viewer.ActiveSlideID);
     expect(viewer.Deck).toBe(before);
     expect(viewer.StatusBannerMessage).toMatch(/lock/i);
+  });
+
+  it.each(['insert', 'duplicate'])('M09 publishes the retained blank and %s in one update after concurrent deletion', operation => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides = deck.Slides.slice(0, 2);
+    const viewer = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const alice = viewer.CollaborationSession!;
+    const bob = new DocumentCollaborationSession('shared', '', { id: 'bob', name: 'Bob' });
+    try {
+      Y.applyUpdate(bob.Doc, Y.encodeStateAsUpdate(alice.Doc), 'remote');
+      alice.DeleteSlideFromDeck(deck.Slides[0].SlideID);
+      bob.DeleteSlideFromDeck(deck.Slides[1].SlideID);
+      Y.applyUpdate(alice.Doc, Y.encodeStateAsUpdate(bob.Doc), 'remote');
+      Y.applyUpdate(bob.Doc, Y.encodeStateAsUpdate(alice.Doc), 'remote');
+      expect(alice.Doc.getMap('slidesById').size).toBe(0);
+      expect(viewer.ActiveSlideID).toBe('blank-after-delete');
+
+      const updates: Uint8Array[] = [];
+      alice.Doc.on('update', update => updates.push(update));
+      if (operation === 'insert') viewer.InsertSlideAfter();
+      else viewer.DuplicateSlideById(viewer.ActiveSlideID);
+      const ids = ['blank-after-delete', viewer.ActiveSlideID];
+      expect(viewer.Deck.Slides.map(slide => slide.SlideID)).toEqual(ids);
+      for (const update of updates) Y.applyUpdate(bob.Doc, update, 'remote');
+      expect(bob.Doc.getArray('slideOrder').toArray()).toEqual(ids);
+      expect(new Set(bob.Doc.getMap('slidesById').keys())).toEqual(new Set(ids));
+      expect(SlideDeckEngine.Instance.ParseDeckSpec(bob.GetContent()).Slides.map(s => s.SlideID)).toEqual(ids);
+      expect(updates).toHaveLength(1);
+    } finally {
+      bob.Destroy();
+    }
   });
 
   it('H03 keeps downstream locked slides in position on insert', () => {

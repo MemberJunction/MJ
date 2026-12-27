@@ -20,6 +20,7 @@ import {
     SLIDE_LOGICAL_HEIGHT,
     SLIDE_LOGICAL_WIDTH_16_9,
     SLIDE_LOGICAL_WIDTH_4_3,
+    SlideRegionHeadingType,
     type SlideGeometry,
     type SlideRect,
     type SlideRegionPlacement
@@ -28,6 +29,8 @@ import { ResolveSlideTokens, type ResolvedSlideTokens } from './slide-visual-tok
 import { GroupPptxRegionContent, PptxProseParagraphs, PptxProseShapeName } from './slide-pptx-content.js';
 import { ExtractSlideMarkdownParagraphsForPptx, SerializeSlideMarkdownRun, type SlideMarkdownNode, type SlideMarkdownParagraph, type SlideMarkdownRun } from './slide-markdown.js';
 import {
+    DocumentBlockColumnLabel,
+    ResolveDocumentBlockTitle,
     type DocumentBlockSpec
 } from '../docs/document-blocks.js';
 import {
@@ -386,6 +389,10 @@ function buildRunXml(run: SlideMarkdownRun, options: ParagraphOptions): string {
         `<a:t>${escapePptxXml(run.Text)}</a:t></a:r>`;
 }
 
+// All Markdown heading levels share one DrawingML style.
+const headingSize = LogicalPxToHundredthsPt(SlideRegionHeadingType.Size);
+const headingSpacing = LogicalPxToHundredthsPt(SlideRegionHeadingType.MarginBottom);
+
 function buildParagraphXml(paragraph: SlideMarkdownParagraph, options: ParagraphOptions): string {
     // DrawingML supports nine paragraph levels and a numbered-list start value from 1 to 32767.
     const level = Math.min(8, paragraph.Level);
@@ -396,11 +403,11 @@ function buildParagraphXml(paragraph: SlideMarkdownParagraph, options: Paragraph
     const style = {
         ...options,
         fontSizeHundredthsPt: paragraph.Attribution ? LogicalPxToHundredthsPt(19) :
-            paragraph.Heading ? LogicalPxToHundredthsPt(24) : options.fontSizeHundredthsPt,
+            paragraph.Heading ? headingSize : options.fontSizeHundredthsPt,
         bold: options.bold || !!paragraph.Heading || paragraph.Header, italic: options.italic || paragraph.Quote
     };
     // Mixed prose and tables retain row boundaries even when they cannot occupy a separate frame.
-    const spacing = paragraph.Heading ? '<a:spcAft><a:spcPts val="1050"/></a:spcAft>' : '';
+    const spacing = paragraph.Heading ? `<a:spcAft><a:spcPts val="${headingSpacing}"/></a:spcAft>` : '';
     const runs = paragraph.TableRow ? [{ Text: paragraph.TableRow.join('    ') }] : paragraph.Runs;
     return `<a:p><a:pPr lvl="${level}" algn="${options.align ?? 'l'}"${indent}>${spacing}${bullet}</a:pPr>` +
         runs.map(run => buildRunXml(run, style)).join('') +
@@ -971,7 +978,7 @@ class PptxSlideCanvas {
             const snapshot = block && VerifyAndProjectFrozenBlockForExport(this.slide, region, block, this.options).Snapshot;
             if (!snapshot || !block) return 56;
             if (HasSlideChartConfiguration({ ...block, FrozenSnapshot: snapshot })) return Math.min(bounds.Height, 320);
-            const headers = snapshot.Columns.map(col => col.DisplayName || col.Name);
+            const headers = snapshot.Columns.map(DocumentBlockColumnLabel);
             return snapshot.Rows.reduce((sum, row) => sum + EstimateSlideTableRowHeight(
                 snapshot.Columns.map(col => String(row[col.Name] ?? '')), bounds.Width
             ), EstimateSlideTableRowHeight(headers, bounds.Width));
@@ -980,7 +987,7 @@ class PptxSlideCanvas {
         return paragraphs.reduce((sum, p) => {
             if (p.TableRow) return sum + EstimateSlideTableRowHeight(p.TableRow, bounds.Width);
             const width = Math.max(1, bounds.Width - (p.Bullet ? 36 : 0));
-            const size = p.Heading ? 24 : SlideBodyFontSize(this.slide, region);
+            const size = p.Heading ? SlideRegionHeadingType.Size : SlideBodyFontSize(this.slide, region);
             const lines = Math.max(1, Math.ceil(p.Runs.reduce((n, r) => n + r.Text.length, 0) * size * 0.65 / width));
             return sum + lines * size * 1.4 + (p.Heading || p.Bullet ? 12 : 0);
         }, 1);
@@ -1044,13 +1051,13 @@ class PptxSlideCanvas {
                 this.text(name, bounds, 'No visible chart series', 18);
                 return;
             }
-            const headers = snapshot.Columns.map(c => c.DisplayName || c.Name);
+            const headers = snapshot.Columns.map(DocumentBlockColumnLabel);
             const rows = snapshot.Rows.map(row => snapshot.Columns.map(c => String(row[c.Name] ?? '')));
             return this.table(name, bounds, headers, rows);
         }
         const status = !check.HasSnapshot ? block.Mode :
             !check.Verified ? 'Frozen snapshot unverified' : !check.FlsAllowed ? 'Frozen snapshot restricted' : block.Mode;
-        this.text(name, bounds, `${block.Title || region.Label}\n[${block.Kind} • ${status}]`, 18);
+        this.text(name, bounds, `${ResolveDocumentBlockTitle(block, region.Label)}\n[${block.Kind} • ${status}]`, 18);
     }
 
     private table(name: string, bounds: SlideRect, headers: string[], rows: string[][], runs?: SlideMarkdownRun[][][]): void {
@@ -1455,36 +1462,102 @@ export function ReadPptxRunStyle(xml: string) {
     };
 }
 
-function paragraphText(xml: string, rels?: SlideRelationships, preserveStyle = false): string {
-    const chunks: string[] = [];
-    for (const run of xml.matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
-        const raw = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(run[1])?.[1] ?? '');
-        const text = preserveStyle ? SerializeSlideMarkdownRun({ Text: raw, ...ReadPptxRunStyle(run[1] ?? '') })
-            : rels ? escapeNativeMarkdown(raw) : raw;
-        const link = /<a:hlinkClick\b[^>]*\br:id="([^"]+)"/i.exec(run[1] ?? '')?.[1];
-        const rel = link ? rels?.get(link) : undefined;
-        if (rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)) {
-            const target = rel.Target.replace(/[()]/g, '\\$&');
-            chunks.push(`[${text}](${target})`);
-        } else chunks.push(text);
+function isPptxHeading(xml: string): boolean {
+    // An arbitrary native font size or paragraph gap alone isn't an authored heading.
+    const spacing = /<a:spcAft\b[^>]*>\s*(<a:spcPts\b[^>]*>)/i.exec(xml)?.[1];
+    const size = /<a:endParaRPr\b[^>]*>/i.exec(xml)?.[0] ?? /<a:rPr\b[^>]*>/i.exec(xml)?.[0];
+    return Number(ReadOfficeXmlAttr(spacing ?? '', 'val')) === headingSpacing &&
+        Number(ReadOfficeXmlAttr(size ?? '', 'sz')) === headingSize;
+}
+
+const nativeMarks = ['Href', 'Strike', 'Bold', 'Italic'] as const;
+const emphasis = { Strike: '~~', Bold: '**', Italic: '*' };
+
+// Open each mark once across compatible runs, even when a nested style changes.
+// Recursion is bounded by the four supported marks, independent of the input size.
+function nativeMarkdown(runs: SlideMarkdownRun[], depth = 0): string {
+    if (depth === nativeMarks.length) {
+        return runs.map(({ Text, Code }) => SerializeSlideMarkdownRun({ Text, Code })).join('');
     }
-    const text = chunks.join('');
-    return rels ? escapeNativeLineStarts(text) : text;
+    const mark = nativeMarks[depth];
+    let source = '';
+    for (let start = 0, end = 0; start < runs.length; start = end) {
+        const value = runs[start][mark];
+        while (end < runs.length && runs[end][mark] === value) end++;
+        const inner = nativeMarkdown(runs.slice(start, end), depth + 1);
+        if (!value || !inner.trim()) source += inner;
+        else if (mark === 'Href') source += '[' + inner + '](' + runs[start].Href!.replace(/[()]/g, '\\$&') + ')';
+        else {
+            // Whitespace inside a delimiter can prevent Markdown from opening/closing emphasis.
+            const content = inner.trim();
+            const delimiter = emphasis[mark];
+            source += inner.replace(content, () => delimiter + content + delimiter);
+        }
+    }
+    return source;
+}
+
+function nativeRuns(xml: string, rels?: SlideRelationships): SlideMarkdownRun[] {
+    const runs: SlideMarkdownRun[] = [];
+    for (const run of xml.matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
+        const props = run[1] ?? '';
+        const text = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(props)?.[1] ?? '');
+        if (!text) continue;
+        const link = ReadOfficeXmlAttr(/<a:hlinkClick\b[^>]*>/i.exec(props)?.[0] ?? '', 'r:id');
+        const rel = link ? rels?.get(link) : undefined;
+        // During patch comparison relationship IDs have already been remapped to the original part.
+        const href = !rels ? encodeURIComponent(link) : rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)
+            ? rel.Target : undefined;
+        const style = ReadPptxRunStyle(props);
+        const previous = runs.at(-1);
+        if (previous && previous.Href === href && previous.Bold === style.Bold && previous.Italic === style.Italic &&
+            previous.Strike === style.Strike && previous.Code === style.Code) previous.Text += text;
+        else runs.push({ Text: text, Href: href, ...style });
+    }
+    return runs;
+}
+
+function readPptxParagraph(xml: string, rels?: SlideRelationships, preserveStyle = true, quote = false) {
+    const runs = nativeRuns(xml, rels);
+    const heading = preserveStyle && isPptxHeading(xml);
+    const text = runs.map(run => run.Text).join('');
+    if (!rels && !preserveStyle) return { Text: text, Heading: false, Markdown: '' };
+    // The writer supplies bold headings and italic quote bodies independently of inline styles.
+    const editable = runs.map(({ Text, Href, Bold, Italic, Strike, Code }) => preserveStyle
+        ? { Text, Href, Bold: Bold && !heading, Italic: Italic && !quote, Strike, Code }
+        : { Text, Href });
+    let markdown = escapeNativeLineStarts(nativeMarkdown(editable));
+    if (preserveStyle && runs.some(run => run.Bold || run.Italic || run.Strike || run.Code)) {
+        // Some native spans (e.g. bold punctuation inside a word) cannot use Markdown
+        // delimiters. Keep the original decoration in the archive without inserting literal marks.
+        const visible = ExtractSlideMarkdownParagraphsForPptx(markdown).flatMap(p => p.Runs).map(r => r.Text).join('');
+        if (visible.trim() !== text.trim()) {
+            markdown = escapeNativeLineStarts(nativeMarkdown(runs.map(({ Text, Href }) => ({ Text, Href }))));
+        }
+    }
+    return { Text: text, Heading: heading, Markdown: markdown };
+}
+
+/** Compare the same editable projection that import produces, keeping native text separately.
+ * PowerPoint can split a run for decoration that Markdown cannot represent. */
+export function ReadPptxParagraphSemantics(xml: string) {
+    return readPptxParagraph(xml);
 }
 
 function extractParagraphsFromXmlBlock(
-    xmlFragment: string, rels?: SlideRelationships, bodyStyle?: { GeneratedLabel: boolean }
+    xmlFragment: string, rels?: SlideRelationships, bodyStyle?: { GeneratedLabel: boolean; Quote: boolean }
 ): string {
     const paragraphs: string[] = [];
     const levels: ListState[] = [];
     for (const p of xmlFragment.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
         const preserveStyle = !!bodyStyle && (!bodyStyle.GeneratedLabel || paragraphs.length > 0);
-        const joined = paragraphText(p[1], rels, preserveStyle);
+        const paragraph = readPptxParagraph(p[1], rels, preserveStyle, bodyStyle?.Quote);
+        const joined = rels ? paragraph.Markdown : paragraph.Text;
         const afterList = levels.length > 0;
         const prefix = rels && joined.trim() ? listPrefix(p[1], levels) : '';
         // Without a block boundary Markdown treats ordinary prose as a lazy list continuation.
         if (afterList && !prefix && joined.trim() && paragraphs.at(-1)?.trim()) paragraphs.push('');
-        paragraphs.push(prefix + joined);
+        paragraphs.push(prefix + (paragraph.Heading ? '## ' : '') + joined);
     }
     return paragraphs.join('\n').trim();
 }
@@ -1673,8 +1746,8 @@ function importShapes(slideXml: string, context: ImportContext, index: number) {
             const ph = /<p:ph\b[^>]*\btype="([^"]*)"/i.exec(body)?.[1];
             const plain = ph === 'title' || ph === 'ctrTitle' || ph === 'subTitle' || name === 'Title' ||
                 name === 'Subtitle' || /^Metric(Label|Value|Delta)-/.test(name);
-            const bodyStyle = !plain && ph === 'body' && mapped?.Kind !== 'quote'
-                ? { GeneratedLabel: labels.has(shapeId) } : undefined;
+            const bodyStyle = !plain && (ph === 'body' || /^(?:MetricNarrative-|mj:(?:part|region):)/.test(name))
+                ? { GeneratedLabel: labels.has(shapeId), Quote: mapped?.Kind === 'quote' } : undefined;
             const text = extractParagraphsFromXmlBlock(body, plain ? undefined : context.Relationships, bodyStyle);
             if (ph === 'title' || ph === 'ctrTitle' || name === 'Title') slideTitle = text;
             else if (ph === 'subTitle' || name === 'Subtitle') slideSubtitle = text;

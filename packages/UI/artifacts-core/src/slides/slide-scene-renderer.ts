@@ -2,7 +2,7 @@ import { EscapeHtml as escapeString } from '@memberjunction/markdown-core';
 import { UuidsEqual } from '../common/uuid.js';
 import type { SlideDeckSpec, SlideLayoutKind, SlideMasterSpec, SlideRegionSpec, SlideSpec, StandaloneHtmlDeckOptions } from './slide-deck-engine.js';
 import { AnalyzeSlideDensity, type SlideDensityReport } from './slide-density.js';
-import { GetSlideRegionHeading, ComputeImageFrames, ResolveSlideAxisLabels, ComputeMetricFrames, ComputeSlideGeometry, SlideCoverBodyType, type SlideDecorationPrimitive, type SlideGeometry, type SlideRect } from './slide-geometry.js';
+import { GetSlideRegionHeading, ComputeImageFrames, ResolveSlideAxisLabels, ComputeMetricFrames, ComputeSlideGeometry, SlideCoverBodyType, SlideRegionHeadingType, type SlideDecorationPrimitive, type SlideGeometry, type SlideRect } from './slide-geometry.js';
 import { ParseSlideRegionMarkdown, RenderSlideMarkdownHtml, type SlideMarkdownNode } from './slide-markdown.js';
 import { ResolveSlideImage, ResolveSlideTokens, type ResolvedSlideTokens } from './slide-visual-tokens.js';
 import { IndexSlideBlockOccurrences } from './slide-block-occurrences.js';
@@ -220,6 +220,7 @@ export function RenderSlideSceneHtml(plan: SlideRenderPlan, options: SlideSceneO
 
 /** All dimensions are logical pixels. Scale the whole article at the viewport boundary. */
 export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> = {}): string {
+    const heading = SlideRegionHeadingType;
     return `
 .mj-slide-scene{position:relative;isolation:isolate;overflow:hidden;transform-origin:top left;flex:none;display:block;margin:0;padding:0;background:var(--paper);color:var(--ink);font:400 20px/1.4 var(--body);letter-spacing:normal;text-align:left;overflow-wrap:anywhere;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 .mj-slide-scene,.mj-slide-scene *{box-sizing:border-box}
@@ -245,7 +246,7 @@ export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> =
 .mj-slide-scene .mj-ordinal{font:800 82px/.85 var(--heading);color:var(--accent);letter-spacing:-.045em}
 .mj-slide-scene .mj-region{font-size:max(16px,calc(20px * var(--fit,1)))}
 .mj-slide-scene.mj-hero .mj-region{font-size:max(${SlideCoverBodyType.Minimum}px,calc(${SlideCoverBodyType.Size}px * var(--fit,1)));line-height:${SlideCoverBodyType.LineHeight}}
-.mj-slide-scene .mj-region :is(h1,h2,h3,h4,h5,h6){font:700 max(19px,calc(24px * var(--fit,1)))/1.2 var(--heading);margin-bottom:14px;letter-spacing:-.015em}
+.mj-slide-scene .mj-region :is(h1,h2,h3,h4,h5,h6){font:700 max(${heading.Minimum}px,calc(${heading.Size}px * var(--fit,1)))/${heading.LineHeight} var(--heading);margin-bottom:${heading.MarginBottom}px;letter-spacing:-.015em}
 .mj-slide-scene .deck-markdown > * + *{margin-top:.65em}
 .mj-slide-scene .deck-markdown :is(ol,ul){padding-left:1.25em}
 .mj-slide-scene .deck-markdown ul{list-style:disc}

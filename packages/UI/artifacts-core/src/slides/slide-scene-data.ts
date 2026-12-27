@@ -1,5 +1,5 @@
 import { EscapeHtml } from '@memberjunction/markdown-core';
-import type { DocumentBlockSpec, FrozenBlockSnapshot } from '../docs/document-blocks.js';
+import { DocumentBlockColumnLabel, ResolveDocumentBlockTitle, type DocumentBlockSpec, type FrozenBlockSnapshot } from '../docs/document-blocks.js';
 import { VerifyAndProjectFrozenBlockForExport, type SlideRegionSpec } from './slide-deck-engine.js';
 import { SlideBlockOccurrenceKey } from './slide-block-occurrences.js';
 import { HasSlideChartConfiguration, BuildSlideChartModel, type ExtractedBlockChartData } from './slide-chart-model.js';
@@ -11,7 +11,7 @@ function renderTable(snapshot: FrozenBlockSnapshot, region: SlideRegionSpec) {
     const cell = (value: string): SlideMarkdownRun[] => [{ Text: value }];
     return RenderSlideMarkdownHtml([{
         Type: 'table',
-        Header: snapshot.Columns.map(col => cell(col.DisplayName || col.Name)),
+        Header: snapshot.Columns.map(col => cell(DocumentBlockColumnLabel(col))),
         Rows: snapshot.Rows.map(row => snapshot.Columns.map(col => cell(String(row[col.Name] ?? ''))))
     }], { NumericColumns: region.Visual?.NumericColumns }).replaceAll('<br>', '<br/>');
 }
@@ -81,7 +81,7 @@ export function RenderSlideChartHtml(chart: NonNullable<ReturnType<typeof BuildS
 export function RenderSlideBlock(plan: SlideRenderPlan, region: SlideRegionSpec, block: DocumentBlockSpec): string {
     const { Options: options, Slide: slide } = plan;
     const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, options);
-    const title = EscapeHtml(String(block.Title || region.Label || block.Kind));
+    const title = EscapeHtml(ResolveDocumentBlockTitle(block, region.Label));
     const start = `<div class="deck-block" data-block-id="${EscapeHtml(String(block.BlockID))}"`;
     if (check.HasSnapshot && (!check.Verified || !check.FlsAllowed)) {
         const status = check.Verified ? 'restricted' : 'unverified';

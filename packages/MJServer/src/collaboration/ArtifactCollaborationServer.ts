@@ -9725,7 +9725,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             // In a seeded room, an absent baseline slide represents a concurrent deletion.
             const baselineEntries = options?.preserveConcurrentAdditions && options.baselineContent &&
                 SlideDeckEngine.Instance.HasStructuredDeck(doc)
-                ? this.parseDeckStructureEntries(options.baselineContent)
+                ? this.parseDeckStructureEntries(options.baselineContent, this.slideMergeContent)
                 : null;
             const setDeckMeta = (key: string, value: string): void => {
                 if (deckMeta.get(key) !== value && !this.isUnchangedByIncoming(baselineEntries?.Meta, key, value)) {
@@ -9734,16 +9734,6 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             };
             const slidesById = doc.getMap<string>('slidesById');
             const slideOrder = doc.getArray<string>('slideOrder');
-
-            let baselineSlideIds: Set<string> | null = null;
-            if (options?.baselineContent && options.baselineContent.trim().startsWith('{')) {
-                try {
-                    const baseDeck = SlideDeckEngine.Instance.ParseDeckSpec(options.baselineContent.trim());
-                    baselineSlideIds = new Set(baseDeck.Slides.map((s) => s.SlideID));
-                } catch {
-                    baselineSlideIds = null;
-                }
-            }
 
             const nextDeckId = deck.DeckID || 'deck-1';
             const nextTitle = deck.Title || 'Presentation';
@@ -9763,11 +9753,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const nextIds = new Set<string>();
             for (const slide of deck.Slides) {
                 nextIds.add(slide.SlideID);
+                if (baselineEntries && baselineEntries.Items.get(slide.SlideID) === this.slideMergeContent(slide)) {
+                    continue;
+                }
                 const slideJson = JSON.stringify(slide);
-                if (
-                    slidesById.get(slide.SlideID) !== slideJson &&
-                    !this.isUnchangedByIncoming(baselineEntries?.Items, slide.SlideID, slideJson)
-                ) {
+                if (slidesById.get(slide.SlideID) !== slideJson) {
                     slidesById.set(slide.SlideID, slideJson);
                 }
             }
@@ -9775,7 +9765,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const preservedConcurrentSlideIds = new Set<string>();
             for (const existingKey of Array.from(slidesById.keys())) {
                 if (!nextIds.has(existingKey)) {
-                    const wasDeletedFromBaseline = baselineSlideIds ? baselineSlideIds.has(existingKey) : false;
+                    const wasDeletedFromBaseline = baselineEntries?.Items.has(existingKey);
                     if (options?.preserveConcurrentAdditions && !wasDeletedFromBaseline) {
                         preservedConcurrentSlideIds.add(existingKey);
                     } else {
@@ -10313,11 +10303,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         return merged;
     }
 
+    /** Position comes from slideOrder. A renumbered slide carries no incoming edit of its own. */
+    private slideMergeContent({ SlideNumber: _position, ...content }: SlideDeckSpec['Slides'][number]): string {
+        return JSON.stringify(content);
+    }
+
     /**
      * The values {@link syncSlideDeckStructuresIfPresent} writes for `content`, keyed the same way, or
      * `null` when `content` is not a slide deck.
      */
-    private parseDeckStructureEntries(content: string): StructureEntries | null {
+    private parseDeckStructureEntries(
+        content: string,
+        serializeSlide: (slide: SlideDeckSpec['Slides'][number]) => string = slide => JSON.stringify(slide)
+    ): StructureEntries | null {
         const trimmed = (content ?? '').trim();
         if (!trimmed.startsWith('{')) {
             return null;
@@ -10336,7 +10334,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ['Theme', JSON.stringify(deck.Theme)],
                 ['Master', JSON.stringify(deck.Master)]
             ]);
-            const items = new Map<string, string>(deck.Slides.map((s) => [s.SlideID, JSON.stringify(s)]));
+            const items = new Map<string, string>(deck.Slides.map((s) => [s.SlideID, serializeSlide(s)]));
             return { Meta: meta, Items: items, Order: deck.Slides.map((s) => s.SlideID) };
         } catch (err) {
             LogError(`ArtifactCollaborationServer: could not parse slide deck structures: ${err instanceof Error ? err.message : String(err)}`);

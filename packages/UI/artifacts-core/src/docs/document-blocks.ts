@@ -317,6 +317,16 @@ export interface DocumentBlockSpec {
     FrozenSnapshot?: FrozenBlockSnapshot | null;
 }
 
+/** Legacy JSON may have non-text labels. Resolve display text without changing the signed payload. */
+export function ResolveDocumentBlockTitle(block: DocumentBlockSpec, regionLabel?: string, fallback: string = block.Kind): string {
+    return [block.Title, regionLabel, fallback].find(value => typeof value === 'string' && value.trim()) || 'Data unavailable';
+}
+
+/** Prefer a readable header, falling back to the verified column name for legacy snapshots. */
+export function DocumentBlockColumnLabel(column: DocumentBlockColumn): string {
+    return typeof column.DisplayName === 'string' && column.DisplayName.trim() ? column.DisplayName : column.Name;
+}
+
 /**
  * Governance lock mode parsed from `<!-- mj-lock: ... -->` directives in Markdown documents (`§6.2`).
  */

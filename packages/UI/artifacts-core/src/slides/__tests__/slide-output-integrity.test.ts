@@ -5,7 +5,7 @@ import { ExpandSlidesForOverflowSafeOutput } from '../slide-overflow.js';
 import { EstimateSlideTextLines } from '../slide-geometry.js';
 import { BuildBlockIdentityBinding, BuildFrozenSnapshotCacheKey, SerializeDocumentBlock, type DocumentBlockSpec, type DocumentBlockExecutionResult } from '../../docs/document-blocks.js';
 import { SlideDeckEngine, VerifyAndProjectFrozenBlockForExport, type SlideDeckSpec } from '../slide-deck-engine.js';
-import { ParseSlideRegionMarkdown, RenderSlideMarkdownHtml } from '../slide-markdown.js';
+import { ParseSlideRegionMarkdown, RenderSlideMarkdownHtml, RestoreSlideMarkdownDefinitions } from '../slide-markdown.js';
 import { BuildSlideRenderPlan, RenderSlideSceneHtml } from '../slide-scene-renderer.js';
 import { BuildPrintableSlideDeckParts, InspectPptxArchiveEntries, ResolveDeckWithInlinePngLogo, ResolveDeckAssetsForPptx } from '../../export/slide-deck-export.util.js';
 
@@ -27,6 +27,73 @@ function frozen(id: string, value: string): DocumentBlockSpec {
     } };
 }
 describe('output integrity', () => {
+    it('budgets wrapped block titles on fixed covers', () => {
+        const d = fixture();
+        const s = engine.CreateSlide('Title');
+        d.Slides = [s];
+        s.Visual = { FitPolicy: 'fixed' };
+
+        const b = frozen('b', 'Row');
+        b.Title = 'Quarterly revenue by market. '.repeat(6).trim();
+        b.FrozenSnapshot!.Rows = [1, 2, 3, 4].map(i => ({ Val: 'Row ' + i }));
+        b.FrozenSnapshot!.TotalRowCount = 4;
+
+        s.Regions = [{
+            RegionID: 'main', Kind: 'mj-block', Label: '',
+            BlockSpec: b, MarkdownContent: SerializeDocumentBlock(b)
+        }];
+        const opts = { VerifiedBlockIds: new Set([s.SlideID + ':main:b']) };
+
+        const pages = ExpandSlidesForOverflowSafeOutput(d, opts).Slides;
+        expect(pages.length).toBeGreaterThan(1);
+        expect(pages[0].Regions[0].MarkdownContent).toContain(b.Title);
+        expect(pages[0].Regions[0].MarkdownContent).toContain('Row 1');
+        for (const layout of ['Title', 'SectionHeader'] as const) {
+            s.Layout = layout;
+            const html = engine.BuildStandaloneHtmlDeck(d, opts);
+            expect(html.SlideCount).toBeGreaterThan(1);
+            for (const output of [engine.RenderPrintHtml(d, opts), html.Html,
+                pptxSlides(d, opts.VerifiedBlockIds).join('')]) {
+                expect(output.match(/Row \d/g)).toEqual(['Row 1', 'Row 2', 'Row 3', 'Row 4']);
+            }
+        }
+    });
+
+    it('refuses a frozen table heading too tall for a whole cover', () => {
+        const d = fixture();
+        const s = engine.CreateSlide('Title');
+        d.Slides = [s];
+        const b = frozen('b', 'Row');
+        b.Title = 'Quarterly revenue by market. '.repeat(40);
+        s.Regions = [{ RegionID: 'main', Kind: 'mj-block', Label: '',
+            BlockSpec: b, MarkdownContent: SerializeDocumentBlock(b) }];
+        const opts = { VerifiedBlockIds: new Set([s.SlideID + ':main:b']) };
+        expect(() => ExpandSlidesForOverflowSafeOutput(d, opts)).toThrow(/cannot fit/);
+    });
+
+    it.each(['Title', 'DisplayName'])('exports approved legacy blocks with malformed %s and adjacent prose', field => {
+        const d = fixture();
+        const r = d.Slides[0].Regions[0];
+        r.Kind = 'mj-block';
+        r.Label = 'Market results';
+        r.BlockSpec = frozen('b', 'VISIBLE_ROW');
+        if (field === 'Title') Object.assign(r.BlockSpec, { Title: 52 });
+        else Object.assign(r.BlockSpec.FrozenSnapshot!.Columns[0], { DisplayName: 52 });
+        r.MarkdownContent = 'Before.\n' + SerializeDocumentBlock(r.BlockSpec) + '\nAfter.';
+
+        const legacy = engine.ParseDeckSpec(JSON.stringify(d));
+        const keys = new Set([legacy.Slides[0].SlideID + ':' + r.RegionID + ':b']);
+        const options = { VerifiedBlockIds: keys };
+        for (const output of [engine.BuildStandaloneHtmlDeck(legacy, options).Html,
+            engine.RenderPrintHtml(legacy, options), pptxSlides(legacy, keys).join('')]) {
+            expect(output).toContain('Before.');
+            expect(output).toContain('After.');
+            expect(output).toContain('VISIBLE_ROW');
+            if (field === 'DisplayName') expect(output).toContain('>Val<');
+        }
+        expect(engine.RenderPrintHtml(legacy, options)).toContain('<h3>Market results</h3>');
+    });
+
     it('C02 isolates repeated IDs and checks every inline directive', () => {
         const deck = fixture();
         const first = deck.Slides[0];
@@ -273,6 +340,33 @@ describe('C04 non-body text preflight', () => {
             expect(() => engine.BuildStandaloneHtmlDeck(d)).toThrow(new RegExp(slot, 'i'));
         }
     );
+});
+
+describe('RestoreSlideMarkdownDefinitions', () => {
+    it('keeps definitions nested in a quote', () => {
+        const table = '|Claim|Amount|\n|---|---|\n|[Market][url]|42|';
+        const src = 'Before.\n\n' + table +
+            '\n\n> [url]: https://example.org/a(b)';
+        const edited = 'After.\n\n' + table.replace('42', '43');
+        const href = 'href="https://example.org/a(b)"';
+
+        expect(RenderSlideMarkdownHtml(src)).toContain(href);
+
+        const out = RestoreSlideMarkdownDefinitions(src, edited);
+        expect(RenderSlideMarkdownHtml(out)).toContain(href);
+    });
+
+    it('retains list definitions with titles once, ignoring code and respecting edited definitions', () => {
+        const definition = '[Url]: <https://example.org/a(b)> "Market report"';
+        const src = [
+            '- > ' + definition, '[URL]: https://duplicate.example.org',
+            '~~~md\n[code]: https://literal.example.org\n~~~', '[ref]: https://old.example.org'
+        ].join('\n\n');
+        const edited = '[Market][url] [Note][ref] [Code][code]\n\n> [REF]: https://new.example.org';
+        const out = RestoreSlideMarkdownDefinitions(src, edited);
+        expect(out).toBe(edited + '\n\n' + definition);
+        expect(RestoreSlideMarkdownDefinitions(src, out)).toBe(out);
+    });
 });
 
 describe('H07 semantic continuation pages', () => {
