@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { useAuthRequest, ResponseType } from 'expo-auth-session';
+import * as WebBrowser from 'expo-web-browser';
 import { AssertMsalConfigured, Env, IsMsalConfigured } from '@/config/env';
 import {
     ExchangeCodeForTokens,
@@ -10,6 +11,9 @@ import {
     type MJAuthTokens,
     type MsalProviderConfig,
 } from '@/auth/msal';
+
+// Complete any pending Chrome Custom Tabs / web-browser auth session when the app resumes on Android/Web.
+WebBrowser.maybeCompleteAuthSession();
 
 /**
  * React hook wrapping the MSAL/Azure AD OAuth flow. Supports both build-time `Env.msal*`

@@ -215,4 +215,19 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
     async GetCategoryKeys(category: string): Promise<string[]> {
         return Array.from(this.getCategoryIndex(category || DEFAULT_CATEGORY));
     }
+
+    /**
+     * Wipe every cached entry, category index, and in-memory overflow entry in the
+     * underlying MMKV store. Invoked on `signOut()` so one user's cached datasets and
+     * RunView results never survive into the next user's session on a shared device
+     * — even when sign-out runs before `LocalCacheManager.Instance.Initialize()`.
+     */
+    ClearAll(): void {
+        this._memoryOverflow.clear();
+        try {
+            this._mmkv.clearAll();
+        } catch {
+            // Best-effort clear when backing storage is unavailable.
+        }
+    }
 }
