@@ -12003,4 +12003,60 @@ INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd783e1ab-254d-4864-9ff3-1756589190d9', ei.[ID], 'DF9E0585-6061-44B7-A4C8-E8BD7CC260AC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_RecordProcess_RedactionModeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '800e5c60-a536-401e-ac3f-b17fd208d0ed', 'CDB135CC-6D3C-480B-90AE-25B7805F82C1', 'IDX_AUTO_MJ_FKEY_AIAgent_RedactionModeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CDB135CC-6D3C-480B-90AE-25B7805F82C1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgent_RedactionModeID');
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8117a268-6fcd-4360-82ad-fad1f8b0fa72', ei.[ID], '7A6EF048-F344-4A9F-8238-9EC254C570AF', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CDB135CC-6D3C-480B-90AE-25B7805F82C1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgent_RedactionModeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+GO
+
+/* Reconcile EntityFieldPermission rows for newly added RedactionMode fields on any modified entity
+   where EnableFieldLevelSecurity is already enabled. Without rows, FLS defaults to deny for all users
+   including System. Matches ComputeFieldPermissionDelta snapshot defaults. */
+WITH EffectiveRoleAccess AS (
+    SELECT
+        ep.[EntityID],
+        ep.[RoleID],
+        CASE
+            WHEN MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) <> N'deny' AND ep.[CanRead] = 1 THEN 1 ELSE 0 END) = 1
+             AND MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) = N'deny' AND ep.[CanRead] = 1 THEN 1 ELSE 0 END) = 0
+            THEN 1 ELSE 0
+        END AS [CanRead],
+        CASE
+            WHEN MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) <> N'deny' AND ep.[CanUpdate] = 1 THEN 1 ELSE 0 END) = 1
+             AND MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) = N'deny' AND ep.[CanUpdate] = 1 THEN 1 ELSE 0 END) = 0
+            THEN 1 ELSE 0
+        END AS [CanUpdate],
+        CASE
+            WHEN MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) <> N'deny' AND ep.[CanCreate] = 1 THEN 1 ELSE 0 END) = 1
+             AND MAX(CASE WHEN LOWER(ISNULL(ep.[Type], N'allow')) = N'deny' AND ep.[CanCreate] = 1 THEN 1 ELSE 0 END) = 0
+            THEN 1 ELSE 0
+        END AS [CanCreate]
+    FROM [${flyway:defaultSchema}].[EntityPermission] ep
+    GROUP BY ep.[EntityID], ep.[RoleID]
+)
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldPermission] ([EntityFieldID], [RoleID], [ReadAccess], [UpdateAccess], [CreateAccess])
+SELECT
+    ef.[ID],
+    era.[RoleID],
+    N'Allow' AS [ReadAccess],
+    CASE WHEN ef.[AllowUpdateAPI] = 1 AND ef.[IsVirtual] = 0 AND era.[CanUpdate] = 1 THEN N'Allow' ELSE N'No Access' END AS [UpdateAccess],
+    CASE WHEN ef.[AllowUpdateAPI] = 1 AND ef.[IsVirtual] = 0 AND era.[CanCreate] = 1 THEN N'Allow' ELSE N'No Access' END AS [CreateAccess]
+FROM [${flyway:defaultSchema}].[Entity] e
+INNER JOIN [${flyway:defaultSchema}].[EntityField] ef ON ef.[EntityID] = e.[ID]
+INNER JOIN EffectiveRoleAccess era ON era.[EntityID] = e.[ID] AND era.[CanRead] = 1
+WHERE e.[ID] IN (
+    'CDB135CC-6D3C-480B-90AE-25B7805F82C1', -- MJ: AI Agents
+    '73AD0238-8B56-EF11-991A-6045BDEBA539', -- MJ: AI Prompts
+    '6AE1BBF0-2085-4D2F-B724-219DC4212026', -- MJ: AI Configurations
+    'B420FF22-0E66-EF11-A752-C0A5E8ACCB22', -- MJ: Content Sources
+    'A793AD50-0E66-EF11-A752-C0A5E8ACCB22', -- MJ: Content Types
+    'BDE34DF9-7B59-4921-9B80-E94BC013A5BB'  -- MJ: Record Processes
+)
+  AND e.[EnableFieldLevelSecurity] = 1
+  AND ef.[Name] IN (N'RedactionModeID', N'RedactionMode', N'DefaultRedactionModeID', N'DefaultRedactionMode')
+  AND ef.[IsPrimaryKey] = 0
+  AND ef.[Name] NOT LIKE N'\_\_mj\_%' ESCAPE N'\'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM [${flyway:defaultSchema}].[EntityFieldPermission] efp
+      WHERE efp.[EntityFieldID] = ef.[ID]
+        AND efp.[RoleID] = era.[RoleID]
+  );
+GO
 
