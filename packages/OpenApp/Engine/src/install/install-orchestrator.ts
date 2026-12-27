@@ -52,6 +52,7 @@ import {
   UpdateAppRecord,
   SetAppStep,
 } from './history-recorder.js';
+import { BuildManifestAppFields } from './manifest-app-fields.js';
 import type { InstallStep, UpgradeStep, RemoveStep, InstalledAppInfo } from '../types/open-app-types.js';
 
 /**
@@ -1556,10 +1557,15 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     // and the runtime GraphQL type names. A stale casing here therefore propagates into
     // client-computed GraphQL operation names that no longer match the server's generated
     // resolvers, failing every operation on the app's entities with GRAPHQL_VALIDATION_FAILED.
-    // Only written when the manifest declares a schema, so a schema-less app's column is left alone.
+    // Refresh all manifest-derived columns (`MJVersionRange`, `DisplayName`, `Description`,
+    // `Publisher*`, `License`, `Icon`, `Color`, `ConfigurationSchemaJSON`, `Version`,
+    // `ManifestJSON`) via `BuildManifestAppFields` so upgraded rows match fresh installs of the
+    // same version instead of retaining first-install metadata (#7693). Install-provenance columns
+    // (`Name`, `RepositoryURL`, `Subpath`, `InstalledByUserID`) are deliberately preserved.
+    // `SchemaName` is written only when the manifest declares a schema, so a schema-less app's
+    // column is left alone.
     await UpdateAppRecord(context.ContextUser, existingApp.ID, {
-      Version: manifest.version,
-      ManifestJSON: JSON.stringify(manifest),
+      ...BuildManifestAppFields(manifest),
       Status: upgradeFinalStatus,
       ...(manifest.schema ? { SchemaName: manifest.schema.name } : {}),
     });
