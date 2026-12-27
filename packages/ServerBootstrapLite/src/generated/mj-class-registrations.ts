@@ -300,7 +300,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (659 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -672,6 +672,17 @@ import {
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -1370,7 +1381,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1433,6 +1444,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -2589,6 +2601,17 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -2683,6 +2706,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
     MJQueryDependencyEntity,
@@ -2694,10 +2721,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJQueryPermissionEntity,
     MJQuerySQLEntity,
     MJQueueEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJQueueTaskEntity,
     MJQueueTypeEntity,
     MJRSUPendingWorkEntity,
@@ -2887,6 +2910,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LoopbackBridge,
     OpenAISipBridge,
     MJAIAgentEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
     MJAIModelEntityExtended,
@@ -2898,10 +2925,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAICredentialBindingEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     PerMillionTokensPriceUnitType,
     PerThousandTokensPriceUnitType,
     TimePerHourPriceUnitType,
@@ -3091,6 +3114,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GetVendorBillsAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
@@ -3102,10 +3129,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RequiredWhenValidator,
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RecordCloneDescribeServerOperation,
     RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
@@ -3222,6 +3245,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3294,6 +3318,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3306,10 +3334,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
@@ -3498,6 +3522,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     CreateGovernedArtifactAction,
     CreateInteractiveFormAction,
     CreateListAction,
@@ -3510,10 +3538,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateSavedQueryAction,
@@ -3702,6 +3726,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -3714,10 +3742,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     XMLParserAction,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
@@ -3814,7 +3838,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     HelloWorldHandler,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -3831,7 +3854,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1694;
+export const CLASS_REGISTRATIONS_COUNT = 1706;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

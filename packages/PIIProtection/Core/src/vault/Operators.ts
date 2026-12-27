@@ -157,7 +157,7 @@ export class RedactOperator implements IPIIRedactionOperator {
 
     public Apply(context: PIIOperatorApplyContext): string {
         const template = context.Config.Template ?? '[REDACTED_{TYPE}]';
-        return template.replace(/\{TYPE\}/g, context.EntityType);
+        return template.replace(/\{TYPE\}/g, () => context.EntityType);
     }
 }
 
@@ -253,7 +253,7 @@ export class ReplaceOperator implements IPIIRedactionOperator {
 
     public Apply(context: PIIOperatorApplyContext): string {
         const template = context.Config.Template ?? '<{TYPE}>';
-        return template.replace(/\{TYPE\}/g, context.EntityType);
+        return template.replace(/\{TYPE\}/g, () => context.EntityType);
     }
 }
 

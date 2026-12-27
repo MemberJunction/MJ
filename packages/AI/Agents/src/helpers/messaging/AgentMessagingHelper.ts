@@ -63,6 +63,8 @@ import {
 } from './StepPayloadDedupHelper';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
+import { SanitizeActionableCommandsWithPlugins } from '../../actionable-commands/base-actionable-command-server-handler';
+import { LoadRequestBindingCommandHandler } from '../../actionable-commands/request-binding-command-handler';
 
 /**
  * Default pluggable implementation of {@link BaseAgentMessagingHelper}.
@@ -832,8 +834,18 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             },
         });
 
+        LoadRequestBindingCommandHandler();
         SanitizeStepResponseFormInPlace(previousDecision);
         const mergedCommands = DrainQueuedCommands(ctx, previousDecision);
+        const sanitizedActionable = await SanitizeActionableCommandsWithPlugins(
+            mergedCommands.ActionableCommands,
+            {
+                Agent: params.agent,
+                ContextUser: params.contextUser,
+                RunData: params.data,
+            }
+        );
+        mergedCommands.ActionableCommands = sanitizedActionable;
         const decisionWithCommands: BaseAgentNextStep = {
             ...previousDecision,
             ...(mergedCommands.ActionableCommands ? { actionableCommands: mergedCommands.ActionableCommands } : {}),

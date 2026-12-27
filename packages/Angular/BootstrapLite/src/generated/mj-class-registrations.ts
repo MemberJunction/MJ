@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (659 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -469,6 +469,17 @@ import {
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -1369,6 +1380,17 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -1522,6 +1544,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
@@ -1533,10 +1559,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchScopeProviderEntity,
     MJSearchScopeStorageAccountEntity,
     MJSearchScopeTestQueryEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJSignatureAccountEntity,
     MJSignatureProviderEntity,
     MJSignatureRequestDocumentEntity,
@@ -1726,6 +1748,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentPartComponent,
     QueryConfigPanelComponent,
     QueryPartComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     ViewConfigPanelComponent,
     ViewPartComponent,
     WebURLConfigPanelComponent,
@@ -1737,10 +1763,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     BeaconStepRenderer,
     ChoiceStepRenderer,
     EmbeddedTourPresenterComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     ModalStepRenderer,
     OverlayTourPresenterComponent,
     SidePanelTourPresenterComponent,
@@ -1760,7 +1782,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserViewResource,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -1773,7 +1794,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 817;
+export const CLASS_REGISTRATIONS_COUNT = 828;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -432,7 +432,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private popInTimers: ReturnType<typeof setTimeout>[] = [];
 
   private _tool: WhiteboardTool = 'select';
-  private changedSub?: Subscription;
+  private changedSub?: { unsubscribe(): void };
   private cdr = inject(ChangeDetectorRef);
 
   // ── Precomputed render buckets ──────────────────────────────────────────────
@@ -456,7 +456,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private readonly pinnedMounts = new Map<string, number>();
   /** The widget frames rendered at the last view check (item ID → its contentWindow). */
   private readonly mountedFrames = new Map<string, Window>();
-  private contentChangedSub?: Subscription;
+  private contentChangedSub?: { unsubscribe(): void };
   private destroyed = false;
   /** What the broker needs from this board: mount / reveal, restore source, and change hooks. */
   private readonly brokerHost: WhiteboardWidgetBrokerHost = {

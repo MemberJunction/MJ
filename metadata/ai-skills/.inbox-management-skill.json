@@ -1,0 +1,85 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox Management",
+      "Description": "Search, read, categorize, tag, draft, attach to records, snooze/archive, and governance-checked send across MemberJunction Unified Inbox connected accounts.",
+      "Instructions": "@file:templates/inbox-management.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Communication",
+      "IconClass": "fa-solid fa-inbox",
+      "Color": "#2563EB",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Search Inbox Messages"
+          },
+          "primaryKey": {
+            "ID": "4E2375E6-BDCF-4C68-80DB-6CB66EB07454"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Inbox Thread"
+          },
+          "primaryKey": {
+            "ID": "8321AA3F-D85C-42C8-80F2-127C92F55817"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Draft Inbox Reply"
+          },
+          "primaryKey": {
+            "ID": "50AEC18D-CC94-4C5F-9272-06FC861253B0"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Send Inbox Message"
+          },
+          "primaryKey": {
+            "ID": "0754256E-442B-4D3F-B99A-D3FD9861541F"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.ID=C235C547-3760-479A-9FF4-05098B5EAA2C"
+          },
+          "primaryKey": {
+            "ID": "2ADC7A20-438C-48FC-BC6B-23D62D2FC2FE"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Attach Inbox Message to Record"
+          },
+          "primaryKey": {
+            "ID": "10FEF2BB-0ACB-4E1E-8FE3-7A524D48ACA6"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Snooze or Archive Inbox Thread"
+          },
+          "primaryKey": {
+            "ID": "7D40807E-B6FE-4607-B212-EE68B5A03711"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E6FA8D3D-2A57-4AD5-B91A-63BA1A0BACA2"
+    }
+  }
+]

@@ -31,4 +31,9 @@ export type GetMessagesContextDataParams = {
      * the messages. Absent or blank, nothing is expanded.
      */
     Expand?: string;
+    /**
+     * When true, sends the `Prefer: IdType="ImmutableId"` header to Microsoft Graph so
+     * returned message IDs remain stable across folder moves.
+     */
+    UseImmutableId?: boolean;
 };

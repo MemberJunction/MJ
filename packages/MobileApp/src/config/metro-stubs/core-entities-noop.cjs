@@ -17,4 +17,20 @@ module.exports = {
   LoadSpreadsheetEngine: noop,
   LoadGraphEdgeProviders: noop,
   LoadBrandKitThemeSync: noop,
+  // Graph sub-module loaders & helpers imported by graph/index.js & BaseGraphEdgeProvider.js
+  // while keeping graph/policies/AIAccessHelpers.js unstubbed for agent/skill RBAC evaluation.
+  IsCanonStateAdmitted: () => true,
+  LoadForeignKeyEdgeProvider: noop,
+  LoadJoinEntityEdgeProvider: noop,
+  LoadQueryEdgeProvider: noop,
+  LoadRecordLinkEdgeProvider: noop,
+  LoadEntityMetadataEdgeProvider: noop,
+  LoadQueryMetadataEdgeProvider: noop,
+  LoadAlternateBaseViewEdgeProvider: noop,
+  LoadSharedConceptEdgeProvider: noop,
+  LoadU2GraphEdgeProviders: noop,
+  LoadLineageGraphEdgeProviders: noop,
+  LoadProvenanceAccessPolicies: noop,
+  LoadCoreVisibilityRules: noop,
+  LoadCoreCanonMemberAdapters: noop,
 };

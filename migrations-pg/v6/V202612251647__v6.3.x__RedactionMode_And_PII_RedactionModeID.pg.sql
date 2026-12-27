@@ -12300,3 +12300,45 @@ BEGIN
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIPrompt" TO "cdp_Developer"';
     END IF;
 END $$;
+
+-- Reconcile EntityFieldPermission rows for newly added RedactionMode fields on any modified entity
+-- where EnableFieldLevelSecurity is already enabled. Without rows, FLS defaults to deny for all users
+-- including System. Matches ComputeFieldPermissionDelta snapshot defaults.
+WITH effective_role_access AS (
+    SELECT
+        ep."EntityID",
+        ep."RoleID",
+        (BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) <> 'deny' AND ep."CanRead" = TRUE)
+         AND NOT BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) = 'deny' AND ep."CanRead" = TRUE)) AS "CanRead",
+        (BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) <> 'deny' AND ep."CanUpdate" = TRUE)
+         AND NOT BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) = 'deny' AND ep."CanUpdate" = TRUE)) AS "CanUpdate",
+        (BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) <> 'deny' AND ep."CanCreate" = TRUE)
+         AND NOT BOOL_OR(LOWER(COALESCE(ep."Type", 'allow')) = 'deny' AND ep."CanCreate" = TRUE)) AS "CanCreate"
+    FROM __mj."EntityPermission" ep
+    GROUP BY ep."EntityID", ep."RoleID"
+)
+INSERT INTO __mj."EntityFieldPermission" ("EntityFieldID", "RoleID", "ReadAccess", "UpdateAccess", "CreateAccess", "__mj_CreatedAt", "__mj_UpdatedAt")
+SELECT
+    ef."ID",
+    era."RoleID",
+    'Allow' AS "ReadAccess",
+    CASE WHEN ef."AllowUpdateAPI" = TRUE AND ef."IsVirtual" = FALSE AND era."CanUpdate" = TRUE THEN 'Allow' ELSE 'No Access' END AS "UpdateAccess",
+    CASE WHEN ef."AllowUpdateAPI" = TRUE AND ef."IsVirtual" = FALSE AND era."CanCreate" = TRUE THEN 'Allow' ELSE 'No Access' END AS "CreateAccess",
+    NOW(),
+    NOW()
+FROM __mj."Entity" e
+INNER JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID"
+INNER JOIN effective_role_access era ON era."EntityID" = e."ID" AND era."CanRead" = TRUE
+WHERE e."ID" IN (
+    'cdb135cc-6d3c-480b-90ae-25b7805f82c1'::uuid, -- MJ: AI Agents
+    '73ad0238-8b56-ef11-991a-6045bdeba539'::uuid, -- MJ: AI Prompts
+    '6ae1bbf0-2085-4d2f-b724-219dc4212026'::uuid, -- MJ: AI Configurations
+    'b420ff22-0e66-ef11-a752-c0a5e8accb22'::uuid, -- MJ: Content Sources
+    'a793ad50-0e66-ef11-a752-c0a5e8accb22'::uuid, -- MJ: Content Types
+    'bde34df9-7b59-4921-9b80-e94bc013a5bb'::uuid  -- MJ: Record Processes
+)
+  AND e."EnableFieldLevelSecurity" = TRUE
+  AND ef."Name" IN ('RedactionModeID', 'RedactionMode', 'DefaultRedactionModeID', 'DefaultRedactionMode')
+  AND ef."IsPrimaryKey" = FALSE
+  AND ef."Name" NOT LIKE '\_\_mj\_%' ESCAPE '\'
+ON CONFLICT ("EntityFieldID", "RoleID") DO NOTHING;

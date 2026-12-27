@@ -333,6 +333,17 @@ import { MJGraphScorecardRunFormComponent } from "./Entities/MJGraphScorecardRun
 import { MJGraphTypeFormComponent } from "./Entities/MJGraphType/mjgraphtype.form.component";
 import { MJIdentityClaimFormComponent } from "./Entities/MJIdentityClaim/mjidentityclaim.form.component";
 import { MJIdentityClaimTypeFormComponent } from "./Entities/MJIdentityClaimType/mjidentityclaimtype.form.component";
+import { MJInboxAccountFormComponent } from "./Entities/MJInboxAccount/mjinboxaccount.form.component";
+import { MJInboxAgentExtensionFormComponent } from "./Entities/MJInboxAgentExtension/mjinboxagentextension.form.component";
+import { MJInboxCategoryFormComponent } from "./Entities/MJInboxCategory/mjinboxcategory.form.component";
+import { MJInboxChannelTypeFormComponent } from "./Entities/MJInboxChannelType/mjinboxchanneltype.form.component";
+import { MJInboxEntityLinkFormComponent } from "./Entities/MJInboxEntityLink/mjinboxentitylink.form.component";
+import { MJInboxEntityResolverFormComponent } from "./Entities/MJInboxEntityResolver/mjinboxentityresolver.form.component";
+import { MJInboxGovernancePolicyFormComponent } from "./Entities/MJInboxGovernancePolicy/mjinboxgovernancepolicy.form.component";
+import { MJInboxMessageFormComponent } from "./Entities/MJInboxMessage/mjinboxmessage.form.component";
+import { MJInboxPromotionSinkFormComponent } from "./Entities/MJInboxPromotionSink/mjinboxpromotionsink.form.component";
+import { MJInboxRuleFormComponent } from "./Entities/MJInboxRule/mjinboxrule.form.component";
+import { MJInboxThreadFormComponent } from "./Entities/MJInboxThread/mjinboxthread.form.component";
 import { MJInstanceConfigurationFormComponent } from "./Entities/MJInstanceConfiguration/mjinstanceconfiguration.form.component";
 import { MJIntegrationFormComponent } from "./Entities/MJIntegration/mjintegration.form.component";
 import { MJIntegrationObjectFieldFormComponent } from "./Entities/MJIntegrationObjectField/mjintegrationobjectfield.form.component";
@@ -645,6 +656,7 @@ declarations: [
     MJCalendarSyncStateFormComponent,
     MJClusterAnalysisClusterFormComponent,
     MJCountryFormComponent,
+    MJInboxAgentExtensionFormComponent,
     MJKnowledgeHubSavedSearchFormComponent,
     MJMagicLinkInviteFormComponent,
     MJMaterializedResultFormComponent,
@@ -717,6 +729,7 @@ declarations: [
     MJEmployeeFormComponent,
     MJEmployeeRoleFormComponent,
     MJGraphEdgeTypeEndpointFormComponent,
+    MJInboxThreadFormComponent,
     MJOAuthTokenFormComponent,
     MJQueryCategoryFormComponent,
     MJRecommendationItemFormComponent,
@@ -798,6 +811,7 @@ declarations: [
     MJFileFormComponent,
     MJFileStorageAccountFormComponent,
     MJIdentityClaimTypeFormComponent,
+    MJInboxRuleFormComponent,
     MJMCPToolExecutionLogFormComponent,
     MJNotetakerRecordingShardFormComponent,
     MJOpenAppInstallHistoryFormComponent,
@@ -861,6 +875,7 @@ declarations: [
     MJComponentRegistryFormComponent,
     MJDatasetFormComponent,
     MJGeneratedCodeCategoryFormComponent,
+    MJInboxCategoryFormComponent,
     MJQueryFieldFormComponent,
     MJRSUPendingWorkFormComponent,
     MJResourceTypeFormComponent,
@@ -1028,6 +1043,7 @@ declarations: [
     MJContentSourceTypeParamFormComponent,
     MJCredentialFormComponent,
     MJGraphScorecardRunFormComponent,
+    MJInboxEntityResolverFormComponent,
     MJJurisdictionFormComponent,
     MJMLAlgorithmUseCaseFormComponent,
     MJOAuthAuthorizationStateFormComponent,
@@ -1063,6 +1079,7 @@ declarations: [
     MJEntityFieldPermissionFormComponent,
     MJFileStorageProviderFormComponent,
     MJIdentityClaimFormComponent,
+    MJInboxGovernancePolicyFormComponent,
     MJIntegrationFormComponent,
     MJInteractionOfferFormComponent,
     MJMagicLinkInviteAllowedDomainFormComponent,
@@ -1095,6 +1112,8 @@ declarations: [
     MJDashboardPermissionFormComponent,
     MJDiagnosticSenderRegistrationFormComponent,
     MJFeatureValueCacheFormComponent,
+    MJInboxAccountFormComponent,
+    MJInboxEntityLinkFormComponent,
     MJLibraryFormComponent,
     MJMCPServerConnectionFormComponent,
     MJMLScoringRunFormComponent,
@@ -1233,6 +1252,7 @@ declarations: [
     MJConversationTypeFormComponent,
     MJEntityActionInvocationFormComponent,
     MJEntityIndexFieldFormComponent,
+    MJInboxMessageFormComponent,
     MJMCPServerFormComponent,
     MJPermissionDomainFormComponent,
     MJRecordChangeReplayRunFormComponent,
@@ -1341,6 +1361,7 @@ declarations: [
     MJComponentLibraryLinkFormComponent,
     MJExternalDataSourceTypeFormComponent,
     MJFeaturePipelineRederivationLeaseFormComponent,
+    MJInboxPromotionSinkFormComponent,
     MJMCPToolFavoriteFormComponent,
     MJMLMonitoringResultFormComponent,
     MJMLPredictionUnitFormComponent,
@@ -1671,6 +1692,7 @@ declarations: [
     MJEntityActionFilterFormComponent,
     MJExperimentFormComponent,
     MJFeatureValueFormComponent,
+    MJInboxChannelTypeFormComponent,
     MJListShareFormComponent,
     MJMLTrainingSnapshotFormComponent,
     MJNotetakerTypeFormComponent,

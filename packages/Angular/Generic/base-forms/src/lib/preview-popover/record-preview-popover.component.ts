@@ -1,25 +1,46 @@
 import {
+    AfterViewChecked,
+    AfterViewInit,
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    ElementRef,
     EventEmitter,
     Input,
     OnDestroy,
     Output,
     Type,
+    ViewChild,
     inject
 } from '@angular/core';
 import {
     BaseEntity,
     CompositeKey,
     EntityFieldInfo,
-    EntityFieldTSType,
     EntityInfo,
     IMetadataProvider,
     RunView
 } from '@memberjunction/core';
 import { ClassRegistration, MJGlobal, MJLruCache, OptionalKeyedSpecialization } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+    BuildInitialEditDrafts,
+    BuildRecordPreviewData,
+    CoercePreviewDraftValue,
+    ComputePopoverPosition,
+    ComputeQuickEditDiff,
+    FormatCompactRecordID,
+    FormatPreviewFieldValue,
+    IsPreviewFieldQuickEditable,
+    IsPreviewFieldWide,
+    ResolvePreviewFieldInputType,
+    SelectPreviewCandidateFields
+} from '@memberjunction/record-preview-core';
+import {
+    IsPreviewNewTabClick,
+    MJRecordPreviewPopoverController,
+    RecordPreviewPopoverOptions
+} from '@memberjunction/record-preview-core/dom';
 import { CancellableFormEvent } from '../types/form-events';
 import { FormNavigationEvent } from '../types/navigation-events';
 
@@ -74,6 +95,8 @@ export class BeforeRecordPreviewSaveEventArgs extends CancellableFormEvent {
     public readonly PrimaryKey: CompositeKey;
     public readonly Summary: RecordPreviewSummary;
     public readonly Drafts: Record<string, string | undefined>;
+    /** @internal Correlates overlapping saves of the same target, even when they finish out of order. */
+    public Result?: RecordPreviewUpdatedEvent;
 
     constructor(
         entityName: string,
@@ -93,12 +116,12 @@ export class BeforeRecordPreviewSaveEventArgs extends CancellableFormEvent {
  * Anchor rectangle used to position {@link MjRecordPreviewPopoverComponent} in viewport coordinates.
  */
 export interface RecordPreviewAnchorRect {
-    top: number;
-    bottom: number;
-    left: number;
-    right: number;
-    width: number;
-    height: number;
+    top: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
+    bottom: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
+    left: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
+    right: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
+    width: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
+    height: number; // case-violation-ok-legacy-back-compat: DOMRect-compatible geometry coordinates
 }
 
 /**
@@ -123,20 +146,20 @@ export interface RecordPreviewAnchorRect {
 @Component({
     standalone: false,
     selector: 'mj-record-preview-popover',
-    templateUrl: './record-preview-popover.component.html',
-    styleUrls: ['./record-preview-popover.component.css'],
+    template: '<div #l1Host class="mj-record-preview-host"></div>',
+    host: { 'data-mj-ui-layer': 'L3A', 'data-mj-ui-name': 'mj-record-preview-popover' },
     changeDetection: ChangeDetectionStrategy.OnPush
 })
-export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implements OnDestroy {
-    protected static readonly CACHE_MAX_ENTRIES = 500;
-    protected static readonly CACHE_TTL_MS = 60_000;
+export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implements AfterViewInit, AfterViewChecked, OnDestroy {
+    protected static readonly CACHE_MAX_ENTRIES = 500; // Bound memory while retaining a full grid of recently hovered summaries.
+    protected static readonly CACHE_TTL_MS = 60_000; // Reuse repeat hovers for one minute before refreshing possibly stale data.
     /** Bounded: one entry per previewed record would otherwise accumulate for the whole session. */
     protected static readonly summaryCache = new MJLruCache<string, { LoadedAt: number; Summary: RecordPreviewSummary }>({
         maxSize: MjRecordPreviewPopoverComponent.CACHE_MAX_ENTRIES,
         ttlMs: MjRecordPreviewPopoverComponent.CACHE_TTL_MS
     });
     private static providerScopeIds = new WeakMap<object, number>();
-    private static nextProviderScopeId = 1;
+    private static nextProviderScopeId = 1; // Zero identifies the fallback scope without a provider.
 
     protected cdr = inject(ChangeDetectorRef);
     protected _destroyed = false;
@@ -204,7 +227,7 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     }
     public set AnchorRect(value: RecordPreviewAnchorRect | null) {
         this._anchorRect = value;
-        this.cdr.markForCheck();
+        this.refresh();
     }
 
     @Input()
@@ -217,15 +240,26 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             if (value) {
                 void this.loadSummary();
             } else {
+                ++this._loadSeq;
+                this.IsLoading = false;
                 this.resetEditState();
+                this.refresh();
             }
-            this.cdr.markForCheck();
         }
     }
 
     /** Whether inline quick-edit of summary fields is allowed inside the popover. */
-    @Input() public AllowQuickEdit = true;
+    @Input()
+    public get AllowQuickEdit(): boolean {
+        return this.allowQuickEdit;
+    }
+    public set AllowQuickEdit(value: boolean) {
+        this.allowQuickEdit = value;
+        this.refresh();
+    }
+    private allowQuickEdit = true;
 
+    @Output() public CloseRequested = new EventEmitter<void>();
     @Output() public Navigate = new EventEmitter<FormNavigationEvent>();
     @Output() public MouseEnterCard = new EventEmitter<void>();
     @Output() public MouseLeaveCard = new EventEmitter<void>();
@@ -235,6 +269,8 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     @Output() public AfterQuickEditSaved = new EventEmitter<RecordPreviewUpdatedEvent>();
     /** Emitted after Quick Edit saves field changes (alias/companion to `AfterQuickEditSaved`). */
     @Output() public RecordUpdated = new EventEmitter<RecordPreviewUpdatedEvent>();
+    /** @internal Releases the service's pending request on every exit, including failed and abandoned loads. */
+    public readonly QuickEditSaveSettled = new EventEmitter<BeforeRecordPreviewSaveEventArgs>();
 
     public IsLoading = false;
     public Summary: RecordPreviewSummary | null = null;
@@ -243,7 +279,58 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     public IsSavingEdit = false;
     public EditErrorMessage: string | null = null;
     public EditDrafts: Record<string, string | undefined> = {};
-    private _copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    @ViewChild('l1Host') private l1Host?: ElementRef<HTMLElement>;
+    private controller?: MJRecordPreviewPopoverController;
+    private copyTimer?: ReturnType<typeof setTimeout>;
+
+    public ngAfterViewInit(): void {
+        // Registered subclasses can still supply their own template without an L1 mount point.
+        if (this.l1Host) {
+            this.controller = new MJRecordPreviewPopoverController(this.l1Host.nativeElement, this.options());
+        }
+    }
+
+    public ngAfterViewChecked(): void {
+        // Subclasses can change public state and mark the view for checking without calling refresh().
+        this.controller?.Update(this.options());
+    }
+
+    private refresh(): void {
+        this.controller?.Update(this.options());
+        this.cdr.markForCheck();
+    }
+
+    private options(): RecordPreviewPopoverOptions {
+        return {
+            Visible: this.Visible,
+            AnchorRect: this.AnchorRect,
+            Summary: this.Summary,
+            IsLoading: this.IsLoading,
+            AllowQuickEdit: this.AllowQuickEdit,
+            IsEditing: this.IsEditing,
+            IsSavingEdit: this.IsSavingEdit,
+            EditDrafts: this.EditDrafts,
+            EditErrorMessage: this.EditErrorMessage,
+            OnMouseEnter: () => this.OnCardMouseEnter(),
+            OnMouseLeave: () => this.OnCardMouseLeave(),
+            OnNavigate: (event, mouse) => this.OnOpenRecord(event.OpenInNewTab, mouse),
+            OnTitleClick: event => event.type === 'auxclick' ? this.OnTitleAuxClick(event) : this.OnTitleClick(event),
+            OnCopyRecordID: event => this.OnCopyRecordID(event),
+            OnStartEdit: event => this.OnStartEdit(event),
+            OnDraftChange: (name, value) => this.OnEditDraftInput(name, value),
+            OnCancelEdit: event => this.OnCancelEdit(event),
+            OnSaveEdit: event => void this.OnSaveEdit(event),
+            OnCopiedChange: copied => {
+                this.CopiedID = copied;
+                this.cdr.markForCheck();
+            },
+            OnClose: () => {
+                this.Visible = false;
+                this.CloseRequested.emit();
+            }
+        };
+    }
 
     /** Clear the static summary cache (useful in unit tests). */
     public static ClearCache(): void {
@@ -269,10 +356,9 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
 
     public ngOnDestroy(): void {
         this._destroyed = true;
-        if (this._copyTimer) {
-            clearTimeout(this._copyTimer);
-            this._copyTimer = null;
-        }
+        clearTimeout(this.copyTimer);
+        this.controller?.Destroy();
+        this.controller = undefined;
     }
 
     protected resetEditState(): void {
@@ -283,72 +369,42 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     }
 
     public get CompactRecordID(): string {
-        const raw = (this.Summary?.RecordID ?? this._recordID ?? '').trim();
-        if (!raw) return '';
-        if (raw.length <= 12) return raw;
-        return `${raw.slice(0, 6)}…${raw.slice(-4)}`;
+        return FormatCompactRecordID(this.Summary?.RecordID ?? this._recordID ?? '');
     }
 
     public OnCopyRecordID(event: MouseEvent): void {
         event.preventDefault();
         event.stopPropagation();
+        if (this.controller) {
+            void this.controller.CopyRecordID();
+            return;
+        }
+
+        // Custom templates without an L1 host bind directly to CopiedID.
         const raw = (this.Summary?.RecordID ?? this._recordID ?? '').trim();
-        if (!raw) return;
+        if (!raw || this._destroyed) return;
         try {
-            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                void navigator.clipboard.writeText(raw);
-            }
+            void navigator.clipboard?.writeText(raw).catch(() => {
+                // Clipboard access can be denied asynchronously by the browser.
+            });
         } catch {
-            // Ignore clipboard errors in restricted environments
+            // Restricted hosts can also throw while accessing the clipboard.
         }
         this.CopiedID = true;
         this.cdr.markForCheck();
-        if (this._copyTimer) {
-            clearTimeout(this._copyTimer);
-        }
-        this._copyTimer = setTimeout(() => {
-            this._copyTimer = null;
-            if (!this._destroyed) {
-                this.CopiedID = false;
-                this.cdr.markForCheck();
-            }
-        }, 1500);
+        clearTimeout(this.copyTimer);
+        this.copyTimer = setTimeout(() => {
+            this.copyTimer = undefined;
+            this.CopiedID = false;
+            this.cdr.markForCheck();
+        }, 1500); // Match the L1 confirmation interval so the copied state is readable.
     }
 
     public get PopoverPositionStyle(): Record<string, string> {
-        const rect = this._anchorRect;
-        if (!rect || typeof window === 'undefined') {
+        if (!this._anchorRect || typeof window === 'undefined') {
             return { display: 'none' };
         }
-        const cardWidth = 328;
-        const estimatedHeight = 200;
-        const gap = 8;
-        const viewportW = window.innerWidth || 1024;
-        const viewportH = window.innerHeight || 768;
-
-        const left = Math.max(12, Math.min(rect.left, viewportW - cardWidth - 12));
-        const spaceBelow = viewportH - rect.bottom;
-        const openAbove = spaceBelow < estimatedHeight && rect.top > spaceBelow;
-
-        if (openAbove) {
-            return {
-                position: 'fixed',
-                left: `${left}px`,
-                bottom: `${Math.max(12, viewportH - rect.top + gap)}px`,
-                top: 'auto',
-                width: `${cardWidth}px`,
-                'z-index': '10050'
-            };
-        }
-
-        return {
-            position: 'fixed',
-            left: `${left}px`,
-            top: `${rect.bottom + gap}px`,
-            bottom: 'auto',
-            width: `${cardWidth}px`,
-            'z-index': '10050'
-        };
+        return ComputePopoverPosition(this._anchorRect, window.innerWidth, window.innerHeight).Style;
     }
 
     public OnCardMouseEnter(): void {
@@ -369,44 +425,29 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
         if (!summary || !summary.CanEditRecord || !this.AllowQuickEdit) {
             return;
         }
-        const drafts: Record<string, string> = {};
-        if (summary.NameFieldEditable && summary.NameFieldName) {
-            drafts[summary.NameFieldName] = summary.Title;
-        }
-        for (const item of summary.Fields) {
-            if (!item.IsEditable) continue;
-            if (item.InputType === 'boolean') {
-                drafts[item.FieldName] =
-                    item.RawValue === true || item.RawValue === 1 || item.RawValue === 'true' || item.Value === 'Yes'
-                        ? 'true'
-                        : 'false';
-            } else {
-                drafts[item.FieldName] = item.RawValue != null ? String(item.RawValue) : item.Value;
-            }
-        }
-        this.EditDrafts = drafts;
+        this.EditDrafts = BuildInitialEditDrafts(summary);
         this.EditErrorMessage = null;
         this.IsEditing = true;
-        this.cdr.markForCheck();
+        this.refresh();
     }
 
     public OnCancelEdit(event?: MouseEvent): void {
         event?.preventDefault();
         event?.stopPropagation();
         this.resetEditState();
-        this.cdr.markForCheck();
+        this.refresh();
     }
 
     public OnEditDraftInput(fieldName: string, eventOrValue: Event | string): void {
         if (typeof eventOrValue === 'string') {
             this.EditDrafts[fieldName] = eventOrValue;
-            this.cdr.markForCheck();
+            this.refresh();
             return;
         }
         const target = eventOrValue.target as HTMLInputElement | HTMLSelectElement | null;
         if (!target) return;
         this.EditDrafts[fieldName] = target.value;
-        this.cdr.markForCheck();
+        this.refresh();
     }
 
     public async OnSaveEdit(event?: MouseEvent): Promise<void> {
@@ -424,90 +465,103 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             this.EditDrafts
         );
         this.BeforeQuickEditSave.emit(beforeArgs);
-        if (beforeArgs.Cancel) {
-            return;
+        try {
+            if (beforeArgs.Cancel) {
+                this.refresh();
+                return;
+            }
+            await this.saveDrafts(beforeArgs);
+        } finally {
+            this.QuickEditSaveSettled.emit(beforeArgs);
         }
+    }
 
+    private async saveDrafts(beforeArgs: BeforeRecordPreviewSaveEventArgs): Promise<void> {
+        const { Summary: summary, Drafts: drafts } = beforeArgs;
+        if (this._destroyed || drafts !== this.EditDrafts) return;
         const md = this.ProviderToUse;
         const entityInfo = md?.EntityByName(summary.EntityName);
         if (!md || !entityInfo) {
             this.EditErrorMessage = 'Entity metadata is unavailable.';
-            this.cdr.markForCheck();
+            this.refresh();
             return;
         }
 
+        // The singleton overlay can be dismissed and reused while a write is in flight.
+        const cacheKey = this.buildSummaryCacheKey(summary.EntityName, summary.RecordID);
         this.IsSavingEdit = true;
         this.EditErrorMessage = null;
-        this.cdr.markForCheck();
+        this.refresh();
 
         try {
             const record = await md.GetEntityObject<BaseEntity>(summary.EntityName, md.CurrentUser);
             const loaded = await record.InnerLoad(summary.PrimaryKey);
+            if (this._destroyed || drafts !== this.EditDrafts) return;
             if (!loaded) {
                 this.EditErrorMessage = record.LatestResult?.Message || 'Could not load target record for editing.';
                 this.IsSavingEdit = false;
-                this.cdr.markForCheck();
+                this.refresh();
                 return;
             }
 
-            const updatedFields: Record<string, unknown> = {};
-            for (const [fieldName, draftValue] of Object.entries(this.EditDrafts)) {
-                if (draftValue === undefined) continue;
-                const fieldInfo = entityInfo.Fields.find(f => f.Name === fieldName);
-                const coerced = this.coerceDraftValue(draftValue, fieldInfo);
-                const currentVal = record.Get(fieldName);
-                if (String(currentVal ?? '') !== String(coerced ?? '')) {
-                    record.Set(fieldName, coerced);
-                    updatedFields[fieldName] = coerced;
-                }
+            // The entity and field names are only known at runtime for a universal preview.
+            const updatedFields = ComputeQuickEditDiff(
+                summary, drafts,
+                name => record.Get(name),
+                (draft, name) => this.coerceDraftValue(draft, entityInfo.Fields.find(f => f.Name === name))
+            );
+            for (const [name, value] of Object.entries(updatedFields)) {
+                record.Set(name, value);
             }
 
             const saved = await record.Save();
-            if (this._destroyed) return;
-
             if (!saved) {
+                if (this._destroyed || drafts !== this.EditDrafts) return;
                 this.EditErrorMessage = record.LatestResult?.Message || 'Failed to save changes.';
                 this.IsSavingEdit = false;
-                this.cdr.markForCheck();
+                this.refresh();
                 return;
             }
 
-            const cacheKey = this.buildSummaryCacheKey(summary.EntityName, summary.RecordID);
             MjRecordPreviewPopoverComponent.summaryCache.Delete(cacheKey);
-            this.resetEditState();
-            await this.loadSummary(true);
-            const updatedEvent: RecordPreviewUpdatedEvent = {
+            await this.notifySaved(beforeArgs, {
                 EntityName: summary.EntityName,
                 PrimaryKey: summary.PrimaryKey,
                 UpdatedFields: updatedFields
-            };
-            this.AfterQuickEditSaved.emit(updatedEvent);
-            this.RecordUpdated.emit(updatedEvent);
-            this.cdr.markForCheck();
+            });
         } catch (err: unknown) {
-            if (!this._destroyed) {
+            if (!this._destroyed && drafts === this.EditDrafts) {
                 this.EditErrorMessage = err instanceof Error ? err.message : 'Unexpected error while saving.';
                 this.IsSavingEdit = false;
-                this.cdr.markForCheck();
+                this.refresh();
+            }
+        }
+    }
+
+    private async notifySaved(beforeArgs: BeforeRecordPreviewSaveEventArgs, updatedEvent: RecordPreviewUpdatedEvent): Promise<void> {
+        // The write belongs to the original request. Only the UI refresh depends on the current card.
+        const stillActive = !this._destroyed && beforeArgs.Drafts === this.EditDrafts;
+        let refreshSeq: number | undefined;
+        try {
+            if (stillActive) {
+                this.resetEditState();
+                const refresh = this.loadSummary(true);
+                refreshSeq = this._loadSeq;
+                await refresh;
+            }
+        } finally {
+            // An overridden summary loader may reject after the database has committed.
+            if (!this._destroyed) {
+                beforeArgs.Result = updatedEvent;
+                this.AfterQuickEditSaved.emit(updatedEvent);
+                this.RecordUpdated.emit(updatedEvent);
+                if (stillActive && !this._destroyed && refreshSeq === this._loadSeq) this.refresh();
             }
         }
     }
 
     protected coerceDraftValue(draft: string, field?: EntityFieldInfo): unknown {
-        if (!field) {
-            return draft;
-        }
-        if (field.TSType === EntityFieldTSType.Boolean) {
-            const norm = draft.trim().toLowerCase();
-            return norm === 'true' || norm === '1' || norm === 'yes';
-        }
-        if (field.TSType === EntityFieldTSType.Number) {
-            const trimmed = draft.trim();
-            if (trimmed === '') return null;
-            const parsed = Number(trimmed);
-            return Number.isNaN(parsed) ? draft : parsed;
-        }
-        return draft;
+        return CoercePreviewDraftValue(draft, field);
     }
 
     /**
@@ -515,8 +569,7 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
      * Supports Ctrl/Cmd/Shift-click to open in a new tab.
      */
     public OnTitleClick(event: MouseEvent): void {
-        const openInNewTab = Boolean(event.ctrlKey || event.metaKey || event.shiftKey);
-        this.OnOpenRecord(openInNewTab, event);
+        this.OnOpenRecord(IsPreviewNewTabClick(event), event);
     }
 
     /**
@@ -560,15 +613,20 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     }
 
     protected async loadSummary(forceRefresh = false): Promise<void> {
+        const seq = ++this._loadSeq;
         const entityName = this._entityName?.trim();
         if (!entityName) {
             this.Summary = null;
+            this.IsLoading = false;
+            this.refresh();
             return;
         }
         const entityInfo = this.ProviderToUse?.EntityByName(entityName);
         const pk = this.resolveCompositeKey(entityInfo);
         if (!pk) {
             this.Summary = null;
+            this.IsLoading = false;
+            this.refresh();
             return;
         }
 
@@ -580,33 +638,18 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             if (cached && Date.now() - cached.LoadedAt < MjRecordPreviewPopoverComponent.CACHE_TTL_MS) {
                 this.Summary = cached.Summary;
                 this.IsLoading = false;
-                this.cdr.markForCheck();
+                this.refresh();
                 return;
             }
         }
 
-        const seq = ++this._loadSeq;
-        this.IsLoading = true;
-        this.Summary = {
-            EntityName: entityInfo?.Name || entityName,
-            EntityDisplayName: entityInfo?.DisplayNameOrName || entityName,
-            EntityIcon: entityInfo?.Icon || 'fa-solid fa-table',
-            RecordID: recordIdStr,
-            PrimaryKey: pk,
-            Title: this._displayName || recordIdStr,
-            StatusValue: null,
-            Fields: [],
-            CanEditRecord: false,
-            NameFieldName: null,
-            NameFieldEditable: false
-        };
-        this.cdr.markForCheck();
-
-        if (!entityInfo) {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
-            return;
-        }
+        this.IsLoading = Boolean(entityInfo);
+        const fallback = BuildRecordPreviewData<EntityFieldInfo>(
+            entityInfo ?? { Name: entityName, Fields: [] }, recordIdStr, null, this._displayName, []
+        );
+        this.Summary = { ...fallback, PrimaryKey: pk };
+        this.refresh();
+        if (!entityInfo) return;
 
         try {
             const candidateFields = this.selectPreviewFields(entityInfo);
@@ -650,25 +693,13 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
         } finally {
             if (!this._destroyed && seq === this._loadSeq) {
                 this.IsLoading = false;
-                this.cdr.markForCheck();
+                this.refresh();
             }
         }
     }
 
     protected selectPreviewFields(entityInfo: EntityInfo): EntityFieldInfo[] {
-        const nameFieldLower = entityInfo.NameField?.Name?.toLowerCase() ?? '';
-        const eligible = entityInfo.Fields.filter(f => {
-            if (f.IsPrimaryKey) return false;
-            if (f.Name.startsWith('__mj_')) return false;
-            if (f.Name.toLowerCase() === nameFieldLower) return false;
-            if (f.Status === 'Deprecated' || f.Status === 'Disabled') return false;
-            if (f.MaxLength < 0 || f.MaxLength > 500) return false;
-            return true;
-        });
-
-        const defaultInView = eligible.filter(f => f.DefaultInView);
-        const pool = defaultInView.length >= 2 ? defaultInView : eligible;
-        return pool.slice(0, 5);
+        return SelectPreviewCandidateFields(entityInfo);
     }
 
     /**
@@ -677,48 +708,18 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
      * Subclasses can override this hook to customize column spanning.
      */
     protected isFieldWide(field: EntityFieldInfo, formattedValue: string): boolean {
-        if (/(email|url|website|uri|address|street|description|notes|summary|title|subject|headline|path)/i.test(field.Name)) {
-            return true;
-        }
-        if (formattedValue.includes('@') || formattedValue.startsWith('http://') || formattedValue.startsWith('https://')) {
-            return true;
-        }
-        return formattedValue.length > 22;
+        return IsPreviewFieldWide(field, formattedValue);
     }
 
     protected isFieldQuickEditable(field: EntityFieldInfo | null | undefined, canEditEntity: boolean): boolean {
-        if (!field || !canEditEntity) return false;
-        if (field.IsPrimaryKey || field.ReadOnly || field.IsVirtual || field.AllowUpdateAPI === false) {
-            return false;
-        }
-        if (field.RelatedEntity || field.EntityIDFieldName) {
-            return false;
-        }
-        return (
-            field.TSType === EntityFieldTSType.String ||
-            field.TSType === EntityFieldTSType.Number ||
-            field.TSType === EntityFieldTSType.Boolean
-        );
+        return IsPreviewFieldQuickEditable(field, canEditEntity);
     }
 
     protected resolveFieldInputType(field: EntityFieldInfo): {
         InputType: 'text' | 'number' | 'boolean' | 'select';
         PossibleValues?: string[];
     } {
-        if (field.TSType === EntityFieldTSType.Boolean) {
-            return { InputType: 'boolean', PossibleValues: ['true', 'false'] };
-        }
-        const values = (field as EntityFieldInfo & { EntityFieldValues?: Array<{ Value: string }> }).EntityFieldValues;
-        if (Array.isArray(values) && values.length > 0) {
-            return {
-                InputType: 'select',
-                PossibleValues: values.map(v => v.Value)
-            };
-        }
-        if (field.TSType === EntityFieldTSType.Number) {
-            return { InputType: 'number' };
-        }
-        return { InputType: 'text' };
+        return ResolvePreviewFieldInputType(field);
     }
 
     protected buildSummaryFromRow(
@@ -728,124 +729,19 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
         candidateFields: EntityFieldInfo[],
         row: Record<string, unknown> | null
     ): RecordPreviewSummary {
-        const entityWithPerm = entityInfo as EntityInfo & {
-            AllowUpdateAPI?: boolean;
-            UserPermissions?: { CanUpdate?: boolean };
-        };
-        const canEditEntity =
-            entityWithPerm.AllowUpdateAPI !== false &&
-            (entityWithPerm.UserPermissions?.CanUpdate ?? true);
-
-        let title = this._displayName || recordIdStr;
-        if (row && entityInfo.NameField) {
-            const rawTitle = row[entityInfo.NameField.Name];
-            if (rawTitle != null && String(rawTitle).trim().length > 0) {
-                title = String(rawTitle).trim();
+        const data = BuildRecordPreviewData<EntityFieldInfo>(
+            entityInfo, recordIdStr, row, this._displayName, candidateFields, {
+                IsWide: (field, value) => this.isFieldWide(field, value),
+                IsQuickEditable: (field, allowed) => this.isFieldQuickEditable(field, allowed),
+                ResolveInputType: field => this.resolveFieldInputType(field),
+                FormatValue: (value, field) => this.formatPreviewValue(value, field)
             }
-        }
-        const isUuidTitle = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(title.trim());
-        if (isUuidTitle) {
-            const rawUuid = recordIdStr && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordIdStr.trim())
-                ? recordIdStr.trim()
-                : title.trim();
-            title = `${entityInfo.DisplayNameOrName} · ${rawUuid.slice(0, 6)}…${rawUuid.slice(-4)}`;
-        }
-
-        const nameField =
-            (entityInfo.NameField
-                ? entityInfo.Fields.find(f => f.Name === entityInfo.NameField?.Name)
-                : undefined) ?? entityInfo.NameField;
-        const nameFieldEditable = Boolean(
-            row && !isUuidTitle && this.isFieldQuickEditable(nameField, canEditEntity)
         );
-
-        let statusValue: string | null = null;
-        const fields: RecordPreviewFieldItem[] = [];
-
-        if (row) {
-            for (const f of candidateFields) {
-                const rawVal = f.RelatedEntityNameFieldMap && row[f.RelatedEntityNameFieldMap] != null
-                    ? row[f.RelatedEntityNameFieldMap]
-                    : row[f.Name];
-                const formatted = this.formatPreviewValue(rawVal, f);
-                if (!formatted) {
-                    continue;
-                }
-                const isStatus = /^(status|state|stage|priority|health)$/i.test(f.Name);
-                if (isStatus && !statusValue) {
-                    statusValue = formatted;
-                }
-                if (fields.length < 4) {
-                    const editable = this.isFieldQuickEditable(f, canEditEntity);
-                    const inputMeta = editable ? this.resolveFieldInputType(f) : undefined;
-                    fields.push({
-                        FieldName: f.Name,
-                        Label: f.DisplayNameOrName,
-                        Value: formatted,
-                        RawValue: row[f.Name],
-                        IsStatusField: isStatus,
-                        IsWide: this.isFieldWide(f, formatted),
-                        IsEditable: editable,
-                        InputType: inputMeta?.InputType,
-                        PossibleValues: inputMeta?.PossibleValues
-                    });
-                }
-            }
-        }
-
-        // Balance 2-column grid layout so a narrow field followed by a wide field (or at the end of an odd row) spans cleanly
-        let colCursor = 0;
-        for (let i = 0; i < fields.length; i++) {
-            const item = fields[i];
-            const next = i + 1 < fields.length ? fields[i + 1] : null;
-            if (item.IsWide) {
-                colCursor = 0;
-            } else if (colCursor === 0 && (!next || next.IsWide)) {
-                item.IsWide = true;
-                colCursor = 0;
-            } else {
-                colCursor = (colCursor + 1) % 2;
-            }
-        }
-
-        const canEditRecord =
-            Boolean(row) &&
-            canEditEntity &&
-            (nameFieldEditable || fields.some(item => item.IsEditable));
-
-        return {
-            EntityName: entityInfo.Name,
-            EntityDisplayName: entityInfo.DisplayNameOrName,
-            EntityIcon: entityInfo.Icon || 'fa-solid fa-table',
-            RecordID: recordIdStr,
-            PrimaryKey: pk,
-            Title: title,
-            StatusValue: statusValue,
-            Fields: fields,
-            CanEditRecord: canEditRecord,
-            NameFieldName: nameField?.Name ?? null,
-            NameFieldEditable: nameFieldEditable
-        };
+        return { ...data, PrimaryKey: pk };
     }
 
     protected formatPreviewValue(val: unknown, field: EntityFieldInfo): string {
-        if (val === null || val === undefined || val === '') {
-            return '';
-        }
-        if (field.TSType === EntityFieldTSType.Boolean) {
-            return val === true || val === 1 || val === 'true' ? 'Yes' : 'No';
-        }
-        if (val instanceof Date) {
-            return isNaN(val.getTime()) ? '' : val.toLocaleDateString();
-        }
-        if (field.TSType === EntityFieldTSType.Date && typeof val === 'string') {
-            const d = new Date(val);
-            if (!isNaN(d.getTime())) {
-                return d.toLocaleDateString();
-            }
-        }
-        const str = String(val).trim();
-        return str.length > 80 ? `${str.slice(0, 77)}…` : str;
+        return FormatPreviewFieldValue(val, field);
     }
 }
 

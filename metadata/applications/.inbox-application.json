@@ -1,0 +1,31 @@
+{
+  "fields": {
+    "Name": "Inbox",
+    "Path": "inbox",
+    "Description": "Serene multi-channel Inbox across email, messaging, shared team mailboxes, and pluggable OpenApp channels.",
+    "Icon": "fa-solid fa-inbox",
+    "DefaultForNewUser": true,
+    "Color": "#4f46e5",
+    "DefaultSequence": 15,
+    "Status": "Active",
+    "NavigationStyle": "Both",
+    "HideNavBarIconWhenActive": false,
+    "TopNavLocation": "Left of User Menu",
+    "DefaultNavItems": [
+      {
+        "Label": "Inbox",
+        "Description": "Unified multi-channel Inbox workspace",
+        "Icon": "fa-solid fa-inbox",
+        "ResourceType": "Custom",
+        "DriverClass": "InboxResource",
+        "isDefault": true
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "78B0C46C-2E66-4956-9FBF-71B204FEFB68"
+  }
+}

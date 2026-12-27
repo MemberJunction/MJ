@@ -91,12 +91,22 @@ function sigmoid(x: number): number {
     return z / (1 + z);
 }
 
+function isAsciiLowerAlnum(code: number): boolean {
+    return (code >= 0x30 && code <= 0x39) || (code >= 0x61 && code <= 0x7a);
+}
+
 /** Normalizes a BPE/SentencePiece token string for yes/no matching. */
 function normalizeLogprobToken(token: string): string {
-    return token
-        .trim()
-        .toLowerCase()
-        .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+    const lowered = token.trim().toLowerCase();
+    let start = 0;
+    let end = lowered.length;
+    while (start < end && !isAsciiLowerAlnum(lowered.charCodeAt(start))) {
+        start++;
+    }
+    while (end > start && !isAsciiLowerAlnum(lowered.charCodeAt(end - 1))) {
+        end--;
+    }
+    return lowered.slice(start, end);
 }
 
 /**

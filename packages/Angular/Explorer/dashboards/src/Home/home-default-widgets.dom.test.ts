@@ -343,7 +343,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(saveSettingsSpy).toHaveBeenCalledWith({ unreadOnly: true });
     });
 
-    it('mounts all three compiled Angular default widgets directly inside real DashboardViewerComponent Card Grid mode', async () => {
+    it('mounts the two default Home widgets inside real DashboardViewerComponent Card Grid mode and still mounts Notifications when added via user overrides', async () => {
         LoadHomeDefaultWidgets();
         const provider = installProvider();
         vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
@@ -405,14 +405,13 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.componentInstance.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual([
             'home-pinned-shortcuts',
             'home-quick-access',
-            'home-notifications-summary',
         ]);
-        expect(QueryAll(fixture, '.card-grid-item')).toHaveLength(3);
+        expect(QueryAll(fixture, '.card-grid-item')).toHaveLength(2);
         expect(Query(fixture, 'mj-home-pinned-shortcuts-widget')).not.toBeNull();
         expect(Query(fixture, 'mj-home-quick-access-widget')).not.toBeNull();
-        expect(Query(fixture, 'mj-home-notifications-summary-widget')).not.toBeNull();
+        expect(Query(fixture, 'mj-home-notifications-summary-widget')).toBeNull();
 
-        // Verify all 3 default Home widgets declare SelfHeaded: true and emit ZERO double .card-grid-item__header bars when resized below full width
+        // Verify all 3 compiled Home widgets declare SelfHeaded: true and emit ZERO double .card-grid-item__header bars when resized below full width
         expect(HomePinnedShortcutsWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
         expect(HomeQuickAccessWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
         expect(HomeNotificationsSummaryWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
@@ -422,9 +421,26 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
                 'home-pinned-shortcuts': { placementId: 'home-pinned-shortcuts', colSpan: 4 },
                 'home-quick-access': { placementId: 'home-quick-access', colSpan: 8 },
             },
+            addedPlacements: [
+                {
+                    placementId: 'user-widget-notifications',
+                    widgetRef: { compiledWidgetClassName: 'HomeNotificationsSummaryWidget' },
+                    title: 'Notifications & Activity',
+                    icon: 'fa-solid fa-bell',
+                    colSpan: 12,
+                    rowSpan: 1,
+                    order: 3,
+                    locked: false,
+                    frameless: true,
+                    selfHeaded: true,
+                    surface: 'home',
+                },
+            ],
         });
         await settle();
         fixture.detectChanges();
+        expect(QueryAll(fixture, '.card-grid-item')).toHaveLength(3);
+        expect(Query(fixture, 'mj-home-notifications-summary-widget')).not.toBeNull();
         expect(QueryAll(fixture, '.card-grid-item__header')).toHaveLength(0);
         // Keep unused import check clean
         expect(typeof CompositeKey.FromID).toBe('function');

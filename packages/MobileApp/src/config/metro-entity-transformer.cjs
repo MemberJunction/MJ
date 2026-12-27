@@ -43,6 +43,7 @@ const KEPT_MOBILE_ENTITY_CLASSES = new Set([
   'MJAIAgentPersonaEntity',
   'MJAIAgentPromptEntity',
   'MJAIAgentRelationshipEntity',
+  'MJAIAgentRequestEntity',
   'MJAIAgentRequestTypeEntity',
   'MJAIAgentRunEntity',
   'MJAIAgentRunStepEntity',

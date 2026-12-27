@@ -8,7 +8,7 @@
  * payloads to the matching Expo Router screen.
  */
 import { useCallback, useEffect, useRef } from 'react';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import type { RuntimeValue } from '@memberjunction/interactive-component-types';
@@ -22,6 +22,14 @@ import {
 import { ConfigureNotificationHandler, RegisterForPushNotifications } from '@/data/services/notifications';
 
 function navigateToDeepLinkTarget(target: MobileDeepLinkTarget): void {
+    if (target.IsPluginRoute === true) {
+        router.push(
+            (target.Params && Object.keys(target.Params).length > 0
+                ? { pathname: target.Pathname, params: { ...target.Params } }
+                : { pathname: target.Pathname }) as Href,
+        );
+        return;
+    }
     switch (target.Pathname) {
         case '/chat/[id]':
             router.push({ pathname: '/chat/[id]', params: { id: target.Params.Id } });
@@ -49,13 +57,16 @@ function navigateToDeepLinkTarget(target: MobileDeepLinkTarget): void {
  * Rendered via {@link PushNotificationsBoot}.
  */
 export function UsePushRegistration(): void {
-    const { status } = useMJ();
+    const { status, stampedBrand } = useMJ();
+    const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
     const [pushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const registeredRef = useRef(false);
     const handledResponseIdsRef = useRef<Set<string>>(new Set());
     const pendingTargetRef = useRef<MobileDeepLinkTarget | null>(null);
     const statusRef = useRef(status);
     statusRef.current = status;
+    const enabledModulesRef = useRef(enabledModules);
+    enabledModulesRef.current = enabledModules;
 
     const handleNotificationResponse = useCallback(
         (response: Notifications.NotificationResponse | null | undefined) => {
@@ -67,7 +78,7 @@ export function UsePushRegistration(): void {
                 }
                 const rawData = response.notification?.request?.content?.data as RuntimeValue;
                 const deepLink = ExtractDeepLinkFromNotificationData(rawData);
-                const target = ResolveMobileRouteFromDeepLink(deepLink);
+                const target = ResolveMobileRouteFromDeepLink(deepLink, enabledModulesRef.current);
                 if (!target) return;
 
                 if (requestId) {

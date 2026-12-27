@@ -106,10 +106,16 @@ export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: s
 
 /** Sanitizes an entity type (including `CUSTOM:*`) into `[A-Z0-9_]` token label characters. */
 function formatTokenTypeLabel(entityType: PIIEntityType): string {
-    const sanitized = entityType
-        .toUpperCase()
-        .replace(/[^A-Z0-9_]+/g, '_')
-        .replace(/^_+|_+$/g, '');
+    const collapsed = entityType.toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed.charCodeAt(start) === 0x5f /* '_' */) {
+        start++;
+    }
+    while (end > start && collapsed.charCodeAt(end - 1) === 0x5f /* '_' */) {
+        end--;
+    }
+    const sanitized = collapsed.slice(start, end);
     return (sanitized.length > 0 ? sanitized : 'VALUE').slice(0, MAX_TOKEN_TYPE_LABEL_LENGTH);
 }
 

@@ -528,10 +528,36 @@
           }
         }
 
-        <!-- Actionable Commands (shown only for last message by owner) -->
-        @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && actionableCommands.length > 0) {
+        <!-- Pluggable Inline Actionable Command Cards (e.g. request:binding & OpenApp plugins) -->
+        @if (!ReadOnly && isConversationOwner && PluginCardCommands.length > 0) {
+          @for (pluginCmd of PluginCardCommands; track pluginCmd.type + '_' + $index) {
+            <mj-actionable-command-host
+              [Provider]="Provider"
+              [Command]="pluginCmd"
+              [ConversationId]="message.ConversationID"
+              [ConversationDetailId]="message.ID"
+              [Disabled]="isProcessing"
+              [ReadOnly]="ReadOnly"
+              (ContinueRequested)="OnPluginCardContinue($event)"
+              (ManageDrawerRequested)="OnPluginCardManageDrawer($event)">
+            </mj-actionable-command-host>
+          }
+        }
+
+        @if (BindingDrawerVisible) {
+          <mj-binding-request-drawer
+            [Provider]="Provider"
+            [Visible]="BindingDrawerVisible"
+            [AccountId]="BindingDrawerAccountId"
+            [RequestModel]="BindingDrawerRequestModel"
+            (Closed)="OnBindingDrawerClosed()">
+          </mj-binding-request-drawer>
+        }
+
+        <!-- Standard Actionable Command Buttons (shown only for last message by owner) -->
+        @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && StandardActionableCommands.length > 0) {
           <mj-actionable-commands
-            [commands]="actionableCommands"
+            [commands]="StandardActionableCommands"
             [disabled]="isProcessing"
             [isLastMessage]="isLastMessageInConversation"
             [isConversationOwner]="isConversationOwner"

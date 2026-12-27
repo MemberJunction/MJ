@@ -209,7 +209,7 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
         // P3-1: tray popover binds dynamic BrandLogos and BrandDisplayName from CompanionSummary
         const traySource = readFileSync(resolve(appDir, 'desktop-tray-popover.component.ts'), 'utf8');
         expect(traySource).toContain('[Logos]="summary.BrandLogos"');
-        expect(traySource).toContain("summary.BrandDisplayName || 'MemberJunction'");
+        expect(traySource).toContain("summary.BrandDisplayName || 'Desktop Workspace'");
     });
 
     it('rejects unanchored trailing payloads, CR/LF control chars, protocol-relative //host, and non-loopback http logo URLs (P2-1)', () => {

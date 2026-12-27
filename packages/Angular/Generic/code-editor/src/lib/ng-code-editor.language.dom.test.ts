@@ -1,22 +1,12 @@
-import { describe, it, expect } from 'vitest';
-import { languages } from '@codemirror/language-data';
+import { describe, it, expect, vi } from 'vitest';
+import { ElementRef } from '@angular/core';
+import { LanguageDescription } from '@codemirror/language';
+import { highlightTree, tagHighlighter, tags } from '@lezer/highlight';
 import { CodeEditorComponent } from './ng-code-editor.component';
 
-/**
- * Spec for CodeEditorComponent's language lookup.
- *
- * Called on the prototype against a stub `this`, because `_findLanguage` is pure over
- * `this.Languages` — no CodeMirror EditorView is constructed, which is what the toolbar spec next
- * to this file has to mock ngOnInit to avoid. Lives under the DOM preset rather than __tests__
- * because importing the component class needs the Angular compile (see vitest.config.ts).
- *
- * The stub must spell the property the way the method reads it: the `languages` @Input was renamed
- * to `Languages`, and the deprecated accessor pair left behind lives on the PROTOTYPE, so a plain
- * object literal carrying `languages` does not get it. Shorthand made the mismatch invisible.
- */
-const find = (name: string) =>
-  (CodeEditorComponent.prototype as unknown as { _findLanguage(n: string): { name: string } | null })
-    ._findLanguage.call({ Languages: languages }, name);
+// Use the component's actual default catalog without mounting an EditorView.
+const editor = new CodeEditorComponent(new ElementRef(document.createElement('div')));
+const find = (name: string) => editor['_findLanguage'](name);
 
 describe('CodeEditorComponent._findLanguage', () => {
   it('resolves a name that CodeMirror registers only as a file extension', () => {
@@ -39,5 +29,50 @@ describe('CodeEditorComponent._findLanguage', () => {
 
   it('returns null when nothing matches by name, alias or extension', () => {
     expect(find('definitely-not-a-language')).toBeNull();
+  });
+});
+
+describe('GraphQL editor support', () => {
+  it.each(['graphql', 'gql'])('loads %s by name and filename without logging an error', async name => {
+    const error = vi.spyOn(console, 'error');
+    try {
+      editor.SetLanguage(name);
+      const description = find(name);
+      expect(error).not.toHaveBeenCalled();
+      expect(description?.name).toBe('GraphQL');
+      expect(description?.alias).toContain('gql');
+      expect(LanguageDescription.matchFilename(editor.Languages, `query.${name}`)).toBe(description);
+      expect((await description?.load())?.language.name).toBe('GraphQL');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('highlights a query and resumes after an escaped delimiter in a multiline block string', async () => {
+    const support = await find('GraphQL')?.load();
+    if (!support) throw new Error('GraphQL support missing');
+    const query = String.raw`query List($id: ID!) { # select
+      user(id: $id, limit: -2.5e3, name: "a\"b", bio: """one
+        \""" # still in string
+      two""") @include(if: true) { name }
+    }`;
+    const tokens: string[] = [];
+    const highlighter = tagHighlighter([
+      { tag: tags.keyword, class: 'keyword' },
+      { tag: tags.typeName, class: 'type' },
+      { tag: tags.variableName, class: 'variable' },
+      { tag: tags.meta, class: 'directive' },
+      { tag: tags.comment, class: 'comment' },
+      { tag: tags.string, class: 'string' },
+      { tag: tags.number, class: 'number' },
+    ]);
+    highlightTree(support.language.parser.parse(query), highlighter, (from, to, style) => {
+      tokens.push(`${style}:${query.slice(from, to)}`);
+    });
+    expect(tokens).toEqual(expect.arrayContaining([
+      'keyword:query', 'variable:$id', 'type:ID', 'comment:# select', 'number:-2.5e3',
+      String.raw`string:"a\"b"`, 'directive:@include',
+    ]));
+    expect(tokens.some(token => token.startsWith('string:') && token.includes('# still in string'))).toBe(true);
   });
 });
