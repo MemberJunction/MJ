@@ -14,6 +14,7 @@ import {
   CollectInboxRecordLinks,
   type InboxCoalescedConnectedRecord,
 } from '../engines/connected-records.engine.js';
+import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
@@ -186,6 +187,8 @@ export class MJInboxThreadDetailController {
   private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
   private readonly pendingReactionKeys = new Set<string>();
   private lastRenderedThreadId: string | null = null;
+  private lastDetailRenderFingerprint: string | null = null;
+  private lastInspectorHost: HTMLElement | null = null;
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -264,10 +267,47 @@ export class MJInboxThreadDetailController {
       this.isSavingTags = false;
       this.optimisticReactionsByMsgId.clear();
     }
+    const nextFingerprint = this.computeDetailRenderFingerprint();
+    const nextInspectorHost = this.options.InspectorHost ?? null;
+    if (
+      sameThread &&
+      this.contentHostEl &&
+      this.lastDetailRenderFingerprint !== null &&
+      this.lastDetailRenderFingerprint === nextFingerprint &&
+      this.lastInspectorHost === nextInspectorHost
+    ) {
+      return;
+    }
     if (!sameThread || next.InspectorCollapsed) {
       this.CloseHovercard();
     }
     this.Render();
+  }
+
+  private computeDetailRenderFingerprint(): string {
+    const hiddenIds = (this.options.HiddenUndoneMessageIDs ?? [])
+      .map((id) => id.trim().toLowerCase())
+      .sort();
+    const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
+    return JSON.stringify([
+      ComputeInboxThreadDetailFingerprint(this.options.Thread),
+      this.options.AccountAddress ?? '',
+      this.options.ThreadViewMode ?? 'classic',
+      this.options.HtmlEmailCanvasMode ?? 'match-theme',
+      Boolean(this.options.InspectorHost),
+      Boolean(this.options.InspectorCollapsed),
+      this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+      hiddenIds,
+      Boolean(this.options.OnTriageThread),
+      Boolean(this.options.OnOpenAttachModal),
+      Boolean(this.options.OnSetThreadTags),
+      Boolean(this.options.OnGetAttachmentContent),
+      Boolean(this.options.OnRetryHydrateThread),
+      Boolean(this.options.OnOpenTriageSettings),
+      Boolean(this.options.OnExecuteProviderAction),
+      Boolean(this.options.OnResolveParticipantAvatar),
+      isDarkTheme,
+    ]);
   }
 
   /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
@@ -320,6 +360,8 @@ export class MJInboxThreadDetailController {
 
   public Render(): void {
     if (!this.container || !this.contentHostEl) return;
+    this.lastDetailRenderFingerprint = this.computeDetailRenderFingerprint();
+    this.lastInspectorHost = this.options.InspectorHost ?? null;
     const scrollEl = this.getScrollContainer();
     const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
     const nextThreadId = this.options.Thread?.ID ?? null;
@@ -384,6 +426,8 @@ export class MJInboxThreadDetailController {
     this.discardingMessageIds.clear();
     this.downloadingAttachmentKeys.clear();
     this.contentHostEl = null;
+    this.lastDetailRenderFingerprint = null;
+    this.lastInspectorHost = null;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
       this.themeObserver = null;
