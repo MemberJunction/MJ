@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { click, query, queryAll, renderComponentFixture, typeInto } from '@memberjunction/ng-test-utils';
-import { HtmlEditorEngine } from '../engine/editor';
+import { HtmlEditorEngine } from '@memberjunction/html-editor-core/dom';
 import { HtmlEditorToolbarComponent } from './html-editor-toolbar.component';
 import { NormalizeHref } from './toolbar-config';
 

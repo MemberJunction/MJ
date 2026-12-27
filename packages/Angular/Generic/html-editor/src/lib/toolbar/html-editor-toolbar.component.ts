@@ -10,8 +10,7 @@ import {
     ViewEncapsulation,
     inject,
 } from '@angular/core';
-import { HtmlEditorEngine } from '../engine/editor';
-import { DetectMacPlatform } from '../engine/keyboard/keys';
+import { DetectMacPlatform, HtmlEditorEngine } from '@memberjunction/html-editor-core/dom';
 import { HtmlEditorCommand, HtmlEditorToolbarItem } from '../html-editor.types';
 import { HtmlEditorLinkEditorComponent } from './html-editor-link-editor.component';
 import { HTML_EDITOR_COMMAND_DESCRIPTORS, HtmlEditorCommandDescriptor, AriaKeyShortcuts, DescribeCommand } from './toolbar-config';
