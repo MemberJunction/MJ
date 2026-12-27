@@ -1337,27 +1337,35 @@ export class MJInboxConnectedWorkspaceComponent
       OnUpdateAccountSyncPolicy: async (request) => {
         const res = await getAdapter().UpdateAccountSyncPolicy(request);
         if (res.Success) {
+          const updatedAccounts = this.WorkspaceData.Accounts.map((a) =>
+            UUIDsEqual(a.ID, request.AccountID)
+              ? {
+                  ...a,
+                  ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
+                  ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
+                  ...(typeof res.SyncTagsToSource === 'boolean'
+                    ? { SyncTagsToSource: res.SyncTagsToSource }
+                    : typeof request.SyncTagsToSource === 'boolean'
+                      ? { SyncTagsToSource: request.SyncTagsToSource }
+                      : {}),
+                  ...(typeof res.WriteCorrelationIdToSource === 'boolean'
+                    ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
+                    : typeof request.WriteCorrelationIdToSource === 'boolean'
+                      ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
+                      : {}),
+                }
+              : a,
+          );
+          if (
+            this.activeChannelID &&
+            updatedAccounts.some((a) => UUIDsEqual(a.ChannelTypeID, this.activeChannelID)) &&
+            !updatedAccounts.some((a) => a.IsActive && UUIDsEqual(a.ChannelTypeID, this.activeChannelID))
+          ) {
+            this.activeChannelID = null;
+          }
           this.WorkspaceData = {
             ...this.WorkspaceData,
-            Accounts: this.WorkspaceData.Accounts.map((a) =>
-              UUIDsEqual(a.ID, request.AccountID)
-                ? {
-                    ...a,
-                    ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
-                    ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
-                    ...(typeof res.SyncTagsToSource === 'boolean'
-                      ? { SyncTagsToSource: res.SyncTagsToSource }
-                      : typeof request.SyncTagsToSource === 'boolean'
-                        ? { SyncTagsToSource: request.SyncTagsToSource }
-                        : {}),
-                    ...(typeof res.WriteCorrelationIdToSource === 'boolean'
-                      ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
-                      : typeof request.WriteCorrelationIdToSource === 'boolean'
-                        ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
-                        : {}),
-                  }
-                : a,
-            ),
+            Accounts: updatedAccounts,
           };
           this.cdr.markForCheck();
           if (typeof request.IsActive === 'boolean') {

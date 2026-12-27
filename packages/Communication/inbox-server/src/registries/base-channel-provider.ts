@@ -2102,11 +2102,66 @@ function extractSourceTagsFromSourceItem(sourceItem: unknown): string[] {
   );
 }
 
+/**
+ * Extract the sender's human display name from a raw provider message object (e.g. Microsoft Graph
+ * `from.emailAddress.name` or `sender.emailAddress.name`), returning `null` when absent or blank
+ * so callers only fall back to the email address when no display name exists.
+ */
+export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as {
+    from?: { emailAddress?: { name?: unknown }; name?: unknown };
+    sender?: { emailAddress?: { name?: unknown }; name?: unknown };
+    FromName?: unknown;
+    SenderName?: unknown;
+  };
+  const candidates: unknown[] = [
+    obj.from?.emailAddress?.name,
+    obj.sender?.emailAddress?.name,
+    obj.from?.name,
+    obj.sender?.name,
+    obj.FromName,
+    obj.SenderName,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
+function extractSenderAddressFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as {
+    from?: { emailAddress?: { address?: unknown }; address?: unknown };
+    sender?: { emailAddress?: { address?: unknown }; address?: unknown };
+  };
+  const candidates: unknown[] = [
+    obj.from?.emailAddress?.address,
+    obj.sender?.emailAddress?.address,
+    obj.from?.address,
+    obj.sender?.address,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
 interface ExtractedSourceItemMetadata {
   DeclaredBody: DeclaredSourceBody;
   InternetMessageID: string | null;
   IsRead: boolean | null;
   HasAttachments: boolean;
+  SenderName?: string | null;
+  SenderAddress?: string | null;
   SourceTags?: string[];
 }
 
@@ -2183,12 +2238,16 @@ async function fetchAllMessagesPaged(
       const internetMessageId = extractInternetMessageIdFromSourceItem(sourceArr[i]);
       const isRead = extractReadStateFromSourceItem(sourceArr[i]);
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
+      const senderName = ExtractSenderNameFromSourceItem(sourceArr[i]);
+      const senderAddress = extractSenderAddressFromSourceItem(sourceArr[i]);
       const sourceTags = extractSourceTagsFromSourceItem(sourceArr[i]);
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
         isRead !== null ||
         hasAttachments ||
+        senderName !== null ||
+        senderAddress !== null ||
         sourceTags.length > 0
       ) {
         sourceMetadataByMessageId.set(id, {
@@ -2196,6 +2255,8 @@ async function fetchAllMessagesPaged(
           InternetMessageID: internetMessageId,
           IsRead: isRead,
           HasAttachments: hasAttachments,
+          ...(senderName !== null ? { SenderName: senderName } : {}),
+          ...(senderAddress !== null ? { SenderAddress: senderAddress } : {}),
           ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
         });
       }
@@ -6704,13 +6765,16 @@ async function persistFetchedMessages(
     const direction = raw.Direction ?? 'Inbound';
     const isRead = direction === 'Outbound' ? true : (sourceMeta?.IsRead ?? false);
 
+    const senderAddress = raw.From?.trim() || sourceMeta?.SenderAddress || raw.From;
+    const senderName = sourceMeta?.SenderName || senderAddress;
+
     items.push({
       ProviderThreadID: providerThreadId,
       ProviderMessageID: providerMessageId,
       InternetMessageID: sourceMeta?.InternetMessageID ?? null,
       Direction: direction,
-      SenderName: raw.From,
-      SenderAddress: raw.From,
+      SenderName: senderName,
+      SenderAddress: senderAddress,
       Recipients: toInboxRecipients(raw, internalDomains),
       Subject: raw.Subject ?? '(No Subject)',
       BodyPlainText: plainBody,

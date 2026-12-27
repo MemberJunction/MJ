@@ -3,7 +3,12 @@ import {
   ApplyQuickEditUpdatesToPreview,
   BuildLoadingInboxRecordPreview,
   BuildResolvedInboxRecordPreview,
+  BuildSafeImageDataUrl,
+  ClassifyAttachmentForPreview,
+  DecodeAttachmentText,
+  DecodeBase64ToBytes,
   DoesInboxHovercardMatchLink,
+  ExtractDocxParagraphs,
   InboxRecordKeysEqual,
   ApplyClientRedactions,
   BuildComposeSubmission,
@@ -1074,5 +1079,111 @@ describe('Inbox Pass 2 L0 engines (chat replies, account domain, and connected-r
     expect(coalesced[0]!.Secondary.map((x) => x.EntityName)).toEqual(['MJ: Users']);
     expect(coalesced[1]!.Primary.EntityName).toBe('Organizations');
     expect(coalesced[1]!.Secondary).toHaveLength(0);
+  });
+});
+
+function buildStoredZipBytes(fileName: string, contentUtf8: string): Uint8Array {
+  const enc = new TextEncoder();
+  const nameBytes = enc.encode(fileName);
+  const dataBytes = enc.encode(contentUtf8);
+  const localHeaderSize = 30 + nameBytes.byteLength;
+  const centralHeaderSize = 46 + nameBytes.byteLength;
+  const totalSize = localHeaderSize + dataBytes.byteLength + centralHeaderSize + 22;
+  const out = new Uint8Array(totalSize);
+  const view = new DataView(out.buffer);
+
+  // Local file header
+  view.setUint32(0, 0x04034b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(8, 0, true); // stored (no compression)
+  view.setUint32(18, dataBytes.byteLength, true);
+  view.setUint32(22, dataBytes.byteLength, true);
+  view.setUint16(26, nameBytes.byteLength, true);
+  out.set(nameBytes, 30);
+  out.set(dataBytes, localHeaderSize);
+
+  // Central directory header
+  const cdOffset = localHeaderSize + dataBytes.byteLength;
+  view.setUint32(cdOffset, 0x02014b50, true);
+  view.setUint16(cdOffset + 4, 20, true);
+  view.setUint16(cdOffset + 6, 20, true);
+  view.setUint16(cdOffset + 10, 0, true);
+  view.setUint32(cdOffset + 20, dataBytes.byteLength, true);
+  view.setUint32(cdOffset + 24, dataBytes.byteLength, true);
+  view.setUint16(cdOffset + 28, nameBytes.byteLength, true);
+  view.setUint32(cdOffset + 42, 0, true);
+  out.set(nameBytes, cdOffset + 46);
+
+  // End of central directory
+  const eocdOffset = cdOffset + centralHeaderSize;
+  view.setUint32(eocdOffset, 0x06054b50, true);
+  view.setUint16(eocdOffset + 8, 1, true);
+  view.setUint16(eocdOffset + 10, 1, true);
+  view.setUint32(eocdOffset + 12, centralHeaderSize, true);
+  view.setUint32(eocdOffset + 16, cdOffset, true);
+  return out;
+}
+
+describe('L0 Attachment Preview Engine (classification, safe decoding, SVG URL guard, zero-dep DOCX extraction)', () => {
+  it('classifies images, PDF, text/JSON/HTML-as-text, DOCX, and unsupported binaries accurately', () => {
+    expect(ClassifyAttachmentForPreview('photo.png', 'image/png').Kind).toBe('image');
+    expect(ClassifyAttachmentForPreview('diagram.svg', 'image/svg+xml').Kind).toBe('image');
+    expect(ClassifyAttachmentForPreview('report.pdf', 'application/pdf').Kind).toBe('pdf');
+    expect(ClassifyAttachmentForPreview('notes.txt', 'text/plain; charset=utf-8').Kind).toBe('text');
+    expect(ClassifyAttachmentForPreview('data.json', 'application/json')).toMatchObject({
+      Kind: 'text',
+      IsJson: true,
+      KindLabel: 'JSON',
+    });
+    // Untrusted HTML MUST route to safe plain-text source preview (zero live DOM execution)
+    expect(ClassifyAttachmentForPreview('payload.html', 'text/html')).toMatchObject({
+      Kind: 'text',
+      KindLabel: 'HTML Source',
+    });
+    expect(
+      ClassifyAttachmentForPreview(
+        'proposal.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ).Kind,
+    ).toBe('docx');
+    expect(ClassifyAttachmentForPreview('archive.zip', 'application/zip')).toMatchObject({
+      Kind: 'unsupported',
+      CanPrint: false,
+    });
+  });
+
+  it('builds strictly allowlisted image data URLs and decodes UTF-8 / JSON text cleanly', () => {
+    expect(BuildSafeImageDataUrl('iVBORw0KGgo=', 'image/png')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(BuildSafeImageDataUrl('PHN2Zz48L3N2Zz4=', 'image/svg+xml')).toBe(
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    );
+    expect(BuildSafeImageDataUrl('PHNjcmlwdD4=', 'text/html')).toBeNull();
+    expect(BuildSafeImageDataUrl('not valid base64!!', 'image/png')).toBeNull();
+
+    const jsonBytes = DecodeBase64ToBytes(btoa('{"ok":true,"count":3}'));
+    const decoded = DecodeAttachmentText(jsonBytes, true);
+    expect(decoded.Truncated).toBe(false);
+    expect(decoded.Text).toBe('{\n  "ok": true,\n  "count": 3\n}');
+
+    const truncated = DecodeAttachmentText(new TextEncoder().encode('abcdefghij'), false, 4);
+    expect(truncated).toEqual({ Text: 'abcd', Truncated: true, TotalChars: 10 });
+  });
+
+  it('extracts plain-text DOCX paragraphs from word/document.xml safely and fails gracefully on invalid archives', async () => {
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:document><w:body>' +
+      '<w:p><w:r><w:t>Executive Summary &amp; Goals</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>Second line with &lt;script&gt; literal text</w:t></w:r></w:p>' +
+      '</w:body></w:document>';
+    const docxBytes = buildStoredZipBytes('word/document.xml', xml);
+    const extracted = await ExtractDocxParagraphs(docxBytes);
+    expect(extracted).toEqual({
+      Paragraphs: ['Executive Summary & Goals', 'Second line with <script> literal text'],
+      Truncated: false,
+    });
+
+    // Corrupt / non-ZIP bytes degrade cleanly to null (fallback card)
+    expect(await ExtractDocxParagraphs(new Uint8Array([1, 2, 3, 4]))).toBeNull();
   });
 });
