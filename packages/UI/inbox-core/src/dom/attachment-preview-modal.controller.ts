@@ -81,6 +81,7 @@ export interface InboxAttachmentPreviewModalControllerOptions {
 let modalTitleInstanceSeq = 0;
 
 /** Standalone L1 Vanilla DOM Attachment Preview Modal controller. */
+// mj-ui-layers-allow: mounted internally by MJInboxWorkspaceController and MJInboxThreadDetailController (both consumed by @memberjunction/ng-inbox)
 export class MJInboxAttachmentPreviewModalController {
   private container: HTMLElement | null = null;
   private dialogEl: HTMLDialogElement | null = null;
