@@ -1879,7 +1879,7 @@ describe('Slide edit and repair integrity', () => {
     const live: DocumentBlockSpec = { ...second, Mode: 'Live', FrozenSnapshot: undefined };
     const region = customDeck.Slides[0].Regions[0];
     const expected = region.MarkdownContent;
-    region.MarkdownContent = expected.replace(SerializeDocumentBlock(second), SerializeDocumentBlock(live));
+    region.MarkdownContent = expected.replace(SerializeDocumentBlock(second), () => SerializeDocumentBlock(live));
     vi.spyOn(DocumentCollaborationService.prototype, 'FreezeLiveBlockOnServer').mockResolvedValue({ Success: true, UpdatedSpec: second });
     const v = makeDeckFixture({ customDeck, provider: chartProvider }).componentInstance;
     await v.FreezeLiveBlock(v.ActiveSlide.Regions[0], live);
@@ -2695,18 +2695,19 @@ describe('Slide scene parity', () => {
     const f = makeDeckFixture({ customDeck: deck });
     const viewer = f.componentInstance;
     const stage = query(f, '.mj-slide-canvas-stage')!;
-    const region = stage.querySelector<HTMLElement>('[data-fit-group]')!;
-    const group = region.dataset.fitGroup!;
+    const owner = stage.querySelector<HTMLElement>('[data-fit-group]')!;
+    const region = owner.querySelector<HTMLElement>('[data-fit-box]') ?? owner;
+    const group = owner.dataset.fitGroup!;
     for (const box of Array.from(stage.querySelectorAll<HTMLElement>('*'))) {
       Object.defineProperties(box, {
         clientWidth: { value: 100 }, clientHeight: { value: 100 },
-        scrollHeight: { get: () => box === region && Number(region.style.getPropertyValue('--fit') || 1) > 0.85 ? 101 : 80 },
+        scrollHeight: { get: () => box === region && Number(owner.style.getPropertyValue('--fit') || 1) > 0.85 ? 101 : 80 },
       });
     }
     viewer.AutoFit();
     f.detectChanges();
     const expected = policy === 'fixed' ? '1' : '0.85';
-    expect(region.style.getPropertyValue('--fit')).toBe(expected);
+    expect(owner.style.getPropertyValue('--fit')).toBe(expected);
     const selector = '[data-fit-group="' + group + '"]';
     expect(query(f, 'mj-slide-miniature ' + selector)?.getAttribute('style')).toContain('--fit:' + expected);
     await viewer.EnterPresentationMode('presenter');
@@ -2778,5 +2779,62 @@ describe('Slide scene parity', () => {
   it('L01 describes polish without promising motion', () => {
     const f = makeDeckFixture();
     expect(query(f, '[data-testid="polish-slide-btn"]')?.getAttribute('title')).toMatch(/layout and typography/i);
+  });
+
+  it('shows Optimal when measured DOM and output preflight fit cleanly, and Overflow Risk on genuine overflow', () => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides[0].Layout = 'KpiStrip';
+    deck.Slides[0].Title = 'FY2026 Financial Performance Snapshot';
+    deck.Slides[0].Regions = Array.from({ length: 4 }, (_, i) => ({
+      RegionID: `kpi-${i + 1}`,
+      Kind: 'big-number' as const,
+      Label: `KPI ${i + 1}`,
+      BigNumberLabel: `Consolidated Operating Metric Label Number ${i + 1}`, // 44 chars (>28 editorial target) but fits cleanly!
+      BigNumberValue: '$6.85M',
+      BigNumberDelta: '+10.6% YoY',
+      MarkdownContent: 'Revenue outperformed budget across core programs.'
+    }));
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewer = f.componentInstance;
+    const stage = query(f, '.mj-slide-canvas-stage')!;
+    let overflowing = false;
+    for (const box of Array.from(stage.querySelectorAll<HTMLElement>('*'))) {
+      Object.defineProperties(box, {
+        clientWidth: { value: 240, configurable: true },
+        clientHeight: { value: 140, configurable: true },
+        scrollWidth: { value: 240, configurable: true },
+        scrollHeight: { get: () => (overflowing ? 180 : 110), configurable: true },
+      });
+    }
+    viewer.AutoFit();
+    f.detectChanges();
+    expect(viewer.OutputAdvisory).toBe('');
+    expect(viewer.HasOverflowRisk).toBe(false);
+    expect(viewer.FitLabel).toBe('✓ Optimal · 0 Overflow');
+    expect(query(f, '[data-testid="slide-overflow-repair-bar"]')).toBeNull();
+
+    // Genuine measured DOM overflow still triggers Overflow Risk and displays the repair bar.
+    overflowing = true;
+    viewer.AutoFit();
+    f.detectChanges();
+    expect(viewer.HasOverflowRisk).toBe(true);
+    expect(viewer.FitLabel).toBe('⚠ Overflow Risk');
+    expect(query(f, '[data-testid="slide-overflow-repair-bar"]')).not.toBeNull();
+  });
+
+  it.each([
+    { label: 'light theme on dark cover', bg: '#FFFFFF', expectPlate: true },
+    { label: 'dark theme on dark cover', bg: '#0E1A2B', expectPlate: false },
+  ])('applies light logo backing plate accurately for $label', ({ bg, expectPlate }) => {
+    const logoUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const customDeck = makeThreeSlideDeck();
+    customDeck.Theme = { ...customDeck.Theme, BackgroundColor: bg, LogoDataUri: logoUri, LogoVariants: undefined };
+    const f = makeDeckFixture({ customDeck });
+    if (expectPlate) {
+      expect(query(f, '.mj-slide-canvas-stage .mj-logo-plate.mj-logo-plate-light img.deck-master-logo')).not.toBeNull();
+    } else {
+      expect(query(f, '.mj-slide-canvas-stage .mj-logo-plate')).toBeNull();
+      expect(query(f, '.mj-slide-canvas-stage img.deck-master-logo')).not.toBeNull();
+    }
   });
 });

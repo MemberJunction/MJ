@@ -29,6 +29,8 @@ export interface ResolvedSlideTokens {
     IsDarkSurface: boolean;
     Motif: SlideMotif;
     LogoSource?: string;
+    /** Subtle surface-matched backing plate applied only when a single-variant logo crosses light/dark surface polarity. */
+    LogoBacking?: 'light' | 'dark';
 }
 type AssetOptions = Pick<StandaloneHtmlDeckOptions, 'StrictOffline' | 'EmbedAssetsAsDataUri'>;
 export function ResolveSlideImage(raw: string | undefined, options: AssetOptions): string | undefined {
@@ -40,13 +42,23 @@ export function ResolveSlideImage(raw: string | undefined, options: AssetOptions
     return SanitizeRasterDataUri(SanitizeBrandImageUrl(mapped, MAX_STANDALONE_HTML_DATA_URI_CHARS))
         ?? (options.StrictOffline ? SanitizeRasterDataUri(url) : url);
 }
-function resolveLogo(theme: SlideDeckThemeSpec, master: SlideMasterSpec, dark: boolean, options: AssetOptions) {
-    const variant = dark ? theme.LogoVariants?.ForDarkSurface : theme.LogoVariants?.ForLightSurface;
-    for (const raw of [variant, theme.LogoDataUri, master.LogoUrl]) {
+function resolveLogo(
+    theme: SlideDeckThemeSpec, master: SlideMasterSpec, dark: boolean, authoredDark: boolean, options: AssetOptions
+): { Source?: string; Backing?: 'light' | 'dark' } {
+    const valid = (raw: string | undefined) => {
         const url = ResolveSlideImage(raw, options);
-        if (url && (!/^data:image\/png;/i.test(url) || HasValidPngDataUri(url))) return url;
+        return url && (!/^data:image\/png;/i.test(url) || HasValidPngDataUri(url)) ? url : undefined;
+    };
+    const explicit = valid(dark ? theme.LogoVariants?.ForDarkSurface : theme.LogoVariants?.ForLightSurface);
+    if (explicit) return { Source: explicit };
+    for (const raw of [theme.LogoDataUri, master.LogoUrl]) {
+        const url = valid(raw);
+        if (url) {
+            const backing = dark !== authoredDark ? (dark ? 'light' : 'dark') : undefined;
+            return { Source: url, Backing: backing };
+        }
     }
-    return undefined;
+    return {};
 }
 
 function hex(channels: number[]): string {
@@ -106,7 +118,10 @@ function surfaces(slide: SlideSpec, theme: SlideDeckThemeSpec, primary: string) 
 export function ResolveSlideTokens(slide: SlideSpec, theme: SlideDeckThemeSpec, master: SlideMasterSpec, options: AssetOptions = {}): ResolvedSlideTokens {
     const primary = color(theme.PrimaryColor, '#4f46e5');
     const accent = color(theme.AccentColor, '#0277a5');
+    const base = color(theme.BackgroundColor, '#ffffff');
+    const authoredDark = darkSurface(base);
     const { role, dark, background, card, muted } = surfaces(slide, theme, primary);
+    const logo = resolveLogo(theme, master, dark, authoredDark, options);
     // The header is the lightest possible composite (white image behind 72% dark scrim).
     const bleed = slide.Layout === 'FullBleedImage';
     const backgrounds = [background, card, muted];
@@ -137,7 +152,7 @@ export function ResolveSlideTokens(slide: SlideSpec, theme: SlideDeckThemeSpec, 
         HeadingFont: SanitizeBrandFontStack(theme.HeadingFont) ?? 'Inter, system-ui, sans-serif',
         BodyFont: SanitizeBrandFontStack(theme.BodyFont) ?? 'Inter, system-ui, sans-serif',
         BorderRadiusPx: Math.max(0, Math.min(32, Math.round(theme.CardRadiusPx ?? 14) || 0)),
-        SurfaceRole: role, IsDarkSurface: dark, LogoSource: resolveLogo(theme, master, dark, options),
+        SurfaceRole: role, IsDarkSurface: dark, LogoSource: logo.Source, LogoBacking: logo.Backing,
         Motif: slide.Visual?.Motif ?? (hero ? 'corner-glow' : slide.Layout === 'Blank' ? 'minimal' : 'top-ribbon')
     };
 }

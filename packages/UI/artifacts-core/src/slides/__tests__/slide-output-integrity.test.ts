@@ -547,4 +547,60 @@ describe('slide comparison integrity', () => {
             expect(diff.Slides[1].BaseSlide?.SlideID).toBe('original');
         }
     });
+
+    it('keeps cleanly fitting executive Title, Comparison and Timeline slides on one page without false continuations', () => {
+        const d = fixture();
+        const title = engine.CreateSlide('Title');
+        title.Title = 'Q4 2026 Financial Review';
+        title.Subtitle = 'Operating Budget Approval & Endowment Policy Check';
+        title.Regions = [{
+            RegionID: 'main', Kind: 'rich-text', Label: '',
+            MarkdownContent: [
+                '### Statutory Board Session — October 2026',
+                '- **Presenters:** CEO, Executive Director, VP Membership',
+                '- **Companion Workbook:** Consolidated Operating Budget & Reserve Model',
+                '- **Board Action Items:** 3 formal resolutions requiring majority vote'
+            ].join('\n')
+        }];
+
+        const comparison = engine.CreateSlide('Comparison');
+        comparison.Title = 'Legacy Proxy vs. Multi-Hurdle Model';
+        comparison.Subtitle = 'Comparing statistical accuracy across aging styles';
+        const bullets = [
+            '### Comparative Summary',
+            '- Explains 88.4% of pathogen inactivation variance',
+            '- Couples acidification, salt-in-moisture, and water activity',
+            '- Enforces bulk-tank PCR where thresholds cannot guarantee die-off',
+            '- Reduces consumer risk below 1.2 per billion servings'
+        ].join('\n');
+        comparison.Regions = [
+            { RegionID: 'left', Kind: 'callout', Label: '', MarkdownContent: bullets },
+            { RegionID: 'right', Kind: 'callout', Label: '', MarkdownContent: bullets }
+        ];
+
+        const timeline = engine.CreateSlide('Timeline');
+        timeline.Title = '90-Day Launch Plan';
+        timeline.Regions = [{
+            RegionID: 'main', Kind: 'callout', Label: '',
+            MarkdownContent: [
+                '### Committed Milestones',
+                '- **Nov 15:** Marketplace v2.4 launch with provenance badges',
+                '- **Dec 01:** Sponsor anchor close ahead of prospectus release',
+                '- **Jan 10:** Shared cold-chain consolidation opens for EU members',
+                '- **Jan 20:** Renewal cadence live across all 14 chapters'
+            ].join('\n')
+        }];
+
+        d.Slides = [title, comparison, timeline];
+        const expanded = ExpandSlidesForOverflowSafeOutput(d, { IncludeHiddenSlides: true });
+        expect(expanded.Slides).toHaveLength(3);
+
+        // Genuinely dense narrative still paginates safely.
+        const overflowing = engine.CreateSlide('TitleAndBody');
+        overflowing.Regions = [{
+            RegionID: 'main', Kind: 'rich-text', Label: '',
+            MarkdownContent: Array.from({ length: 18 }, (_, i) => `- Detailed board resolution item ${i + 1} with supporting audit trail and governance sign-off.`).join('\n')
+        }];
+        expect(ExpandSlidesForOverflowSafeOutput({ ...d, Slides: [overflowing] }, { IncludeHiddenSlides: true }).Slides.length).toBeGreaterThan(1);
+    });
 });

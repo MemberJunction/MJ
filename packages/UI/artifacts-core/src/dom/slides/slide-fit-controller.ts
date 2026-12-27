@@ -51,6 +51,11 @@ export function FitSlideSceneGroups(
     ];
     const all = new Set([...boxes, ...root.querySelectorAll<HTMLElement>(selectors.join(','))]);
     for (const box of all) {
+        // A group wrapper with overflow: visible can host floating edit chrome (e.g. region toolbars);
+        // measure its clipped [data-fit-box] content container instead of the outer wrapper.
+        if (box.hasAttribute('data-fit-group') && !box.hasAttribute('data-fit-box') && box.querySelector('[data-fit-box]')) {
+            continue;
+        }
         const role = chrome.find(name => box.classList.contains('mj-' + name));
         const owner = box.closest<HTMLElement>('[data-fit-group]') ?? (role ? box : root);
         const key = owner.dataset.fitGroup || role || 'default';

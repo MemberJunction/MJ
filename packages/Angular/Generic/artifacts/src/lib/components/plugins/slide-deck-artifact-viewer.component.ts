@@ -1065,8 +1065,21 @@ export interface ResolvedSlidesToolbarItem {
                           <div class="mj-decorations" aria-hidden="true" [innerHTML]="Decorations"></div>
                           <header class="mj-placed mj-master" [style]="Bounds(geometry.Master)" data-testid="slide-master-header">
                             @if (plan.Tokens.LogoSource && geometry.Logo; as logo) {
-                              <img class="deck-master-logo" [src]="plan.Tokens.LogoSource" [alt]="plan.Organization"
-                                [style.width.px]="logo.Width" [style.height.px]="logo.Height" />
+                              @if (plan.Tokens.LogoBacking; as backing) {
+                                <span
+                                  class="mj-logo-plate"
+                                  [class.mj-logo-plate-light]="backing === 'light'"
+                                  [class.mj-logo-plate-dark]="backing === 'dark'"
+                                  [style.height.px]="logo.Height"
+                                  [style.max-width.px]="logo.Width"
+                                >
+                                  <img class="deck-master-logo" [src]="plan.Tokens.LogoSource" [alt]="plan.Organization"
+                                    [style.width.px]="logo.Width" [style.height.px]="logo.Height" />
+                                </span>
+                              } @else {
+                                <img class="deck-master-logo" [src]="plan.Tokens.LogoSource" [alt]="plan.Organization"
+                                  [style.width.px]="logo.Width" [style.height.px]="logo.Height" />
+                              }
                             } @else {
                               <span class="mj-wordmark">{{ plan.Organization }}</span>
                             }
@@ -4794,7 +4807,9 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public get HasOverflowRisk(): boolean {
-    return this.ActiveFitResult.State === 'overflow' || this.ActiveRenderPlan.Density.Status === 'overflow-risk' ||
+    const measuredOverflow = this.ActiveFitResult.State === 'overflow';
+    const pendingDensityOverflow = this.ActiveFitResult.State === 'pending' && this.ActiveRenderPlan.Density.Status === 'overflow-risk';
+    return measuredOverflow || pendingDensityOverflow || !!this.ActiveRenderPlan.TextFit.Overflow ||
       (this.WorkspaceMode === 'edit' && !!this.OutputAdvisory);
   }
 

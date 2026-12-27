@@ -104,6 +104,28 @@ describe('Editorial colors', () => {
         theme.LogoVariants.ForDarkSurface='javascript:bad()';
         expect(ResolveSlideTokens(deck.Slides[0],theme,deck.Master).LogoSource).toBeUndefined();
     });
+
+    it('adds a subtle logo backing plate only when a single-variant logo crosses light/dark surface polarity', () => {
+        const lightTheme = { ...deck.Theme, BackgroundColor: '#FFFFFF', LogoDataUri: '/icf-navy.png', LogoVariants: undefined };
+        const darkCover = ResolveSlideTokens(deck.Slides[0], lightTheme, deck.Master);
+        const lightContent = ResolveSlideTokens(deck.Slides[1], lightTheme, deck.Master);
+        expect(darkCover.IsDarkSurface).toBe(true);
+        expect(darkCover.LogoBacking).toBe('light');
+        expect(lightContent.IsDarkSurface).toBe(false);
+        expect(lightContent.LogoBacking).toBeUndefined();
+        expect(RenderSlideSceneHtml(BuildSlideRenderPlan(deck.Slides[0], { ...deck, Theme: lightTheme })))
+            .toContain('mj-logo-plate mj-logo-plate-light');
+
+        // Dark-theme default logos (e.g. white text on dark navy) must not receive a box on dark covers.
+        const darkTheme = { ...deck.Theme, BackgroundColor: '#0E1A2B', LogoDataUri: '/icf-white.png', LogoVariants: undefined };
+        expect(ResolveSlideTokens(deck.Slides[0], darkTheme, deck.Master).LogoBacking).toBeUndefined();
+        const explicitLight = { ...deck.Slides[1], Visual: { Surface: 'light' as const } };
+        expect(ResolveSlideTokens(explicitLight, darkTheme, deck.Master).LogoBacking).toBe('dark');
+
+        // Explicit surface-matched LogoVariants never receive a backing plate.
+        const pairedTheme = { ...lightTheme, LogoVariants: { ForDarkSurface: '/icf-white.png', ForLightSurface: '/icf-navy.png' } };
+        expect(ResolveSlideTokens(deck.Slides[0], pairedTheme, deck.Master).LogoBacking).toBeUndefined();
+    });
 });
 
 describe('Scene parity', () => {

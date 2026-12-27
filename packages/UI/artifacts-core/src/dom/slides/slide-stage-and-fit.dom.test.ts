@@ -187,3 +187,16 @@ it('H05 measures master, footer and chart subframes even when callers pass only 
     expect(result.OverflowingBoxes).toEqual(expect.arrayContaining([master, chart, footer]));
     expect(result.MeasuredFitByGroup).toMatchObject({ master: 0.78, footer: 0.78, ChartAndText: 0.78 });
 });
+
+it('measures the clipped data-fit-box child instead of a data-fit-group wrapper hosting floating edit chrome', () => {
+    const root = element();
+    root.innerHTML = '<div class="mj-region" data-fit-group="KpiStrip"><div class="mj-slide-region-toolbar"></div><div class="mj-region-content" data-fit-box="kpi-1"></div></div>';
+    const wrapper = root.querySelector<HTMLElement>('[data-fit-group="KpiStrip"]')!;
+    const content = root.querySelector<HTMLElement>('[data-fit-box="kpi-1"]')!;
+    Object.defineProperties(wrapper, { clientWidth: { value: 270 }, clientHeight: { value: 400 }, scrollWidth: { value: 405 }, scrollHeight: { value: 400 } });
+    Object.defineProperties(content, { clientWidth: { value: 222 }, clientHeight: { value: 352 }, scrollWidth: { value: 222 }, scrollHeight: { value: 300 } });
+    const result = FitSlideSceneGroups(root, []);
+    expect(result.State).toBe('fit');
+    expect(result.MeasuredFitByGroup.KpiStrip).toBe(1);
+    expect(result.OverflowingBoxes).toEqual([]);
+});

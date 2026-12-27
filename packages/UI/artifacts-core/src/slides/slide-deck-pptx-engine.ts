@@ -893,7 +893,19 @@ class PptxSlideCanvas {
             const image = this.writer.Media(this.tokens.LogoSource, true) ??
                 this.writer.Media(this.deck.Theme.LogoDataUri, true) ?? this.writer.Media(master.LogoUrl, true);
             const wordmark = master.OrganizationName || this.deck.Theme.BrandName;
-            if (image) this.picture('BrandLogo', image, containRect(logo, image.Aspect));
+            if (image) {
+                if (this.tokens.LogoBacking) {
+                    const inner = containRect(
+                        { X: logo.X + 12, Y: logo.Y + 5, Width: Math.max(16, logo.Width - 24), Height: Math.max(16, logo.Height - 10) },
+                        image.Aspect
+                    );
+                    const plate = { X: logo.X, Y: logo.Y, Width: Math.min(logo.Width, inner.Width + 24), Height: logo.Height };
+                    this.fill('LogoPlate', plate, this.tokens.LogoBacking === 'light' ? '#FFFFFF' : '#0E1A2B', 94000, true);
+                    this.picture('BrandLogo', image, { ...inner, X: plate.X + 12 });
+                } else {
+                    this.picture('BrandLogo', image, containRect(logo, image.Aspect));
+                }
+            }
             else if (wordmark) this.text('mj:master:wordmark', { ...logo, Width: fit.WordmarkWidth }, wordmark, fit.Wordmark.Size, { ...style, bold: true });
         }
         if (header && master.HeaderText) {

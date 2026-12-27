@@ -10,6 +10,8 @@ import { ParseSlidePaginationBlocks, SerializeSlideTableRow, type SlideMarkdownN
 interface Piece {
     Source: string;
     Height: number;
+    Bullet?: boolean;
+    Heading?: boolean;
     /** Shared by one table only. Distinct tables can have identical headings. */
     Header?: { Source: string; Height: number };
 }
@@ -47,9 +49,9 @@ function textPieces(source: string, frame: SlideRect, font: number, visible?: st
     const width = frame.Width - (bullet ? 36 : 0);
     const height = (value: string) => heading
         ? headingHeight(value.replace(/^#{1,6}\s+/, ''), width)
-        : lines(value, width, font) * Math.ceil(font * 1.4) + (bullet ? 12 : 0);
+        : lines(value, width, font) * Math.ceil(font * 1.4) + (bullet ? Math.ceil(font * 0.4) : 0);
     const measured = height(visible || text);
-    if (measured <= frame.Height) return [{ Source: text, Height: measured }];
+    if (measured <= frame.Height) return [{ Source: text, Height: measured, Bullet: bullet, Heading: heading }];
     // A single long paragraph can exceed a complete slide. Prefer sentence ends, then word boundaries.
     const parts = text.split(/(?<=[.!?])(?=\s)|(?<=\n)/u);
     const pieces: Piece[] = [];
@@ -61,13 +63,13 @@ function textPieces(source: string, frame: SlideRect, font: number, visible?: st
                 throw new Error('A word or link cannot fit at readable size. Widen the region or add a line break.');
             }
             if (buffer && height(buffer + fragment) > frame.Height) {
-                pieces.push({ Source: buffer.trim(), Height: height(buffer) });
+                pieces.push({ Source: buffer.trim(), Height: height(buffer), Bullet: bullet });
                 buffer = '';
             }
             buffer += fragment;
         }
     }
-    if (buffer.trim()) pieces.push({ Source: buffer.trim(), Height: height(buffer) });
+    if (buffer.trim()) pieces.push({ Source: buffer.trim(), Height: height(buffer), Bullet: bullet });
     return pieces;
 }
 
@@ -147,21 +149,33 @@ function paginate(pieces: Piece[], frame: SlideRect, region: SlideRegionSpec): s
     const pages: string[] = [];
     let used = 0;
     let header: Piece['Header'];
+    let prevBullet = false;
+    let prevHeading = false;
     let source = '';
     for (const part of pieces) {
         if (part.Header && part.Height + (part.Header?.Height ?? 0) > frame.Height) {
             throw new Error(`A table row and header cannot fit in region "${region.RegionID}". Widen the region or divide the row.`);
         }
         const sameTable = part.Header && part.Header === header;
-        const cost = part.Height + (sameTable ? 0 : (part.Header?.Height ?? 0) + (source ? proseGap : 0));
+        const sameList = Boolean(part.Bullet && prevBullet);
+        // Heading height already includes its bottom margin, which collapses with the next sibling's top margin in CSS.
+        const gap = source && !sameTable && !sameList && !prevHeading ? proseGap : 0;
+        const cost = part.Height + (sameTable ? 0 : (part.Header?.Height ?? 0) + gap);
         if (source && used + cost > frame.Height) {
             pages.push(source);
             source = '';
             used = 0;
             header = undefined;
+            prevBullet = false;
+            prevHeading = false;
         }
         const continuation = part.Header && part.Header === header;
-        if (!continuation && source) { source += '\n\n'; used += proseGap; }
+        const listContinuation = Boolean(part.Bullet && prevBullet);
+        const afterHeading = prevHeading;
+        if (!continuation && source) {
+            source += listContinuation ? '\n' : '\n\n';
+            if (!listContinuation && !afterHeading) used += proseGap;
+        }
         if (part.Header && !continuation) {
             source += part.Header.Source;
             used += part.Header?.Height ?? 0;
@@ -169,6 +183,8 @@ function paginate(pieces: Piece[], frame: SlideRect, region: SlideRegionSpec): s
         source += (part.Header ? '\n' : '') + part.Source;
         used += part.Height;
         header = part.Header;
+        prevBullet = Boolean(part.Bullet);
+        prevHeading = Boolean(part.Heading);
     }
     if (source) pages.push(source);
     return pages;
@@ -188,7 +204,9 @@ function pageRegion(slide: SlideSpec, region: SlideRegionSpec, bounds: SlideRect
         }
         frame = { ...frame, Height: frame.Height - required };
     }
-    if (region.Kind === 'callout') frame = { ...frame, Height: frame.Height - 36, Width: frame.Width - 36 };
+    if (slide.Layout === 'TitleAndBody' && region.Kind === 'callout') {
+        frame = { ...frame, Height: frame.Height - 36, Width: frame.Width - 36 };
+    }
     const pieces = regionPieces(slide, region, frame, options);
     if (pieces.some(piece => piece.Height > frame.Height && !piece.Header)) {
         throw new Error(`Content cannot fit in slide "${slide.Title}", region "${region.RegionID}". Enlarge the region or split the content.`);
@@ -220,7 +238,7 @@ function expandSlide(slide: SlideSpec, deck: SlideDeckSpec, options?: Standalone
     let count: number;
     do {
         const longest = anticipated === 1 ? slide : { ...slide, Title: `${slide.Title} (cont. ${anticipated}/${anticipated})` };
-        const geometry = ComputeSlideGeometry(longest, deck.AspectRatio, { SingleLineHeadline: false });
+        const geometry = ComputeSlideGeometry(longest, deck.AspectRatio, anticipated > 1 ? { SingleLineHeadline: false } : {});
         regions = slide.Regions.map((region, index) => pageRegion(slide, region, geometry.Regions[index].ContentBounds, options));
         count = Math.max(1, ...regions.map(parts => parts.length));
         if (count <= anticipated || (anticipated > 1 && String(count).length === String(anticipated).length)) break;

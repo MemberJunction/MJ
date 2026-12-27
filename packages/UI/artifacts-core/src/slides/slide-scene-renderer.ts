@@ -105,8 +105,13 @@ export function RenderSlideDecoration(item: SlideDecorationPrimitive) {
 function masterArtwork(plan: SlideRenderPlan) {
     const { Master: master, Geometry: geometry, Tokens: tokens } = plan;
     const organization = escapeHtml(plan.Organization);
-    const logo = tokens.LogoSource && geometry.Logo
+    const logoImg = tokens.LogoSource && geometry.Logo
         ? `<img class="deck-master-logo" style="width:${geometry.Logo.Width}px;height:${geometry.Logo.Height}px" src="${escapeHtml(tokens.LogoSource)}" alt="${organization}"/>`
+        : '';
+    const logo = logoImg && geometry.Logo
+        ? (tokens.LogoBacking
+            ? `<span class="mj-logo-plate mj-logo-plate-${tokens.LogoBacking}" style="height:${geometry.Logo.Height}px;max-width:${geometry.Logo.Width}px">${logoImg}</span>`
+            : logoImg)
         : `<span class="mj-wordmark">${organization}</span>`;
     const kicker = master.HeaderText ? `<span class="mj-kicker">${escapeHtml(master.HeaderText)}</span>` : '';
     const footer = [master.FooterText, master.LegalFooterText].filter((value, i, all) => value && all.indexOf(value) === i);
@@ -233,6 +238,10 @@ export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> =
 .mj-slide-scene .mj-master,.mj-slide-scene .mj-footer{display:flex;align-items:center;justify-content:space-between;gap:24px;color:var(--muted);font-size:max(11px,calc(12px * var(--fit,1)));font-weight:500;font-variant-numeric:tabular-nums}
 .mj-slide-scene :is(.mj-master,.mj-footer,.mj-premise,.mj-metric-label,.mj-delta,cite){white-space:pre-line}
 .mj-slide-scene .deck-master-logo{object-fit:contain;object-position:left center}
+.mj-slide-scene .mj-logo-plate{display:inline-flex;align-items:center;padding:5px 12px;border-radius:10px;line-height:0;flex:none}
+.mj-slide-scene .mj-logo-plate-light{background:rgba(255,255,255,.94);box-shadow:inset 0 0 0 1px rgba(15,23,42,.1)}
+.mj-slide-scene .mj-logo-plate-dark{background:rgba(14,26,43,.92);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.mj-slide-scene .mj-logo-plate .deck-master-logo{width:auto!important;height:100%!important;max-width:100%;max-height:100%}
 .mj-slide-scene :is(.mj-wordmark,.mj-kicker,.mj-metric-label){font-weight:750;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
 .mj-slide-scene .mj-kicker{display:flex;align-items:center;gap:12px;color:var(--accent-text)}
 .mj-slide-scene .mj-kicker:before{content:"";background:var(--accent);width:36px;height:3px}
