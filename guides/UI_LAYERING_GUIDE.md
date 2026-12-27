@@ -657,6 +657,24 @@ compatibility** with MJ Desktop:
 
 ---
 
+## 13. Multi-Pane Splitters, Collapsible Sections & `UserInfoEngine` Persistence
+
+Every multi-pane MemberJunction application and workspace across `L1`, `L2`, and `L3` (e.g., 2-pane master-detail views, 3-pane navigation + list + reader layouts such as **Inbox**, left-nav shells, and inspector sidebars) **MUST** ship with:
+
+1. **Draggable Resize Splitters (`role="separator"`):**
+   - Place a keyboard-accessible vertical/horizontal resize handle between adjacent panes with clamped `min`/`max` bounds.
+   - **Double-click resets** the pane width/height to its default value.
+   - While actively dragging, disable pointer capture on embedded `<iframe>` elements (e.g. `data-resizing="true"` → `iframe { pointer-events: none; }`) so fast drags never stall over sandboxed content.
+2. **Collapsible Panes with Restore Strips:**
+   - Every secondary pane (navigation rail, list column, inspector drawer) MUST offer a clear collapse toggle and a compact collapsed restore strip so users can reclaim viewport width on laptops and narrow windows.
+3. **`UserInfoEngine` Persistence via L0/L1 Callback Contract (NEVER `localStorage`):**
+   - Because `L0`/`L1` packages are strictly MJ-free, the `L1` controller exposes a typed `LayoutPrefs` input and an `OnLayoutChange(prefs)` callback (pure data, zero storage coupling).
+   - The `L3`/`L4` MJ-bound wrapper loads the JSON preference on init via `UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine).GetSetting('<App>/LayoutState')` and persists changes via `SetSettingDebounced('<App>/LayoutState', JSON.stringify(prefs), provider.CurrentUser)` (`MJ: User Settings`).
+   - **NEVER** persist pane widths or collapsed states in `localStorage` or `sessionStorage` — `UserInfoEngine` keeps layouts consistent across browsers, MJ Desktop partitions, and torn-off windows.
+   - Reference implementation: `MJInboxWorkspaceController` (`packages/UI/inbox-core/src/dom/workspace.controller.ts`) + `MJInboxConnectedWorkspaceComponent` (`packages/Angular/Generic/inbox-workspace/src/lib/mj-inbox-connected-workspace.component.ts`, key `Inbox/LayoutState`).
+
+---
+
 ## Related
 
 - [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md) — Dependency-audited mapping of all 128 MJ packages to `L0`–`L5` (`A`/`R`/`RN`) + `mjUILayerExports`

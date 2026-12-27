@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MJRecordPreviewPopoverController, type RecordPreviewPopoverOptions } from '../dom/index.js';
+import {
+    MJRecordPreviewCardController,
+    MJRecordPreviewPopoverController,
+    type RecordPreviewPopoverOptions,
+} from '../dom/index.js';
 import { BuildInitialEditDrafts, FormatCompactRecordID, type RecordPreviewData } from '../index.js';
 
 const summary: RecordPreviewData = {
@@ -166,5 +170,105 @@ describe('MJRecordPreviewPopoverController', () => {
         await controller.CopyRecordID();
         expect(copied).not.toHaveBeenCalled();
         expect(get('copy-id').textContent).toBe('B');
+    });
+
+    it('renders host FooterActions when viewing and hides them during loading or Quick Edit', () => {
+        const onConfirm = vi.fn();
+        const onDismiss = vi.fn();
+        update({
+            FooterActions: [
+                { ID: 'confirm', Label: 'Confirm', Icon: 'fa-solid fa-check', TestId: 'custom-confirm', OnClick: onConfirm },
+                { ID: 'dismiss', Label: 'Dismiss', Variant: 'secondary', TestId: 'custom-dismiss', Disabled: true, OnClick: onDismiss },
+            ],
+        });
+        const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="custom-confirm"]')!;
+        const dismissBtn = host.querySelector<HTMLButtonElement>('[data-testid="custom-dismiss"]')!;
+        expect(confirmBtn).not.toBeNull();
+        expect(dismissBtn.disabled).toBe(true);
+        confirmBtn.click();
+        expect(onConfirm).toHaveBeenCalledOnce();
+
+        // Hidden while loading
+        update({ IsLoading: true });
+        expect(host.querySelector('[data-testid="custom-confirm"]')).toBeNull();
+
+        // Hidden while Quick Editing
+        update({ IsLoading: false, IsEditing: true });
+        expect(host.querySelector('[data-testid="custom-confirm"]')).toBeNull();
+    });
+
+    it('preserves keyboard focus inside the popover across Loading->Resolved and Edit->Saving->View transitions', () => {
+        // 1. Focus inside card while loading -> stays inside card when resolved
+        update({ IsLoading: true });
+        const copyWhileLoading = get('copy-id');
+        copyWhileLoading.focus();
+        expect(document.activeElement).toBe(copyWhileLoading);
+        update({ IsLoading: false });
+        const copyAfterResolve = get('copy-id');
+        expect(document.activeElement).toBe(copyAfterResolve);
+
+        // 2. Enter edit mode, focus Save, transition to IsSavingEdit (all controls disabled -> parked on card), then back to view -> restored to Quick Edit
+        update({ IsEditing: true });
+        const saveBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Save')!;
+        saveBtn.focus();
+        expect(document.activeElement).toBe(saveBtn);
+        update({ IsEditing: true, IsSavingEdit: true });
+        expect(get('popover').contains(document.activeElement)).toBe(true);
+        update({ IsEditing: false, IsSavingEdit: false });
+        expect(document.activeElement).toBe(get('quick-edit-btn'));
+    });
+
+    it('renders inline/docked cards via MJRecordPreviewCardController without AnchorRect and supports FooterActions', () => {
+        const inlineHost = document.createElement('div');
+        document.body.appendChild(inlineHost);
+        const onConfirm = vi.fn();
+        const cardCtrl = new MJRecordPreviewCardController(inlineHost, {
+            Summary: summary,
+            AllowQuickEdit: true,
+            FooterActions: [{ ID: 'confirm', Label: 'Confirm', TestId: 'card-confirm-btn', OnClick: onConfirm }],
+        });
+        const cardEl = inlineHost.querySelector('.mj-record-preview-card');
+        expect(cardEl).not.toBeNull();
+        expect(cardEl?.getAttribute('role')).toBe('article');
+        expect(cardEl?.getAttribute('data-mj-ui-name')).toBe('MJRecordPreviewCardController');
+        expect(cardEl?.textContent).toContain('Sam <Lee>');
+        const confirmBtn = inlineHost.querySelector<HTMLButtonElement>('[data-testid="card-confirm-btn"]');
+        expect(confirmBtn).not.toBeNull();
+        confirmBtn!.click();
+        expect(onConfirm).toHaveBeenCalledTimes(1);
+        cardCtrl.Destroy();
+        expect(inlineHost.querySelector('.mj-record-preview-card')).toBeNull();
+        inlineHost.remove();
+    });
+});
+
+describe('Row-level avatar rendering and fallback (Pass 2)', () => {
+    it('renders row-level avatar thumbnail with onerror fallback to EntityIcon', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJRecordPreviewPopoverController(host, {
+            Mode: 'inline',
+            Summary: {
+                EntityName: 'People',
+                EntityDisplayName: 'People',
+                EntityIcon: 'fa-solid fa-user',
+                RecordID: 'p-42',
+                Title: 'Henri Dubois',
+                StatusValue: 'Active',
+                ImageURL: 'https://cdn.example.com/henri.jpg',
+                Fields: [{ FieldName: 'Email', Label: 'Email', Value: 'henri@example.com', IsStatusField: false }],
+            },
+        });
+        try {
+            const img = host.querySelector<HTMLImageElement>('.mj-record-preview-avatar-img');
+            expect(img).toBeTruthy();
+            expect(img!.src).toBe('https://cdn.example.com/henri.jpg');
+            img!.dispatchEvent(new Event('error'));
+            expect(host.querySelector('.mj-record-preview-avatar-img')).toBeNull();
+            expect(host.querySelector('.mj-record-preview-icon-wrap i.fa-user')).toBeTruthy();
+        } finally {
+            ctrl.Destroy();
+            host.remove();
+        }
     });
 });

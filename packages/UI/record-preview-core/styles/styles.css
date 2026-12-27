@@ -11,6 +11,23 @@
     color: var(--mj-text-primary);
 }
 
+.mj-record-preview-card {
+    box-sizing: border-box;
+    width: 100%;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg, 11px);
+    box-shadow: var(--mj-shadow-sm);
+    overflow: hidden;
+    font-family: inherit;
+    color: var(--mj-text-primary);
+}
+
+.mj-record-preview-card .mj-record-preview-footer--actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .mj-record-preview-popover {
         animation: mj-preview-popover-in 120ms ease-out;
@@ -56,6 +73,26 @@
     color: var(--mj-brand-primary);
     font-size: 11px;
     flex-shrink: 0;
+}
+
+.mj-record-preview-avatar-wrap {
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+    border: 1px solid var(--mj-border-subtle);
+    flex-shrink: 0;
+}
+
+.mj-record-preview-avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
 }
 
 .mj-record-preview-entity-badge {

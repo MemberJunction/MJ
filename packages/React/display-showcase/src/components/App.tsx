@@ -39,8 +39,9 @@ import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
-import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
+import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
 import { HtmlEditorSection } from './HtmlEditorSection.js';
+import { InboxShowcaseTab } from './InboxShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -103,6 +104,7 @@ export function App(props: AppProps) {
     }
     return 'light';
   });
+  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>('displays');
   const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
@@ -509,8 +511,10 @@ export function App(props: AppProps) {
         EntityCount={entities.length}
         QueryCount={queries.length}
         Theme={theme}
+        ActiveSurfaceTab={activeSurfaceTab}
         ShowConnectionBar={showConnectionBar}
         ShowPropertySheet={showPropertySheet}
+        OnSelectSurfaceTab={setActiveSurfaceTab}
         ShowBindingRequestDemo={showBindingRequestDemo}
         OnToggleBindingRequestDemo={() => setShowBindingRequestDemo((v) => !v)}
         ShowHtmlEditor={showHtmlEditor}
@@ -532,6 +536,10 @@ export function App(props: AppProps) {
 
       {showBindingRequestDemo ? (
         <BindingRequestShowcasePanel />
+      ) : activeSurfaceTab === 'inbox' ? (
+        <div className="showcase-workspace">
+          <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
       ) : (
         <>
           <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
@@ -561,54 +569,54 @@ export function App(props: AppProps) {
               />
             ) : null}
 
-        <main id="showcase-main" className="showcase-main">
-          {showHtmlEditor ? (
-            <div className="showcase-stage">
-              <HtmlEditorSection />
-            </div>
-          ) : (
-            <>
-              <ModalityTabs
-                ActiveViewType={activeViewType}
-                Availability={availability}
-                HierarchyMode={hierarchyMode}
-                OnSelectViewType={setActiveViewType}
-                OnHierarchyModeChange={setHierarchyMode}
-              />
-              <div
-                id="showcase-tabpanel"
-                role="tabpanel"
-                aria-labelledby={`tab-${activeViewType}`}
-                className="showcase-stage"
-              >
-                {renderMainStage()}
-              </div>
-            </>
-          )}
-        </main>
+            <main id="showcase-main" className="showcase-main">
+              {showHtmlEditor ? (
+                <div className="showcase-stage">
+                  <HtmlEditorSection />
+                </div>
+              ) : (
+                <>
+                  <ModalityTabs
+                    ActiveViewType={activeViewType}
+                    Availability={availability}
+                    HierarchyMode={hierarchyMode}
+                    OnSelectViewType={setActiveViewType}
+                    OnHierarchyModeChange={setHierarchyMode}
+                  />
+                  <div
+                    id="showcase-tabpanel"
+                    role="tabpanel"
+                    aria-labelledby={`tab-${activeViewType}`}
+                    className="showcase-stage"
+                  >
+                    {renderMainStage()}
+                  </div>
+                </>
+              )}
+            </main>
 
-        {showPropertySheet && !showHtmlEditor ? (
-          <PropertySheet
-            ActiveViewType={activeViewType}
-            DisplayConfig={displayConfig}
-            ActiveViewConfig={activeViewConfig}
-            Schema={effectiveSchema}
-            Events={events}
-            CancelBeforeEvents={cancelBeforeEvents}
-            OnUpdateViewProperty={(prop, value) =>
-              setDisplayConfig((prev) => UpdateViewTypeConfigProperty(prev, activeViewType, prop, value))
-            }
-            OnUpdateUniversalSearch={(searchText) =>
-              setDisplayConfig((prev) => UpdateUniversalSettings(prev, { searchText }))
-            }
-            OnUpdateUniversalSort={handleUniversalSort}
-            OnUpsertFieldOverride={handleUpsertFieldOverride}
-            OnApplySmartDefaults={handleApplySmartDefaults}
-            OnReplaceFullConfig={setDisplayConfig}
-            OnToggleCancelBeforeEvents={setCancelBeforeEvents}
-            OnClearEvents={() => setEvents([])}
-          />
-        ) : null}
+            {showPropertySheet && !showHtmlEditor ? (
+              <PropertySheet
+                ActiveViewType={activeViewType}
+                DisplayConfig={displayConfig}
+                ActiveViewConfig={activeViewConfig}
+                Schema={effectiveSchema}
+                Events={events}
+                CancelBeforeEvents={cancelBeforeEvents}
+                OnUpdateViewProperty={(prop, value) =>
+                  setDisplayConfig((prev) => UpdateViewTypeConfigProperty(prev, activeViewType, prop, value))
+                }
+                OnUpdateUniversalSearch={(searchText) =>
+                  setDisplayConfig((prev) => UpdateUniversalSettings(prev, { searchText }))
+                }
+                OnUpdateUniversalSort={handleUniversalSort}
+                OnUpsertFieldOverride={handleUpsertFieldOverride}
+                OnApplySmartDefaults={handleApplySmartDefaults}
+                OnReplaceFullConfig={setDisplayConfig}
+                OnToggleCancelBeforeEvents={setCancelBeforeEvents}
+                OnClearEvents={() => setEvents([])}
+              />
+            ) : null}
           </div>
         </>
       )}

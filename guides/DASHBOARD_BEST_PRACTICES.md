@@ -1157,6 +1157,10 @@ Read it before doing any chrome work — especially before deciding to deviate f
 
 Use CSS Flexbox and Grid for layouts. No external layout libraries needed.
 
+### Mandatory Multi-Pane Splitters, Collapsible Sections & `UserInfoEngine` Persistence
+
+Every multi-pane dashboard or workspace (`L1`/`L2`/`L3`) **MUST** provide draggable resize splitters (with double-click reset to default width) and collapsible secondary panes (navigation rails, list columns, inspector sidebars) with a compact restore strip. Persist pane dimensions and collapsed states through **`UserInfoEngine`** (`SetSettingDebounced('<App>/LayoutState', ...)` in `MJ: User Settings`) via an `L0`/`L1` `LayoutPrefs` + `OnLayoutChange` callback — **never** `localStorage`. Full contract: [UI Layering Guide §13](UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence).
+
 ### Resizable Panel Layout
 
 ```scss

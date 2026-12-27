@@ -1,0 +1,762 @@
+import { FilterByUUIDs, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { CompositeKey, RunView } from '@memberjunction/core';
+
+/**
+ * Scope tier ordering from broadest (highest ceiling) to narrowest (user override).
+ * Matches `MJ: Inbox Governance Policies.ScopeLevel`.
+ */
+export type GovernanceScopeLevel = 'Organization' | 'Department' | 'Role' | 'User';
+
+/**
+ * Normalized governance policy row accepted by {@link ResolveEffectiveInboxPolicy}.
+ * Compatible with `MJInboxGovernancePolicyEntity` instances and plain test fixtures.
+ */
+export interface InboxGovernancePolicyRecord {
+  ID: string;
+  Name: string;
+  ScopeLevel: GovernanceScopeLevel;
+  RoleID?: string | null;
+  UserID?: string | null;
+  DepartmentKey?: string | null;
+  Priority: number;
+  AllowExternalAutoSend: boolean;
+  AllowInternalAutoSend: boolean;
+  AllowAgentDrafting: boolean;
+  RequireApprovalForExternal: boolean;
+  /** Whether human outbound sends to external recipients require explicit confirmation (ConfigJSON.RequireExternalSendConfirm, default false). */
+  RequireExternalSendConfirm: boolean;
+  MaxAutoSendsPerHour: number;
+  UndoWindowSeconds: number;
+  ReadDwellMs: number;
+  BusyChatCollapseThreshold: number;
+  BodyRetentionDays: number;
+  AllowedChannelTypeIDsJSON?: string | null;
+  EnableAITriage: boolean;
+  DefaultTriagePromptID?: string | null;
+  DefaultDraftPromptID?: string | null;
+  DefaultEntityLinkPromptID?: string | null;
+  ConfigJSON?: string | null;
+  IsActive: boolean;
+}
+
+/**
+ * Effective policy values computed via strict monotonic intersection across
+ * `Organization -> Department / Role -> User`.
+ */
+export interface EffectiveInboxPolicy {
+  AllowExternalAutoSend: boolean;
+  AllowInternalAutoSend: boolean;
+  AllowAgentDrafting: boolean;
+  RequireApprovalForExternal: boolean;
+  /** Whether human outbound sends to external recipients require explicit confirmation (ConfigJSON.RequireExternalSendConfirm, default false). */
+  RequireExternalSendConfirm: boolean;
+  MaxAutoSendsPerHour: number;
+  UndoWindowSeconds: number;
+  ReadDwellMs: number;
+  BusyChatCollapseThreshold: number;
+  BodyRetentionDays: number;
+  /** `null` means unrestricted across all active channel types. */
+  AllowedChannelTypeIDs: string[] | null;
+  EnableAITriage: boolean;
+  DefaultTriagePromptID: string | null;
+  DefaultDraftPromptID: string | null;
+  DefaultEntityLinkPromptID: string | null;
+  InternalDomains: string[];
+}
+
+/**
+ * Metadata explaining which highest tier locked or bounded each policy field
+ * so Settings UIs can render locked controls accurately.
+ */
+export type LockedByTierMap = Partial<Record<keyof EffectiveInboxPolicy, GovernanceScopeLevel>>;
+
+/**
+ * Full resolution result returned by {@link ResolveEffectiveInboxPolicy}.
+ */
+export interface ResolvedInboxPolicyResult {
+  EffectivePolicy: EffectiveInboxPolicy;
+  LockedByTier: LockedByTierMap;
+  AppliedPolicyIDs: string[];
+}
+
+/**
+ * Error thrown when a principal has a linked record whose entity carries a department
+ * field, but reading that record fails (for example due to RLS or missing read permission).
+ * Callers must fail closed rather than dropping Department-tier governance ceilings.
+ */
+export class InboxDepartmentResolutionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InboxDepartmentResolutionError';
+  }
+}
+
+/**
+ * Principal attributes used when matching Department / Role / User policies.
+ */
+export interface GovernancePrincipal {
+  UserID: string;
+  RoleIDs?: ReadonlyArray<string>;
+  DepartmentKey?: string | null;
+  /**
+   * Set when the principal's linked department record could not be read.
+   * When true, ALL active Department-tier policies are included monotonically
+   * so Department ceilings fail closed instead of being skipped.
+   */
+  DepartmentLookupFailed?: boolean;
+}
+
+/**
+ * Decision emitted by {@link EvaluateSendGovernance} for outbound message/action enforcement.
+ */
+export interface SendGovernanceDecision {
+  AllowedToSend: boolean;
+  RequiresApproval: boolean;
+  IsExternal: boolean;
+  ChannelAllowed: boolean;
+  RateLimitExceeded: boolean;
+  UndoWindowSeconds: number;
+  Reasons: string[];
+  PolicySnapshot: EffectiveInboxPolicy;
+  AppliedPolicyIDs: string[];
+}
+
+/** Fallback default undo window in seconds when no policy rows exist (0 = send immediately). */
+const DEFAULT_UNDO_WINDOW_SECONDS = 0; // immediate send by default; users or admins may configure an undo delay
+
+/** Fallback default read dwell duration in milliseconds when no policy rows exist. */
+export const DEFAULT_INBOX_READ_DWELL_MS = 1500; // prevents accidental mark-read while skimming threads
+
+/** Fallback default busy-chat collapse threshold when no policy rows exist. */
+export const DEFAULT_INBOX_BUSY_CHAT_THRESHOLD = 5; // folds noisy unmentioned rooms above 5 msgs/hr
+
+/** Fallback default encrypted body cache retention window in days. */
+const DEFAULT_BODY_RETENTION_DAYS = 90; // balanced default retention ceiling
+
+/**
+ * Non-monotonic, `NOT NULL` UX preference fields on `MJ: Inbox Governance Policies`
+ * whose `ScopeLevel = 'User'` column values only override upper tiers when explicitly
+ * recorded in `ConfigJSON.ExplicitOverrides`.
+ */
+export type ExplicitUserGovernanceField = 'ReadDwellMs' | 'BusyChatCollapseThreshold';
+
+const EXPLICIT_USER_GOVERNANCE_FIELD_ORDER: ReadonlyArray<ExplicitUserGovernanceField> = [
+  'ReadDwellMs',
+  'BusyChatCollapseThreshold',
+];
+
+const EXPLICIT_USER_GOVERNANCE_FIELDS: ReadonlySet<string> = new Set<string>(
+  EXPLICIT_USER_GOVERNANCE_FIELD_ORDER,
+);
+
+const EXPLICIT_OVERRIDES_CONFIG_KEY = 'ExplicitOverrides';
+
+const TIER_RANK: Record<GovernanceScopeLevel, number> = {
+  Organization: 1,
+  Department: 2,
+  Role: 3,
+  User: 4,
+};
+
+/**
+ * Build the fail-closed baseline policy used when no Organization policy row is present.
+ */
+function buildFailClosedBaseline(): EffectiveInboxPolicy {
+  return {
+    AllowExternalAutoSend: false,
+    AllowInternalAutoSend: false,
+    AllowAgentDrafting: true,
+    RequireApprovalForExternal: true,
+    RequireExternalSendConfirm: false,
+    MaxAutoSendsPerHour: 0,
+    UndoWindowSeconds: DEFAULT_UNDO_WINDOW_SECONDS,
+    ReadDwellMs: DEFAULT_INBOX_READ_DWELL_MS,
+    BusyChatCollapseThreshold: DEFAULT_INBOX_BUSY_CHAT_THRESHOLD,
+    BodyRetentionDays: DEFAULT_BODY_RETENTION_DAYS,
+    AllowedChannelTypeIDs: null,
+    EnableAITriage: false,
+    DefaultTriagePromptID: null,
+    DefaultDraftPromptID: null,
+    DefaultEntityLinkPromptID: null,
+    InternalDomains: [],
+  };
+}
+
+/**
+ * Filter active policy rows that apply to `principal` and sort from broadest
+ * tier (`Organization`) to narrowest tier (`User`), then by `Priority ASC`.
+ */
+export function SelectApplicablePolicies(
+  principal: GovernancePrincipal,
+  policies: ReadonlyArray<InboxGovernancePolicyRecord>,
+): InboxGovernancePolicyRecord[] {
+  const roleIdSet = new UUIDSet(principal.RoleIDs ?? []);
+  const deptKey = principal.DepartmentKey?.trim().toLowerCase() ?? null;
+
+  return policies
+    .filter((policy) => {
+      if (!policy.IsActive) {
+        return false;
+      }
+      switch (policy.ScopeLevel) {
+        case 'Organization':
+          return true;
+        case 'Department':
+          if (principal.DepartmentLookupFailed) {
+            return true;
+          }
+          return Boolean(deptKey && policy.DepartmentKey && policy.DepartmentKey.trim().toLowerCase() === deptKey);
+        case 'Role':
+          return Boolean(policy.RoleID && roleIdSet.Has(policy.RoleID));
+        case 'User':
+          return Boolean(policy.UserID && UUIDsEqual(policy.UserID, principal.UserID));
+        default:
+          return false;
+      }
+    })
+    .sort((a, b) => {
+      const tierDiff = TIER_RANK[a.ScopeLevel] - TIER_RANK[b.ScopeLevel];
+      if (tierDiff !== 0) {
+        return tierDiff;
+      }
+      return a.Priority - b.Priority;
+    });
+}
+
+/**
+ * Resolve the effective Inbox governance policy via strict monotonic intersection:
+ * - Boolean capabilities (`AllowExternalAutoSend`, `AllowInternalAutoSend`,
+ *   `AllowAgentDrafting`, `EnableAITriage`): **logical AND** across tiers.
+ * - Safety requirement (`RequireApprovalForExternal`): **logical OR** across tiers.
+ * - Numeric ceilings (`MaxAutoSendsPerHour`, `BodyRetentionDays`): **MIN** across tiers.
+ * - Safety floor (`UndoWindowSeconds`): **MAX** across tiers.
+ * - Channel allowlist (`AllowedChannelTypeIDsJSON`): **set intersection** across non-null tiers.
+ * - Prompt overrides: narrowest non-null tier wins (`User > Role > Department > Organization`).
+ * - Non-monotonic UX preferences (`ReadDwellMs`, `BusyChatCollapseThreshold`): upper tiers
+ *   (`Organization`, `Department`, `Role`) apply in tier order; `User` rows apply ONLY the
+ *   fields explicitly recorded in `ConfigJSON.ExplicitOverrides` so untouched fields inherit
+ *   upper-tier updates instead of freezing.
+ */
+export function ResolveEffectiveInboxPolicy(
+  principal: GovernancePrincipal,
+  policies: ReadonlyArray<InboxGovernancePolicyRecord>,
+): ResolvedInboxPolicyResult {
+  const applicable = SelectApplicablePolicies(principal, policies);
+  const orgPolicies = applicable.filter((p) => p.ScopeLevel === 'Organization');
+  const nonOrgPolicies = applicable.filter((p) => p.ScopeLevel !== 'Organization');
+
+  if (applicable.length === 0) {
+    return {
+      EffectivePolicy: buildFailClosedBaseline(),
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+    };
+  }
+
+  // Without an active Organization policy row, ALWAYS start from the fail-closed
+  // baseline so lower-tier (Department / Role / User) rows can ONLY tighten —
+  // never weaken — external auto-send, approval, undo window, or internal domains.
+  let effective: EffectiveInboxPolicy;
+  const lockedByTier: LockedByTierMap = {};
+  let remaining: InboxGovernancePolicyRecord[];
+
+  if (orgPolicies.length > 0) {
+    const firstOrg = orgPolicies[0];
+    effective = {
+      AllowExternalAutoSend: firstOrg.AllowExternalAutoSend,
+      AllowInternalAutoSend: firstOrg.AllowInternalAutoSend,
+      AllowAgentDrafting: firstOrg.AllowAgentDrafting,
+      RequireApprovalForExternal: firstOrg.RequireApprovalForExternal,
+      RequireExternalSendConfirm: extractRequireExternalSendConfirm(firstOrg.ConfigJSON),
+      MaxAutoSendsPerHour: firstOrg.MaxAutoSendsPerHour,
+      UndoWindowSeconds: firstOrg.UndoWindowSeconds,
+      ReadDwellMs: firstOrg.ReadDwellMs,
+      BusyChatCollapseThreshold: firstOrg.BusyChatCollapseThreshold,
+      BodyRetentionDays: firstOrg.BodyRetentionDays,
+      AllowedChannelTypeIDs: parseStringList(firstOrg.AllowedChannelTypeIDsJSON),
+      EnableAITriage: firstOrg.EnableAITriage,
+      DefaultTriagePromptID: firstOrg.DefaultTriagePromptID ?? null,
+      DefaultDraftPromptID: firstOrg.DefaultDraftPromptID ?? null,
+      DefaultEntityLinkPromptID: firstOrg.DefaultEntityLinkPromptID ?? null,
+      InternalDomains: extractInternalDomains(firstOrg.ConfigJSON),
+    };
+    recordInitialLocks(firstOrg, effective, lockedByTier);
+    remaining = [...orgPolicies.slice(1), ...nonOrgPolicies];
+  } else {
+    effective = buildFailClosedBaseline();
+    lockedByTier.AllowExternalAutoSend = 'Organization';
+    lockedByTier.AllowInternalAutoSend = 'Organization';
+    lockedByTier.RequireApprovalForExternal = 'Organization';
+    lockedByTier.MaxAutoSendsPerHour = 'Organization';
+    lockedByTier.UndoWindowSeconds = 'Organization';
+    lockedByTier.BodyRetentionDays = 'Organization';
+    lockedByTier.EnableAITriage = 'Organization';
+    remaining = nonOrgPolicies;
+  }
+
+  for (const policy of remaining) {
+    applyNextPolicyMonotonically(policy, effective, lockedByTier);
+  }
+
+  return {
+    EffectivePolicy: effective,
+    LockedByTier: lockedByTier,
+    AppliedPolicyIDs: applicable.map((p) => p.ID),
+  };
+}
+
+function recordInitialLocks(
+  policy: InboxGovernancePolicyRecord,
+  effective: EffectiveInboxPolicy,
+  locked: LockedByTierMap,
+): void {
+  if (policy.ScopeLevel === 'User') {
+    return;
+  }
+  if (!effective.AllowExternalAutoSend) locked.AllowExternalAutoSend = policy.ScopeLevel;
+  if (!effective.AllowInternalAutoSend) locked.AllowInternalAutoSend = policy.ScopeLevel;
+  if (!effective.AllowAgentDrafting) locked.AllowAgentDrafting = policy.ScopeLevel;
+  if (!effective.EnableAITriage) locked.EnableAITriage = policy.ScopeLevel;
+  if (effective.RequireApprovalForExternal) locked.RequireApprovalForExternal = policy.ScopeLevel;
+  if (effective.RequireExternalSendConfirm) locked.RequireExternalSendConfirm = policy.ScopeLevel;
+  if (effective.AllowedChannelTypeIDs !== null) locked.AllowedChannelTypeIDs = policy.ScopeLevel;
+  locked.MaxAutoSendsPerHour = policy.ScopeLevel;
+  locked.UndoWindowSeconds = policy.ScopeLevel;
+  locked.BodyRetentionDays = policy.ScopeLevel;
+}
+
+function applyNextPolicyMonotonically(
+  policy: InboxGovernancePolicyRecord,
+  effective: EffectiveInboxPolicy,
+  locked: LockedByTierMap,
+): void {
+  const isUpperTier = policy.ScopeLevel !== 'User';
+
+  // Logical AND for capabilities (lower tier can tighten true -> false, NEVER weaken false -> true)
+  applyBooleanCapability(policy, 'AllowExternalAutoSend', effective, locked, isUpperTier);
+  applyBooleanCapability(policy, 'AllowInternalAutoSend', effective, locked, isUpperTier);
+  applyBooleanCapability(policy, 'AllowAgentDrafting', effective, locked, isUpperTier);
+  applyBooleanCapability(policy, 'EnableAITriage', effective, locked, isUpperTier);
+
+  // Logical OR for safety requirements (lower tier can require approval/confirmation, NEVER disable it)
+  if (!effective.RequireApprovalForExternal && policy.RequireApprovalForExternal) {
+    effective.RequireApprovalForExternal = true;
+    if (isUpperTier) locked.RequireApprovalForExternal = policy.ScopeLevel;
+  }
+  if (!effective.RequireExternalSendConfirm && extractRequireExternalSendConfirm(policy.ConfigJSON)) {
+    effective.RequireExternalSendConfirm = true;
+    if (isUpperTier) locked.RequireExternalSendConfirm = policy.ScopeLevel;
+  }
+
+  // MIN for numeric ceilings
+  if (policy.MaxAutoSendsPerHour < effective.MaxAutoSendsPerHour) {
+    effective.MaxAutoSendsPerHour = policy.MaxAutoSendsPerHour;
+    if (isUpperTier) locked.MaxAutoSendsPerHour = policy.ScopeLevel;
+  }
+  if (policy.BodyRetentionDays < effective.BodyRetentionDays) {
+    effective.BodyRetentionDays = policy.BodyRetentionDays;
+    if (isUpperTier) locked.BodyRetentionDays = policy.ScopeLevel;
+  }
+
+  // MAX for safety floor (Undo grace window)
+  if (policy.UndoWindowSeconds > effective.UndoWindowSeconds) {
+    effective.UndoWindowSeconds = policy.UndoWindowSeconds;
+    if (isUpperTier) locked.UndoWindowSeconds = policy.ScopeLevel;
+  }
+
+  // User-tunable UX preferences (non-security):
+  // Upper tiers (Organization / Department / Role) apply in tier order.
+  // Because ReadDwellMs and BusyChatCollapseThreshold are NOT NULL columns without a
+  // monotonic identity value, User rows only override fields explicitly marked in ConfigJSON.
+  if (isUpperTier) {
+    effective.ReadDwellMs = policy.ReadDwellMs;
+    effective.BusyChatCollapseThreshold = policy.BusyChatCollapseThreshold;
+  } else {
+    const explicitOverrides = ExtractExplicitUserGovernanceOverrides(policy.ConfigJSON);
+    if (explicitOverrides.has('ReadDwellMs')) {
+      effective.ReadDwellMs = policy.ReadDwellMs;
+    }
+    if (explicitOverrides.has('BusyChatCollapseThreshold')) {
+      effective.BusyChatCollapseThreshold = policy.BusyChatCollapseThreshold;
+    }
+  }
+
+  // Set intersection for AllowedChannelTypeIDs
+  const tierChannels = parseStringList(policy.AllowedChannelTypeIDsJSON);
+  if (tierChannels !== null) {
+    effective.AllowedChannelTypeIDs =
+      effective.AllowedChannelTypeIDs === null
+        ? tierChannels
+        : FilterByUUIDs(effective.AllowedChannelTypeIDs, tierChannels, (id) => id);
+    if (isUpperTier && !locked.AllowedChannelTypeIDs) {
+      locked.AllowedChannelTypeIDs = policy.ScopeLevel;
+    }
+  }
+
+  // Narrowest non-null prompt overrides win
+  if (policy.DefaultTriagePromptID) effective.DefaultTriagePromptID = policy.DefaultTriagePromptID;
+  if (policy.DefaultDraftPromptID) effective.DefaultDraftPromptID = policy.DefaultDraftPromptID;
+  if (policy.DefaultEntityLinkPromptID) effective.DefaultEntityLinkPromptID = policy.DefaultEntityLinkPromptID;
+
+  // InternalDomains may ONLY be defined by the Organization tier; lower tiers may only narrow (intersect),
+  // NEVER expand the internal domain list to bypass external-recipient guardrails.
+  const hasExplicitInternalDomains = hasInternalDomainsField(policy.ConfigJSON);
+  if (hasExplicitInternalDomains) {
+    const tierDomains = extractInternalDomains(policy.ConfigJSON);
+    if (policy.ScopeLevel === 'Organization') {
+      effective.InternalDomains =
+        effective.InternalDomains.length === 0
+          ? tierDomains
+          : effective.InternalDomains.filter((d) => tierDomains.includes(d));
+    } else {
+      effective.InternalDomains = effective.InternalDomains.filter((d) => tierDomains.includes(d));
+    }
+  }
+}
+
+function applyBooleanCapability(
+  policy: InboxGovernancePolicyRecord,
+  key: 'AllowExternalAutoSend' | 'AllowInternalAutoSend' | 'AllowAgentDrafting' | 'EnableAITriage',
+  effective: EffectiveInboxPolicy,
+  locked: LockedByTierMap,
+  isUpperTier: boolean,
+): void {
+  if (effective[key] && !policy[key]) {
+    effective[key] = false;
+    if (isUpperTier && !locked[key]) {
+      locked[key] = policy.ScopeLevel;
+    }
+  }
+}
+
+function parseStringList(raw: string | null | undefined): string[] | null {
+  if (!raw || !raw.trim()) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    }
+    // Malformed non-array allowlist MUST fail closed (deny all channels).
+    return [];
+  } catch {
+    // Unparsable allowlist JSON MUST fail closed (deny all channels).
+    return [];
+  }
+}
+
+/**
+ * Return whether `configJson` is a JSON object that explicitly contains the
+ * `ExplicitOverrides` array property.
+ */
+export function HasExplicitUserGovernanceOverridesKey(configJson: string | null | undefined): boolean {
+  const parsed = parseConfigObject(configJson);
+  return Boolean(parsed && Array.isArray(parsed[EXPLICIT_OVERRIDES_CONFIG_KEY]));
+}
+
+/**
+ * Extract the set of non-monotonic UX preference fields (`ReadDwellMs`,
+ * `BusyChatCollapseThreshold`) explicitly set by a `ScopeLevel = 'User'` row.
+ */
+export function ExtractExplicitUserGovernanceOverrides(
+  configJson: string | null | undefined,
+): Set<ExplicitUserGovernanceField> {
+  const result = new Set<ExplicitUserGovernanceField>();
+  const parsed = parseConfigObject(configJson);
+  if (!parsed) {
+    return result;
+  }
+  const raw = parsed[EXPLICIT_OVERRIDES_CONFIG_KEY];
+  if (!Array.isArray(raw)) {
+    return result;
+  }
+  for (const item of raw) {
+    if (typeof item === 'string' && EXPLICIT_USER_GOVERNANCE_FIELDS.has(item)) {
+      result.add(item as ExplicitUserGovernanceField);
+    }
+  }
+  return result;
+}
+
+/**
+ * Merge newly submitted explicit `User`-tier UX preference fields into `configJson`
+ * while preserving all existing JSON properties and any prior valid `ExplicitOverrides`.
+ */
+export function MergeExplicitUserGovernanceOverrides(
+  configJson: string | null | undefined,
+  addedFields: ReadonlyArray<ExplicitUserGovernanceField>,
+): string | null {
+  if (addedFields.length === 0) {
+    return configJson ?? null;
+  }
+  const baseObj = parseConfigObject(configJson) ?? {};
+  const merged = ExtractExplicitUserGovernanceOverrides(configJson);
+  for (const field of addedFields) {
+    if (EXPLICIT_USER_GOVERNANCE_FIELDS.has(field)) {
+      merged.add(field);
+    }
+  }
+  const ordered = EXPLICIT_USER_GOVERNANCE_FIELD_ORDER.filter((field) => merged.has(field));
+  return JSON.stringify({
+    ...baseObj,
+    [EXPLICIT_OVERRIDES_CONFIG_KEY]: ordered,
+  });
+}
+
+function parseConfigObject(configJson: string | null | undefined): Record<string, unknown> | null {
+  if (!configJson || !configJson.trim()) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractRequireExternalSendConfirm(configJson: string | null | undefined): boolean {
+  const parsed = parseConfigObject(configJson);
+  if (!parsed) {
+    return false;
+  }
+  return parsed['RequireExternalSendConfirm'] === true || parsed['RequireExternalConfirmation'] === true;
+}
+
+function hasInternalDomainsField(configJson: string | null | undefined): boolean {
+  if (!configJson || !configJson.trim()) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        'InternalDomains' in parsed &&
+        Array.isArray((parsed as { InternalDomains?: unknown }).InternalDomains),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractInternalDomains(configJson: string | null | undefined): string[] {
+  if (!configJson || !configJson.trim()) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    if (parsed && typeof parsed === 'object' && 'InternalDomains' in parsed) {
+      const list = (parsed as { InternalDomains?: unknown }).InternalDomains;
+      if (Array.isArray(list)) {
+        return list
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((d) => d.trim().toLowerCase().replace(/^@/, ''));
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Evaluate whether an agent-initiated send is permitted under the resolved policy.
+ */
+export function EvaluateSendGovernance(
+  resolved: ResolvedInboxPolicyResult,
+  channelTypeId: string,
+  hasExternalRecipient: boolean,
+  recentAutoSendsLastHour: number,
+  isAgentInitiated: boolean,
+): SendGovernanceDecision {
+  const policy = resolved.EffectivePolicy;
+  const reasons: string[] = [];
+
+  const channelAllowed =
+    policy.AllowedChannelTypeIDs === null ||
+    policy.AllowedChannelTypeIDs.some((id) => UUIDsEqual(id, channelTypeId));
+  if (!channelAllowed) {
+    reasons.push(`Channel type '${channelTypeId}' is not permitted by active governance policy.`);
+  }
+
+  let requiresApproval = false;
+  let rateLimitExceeded = false;
+
+  if (isAgentInitiated) {
+    if (hasExternalRecipient && !policy.AllowExternalAutoSend) {
+      requiresApproval = true;
+      reasons.push('External autonomous send is disabled by effective governance policy.');
+    }
+    if (hasExternalRecipient && policy.RequireApprovalForExternal) {
+      requiresApproval = true;
+      reasons.push('Effective governance policy requires explicit human approval for external sends.');
+    }
+    if (!hasExternalRecipient && !policy.AllowInternalAutoSend) {
+      requiresApproval = true;
+      reasons.push('Internal autonomous send is disabled by effective governance policy.');
+    }
+    if (policy.MaxAutoSendsPerHour <= 0 || recentAutoSendsLastHour >= policy.MaxAutoSendsPerHour) {
+      rateLimitExceeded = true;
+      requiresApproval = true;
+      reasons.push(`Hourly auto-send cap reached (${recentAutoSendsLastHour}/${policy.MaxAutoSendsPerHour}).`);
+    }
+  }
+
+  const allowedToSend = channelAllowed && !requiresApproval && !rateLimitExceeded;
+  return {
+    AllowedToSend: allowedToSend,
+    RequiresApproval: requiresApproval || !channelAllowed,
+    IsExternal: hasExternalRecipient,
+    ChannelAllowed: channelAllowed,
+    RateLimitExceeded: rateLimitExceeded,
+    UndoWindowSeconds: policy.UndoWindowSeconds,
+    Reasons: reasons,
+    PolicySnapshot: policy,
+    AppliedPolicyIDs: resolved.AppliedPolicyIDs,
+  };
+}
+
+/**
+ * Resolve a principal's authoritative department key server-side from their linked
+ * record (e.g. an Employee record linked via `MJ: Users.LinkedEntityID` / `LinkedEntityRecordID`)
+ * when available. Never trusts client-supplied department keys for enforcement.
+ *
+ * Fails closed by throwing {@link InboxDepartmentResolutionError} when the user has a linked
+ * record whose entity has a department field (or is missing from metadata) and the read fails
+ * or returns no rows. Users with no linked record or no department field return `null`.
+ */
+export async function ResolvePrincipalDepartmentKey(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<string | null> {
+  const linkedEntityId = (user as { LinkedEntityID?: string | null }).LinkedEntityID;
+  const linkedRecordId = (user as { LinkedEntityRecordID?: string | null }).LinkedEntityRecordID;
+  if (!linkedEntityId || !linkedRecordId) {
+    return null;
+  }
+  const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, linkedEntityId));
+  if (!entityInfo) {
+    throw new InboxDepartmentResolutionError(
+      `Cannot resolve department for user '${user.ID}': linked entity '${linkedEntityId}' is not accessible in metadata.`,
+    );
+  }
+  const deptField = entityInfo.Fields.find((f) => {
+    const lower = f.Name.toLowerCase();
+    return lower === 'departmentkey' || lower === 'department' || lower === 'departmentname' || lower === 'departmentid';
+  });
+  if (!deptField) {
+    return null;
+  }
+
+  const rv = RunView.FromMetadataProvider(provider);
+  const key = CompositeKey.FromURLSegment(entityInfo, linkedRecordId);
+  const res = await rv.RunView<Record<string, unknown>>(
+    {
+      EntityName: entityInfo.Name,
+      Fields: [deptField.Name],
+      ExtraFilter: key.ToWhereClause(),
+      MaxRows: 1,
+      ResultType: 'simple',
+    },
+    user,
+  );
+  if (!res.Success || res.Results.length === 0) {
+    throw new InboxDepartmentResolutionError(
+      `Cannot resolve department for user '${user.ID}' from '${entityInfo.Name}': ${res.Success ? 'linked record not found or hidden by RLS' : res.ErrorMessage ?? 'read failed'}.`,
+    );
+  }
+  const raw = res.Results[0][deptField.Name];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+/**
+ * Load active `MJ: Inbox Governance Policies` rows under `user` and resolve the
+ * monotonic effective policy. Always resolves the principal's department server-side
+ * so client-supplied keys can never skip Department-tier ceilings.
+ *
+ * When a user's linked department record cannot be read (e.g. RLS or missing permission),
+ * fails closed by applying the strictest intersection of ALL active Department-tier policies.
+ */
+export async function LoadAndResolveEffectiveInboxPolicy(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  trustedServerDepartmentKey?: string | null,
+): Promise<ResolvedInboxPolicyResult> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const result = await rv.RunView<InboxGovernancePolicyRecord>(
+    {
+      EntityName: 'MJ: Inbox Governance Policies',
+      ExtraFilter: 'IsActive = 1',
+      ResultType: 'simple',
+    },
+    user,
+  );
+  if (!result.Success) {
+    throw new Error(`Failed to load Inbox governance policies: ${result.ErrorMessage}`);
+  }
+
+  let resolvedDepartmentKey: string | null = null;
+  let departmentLookupFailed = false;
+  if (trustedServerDepartmentKey !== undefined) {
+    resolvedDepartmentKey = trustedServerDepartmentKey;
+  } else {
+    try {
+      resolvedDepartmentKey = await ResolvePrincipalDepartmentKey(provider, user);
+    } catch (err) {
+      if (err instanceof InboxDepartmentResolutionError) {
+        departmentLookupFailed = true;
+      } else {
+        throw err;
+      }
+    }
+  }
+  const roleIds = user.UserRoles?.map((r) => r.RoleID) ?? [];
+  return ResolveEffectiveInboxPolicy(
+    {
+      UserID: user.ID,
+      RoleIDs: roleIds,
+      DepartmentKey: resolvedDepartmentKey,
+      DepartmentLookupFailed: departmentLookupFailed,
+    },
+    result.Results,
+  );
+}
+
+/**
+ * Load and resolve only `Organization`-tier `MJ: Inbox Governance Policies` rows.
+ * Used during `Org Shared` ingestion so a syncing grantee's personal `User`/`Role`/`Department`
+ * overrides never mutate shared-thread AI triage state.
+ */
+export async function LoadAndResolveOrgInboxPolicy(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<ResolvedInboxPolicyResult> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const result = await rv.RunView<InboxGovernancePolicyRecord>(
+    {
+      EntityName: 'MJ: Inbox Governance Policies',
+      ExtraFilter: `IsActive = 1 AND ScopeLevel = 'Organization'`,
+      ResultType: 'simple',
+    },
+    user,
+  );
+  if (!result.Success) {
+    throw new Error(`Failed to load Organization Inbox governance policies: ${result.ErrorMessage}`);
+  }
+  const orgOnly = result.Results.filter((p) => p.ScopeLevel === 'Organization');
+  return ResolveEffectiveInboxPolicy(
+    {
+      UserID: user.ID,
+      RoleIDs: [],
+      DepartmentKey: null,
+      DepartmentLookupFailed: false,
+    },
+    orgOnly,
+  );
+}

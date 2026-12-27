@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (11 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (12 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -384,6 +384,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AgentRelayTeamsResource': loadNgDashboardsModule,
   'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
+  'BaseResourceComponent::InboxResource': loadNgDashboardsModule,
   'BaseResourceComponent::PagesResource': loadNgDashboardsModule,
   'BaseResourceComponent::SplitTestsResource': loadNgDashboardsModule,
   'BaseResourceComponent::VisitorsResource': loadNgDashboardsModule,

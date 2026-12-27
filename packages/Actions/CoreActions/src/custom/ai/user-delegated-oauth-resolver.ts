@@ -507,12 +507,17 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             return { Status: 'no_account' };
         }
 
+        const requestedAccountId = options?.ConnectedAccountID?.trim() || null;
+        const accountFilter = requestedAccountId
+            ? `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND ID='${EscapeSQLString(requestedAccountId)}' AND Status<>'Disconnected'`
+            : `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`;
+
         const acctRes = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`,
+                ExtraFilter: accountFilter,
                 OrderBy: '__mj_CreatedAt ASC, ID ASC',
-                MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
+                MaxRows: requestedAccountId ? 1 : MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                 ResultType: 'entity_object',
             },
             systemUser
@@ -520,9 +525,15 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         if (!acctRes.Success) {
             return { Status: 'denied', Reason: 'account_lookup_failed' };
         }
-        const candidates = acctRes.Results.filter((a) => a.Status !== 'Disconnected');
+        const candidates = acctRes.Results.filter(
+            (a) =>
+                a.Status !== 'Disconnected' &&
+                (!requestedAccountId || UUIDsEqual(a.ID, requestedAccountId))
+        );
         if (candidates.length === 0) {
-            return { Status: 'no_account' };
+            return requestedAccountId
+                ? { Status: 'denied', Reason: 'connected_account_not_found' }
+                : { Status: 'no_account' };
         }
 
         let anyDenied = false;

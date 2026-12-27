@@ -300,7 +300,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (658 classes)
+// @memberjunction/core-entities (669 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -672,6 +672,17 @@ import {
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -2575,6 +2586,17 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
+    MJInboxAccountEntity,
+    MJInboxAgentExtensionEntity,
+    MJInboxCategoryEntity,
+    MJInboxChannelTypeEntity,
+    MJInboxEntityLinkEntity,
+    MJInboxEntityResolverEntity,
+    MJInboxGovernancePolicyEntity,
+    MJInboxMessageEntity,
+    MJInboxPromotionSinkEntity,
+    MJInboxRuleEntity,
+    MJInboxThreadEntity,
     MJInstanceConfigurationEntity,
     MJIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -2669,6 +2691,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
     MJQueryDependencyEntity,
@@ -2680,10 +2706,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJQueryPermissionEntity,
     MJQuerySQLEntity,
     MJQueueEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJQueueTaskEntity,
     MJQueueTypeEntity,
     MJRSUPendingWorkEntity,
@@ -2873,6 +2895,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     OpenAISipBridge,
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentRunStepEntityExtended,
     MJAIModelEntityExtended,
     MJAIPromptCategoryEntityExtended,
@@ -2884,10 +2910,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     PerThousandTokensPriceUnitType,
     TimePerHourPriceUnitType,
     TimePerMinutePriceUnitType,
@@ -3077,6 +3099,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
     MJMeetProvider,
@@ -3088,10 +3114,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
     RecordCloneDescribeServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
     RecordClonePlanServerOperation,
@@ -3281,6 +3303,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -3292,10 +3318,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -3485,6 +3507,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateMermaidDiagramAction,
     CreatePlatformMeetingAction,
     CreateRecordAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
@@ -3496,10 +3522,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -3689,6 +3711,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     WriteEntityFieldsAction,
     XMLParserAction,
     CreateScheduledJobAction,
@@ -3700,10 +3726,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
@@ -3790,7 +3812,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     HelloWorldHandler,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -3807,7 +3828,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1684;
+export const CLASS_REGISTRATIONS_COUNT = 1695;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

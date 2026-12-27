@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BalancePreviewFieldGrid, BuildInitialEditDrafts, BuildRecordPreviewData, CoercePreviewDraftValue,
+    BalancePreviewFieldGrid, BuildInitialEditDrafts, BuildRecordPreviewData,
+    ExtractPreviewRowIconClass,
+    ExtractPreviewRowImageUrl,
+    IsSafePreviewImageUrl, CoercePreviewDraftValue,
     ComputePopoverPosition, ComputeQuickEditDiff, FormatCompactRecordID, FormatPreviewFieldValue,
     FormatPreviewTitle, IsPreviewFieldQuickEditable, IsPreviewFieldWide, IsUuidString,
     RecordPreviewHoverIntentMachine, ResolvePreviewFieldInputType, SelectPreviewCandidateFields
@@ -163,5 +166,44 @@ describe('summary and editing', () => {
         expect(ComputeQuickEditDiff(summary, { Qty: '5' }, () => 4, () => custom)).toEqual({ Qty: custom });
         expect(CoercePreviewDraftValue(' yes ', { TSType: 'boolean' })).toBe(true);
         expect(CoercePreviewDraftValue('invalid', { TSType: 'number' })).toBe('invalid');
+    });
+});
+
+describe('Row-level avatar/logo/icon support (Pass 2)', () => {
+    it('validates safe image URLs and rejects unsafe schemes including javascript and svg data URLs', () => {
+        expect(IsSafePreviewImageUrl('https://cdn.example.com/avatar.jpg')).toBe('https://cdn.example.com/avatar.jpg');
+        expect(IsSafePreviewImageUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+        expect(IsSafePreviewImageUrl('javascript:alert(1)')).toBeNull();
+        expect(IsSafePreviewImageUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
+        expect(IsSafePreviewImageUrl('data:text/html;base64,PGh0bWw+')).toBeNull();
+    });
+
+    it('extracts AvatarURL / ExtendedType=Image and RowIconClass while excluding image URLs from text fields', () => {
+        const entity = {
+            Name: 'People',
+            DisplayNameOrName: 'People',
+            Icon: 'fa-solid fa-user',
+            NameField: { Name: 'FullName', TSType: 'string' },
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, TSType: 'string' },
+                { Name: 'FullName', TSType: 'string', DefaultInView: true },
+                { Name: 'Email', TSType: 'string', DefaultInView: true },
+                { Name: 'AvatarURL', TSType: 'string', ExtendedType: 'Image', DefaultInView: true },
+                { Name: 'IconClass', TSType: 'string', DefaultInView: false },
+            ],
+        };
+        const row = {
+            ID: 'p-1',
+            FullName: 'Henri Dubois',
+            Email: 'henri@example.com',
+            AvatarURL: 'https://cdn.example.com/henri.png',
+            IconClass: 'fa-solid fa-user-tie',
+        };
+        expect(ExtractPreviewRowImageUrl(entity, row)).toBe('https://cdn.example.com/henri.png');
+        expect(ExtractPreviewRowIconClass(entity, row)).toBe('fa-solid fa-user-tie');
+        const preview = BuildRecordPreviewData(entity, 'p-1', row);
+        expect(preview.ImageURL).toBe('https://cdn.example.com/henri.png');
+        expect(preview.RowIconClass).toBe('fa-solid fa-user-tie');
+        expect(preview.Fields.some((f) => f.FieldName === 'AvatarURL')).toBe(false);
     });
 });
