@@ -410,6 +410,218 @@ export interface AuthorizationCheckOutput {
     Results: AuthorizationCheckResultRow[];
 }
 
+// NO import statements — emitted verbatim into generated remote_operations.ts.
+// Mirrors FieldRuleSet / TransformStep from @memberjunction/global and BulkEditSuggestRulesInput from @memberjunction/viewing-core.
+/** Supported transform types for field value transformation (mirrors `TransformType` in `@memberjunction/global`). */
+export type BulkEditTransformType =
+    | 'direct'
+    | 'regex'
+    | 'split'
+    | 'combine'
+    | 'lookup'
+    | 'format'
+    | 'coerce'
+    | 'substring'
+    | 'custom'
+    | 'jsonpath'
+    | 'xpath';
+
+/** Error handling strategy when a transform step encounters an error (mirrors `TransformOnError` in `@memberjunction/global`). */
+export type BulkEditTransformOnError = 'Skip' | 'Null' | 'Fail';
+
+/** Configuration for direct pass-through (no transformation). */
+export interface BulkEditDirectConfig {
+    /** Optional default value if source is null/undefined. */
+    DefaultValue?: unknown;
+}
+
+/** Configuration for regex-based string transformation. */
+export interface BulkEditRegexConfig {
+    /** Regular expression pattern to match. */
+    Pattern: string;
+    /** Replacement string (supports $1, $2, etc. for capture groups). */
+    Replacement: string;
+    /** Regex flags (e.g. 'gi' for global, case-insensitive). */
+    Flags?: string;
+}
+
+/** Configuration for splitting a string value and extracting a portion. */
+export interface BulkEditSplitConfig {
+    /** Delimiter to split on. */
+    Delimiter: string;
+    /** Zero-based index of the part to extract. */
+    Index: number;
+}
+
+/** Configuration for combining multiple source field values. */
+export interface BulkEditCombineConfig {
+    /** Names of source fields to combine. */
+    SourceFields: string[];
+    /** Separator to place between combined values. */
+    Separator: string;
+}
+
+/** Configuration for value lookup/mapping (in-memory translation table). */
+export interface BulkEditLookupConfig {
+    /** Map of source values to destination values (keys matched case-insensitively). */
+    Map: Record<string, unknown>;
+    /** Value to use when the source value is not found in the map. */
+    Default?: unknown;
+}
+
+/** Configuration for date/number formatting. */
+export interface BulkEditFormatConfig {
+    /** Target format string. */
+    FormatString: string;
+    /** Type of formatting to apply. */
+    FormatType: 'date' | 'number' | 'string';
+}
+
+/** Configuration for extracting value(s) from JSON via a JSONPath expression. */
+export interface BulkEditJsonPathConfig {
+    /** JSONPath expression, e.g. `$.store.book[0].title`. */
+    Path: string;
+    /** Return only the first match (default). When false, returns the full array of matches. */
+    First?: boolean;
+}
+
+/** Configuration for extracting value(s) from XML via an XPath expression. */
+export interface BulkEditXPathConfig {
+    /** XPath expression, e.g. `/catalog/book[1]/title/text()`. */
+    Path: string;
+    /** Return only the first match (default). When false, returns the full array of matches. */
+    First?: boolean;
+}
+
+/** Configuration for type coercion. */
+export interface BulkEditCoerceConfig {
+    /** Target type to coerce the value into. */
+    TargetType: 'string' | 'number' | 'boolean' | 'date';
+}
+
+/** Configuration for extracting a substring. */
+export interface BulkEditSubstringConfig {
+    /** Start index (zero-based). */
+    Start: number;
+    /** Number of characters to extract. If omitted, extracts to end. */
+    Length?: number;
+}
+
+/** Configuration for custom JavaScript expression evaluation. */
+export interface BulkEditCustomConfig {
+    /** JavaScript expression to evaluate (`value` and `fields` available). */
+    Expression: string;
+}
+
+/** Union of all transform step configuration types (mirrors `TransformConfig` in `@memberjunction/global`). */
+export type BulkEditTransformConfig =
+    | BulkEditDirectConfig
+    | BulkEditRegexConfig
+    | BulkEditSplitConfig
+    | BulkEditCombineConfig
+    | BulkEditLookupConfig
+    | BulkEditFormatConfig
+    | BulkEditJsonPathConfig
+    | BulkEditXPathConfig
+    | BulkEditCoerceConfig
+    | BulkEditSubstringConfig
+    | BulkEditCustomConfig;
+
+/** Single step in a field value transformation pipeline (mirrors `TransformStep` in `@memberjunction/global`). */
+export interface BulkEditTransformStep {
+    /** Type of transform to apply. */
+    Type: BulkEditTransformType;
+    /** Configuration for the transform step. */
+    Config: BulkEditTransformConfig;
+    /** Error handling strategy for this step (defaults to 'Null'). */
+    OnError?: BulkEditTransformOnError;
+}
+
+/** Entity Document template reference for rendering a record as text (mirrors `FieldRuleEntityDocument` in `@memberjunction/global`). */
+export interface BulkEditFieldRuleEntityDocument {
+    /** Which Entity Document template to render. Omit to use the entity's default/primary document. */
+    EntityDocumentID?: string;
+}
+
+/** AI prompt source for a field rule (mirrors `FieldRulePrompt` in `@memberjunction/global`). */
+export interface BulkEditFieldRulePrompt {
+    /** The AI prompt to run (its ID). */
+    PromptID: string;
+    /** Optional shaping of the data handed to the prompt. Omit to pass the whole record. */
+    Data?: Record<string, BulkEditFieldRuleValueSource>;
+}
+
+/** Entity lookup source for a field rule (mirrors `FieldRuleLookup` in `@memberjunction/global`). */
+export interface BulkEditFieldRuleLookup {
+    /** Entity to look in (e.g. 'Accounts'). */
+    Entity: string;
+    /** Field on the lookup entity to match against. */
+    MatchField: string;
+    /** How to compute the value to match. */
+    MatchValue: BulkEditFieldRuleValueSource;
+    /** Field to return from the matched record. */
+    ReturnField: string;
+    /** Value to use when no record matches. */
+    Default?: unknown;
+}
+
+/** How a field rule produces its base value before any transform pipeline runs (mirrors `FieldRuleValueSource` in `@memberjunction/global`). */
+export type BulkEditFieldRuleValueSource =
+    | { Kind: 'static'; Value: unknown }
+    | { Kind: 'field'; Field: string }
+    | { Kind: 'formula'; Expression: string }
+    | { Kind: 'lookup'; Lookup: BulkEditFieldRuleLookup }
+    | { Kind: 'prompt'; Prompt: BulkEditFieldRulePrompt }
+    | { Kind: 'entityDocument'; EntityDocument?: BulkEditFieldRuleEntityDocument };
+
+/** A single rule setting TargetField from Source (optionally transformed), gated by an optional Condition (mirrors `FieldRule` in `@memberjunction/global`). */
+export interface BulkEditFieldRule {
+    /** The field on the record to set. */
+    TargetField: string;
+    /** How to produce the base value. */
+    Source: BulkEditFieldRuleValueSource;
+    /** Optional transform pipeline applied to the computed value. */
+    Transforms?: BulkEditTransformStep[];
+    /** Optional boolean expression over the record — the rule only applies when it evaluates true. */
+    Condition?: string;
+}
+
+/** An ordered set of field rules applied to each record (mirrors `FieldRuleSet` in `@memberjunction/global`). */
+export interface BulkEditFieldRuleSet {
+    /** Ordered field rules evaluated per record. */
+    Rules: BulkEditFieldRule[];
+}
+
+/** Input payload for `BulkEdit.SuggestRules`. */
+export interface BulkEditSuggestRulesInput {
+    /** Target MemberJunction entity name. */
+    EntityName: string;
+    /** Natural-language instruction describing the desired bulk edit. */
+    Prompt: string;
+    /** Optional existing draft rule set being refined by the user. */
+    ExistingRuleSet?: BulkEditFieldRuleSet;
+    /** Optional count of currently selected rows (informational context only). */
+    SampleRowCount?: number;
+}
+
+// BulkEditFieldRuleSet is declared in bulk-edit-suggest-rules.input.ts. CodeGen concatenates every
+// operation type file into one generated module, so no import is needed (or allowed) here.
+/** Structured output returned by `BulkEdit.SuggestRules` (always draft-only; never auto-applied). */
+export interface BulkEditSuggestRulesOutput {
+    /** True when rule drafting succeeded. */
+    Success: boolean;
+    /** Drafted multi-field rule set (never auto-applied). */
+    RuleSet: BulkEditFieldRuleSet;
+    /** Plain-English explanation for each drafted rule. */
+    RuleExplanations: string[];
+    /** Overall human-readable summary of the proposed bulk edit. */
+    Summary: string;
+    /** Non-fatal warnings (e.g. fields filtered by FLS or expressions normalized). */
+    Warnings: string[];
+    /** Error details when `Success` is false. */
+    ErrorMessage?: string;
+}
+
 /** Input for `Communications.BlockEndpoint`. */
 export interface CommsBlockEndpointInput {
   EndpointID: string;
@@ -868,6 +1080,97 @@ export interface DiagnosticsReactivateSenderOutput {
     RegistrationID: string;
     InstallID: string;
     Status: 'Active';
+}
+
+// BulkEditFieldRuleSet is declared in bulk-edit-suggest-rules.input.ts. CodeGen concatenates every
+// operation type file into one generated module, so no import is needed (or allowed) here.
+/** Execution mode for `Entity.BulkExecuteFieldRules`. */
+export type BulkExecuteFieldRulesMode = 'preview' | 'apply';
+
+/** Input payload for `Entity.BulkExecuteFieldRules`. */
+export interface BulkExecuteFieldRulesInput {
+    /** Target MemberJunction entity name. */
+    EntityName: string;
+    /** Concatenated `CompositeKey` strings (or bare single-PK values) identifying target records. */
+    RecordKeys: string[];
+    /** Multi-field rule set to preview or apply. */
+    RuleSet: BulkEditFieldRuleSet;
+    /** `'preview'` runs a non-mutating dry-run returning diffs + signed PreviewToken; `'apply'` persists changes. */
+    Mode: BulkExecuteFieldRulesMode;
+    /** Verifiable preview token returned by a prior `'preview'` call (required above threshold or on non-static rules). */
+    PreviewToken?: string;
+    /** Optional `MJ: Record Processes` ID if rules were loaded from a saved template (written to `MJ: Process Runs`). */
+    TemplateRecordProcessID?: string;
+    /** Optional batch size override for execution. */
+    BatchSize?: number;
+    /**
+     * Maximum number of records to evaluate and return diffs for when `Mode === 'preview'`
+     * (default `50`, clamped to `1..200`). `PreviewToken` still signs over the full `RecordKeys` set.
+     * Ignored when `Mode === 'apply'`.
+     */
+    PreviewLimit?: number;
+}
+
+// BulkExecuteFieldRulesMode is declared in entity-bulk-execute-field-rules.input.ts. CodeGen concatenates
+// every operation type file into one generated module, so no import is needed (or allowed) here.
+/** Single per-record, per-field diff entry returned by preview or apply. */
+export interface BulkExecuteFieldRulesDiffRow {
+    /** Target record key. */
+    RecordKey: string;
+    /** Human-readable display name for the target record. */
+    RecordDisplayName: string;
+    /** Target field name. */
+    FieldName: string;
+    /** Previous field value. */
+    OldValue: unknown;
+    /** Proposed or applied field value. */
+    NewValue: unknown;
+    /** Per-field evaluation or save outcome. */
+    Status: 'ready' | 'unchanged' | 'skipped' | 'error';
+    /** Optional skip reason or error message. */
+    Message?: string;
+}
+
+/** Structured result returned by `Entity.BulkExecuteFieldRules`. */
+export interface BulkExecuteFieldRulesOutput {
+    /** True when the preview or apply operation succeeded. */
+    Success: boolean;
+    /** Execution mode that produced this result (`'preview'` or `'apply'`). */
+    Mode: BulkExecuteFieldRulesMode;
+    /** Created `MJ: Process Runs` ID when recorded. */
+    ProcessRunID?: string;
+    /** Verifiable preview token returned by `Mode: 'preview'`. */
+    PreviewToken?: string;
+    /** ISO 8601 expiration timestamp for `PreviewToken`. */
+    PreviewExpiresAt?: string;
+    /** Total number of target records requested. */
+    TotalAttempted: number;
+    /** True when `Mode === 'preview'` evaluated a bounded sample rather than every key in `RecordKeys`. */
+    PreviewSampled?: boolean;
+    /** Number of records actually evaluated in `Mode === 'preview'` (<= `TotalAttempted`). */
+    PreviewedRecordCount?: number;
+    /** Number of records with at least one changed field. */
+    ChangedRecordCount: number;
+    /** Number of records updated during `Mode: 'apply'`. */
+    UpdatedCount: number;
+    /** Number of records skipped. */
+    SkippedCount: number;
+    /** Number of records that failed evaluation or persistence. */
+    FailedCount: number;
+    /** Record keys that failed evaluation or persistence. */
+    FailedRecordKeys: string[];
+    /** Per-record, per-field diff rows. */
+    Diffs: BulkExecuteFieldRulesDiffRow[];
+    /** Rule or input validation errors. */
+    ValidationErrors: string[];
+    /** Non-fatal warnings. */
+    Warnings: string[];
+    /** Estimated AI token consumption for prompt-based rules. */
+    EstimatedAiTokens?: number;
+    /** Estimated AI cost in USD for prompt-based rules. */
+    EstimatedAiCostUsd?: number;
+    /** Top-level error message when `Success` is false. */
+    ErrorMessage?: string;
 }
 
 /**
@@ -3361,6 +3664,23 @@ export class AuthorizationCheckOperation extends BaseRemotableOperation<Authoriz
 }
 
 // ============================================================
+// BulkEdit.SuggestRules — Suggest Bulk Edit Field Rules
+// ============================================================
+/**
+ * Suggest Bulk Edit Field Rules
+ * Translates a natural-language bulk edit request into FLS-filtered, server-AST-validated FieldRule drafts with plain-English explanations for human dry-run preview (never auto-applies).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'BulkEdit.SuggestRules'. This generated base provides the typed contract only (client-safe).
+ */
+export class BulkEditSuggestRulesOperation extends BaseRemotableOperation<BulkEditSuggestRulesInput, BulkEditSuggestRulesOutput> {
+    public readonly OperationKey = "BulkEdit.SuggestRules";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "entity:update";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_3b1d3e7402e2c29a";
+}
+
+// ============================================================
 // Communications.BlockEndpoint — Block Communications Endpoint
 // ============================================================
 /**
@@ -3735,6 +4055,23 @@ export class DiagnosticsUploadClientCaptureOperation extends BaseRemotableOperat
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_97adc6e3d5d0c6a6";
+}
+
+// ============================================================
+// Entity.BulkExecuteFieldRules — Bulk Execute Entity Field Rules
+// ============================================================
+/**
+ * Bulk Execute Entity Field Rules
+ * Previews (dry-run with verifiable preview token) or applies a multi-field FieldRuleSet across selected entity records under the invoking user's live FLS, RLS, and Bulk Edit capability authorizations, writing an MJ: Process Runs audit row and streaming RO-3 progress.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Entity.BulkExecuteFieldRules'. This generated base provides the typed contract only (client-safe).
+ */
+export class EntityBulkExecuteFieldRulesOperation extends BaseRemotableOperation<BulkExecuteFieldRulesInput, BulkExecuteFieldRulesOutput> {
+    public readonly OperationKey = "Entity.BulkExecuteFieldRules";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "entity:update";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_55aa9e0c04f0e4a1";
 }
 
 // ============================================================
