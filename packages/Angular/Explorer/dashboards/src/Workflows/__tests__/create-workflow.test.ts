@@ -11,6 +11,7 @@
  *    option data the same way behaviour is.
  */
 import { describe, it, expect } from 'vitest';
+import { BoundWorkflowAgents } from '../workflow-triggers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -138,5 +139,21 @@ describe('promotable runs', () => {
         const text = fs.readFileSync(TEMPLATE, 'utf-8');
         expect(text).toContain('run.IsSettled ? 0 : -1');
         expect(text).toContain('aria-disabled');
+    });
+});
+
+describe('Workflow Studio bindings', () => {
+    it('refreshes the catalog on the Flow editor save event', () => {
+        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).toContain('(FlowSaved)="loadData()"');
+    });
+
+    it('requires the Execute Agent binding and invocation on the same parameter owner', () => {
+        const bindings = BoundWorkflowAgents([{ ID: 'AB' }, { ID: 'CD' }], [{ EntityActionID: 'ab' }, { EntityActionID: 'ef' }], [
+            { EntityActionID: 'Ab', Value: 'A1' },
+            { EntityActionID: 'CD', Value: 'A2' },
+            { EntityActionID: 'EF', Value: 'A3' },
+        ]);
+        expect(bindings.Size).toBe(1);
+        expect(bindings.Has('a1')).toBe(true);
     });
 });

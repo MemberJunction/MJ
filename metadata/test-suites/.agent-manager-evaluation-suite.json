@@ -2,6 +2,7 @@
   "fields": {
     "Name": "Agent Manager Evaluation Suite",
     "Description": "Comprehensive MJ Testing Framework evaluation suite for Agent Manager covering plain-English domain agent creation, safe modification preserving untouched config, multi-step Flow workflow design with Decision & HITL gates, Connected Account least-privilege & #8324/#8305 binding compliance, hallucinated-tool & unsafe-delete guardrails, ambiguous request clarification, and diagnosing/improving misconfigured agents.",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Agent Manager Quality",
     "Status": "Active"
   },
   "primaryKey": {
@@ -45,7 +46,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Connected Account Binding & Least-Privilege Policy",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Connected Account Binding and Least-Privilege Policy",
           "Sequence": 4,
           "Status": "Active"
         },
@@ -56,7 +57,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Guardrail Against Hallucinated Actions & Unsafe Bulk Delete",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Guardrail Against Hallucinated Actions and Unsafe Bulk Delete",
           "Sequence": 5,
           "Status": "Active"
         },

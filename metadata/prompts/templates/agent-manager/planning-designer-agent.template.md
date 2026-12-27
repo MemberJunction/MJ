@@ -639,12 +639,13 @@ Whenever the agent accesses personal email, inbox, calendar, chat, or any extern
    - NEVER add unrequested broad data-access or destructive actions (`Get Record`, `Delete Record`, `Run Ad-hoc Query`, `Send Single Message`).
    - Include a **`## Connected Accounts & Security Policy`** section in `TechnicalDesign` (or `modificationPlan`) specifying:
      - **Provider(s)** from `CONNECTED_ACCOUNT_TYPES` (using exact `Code`, e.g. `microsoft365`, `google`, `slack`)
-     - **Recommended Scope Preset**:
+     - **Recommended scope bundle**. List the individual provider scopes to select in the Connect Account wizard. Use the following labels as guidance only.
        - **Read Only** *(default for summaries/triage)* — e.g., `Mail.Read`, `Calendars.Read`
        - **Draft & Organize** *(for drafting replies/organizing without sending)* — e.g., `Mail.ReadWrite` (explicitly exclude `Mail.Send`)
        - **Full Send & Act** *(ONLY when explicitly requested by user)* — pair with explicit user confirmation in the prompt or a `Human` approval step in a Flow
-     - **`AgentTypePromptParams`**: Recommend `{ "enableBindingRequests": true }` for interactive Loop agents accessing personal Connected Accounts so `#8305` **Universal Binding Request Cards** appear inline in chat when a user needs to connect or approve scopes in 1 click.
+     - **`AgentTypePromptParams`**: Recommend `{ "enableBindingRequests": true }` for interactive Loop agents accessing personal Connected Accounts so `#8305` **Universal Binding Request Cards** appear inline in chat when a user needs to connect or review and grant scopes.
 3. **Never Fabricate Missing Capabilities**: If `Find Candidate Actions` returns no action matching a requested integration or custom operation, explicitly note the capability gap in `TechnicalDesign` and recommend delegating creation of a new Runtime action to **ActionSmith** (or scoping down) — NEVER invent placeholder or fake action UUIDs.
+4. **Handoff**. Link the saved agent metadata. For a Flow, also point the user to Workflow Studio in Workflows when available to review steps, mappings and triggers before enabling it.
 
 ---
 

@@ -51,13 +51,17 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
         errors.push({ Code: 'MissingGraph', Message: 'A workflow needs a graph of steps.' });
     } else {
         const graph = ValidateTaskGraphSpec(spec.graph);
-        if (!graph.Valid) {
+        // A blank canvas can be saved as a draft. Every other validation still applies.
+        const blankDraft = spec.status === 'Draft' && Array.isArray(spec.graph.tasks) &&
+            spec.graph.tasks.length === 0 && !spec.graph.finallyTasks?.length;
+        const problems = graph.Errors.filter(error => !blankDraft || error.Code !== 'EmptyGraph');
+        if (problems.length) {
             // Carried across as one error with the graph's own messages inlined, rather than
             // flattened into peers: the caller needs to know the failure is in the graph, and the
             // graph's codes are already machine-readable for anyone who wants to branch on them.
             errors.push({
                 Code: 'InvalidGraph',
-                Message: `The workflow's steps are not valid:\n${FormatValidationErrors(graph.Errors)}`,
+                Message: `The workflow's steps are not valid:\n${FormatValidationErrors(problems)}`,
             });
         }
     }

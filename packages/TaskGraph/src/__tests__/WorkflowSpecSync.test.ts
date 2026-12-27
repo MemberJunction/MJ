@@ -13,14 +13,14 @@ import { describe, it, expect, vi } from 'vitest';
 import { WorkflowSpecSync, RUN_WORKFLOW_JOB_TYPE, WORKFLOW_OWNER_KEY, EXECUTE_AGENT_ACTION, GroupEntityEventTriggers, type WorkflowAgentWriter } from '../WorkflowSpecSync';
 import type { WorkflowEntityEventTrigger } from '@memberjunction/ai-core-plus';
 import type { WorkflowSpec } from '@memberjunction/ai-core-plus';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 
 const spec = (over: Partial<WorkflowSpec> = {}): WorkflowSpec => ({
     name: 'Weekly digest',
     status: 'Draft',
     graph: {
         workflowName: 'Weekly digest',
-        tasks: [{ tempId: 'a', name: 'Summarize', description: 's', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: [] }],
+        tasks: [{ tempId: 'a', name: 'Summarize', description: 's', kind: 'Agent' as const, configuration: { agentName: 'ICF Review' }, dependsOn: [] }],
     },
     triggers: [{ type: 'OnDemand' }],
     ...over,
@@ -67,7 +67,7 @@ describe('WorkflowSpecSync.Persist — guards run before anything is written', (
         const bad = spec({
             graph: {
                 workflowName: 'W',
-                tasks: [{ tempId: 'a', name: 'A', description: 'a', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: ['ghost'] }],
+                tasks: [{ tempId: 'a', name: 'A', description: 'a', kind: 'Agent' as const, configuration: { agentName: 'ICF Review' }, dependsOn: ['ghost'] }],
             },
         });
         const r = await new WorkflowSpecSync(writerSpy()).Persist(bad, context());
@@ -248,5 +248,97 @@ describe('GroupEntityEventTriggers', () => {
         expect(groups[0].Triggers).toHaveLength(1);
         expect(groups[0].Conflicts).toHaveLength(1);
         expect(groups[0].Conflicts[0]).toContain('one binding can carry only one filter');
+    });
+});
+
+describe('workflow save outcomes', () => {
+    const scheduled = (notifications?: WorkflowSpec['notifications']) => spec({
+        triggers: [{ type: 'Schedule', cron: '0 9 * * *' }], notifications,
+    });
+
+    function scheduler(existing = false) {
+        const ctx = context();
+        const job = {
+            ID: 'job', Status: 'Active', NotifyViaEmail: true, CronExpression: '0 9 * * *',
+            Configuration: JSON.stringify({ WorkflowAgentID: 'agent-1' }),
+            LatestResult: { CompleteMessage: 'ICF schedule rejected' },
+            NewRecord: vi.fn(), Save: vi.fn(async () => true),
+        };
+        const Commit = vi.fn(), Rollback = vi.fn();
+        Object.assign(ctx.Provider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({ Commit, Rollback, IsNested: false }),
+            GetEntityObject: async () => job,
+            RunView: async (params: RunViewParams, user: UserInfo) => {
+                expect(user).toBe(ctx.ContextUser);
+                const Results = params.EntityName === 'MJ: Scheduled Job Types' ? [{ ID: 'agent-job' }]
+                    : params.EntityName === 'MJ: Scheduled Jobs' && existing ? [job] : [];
+                return { Success: true, Results };
+            },
+        });
+        return { ctx, job, Commit, Rollback };
+    }
+
+    it('sets and clears scheduler delivery and retains the requested policy', async () => {
+        const { ctx, job } = scheduler(true);
+        const sync = new WorkflowSpecSync(writerSpy());
+        const notifications = { condition: 'Always' as const, recipients: [ctx.ContextUser.ID] };
+        const result = await sync.Persist(scheduled(notifications), ctx, { ThrowOnReconcileError: true });
+        expect(result.Unreconciled).toEqual([]);
+        expect(JSON.parse(job.Configuration).Notifications).toEqual(notifications);
+        expect(job).toMatchObject({ NotifyViaInApp: true, NotifyViaEmail: false, NotifyUserID: ctx.ContextUser.ID, NotifyOnFailure: true, NotifyOnSuccess: true });
+        await sync.Persist(scheduled({ condition: 'OnFailure', recipients: [] }), ctx);
+        expect(job).toMatchObject({ NotifyUserID: null, NotifyOnFailure: true, NotifyOnSuccess: false });
+        await sync.Persist(scheduled(), ctx);
+        expect(job).toMatchObject({ NotifyViaInApp: false, NotifyUserID: null, NotifyOnFailure: false, NotifyOnSuccess: false });
+    });
+
+    it('reports unsupported delivery without notifying the wrong recipient', async () => {
+        const { ctx, job } = scheduler();
+        const result = await new WorkflowSpecSync(writerSpy()).Persist(scheduled({
+            condition: 'OnChange', recipients: ['icf-1', 'icf-2'],
+        }), ctx);
+        expect(result.Unreconciled.join(' ')).toMatch(/OnChange.*single/);
+        expect(job).toMatchObject({ NotifyViaInApp: false, NotifyUserID: null });
+    });
+
+    it('rolls back strict saves when a removed job cannot be disabled', async () => {
+        const { ctx, job, Commit, Rollback } = scheduler(true);
+        job.Save.mockResolvedValue(false);
+        const sync = new WorkflowSpecSync(writerSpy());
+        await expect(sync.Persist(spec(), ctx, { ThrowOnReconcileError: true })).rejects.toThrow('ICF schedule rejected');
+        expect(Rollback).toHaveBeenCalledOnce();
+        expect(Commit).not.toHaveBeenCalled();
+    });
+
+    it('rolls back an unreconciled event when binding discovery fails', async () => {
+        const { ctx, Commit, Rollback } = scheduler();
+        const failure = 'ICF bindings unavailable';
+        Object.assign(ctx.Provider, {
+            RunView: async (params: RunViewParams) => ({
+                Success: params.EntityName !== 'MJ: Entity Action Params', ErrorMessage: failure,
+                Results: params.EntityName === 'MJ: Scheduled Job Types' ? [{ ID: 'agent-job' }] : [],
+            }),
+        });
+        await expect(new WorkflowSpecSync(writerSpy()).Persist(spec(), { ...ctx, ThrowOnReconcileError: true }))
+            .rejects.toThrow(failure);
+        expect(Rollback).toHaveBeenCalledOnce();
+        expect(Commit).not.toHaveBeenCalled();
+    });
+
+    it('refuses a strict save before writing when no transaction is available', async () => {
+        const writer = writerSpy();
+        await expect(new WorkflowSpecSync(writer).Persist(spec(), context(), { ThrowOnReconcileError: true })).rejects.toThrow(/transaction/);
+        expect(writer.calls).toBe(0);
+    });
+
+    it('returns conversion losses to draft callers and rolls back in strict mode', async () => {
+        const { ctx, Commit, Rollback } = scheduler();
+        const loss = { Kind: 'Continuation' as const, Detail: 'ICF continuation cannot be saved' };
+        const sync = new WorkflowSpecSync({ PersistFlowAgent: async () => ({ AgentID: 'agent-1', Losses: [loss] }) });
+        expect((await sync.Persist(spec(), ctx)).Losses).toEqual([loss]);
+        await expect(sync.Persist(spec(), ctx, { ThrowOnReconcileError: true })).rejects.toThrow(loss.Detail);
+        expect(Commit).toHaveBeenCalledOnce();
+        expect(Rollback).toHaveBeenCalledOnce();
     });
 });

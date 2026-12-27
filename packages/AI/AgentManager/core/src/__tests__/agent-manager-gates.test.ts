@@ -195,6 +195,18 @@ describe('PlanningDesignerAgent upgraded research & security gates', () => {
     const FIND_AGENTS_ID = 'EF610103-E48D-4D9C-8DA2-1CF5B05F8AB6';
     const FIND_ACTIONS_ID = 'FD932133-CB1D-4C96-8EFC-14F0C8CE045B';
 
+    it('accepts an explicit Inbox repair and still rejects a new unsafe attachment in the same plan', async () => {
+        const planner = new HarnessPlanningDesigner();
+        const repair = {
+            ID: VALID_AGENT_ID,
+            TechnicalDesign: 'Use Get Record on MJ: Inbox Threads.',
+            modificationPlan: 'Remove `Get Record` from `MJ: Inbox Threads`.',
+        };
+        expect(await planner.RunCheckResearch(repair)).toEqual([]);
+        const unsafe = { ...repair, modificationPlan: repair.modificationPlan + ' Attach Run Ad-hoc Query to MJ: Inbox Threads.' };
+        expect((await planner.RunCheckResearch(unsafe)).join(' ')).toContain('SECURITY VIOLATION');
+    });
+
     it('rejects raw Get Record targeting MJ: Inbox Threads (#8324) and requires Connected Account policy', async () => {
         const planner = new HarnessPlanningDesigner();
         planner.ActionCounts.set(FIND_AGENTS_ID, 1);

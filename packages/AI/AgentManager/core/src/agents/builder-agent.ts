@@ -1,9 +1,11 @@
 import { BaseAgent } from '@memberjunction/ai-agents';
 import { ExecuteAgentParams, AgentConfiguration, BaseAgentNextStep, AgentSpec } from '@memberjunction/ai-core-plus';
-import { RegisterClass } from '@memberjunction/global';
-import { IMetadataProvider, Metadata } from '@memberjunction/core';
+import { IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { IMetadataProvider, Metadata, LogError } from '@memberjunction/core';
 import { MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
-import { AgentSpecSync } from '../agent-spec-sync';
+import { CollectAgentActionRefs, ValidateAgentActions } from '../agent-spec-actions';
+import { ComputeAgentSpecDiff, DiagnoseAgentSpec, FormatAgentSpecDiffMarkdown } from '../agent-spec-diagnostics';
+import { AgentSpecSync, type AgentSpecSyncMutation } from '../agent-spec-sync';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 
@@ -32,133 +34,86 @@ export class AgentBuilderAgent extends BaseAgent {
      *
      * Directly creates the AI Agent Run Step with mutations from AgentSpecSync.
      */
-    protected override async executeAgentInternal<P = any>(
+    protected override async executeAgentInternal<P>(
         params: ExecuteAgentParams<P>,
         _config: AgentConfiguration
     ): Promise<{ finalStep: BaseAgentNextStep<P>; stepCount: number }> {
-
-        console.log('🔨 Builder Agent: Starting agent persistence...');
-
+        const provider = params.provider ?? Metadata.Provider;
         try {
-            // Validate payload
-            const agentSpec = params.payload as AgentSpec;
-            if (!agentSpec) {
-                throw new Error('No AgentSpec found in payload - ensure Architect Agent provided valid AgentSpec');
+            if (!params.contextUser) throw new Error('Building an agent requires a context user.');
+            const spec = params.payload as AgentSpec;
+            if (!spec?.Name) throw new Error('AgentSpec is missing required Name field');
+            const notes = await this.review(spec, params);
+            const sync = new AgentSpecSync(spec, params.contextUser, provider);
+            if (IsValidUUID(spec.ID)) sync.MarkLoaded();
+            const result = await sync.SaveToDatabase(true, { RequireTransaction: true });
+            if (!result.success) throw new Error(result.errorMessage || 'Failed to save the agent.');
+
+            // A refresh/audit problem after commit must not invite a duplicate creation retry.
+            try {
+                await provider.Refresh();
+                await TemplateEngineServer.Instance.Config(true, params.contextUser);
+                await AIEngineBase.Instance.Config(true, params.contextUser);
+            } catch (error) {
+                LogError(`Builder refresh failed: ${String(error)}`);
+                notes.push('The agent was saved but caches could not be refreshed.');
             }
-            if (!agentSpec.Name) {
-                throw new Error('AgentSpec is missing required Name field');
-            }
-
-            console.log(`🔨 Builder Agent: Creating agent "${agentSpec.Name}"...`);
-
-            // Create AgentSpecSync and save to database
-            const specSync = new AgentSpecSync(agentSpec, params.contextUser);
-            specSync.markDirty();
-
-            // If updating existing agent (ID exists), mark as loaded so delete logic runs
-            if (agentSpec.ID && agentSpec.ID !== '') {
-                specSync.markLoaded();
-            }
-
-            const result = await specSync.SaveToDatabase();
-
-            if (!result.success) {
-                throw new Error('AgentSpecSync.SaveToDatabase() returned success=false');
-            }
-
-            console.log(`✅ Builder Agent: Successfully created agent with ID: ${result.agentId}`);
-
-            // Refresh metadata and template caches via the per-request provider so the
-            // refresh hits the right server in multi-tenant deployments. ExecuteAgentParams
-            // carries `provider` from the GraphQL context (see agent-types.ts).
-            console.log('🔄 Builder Agent: Refreshing metadata and template caches...');
-            const md = (params.provider ?? new Metadata()) as unknown as IMetadataProvider;
-            await md.Refresh();
-
-            const templateEngine = TemplateEngineServer.Instance;
-            await templateEngine.Config(true, params.contextUser);
-            console.log('✅ Builder Agent: Metadata and template caches refreshed');
-
-            // Refresh AIEngine cache so newly created agents are immediately available
-            const aiEngine = AIEngineBase.Instance;
-            await aiEngine.Config(true, params.contextUser);
-            console.log('✅ Builder Agent: AIEngine cache refreshed');
-
-            // Create AI Agent Run Step record directly
-            const agentRunId = params.parentRun?.ID || 'unknown';
-            const stepEntity = await md.GetEntityObject<MJAIAgentRunStepEntityExtended>(
-                'MJ: AI Agent Run Steps',
-                params.contextUser
-            );
-
-            stepEntity.AgentRunID = agentRunId;
-            stepEntity.StepNumber = 2; // Validation is step 1, this is step 2
-            stepEntity.StepType = 'Decision';
-            stepEntity.StepName = 'Sync Agent Spec';
-            stepEntity.Status = 'Completed';
-            stepEntity.Success = true;
-            stepEntity.StartedAt = new Date();
-            stepEntity.CompletedAt = new Date();
-
-            // InputData = Full AgentSpec
-            stepEntity.InputData = JSON.stringify(agentSpec, null, 2);
-            stepEntity.PayloadAtStart = JSON.stringify(params.payload);
-
-            // OutputData = Mutations array
-            stepEntity.OutputData = JSON.stringify(result.mutations, null, 2);
-            stepEntity.PayloadAtEnd = stepEntity.PayloadAtStart;
-
-            await stepEntity.Save();
-            console.log(`✅ Builder Agent: Created AI Agent Run Step with ID: ${stepEntity.ID}`);
-
-            // Return success
-            const updatedSpec = { ...agentSpec, ID: result.agentId };
+            await this.recordResult(params, provider, result.mutations);
             return {
                 finalStep: {
-                    terminate: true,
-                    step: 'Success',
-                    reasoning: `Successfully created agent "${agentSpec.Name}" with ID: ${result.agentId}`,
-                    newPayload: updatedSpec as P
+                    terminate: true, step: 'Success',
+                    reasoning: [`Saved "${spec.Name}" with ID ${result.agentId}.`, ...notes].join('\n'),
+                    newPayload: sync.Spec as P,
                 },
-                stepCount: 2
+                stepCount: 2,
             };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (params.contextUser) await this.recordResult(params, provider, [], message);
+            return { finalStep: { terminate: true, step: 'Failed', reasoning: `Failed to save agent: ${message}` }, stepCount: 2 };
+        }
+    }
 
-        } catch (error: any) {
-            console.error('❌ Builder Agent: Failed to create agent:', error);
+    /** Repeat validation against caller-visible actions and compare edits with the stored agent. */
+    private async review<P>(spec: AgentSpec, params: ExecuteAgentParams<P>): Promise<string[]> {
+        const { Actions, Errors } = await ValidateAgentActions(CollectAgentActionRefs(spec), params);
+        const report = DiagnoseAgentSpec(spec, { Actions });
+        const notes: string[] = [];
+        for (const finding of report.Findings) {
+            if (finding.Severity === 'info') continue;
+            const line = `[${finding.Code}] ${finding.Path}: ${finding.Message} ${finding.Recommendation}`;
+            (finding.Severity === 'error' ? Errors : notes).push(line);
+        }
+        if (Errors.length) throw new Error([...Errors, ...notes].join('\n'));
+        if (IsValidUUID(spec.ID)) {
+            const current = await AgentSpecSync.LoadFromDatabase(spec.ID, params.contextUser, false, params.provider);
+            notes.push(FormatAgentSpecDiffMarkdown(ComputeAgentSpecDiff(current.Spec, spec)));
+        }
+        return notes;
+    }
 
-            // Create failed AI Agent Run Step via the per-request provider.
-            const agentRunId = params.parentRun?.ID || 'unknown';
-            const md = (params.provider ?? new Metadata()) as unknown as IMetadataProvider;
-            const stepEntity = await md.GetEntityObject<MJAIAgentRunStepEntityExtended>(
-                'MJ: AI Agent Run Steps',
-                params.contextUser
-            );
-
-            stepEntity.AgentRunID = agentRunId;
-            stepEntity.StepNumber = 2;
-            stepEntity.StepType = 'Decision';
-            stepEntity.StepName = 'Sync Agent Spec';
-            stepEntity.Status = 'Failed';
-            stepEntity.Success = false;
-            stepEntity.StartedAt = new Date();
-            stepEntity.CompletedAt = new Date();
-            stepEntity.ErrorMessage = error?.message || String(error);
-
-            stepEntity.InputData = JSON.stringify(params.payload, null, 2);
-            stepEntity.PayloadAtStart = JSON.stringify(params.payload);
-            stepEntity.OutputData = JSON.stringify({ error: error?.message || String(error) });
-            stepEntity.PayloadAtEnd = stepEntity.PayloadAtStart;
-
-            await stepEntity.Save();
-
-            return {
-                finalStep: {
-                    terminate: true,
-                    step: 'Failed',
-                    reasoning: `Failed to create agent: ${error?.message || String(error)}`
-                },
-                stepCount: 2
-            };
+    private async recordResult<P>(
+        params: ExecuteAgentParams<P>, provider: IMetadataProvider, mutations: AgentSpecSyncMutation[], failure?: string,
+    ): Promise<void> {
+        if (!params.parentRun?.ID) return;
+        try {
+            const step = await provider.GetEntityObject<MJAIAgentRunStepEntityExtended>('MJ: AI Agent Run Steps', params.contextUser);
+            step.AgentRunID = params.parentRun.ID;
+            step.StepNumber = 2; // The Architect validated the first step.
+            step.StepType = 'Decision';
+            step.StepName = 'Sync Agent Spec';
+            step.Status = failure ? 'Failed' : 'Completed';
+            step.Success = !failure;
+            step.StartedAt = new Date();
+            step.CompletedAt = new Date();
+            if (failure) step.ErrorMessage = failure;
+            step.InputData = JSON.stringify(params.payload);
+            step.PayloadAtStart = step.InputData;
+            step.OutputData = JSON.stringify(failure ? { error: failure } : mutations);
+            step.PayloadAtEnd = step.PayloadAtStart;
+            if (!(await step.Save())) throw new Error(step.LatestResult?.CompleteMessage || 'Run step save failed');
+        } catch (error) {
+            LogError(`Could not record Builder outcome: ${String(error)}`);
         }
     }
 }

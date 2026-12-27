@@ -56,11 +56,22 @@ function makeHealthyLoopSpec(overrides: Partial<AgentSpec> = {}): AgentSpec {
 
 describe('DiagnoseAgentSpec', () => {
     it('reports a healthy least-privilege Loop agent with zero findings', () => {
-        const report = DiagnoseAgentSpec(makeHealthyLoopSpec(), { ActionNamesById: ACTION_NAMES });
+        const report = DiagnoseAgentSpec(makeHealthyLoopSpec({ Actions: [
+            { AgentActionID: '', ActionID: ACTION_INBOX_READ, Status: 'Active' },
+        ] }), { Actions: [{ ID: ACTION_INBOX_READ, Name: 'ICF Inbox', ConfigObject: { sideEffectLevel: 'read' } }] });
         expect(report.Healthy).toBe(true);
         expect(report.ErrorCount).toBe(0);
         expect(report.WarningCount).toBe(0);
         expect(FormatAgentSpecDiagnosticsMarkdown(report)).toContain('No issues detected');
+    });
+
+    it('classifies action metadata instead of inferring risk from display names', () => {
+        const spec = makeHealthyLoopSpec({ Actions: [{ AgentActionID: '', ActionID: ACTION_INBOX_READ, Status: 'Active' }] });
+        const action = { ID: ACTION_INBOX_READ, Name: 'ICF summary' };
+        for (const candidate of [action, { ...action, ConfigObject: { sideEffectLevel: 'irreversible' } }]) {
+            expect(DiagnoseAgentSpec(spec, { Actions: [candidate] }).Findings.map(f => f.Code))
+                .toContain('UNGUARDED_DESTRUCTIVE_OR_SEND_ACTION');
+        }
     });
 
     it('catches @lookup: syntax leaked into runtime GUID fields and invalid enums', () => {
@@ -184,6 +195,16 @@ describe('DiagnoseAgentSpec', () => {
         expect(report.Findings.some((f) => f.Code === 'INBOX_BINDING_GUARD_BYPASS_ANTIPATTERN' && f.Severity === 'error')).toBe(true);
     });
 
+    it('detects Inbox access specified only in the attached step input mapping', () => {
+        const spec = makeHealthyLoopSpec({
+            TypeID: FLOW_AGENT_TYPE_ID, Name: 'ICF', Description: '', Prompts: [], Actions: [],
+            Steps: [{ ID: '', Name: 'ICF record', StartingStep: true, StepType: 'Action',
+                ActionID: ACTION_GET_RECORD, ActionInputMapping: { EntityName: 'MJ: Inbox Threads' } }],
+        });
+        const report = DiagnoseAgentSpec(spec, { ActionNamesById: ACTION_NAMES });
+        expect(report.Findings.some(issue => issue.Code === 'INBOX_BINDING_GUARD_BYPASS_ANTIPATTERN')).toBe(true);
+    });
+
     it('warns when Connected Account Loop agent omits enableBindingRequests (#8305) and clears once enabled', () => {
         const missingBindingFlag = makeHealthyLoopSpec({ AgentTypePromptParams: undefined });
         const warnReport = DiagnoseAgentSpec(missingBindingFlag, { ActionNamesById: ACTION_NAMES });
@@ -265,5 +286,43 @@ describe('ComputeAgentSpecDiff', () => {
         expect(badDiff.AgentIDPreserved).toBe(false);
         expect(badDiff.RemovedActions).toHaveLength(2);
         expect(badDiff.Warnings.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('reports content edits on stable steps and parallel paths, including settings kept on the Flow', () => {
+        const before = makeHealthyLoopSpec({
+            Steps: [{ ID: AGENT_DB_RESEARCH, Name: 'ICF review', StepType: 'Prompt', StartingStep: true,
+                PromptText: 'Review', Configuration: '{"limit":1}', Status: 'Active' }],
+            Paths: ['p1', 'p2'].map(ID => ({ ID, OriginStepID: 'a', DestinationStepID: 'b', Priority: 1 })),
+            TypeConfiguration: '{"paths":{"p2":{"sequence":1}}}',
+        });
+        const after = structuredClone(before);
+        Object.assign(after.Steps![0], { ID: AGENT_DB_RESEARCH.toLowerCase(), PromptText: 'Summarize', ActionInputMapping: { a: 1 },
+            ActionOutputMapping: { b: 2 }, Configuration: { limit: 2 }, Status: 'Disabled', StepTypeID: ACTION_GET_RECORD, LoopBodyType: 'Action' });
+        Object.assign(after.Paths![1], { Priority: 2, Condition: 'approved' });
+        after.Paths!.reverse();
+        after.TypeConfiguration = '{"paths":{"p2":{"sequence":2}}}';
+        after.BaseAgentID = AGENT_DB_RESEARCH;
+        after.CategoryID = ACTION_GET_RECORD;
+        after.AgentTypePromptParams = { enableBindingRequests: false };
+        after.InvocationMode = 'Top-Level';
+        const diff = ComputeAgentSpecDiff(before, after);
+        expect(diff.ChangedFields).toEqual(expect.arrayContaining(['BaseAgentID', 'CategoryID', 'InvocationMode', 'AgentTypePromptParams']));
+        expect(diff.StepsChanged[0].ChangedFields).toEqual(['ActionInputMapping', 'ActionOutputMapping', 'Configuration',
+            'LoopBodyType', 'PromptText', 'Status', 'StepTypeID']);
+        expect(diff.PathsChanged).toMatchObject([{ ID: 'p2', ChangedFields: ['Condition', 'Priority', 'Sequence'] }]);
+        expect(diff.PathsAddedCount + diff.PathsRemovedCount).toBe(0);
+        expect(FormatAgentSpecDiffMarkdown(diff)).toContain('ActionInputMapping');
+    });
+
+    it('distinguishes replacements from renames and matches an ID-less row only once', () => {
+        const before = makeHealthyLoopSpec({ Steps: [{ ID: 'a', Name: 'ICF', StepType: 'Wait', StartingStep: true, Configuration: '{"a":1}' }] });
+        const after = structuredClone(before);
+        after.Steps![0].ID = 'b';
+        expect(ComputeAgentSpecDiff(before, after)).toMatchObject({ StepsAdded: ['ICF'], StepsRemoved: ['ICF'] });
+        after.Steps![0].ID = '';
+        after.Steps![0].Configuration = { a: 1 };
+        expect(ComputeAgentSpecDiff(before, after)).toMatchObject({ StepsAdded: [], StepsRemoved: [], StepsChanged: [] });
+        Object.assign(after.Steps![0], { ID: 'a', Name: 'ICF renamed' });
+        expect(ComputeAgentSpecDiff(before, after).StepsChanged[0].ChangedFields).toEqual(['Name']);
     });
 });

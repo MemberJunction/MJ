@@ -9,10 +9,12 @@ import {
     ResourceData,
     UserInfoEngine,
     WorkflowSaveOperation,
+    type WorkflowSaveOutput,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual, NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
 import { BaseDashboard } from '@memberjunction/ng-shared';
-import type { TaskGraphSpec } from '@memberjunction/ai-core-plus';
+import { LoadWorkflowEventAgents } from './workflow-triggers';
+import type { SaveAsWorkflowLoss } from '@memberjunction/ai-core-plus';
 import type { AgentInvocationOpenRequestedEventArgs } from '@memberjunction/ng-agents';
 import { AITestHarnessDialogService } from '@memberjunction/ng-ai-test-harness';
 import type { FilterFieldConfig, ViewToggleOption } from '@memberjunction/ng-ui-components';
@@ -132,6 +134,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     /** True while the Create Front Door is open. */
     public IsCreating = false;
     public IsSaving = false;
+    public SaveWarning: string | null = null;
     public SaveError: string | null = null;
 
     /** Active workflow opened inside the In-App Authoring Studio, or null when browsing catalog. */
@@ -223,7 +226,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 if (!hay.includes(q)) return false;
             }
             if (statusFilter !== 'all' && w.Status !== statusFilter) return false;
-            if (triggerFilter !== 'all' && (w.TriggerKind ?? 'manual') !== triggerFilter) return false;
+            if (triggerFilter !== 'all' && w.TriggerKind !== triggerFilter && !(triggerFilter === 'event' && w.HasEventTrigger)) return false;
             if (featureFilter === 'human' && !w.HasHumanStep) return false;
             if (featureFilter === 'loop' && !w.HasLoop) return false;
             return true;
@@ -240,7 +243,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.cdr.markForCheck();
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [agentsRes, jobsRes, runsRes, humanTasksRes] = await Promise.all([
+            const [agentsRes, jobsRes, runsRes, humanTasksRes, eventAgents] = await Promise.all([
                 rv.RunView<MJAIAgentEntity>({
                     EntityName: 'MJ: AI Agents',
                     ExtraFilter: `TypeID IN (SELECT ID FROM __mj.vwAIAgentTypes WHERE Name='Flow')`,
@@ -250,7 +253,6 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 rv.RunView<MJScheduledJobEntity>({
                     EntityName: 'MJ: Scheduled Jobs',
                     ExtraFilter: `Status='Active'`,
-                    MaxRows: 200,
                     ResultType: 'entity_object',
                 }),
                 rv.RunView<MJTaskEntity>({
@@ -269,6 +271,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                     ResultType: 'entity_object',
                     BypassCache: true,
                 }),
+                LoadWorkflowEventAgents(this.ProviderToUse),
             ]);
 
             if (!agentsRes.Success) {
@@ -277,7 +280,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 return;
             }
 
-            const agents = agentsRes.Results ?? [];
+            const agents = (agentsRes.Results ?? []).filter(agent => agent.InstantiationMode !== 'Required');
             const agentIds = agents.map((a) => a.ID);
 
             // Load steps and paths in parallel for miniature Blueprint SVG previews
@@ -323,12 +326,9 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
             const scheduleByAgent = new Map<string, string>();
             if (jobsRes.Success) {
                 for (const job of jobsRes.Results ?? []) {
-                    const cfg = job.Configuration ?? '';
-                    for (const a of agents) {
-                        if (cfg.toLowerCase().includes(a.ID.toLowerCase())) {
-                            scheduleByAgent.set(a.ID.toLowerCase(), job.CronExpression ? `Scheduled (${job.CronExpression})` : `Scheduled: ${job.Name}`);
-                        }
-                    }
+                    const cfg = SafeJSONParse<{ WorkflowAgentID?: string; AgentID?: string }>(job.Configuration ?? '');
+                    const id = cfg?.WorkflowAgentID ?? cfg?.AgentID;
+                    if (id) scheduleByAgent.set(NormalizeUUID(id), job.CronExpression ? `Scheduled (${job.CronExpression})` : `Scheduled: ${job.Name}`);
                 }
             }
 
@@ -361,11 +361,12 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 const paths = pathsByAgent.get(key) ?? [];
                 const agentRuns = runsByAgent.get(key) ?? [];
                 const health = BuildRunSparkBars(agentRuns);
-                const scheduleLabel = scheduleByAgent.get(key);
-                const triggerKind: WorkflowTriggerKind = scheduleLabel ? 'schedule' : (a.ExposeAsAction ? 'event' : 'manual');
-                const triggerSummary = scheduleLabel
-                    ? scheduleLabel
-                    : (a.ExposeAsAction ? 'Action / Event' : 'On demand');
+                const scheduleLabel = scheduleByAgent.get(NormalizeUUID(a.ID));
+                const event = eventAgents?.Has(a.ID);
+                const triggerKind: WorkflowTriggerKind | undefined = scheduleLabel ? 'schedule' : event ? 'event'
+                    : eventAgents && jobsRes.Success ? 'manual' : undefined;
+                const triggerSummary = [scheduleLabel, event ? 'Record change' : null].filter(Boolean).join(' · ')
+                    || (triggerKind ? 'On demand' : 'Trigger details unavailable');
 
                 return {
                     ID: a.ID,
@@ -374,6 +375,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                     Status: a.Status,
                     TriggerSummary: triggerSummary,
                     TriggerKind: triggerKind,
+                    HasEventTrigger: event,
                     UpdatedAt: a.__mj_UpdatedAt,
                     IconClass: a.IconClass || 'fa-solid fa-diagram-project',
                     StepCount: steps.length,
@@ -459,11 +461,12 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.SaveError = null;
         this.cdr.markForCheck();
         try {
-            const spec: TaskGraphSpec = (request.Draft as TaskGraphSpec | undefined) ?? {
-                workflowName: request.Name,
-                reasoning: request.Description,
-                tasks: [],
-            };
+            this.SaveWarning = null;
+            if (request.Mode !== 'blank' && !request.Draft?.tasks.length) {
+                this.SaveError = 'Preview the workflow steps before saving.';
+                return;
+            }
+            const spec = request.Draft ?? { workflowName: request.Name, tasks: [] };
 
             const op = new WorkflowSaveOperation();
             const result = await op.Execute(
@@ -479,16 +482,16 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 { provider: this.ProviderToUse, user: this.ProviderToUse.CurrentUser },
             );
 
-            const agentID = result.Success ? result.Output?.agentID : undefined;
+            const output: (WorkflowSaveOutput & { Losses?: SaveAsWorkflowLoss[] }) | undefined = result.Output;
+            const agentID = result.Success && output?.success ? output.agentID : undefined;
             if (!agentID) {
-                this.SaveError =
-                    result.Output?.errorMessage ??
-                    result.ErrorMessage ??
-                    'The workflow could not be saved.';
+                const message = output?.errorMessage ?? result.ErrorMessage ?? 'The workflow could not be saved.';
+                this.SaveError = [message, ...(output?.Losses ?? []).map(loss => loss.Detail)].join(' ');
                 return;
             }
 
             this.IsCreating = false;
+            this.SaveWarning = [...(output?.Losses ?? []).map(loss => loss.Detail), ...(output?.unreconciled ?? [])].join(' ') || null;
             this.pendingWorkflowQueryID = agentID;
             this.StudioTab = 'canvas';
             await this.loadData();
@@ -507,6 +510,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     /** Opens a saved workflow inside the In-App Studio with full query-param persistence. */
     public OnOpenWorkflow(item: WorkflowListItem): void {
         this.IsCreating = false;
+        this.SaveWarning = null;
         this.ActiveStudioWorkflow = item;
         this.StudioTab = 'canvas';
         this.StudioRuns = [];
@@ -517,6 +521,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     }
 
     public OnBackToCatalog(): void {
+        this.SaveWarning = null;
         this.ActiveStudioWorkflow = null;
         this.StudioRuns = [];
         this.SelectedStudioRunID = null;

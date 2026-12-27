@@ -3,17 +3,17 @@ import {
     ExecuteAgentParams,
     BaseAgentNextStep,
     AgentSpec,
-    AgentActionSpec,
     AgentStep,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import { MJActionEntity, MJAIAgentEntity } from '@memberjunction/core-entities';
 import { LogError, RunView } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual, UUIDSet, IsValidUUID } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual, UUIDSet, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ValidateLoopStep, ValidateFlowGraph } from '../flow-step-validation';
-import { LOOP_AGENT_TYPE_ID, FLOW_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
+import { CollectAgentActionRefs, ValidateAgentActions } from '../agent-spec-actions';
+import { DiagnoseAgentSpec, ComputeAgentSpecDiff, FormatAgentSpecDiffMarkdown, LOOP_AGENT_TYPE_ID, FLOW_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
 
 /**
  * The model type a Decision step's prompt runs on: the name of an `MJ: AI Model Types` row, and what
@@ -69,11 +69,12 @@ export class AgentArchitectAgent extends BaseAgent {
         }
 
         // Apply payload changes to get the spec that would be sent forward
-        const payloadWithChanges = this.applyPayloadChanges<P>(currentPayload, nextStep);
+        const priorPayload = structuredClone(currentPayload) as AgentSpec & { modificationPlan?: string };
+        const payloadWithChanges = nextStep.newPayload ?? this.applyPayloadChanges<P>(currentPayload, nextStep);
 
         // The payload IS the AgentSpec
         const agentSpec = payloadWithChanges as AgentSpec;
-        const priorPayload = currentPayload as Partial<AgentSpec> & { modificationPlan?: string };
+
 
         console.log('🏗️ Architect Agent: Validating AgentSpec:', agentSpec ? `Name="${agentSpec.Name}"` : 'agentSpec is null/undefined');
 
@@ -81,8 +82,11 @@ export class AgentArchitectAgent extends BaseAgent {
         const validation = await this.validateAgentSpec(agentSpec, params);
 
         // Guard modification safety: never lose or mutate an existing persisted agent ID during edits
-        if (priorPayload?.modificationPlan && priorPayload.ID && IsValidUUID(priorPayload.ID)) {
-            if (!agentSpec?.ID || !UUIDsEqual(priorPayload.ID, agentSpec.ID)) {
+        const details = [...(validation.warnings ?? [])];
+        if (agentSpec && priorPayload?.ID && IsValidUUID(priorPayload.ID)) {
+            const diff = ComputeAgentSpecDiff(priorPayload, validation.correctedSpec ?? agentSpec);
+            details.push(FormatAgentSpecDiffMarkdown(diff));
+            if (!diff.AgentIDPreserved) {
                 validation.errors.push(
                     `❌ Modification mode must preserve the existing AgentSpec.ID ("${priorPayload.ID}"). Got "${agentSpec?.ID ?? ''}".`
                 );
@@ -95,22 +99,16 @@ export class AgentArchitectAgent extends BaseAgent {
             return {
                 ...nextStep,
                 step: 'Retry',
-                retryInstructions: this.formatValidationErrors(validation.errors),
+                retryInstructions: [this.formatValidationErrors(validation.errors), ...details].join('\n'),
                 newPayload: nextStep.newPayload
             };
         }
 
-        // If spec was auto-corrected, update the payload with corrected spec
-        if (validation.correctedSpec) {
-            console.log('✓ Architect Agent: Auto-corrected AgentSpec, updating payload');
-            return {
-                ...nextStep,
-                newPayload: validation.correctedSpec as P
-            };
-        }
-
-        console.log('✅ Architect Agent: AgentSpec validation passed');
-        return nextStep;
+        return {
+            ...nextStep,
+            ...(validation.correctedSpec ? { newPayload: validation.correctedSpec as P } : {}),
+            ...(details.length ? { reasoning: [nextStep.reasoning, ...details].filter(Boolean).join('\n') } : {}),
+        };
     }
 
     /**
@@ -120,7 +118,7 @@ export class AgentArchitectAgent extends BaseAgent {
     protected async validateAgentSpec(
         spec: AgentSpec,
         params: ExecuteAgentParams
-    ): Promise<{ errors: string[]; correctedSpec?: AgentSpec }> {
+    ): Promise<{ errors: string[]; warnings?: string[]; correctedSpec?: AgentSpec }> {
         const errors: string[] = [];
         let corrected = false;
 
@@ -154,13 +152,8 @@ export class AgentArchitectAgent extends BaseAgent {
         }
 
         // 2. Validate Actions (including Flow step ActionIDs and child sub-agent actions)
-        const allActionRefs = this.collectAllActionRefs(correctedSpec);
-        if (allActionRefs.length > 0) {
-            const actionValidation = await this.validateActions(allActionRefs, params);
-            if (actionValidation.errors.length > 0) {
-                errors.push(...actionValidation.errors);
-            }
-        }
+        const actionValidation = await this.validateActions(CollectAgentActionRefs(correctedSpec), params);
+        errors.push(...actionValidation.errors);
 
         // 3. Validate SubAgents if specified
         if (correctedSpec.SubAgents && correctedSpec.SubAgents.length > 0) {
@@ -240,8 +233,16 @@ export class AgentArchitectAgent extends BaseAgent {
             errors.push(`❌ InvocationMode must be "Any", "Sub-Agent", or "Top-Level", got: "${correctedSpec.InvocationMode}"`);
         }
 
+        const report = DiagnoseAgentSpec(correctedSpec, { Actions: actionValidation.actions, AgentTypeName: typeName });
+        const warnings: string[] = [];
+        for (const finding of report.Findings) {
+            if (finding.Severity === 'info' || errors.some(error => error.includes(finding.Message))) continue;
+            const message = `[${finding.Code}] ${finding.Path}: ${finding.Message} ${finding.Recommendation}`;
+            (finding.Severity === 'error' ? errors : warnings).push(message);
+        }
         return {
             errors,
+            warnings,
             correctedSpec: corrected ? correctedSpec : undefined
         };
     }
@@ -252,66 +253,9 @@ export class AgentArchitectAgent extends BaseAgent {
     protected async validateActions(
         actions: AgentSpec['Actions'],
         params: ExecuteAgentParams
-    ): Promise<{ errors: string[] }> {
-        const errors: string[] = [];
-
-        if (!actions || actions.length === 0) {
-            return { errors };
-        }
-
-        try {
-            const rv = RunView.FromMetadataProvider(params.provider);
-            const actionIds = actions
-                .map(a => a.ActionID)
-                .filter(id => id && id.trim().length > 0);
-
-            if (actionIds.length === 0) {
-                errors.push('❌ All actions must have an ActionID');
-                return { errors };
-            }
-
-            // Only UUIDs go into the filter; other values are reported below
-            const uuidActionIds = actionIds.filter(id => IsValidUUID(id));
-            let foundIds = new UUIDSet();
-            if (uuidActionIds.length > 0) {
-                const filter = uuidActionIds.map(id => `ID='${id}'`).join(' OR ');
-                const result = await rv.RunView<MJActionEntity>({
-                    EntityName: 'MJ: Actions',
-                    ExtraFilter: filter,
-                    ResultType: 'entity_object'
-                }, params.contextUser);
-
-                if (!result.Success) {
-                    LogError(`Agent Architect: failed to validate actions: ${result.ErrorMessage}`);
-                    errors.push('❌ Failed to validate actions. Please try again.');
-                    return { errors };
-                }
-                foundIds = new UUIDSet(result.Results.map(a => a.ID));
-            }
-
-            // Check which actions weren't found
-            for (const action of actions) {
-                if (!action.ActionID) {
-                    errors.push('❌ Action is missing ActionID field');
-                    continue;
-                }
-
-                if (!IsValidUUID(action.ActionID)) {
-                    errors.push(`❌ Action ID "${action.ActionID}" is not a valid UUID. Please use "Find Candidate Actions" or "List Actions" to get valid action IDs.`);
-                    continue;
-                }
-
-                if (!foundIds.Has(action.ActionID)) {
-                    errors.push(`❌ Action with ID "${action.ActionID}" not found in database. Please use "Find Candidate Actions" or "List Actions" to get valid action IDs.`);
-                }
-            }
-
-        } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : String(error);
-            errors.push(`❌ Error validating actions: ${msg}`);
-        }
-
-        return { errors };
+    ): Promise<{ errors: string[]; actions: MJActionEntity[] }> {
+        const result = await ValidateAgentActions(actions ?? [], params);
+        return { errors: result.Errors, actions: result.Actions };
     }
 
     /**
@@ -356,25 +300,6 @@ export class AgentArchitectAgent extends BaseAgent {
         } catch {
             errors.push('❌ AgentTypePromptParams is not valid JSON.');
         }
-    }
-
-    /**
-     * Collects every ActionID referenced by the spec — top-level Actions, Flow step ActionIDs,
-     * and child sub-agents recursively — so hallucinated action IDs cannot hide on Flow steps.
-     */
-    private collectAllActionRefs(spec: AgentSpec): AgentActionSpec[] {
-        const refs: AgentActionSpec[] = [...(spec.Actions ?? [])];
-        for (const step of spec.Steps ?? []) {
-            if (step.ActionID && step.ActionID.trim().length > 0) {
-                refs.push({ ActionID: step.ActionID, AgentActionID: '', Status: 'Active' });
-            }
-        }
-        for (const sub of spec.SubAgents ?? []) {
-            if (sub.Type === 'child' && sub.SubAgent) {
-                refs.push(...this.collectAllActionRefs(sub.SubAgent));
-            }
-        }
-        return refs;
     }
 
     /**
@@ -779,12 +704,13 @@ export class AgentArchitectAgent extends BaseAgent {
             }
         }
 
-        // Deduplicate Steps (for Flow agents) by Name
+        // Prefer stable IDs so edits survive a rename.
         if (spec.Steps && spec.Steps.length > 0) {
             const uniqueSteps = new Map<string, typeof spec.Steps[0]>();
             for (const step of spec.Steps) {
-                if (step.Name && !uniqueSteps.has(step.Name)) {
-                    uniqueSteps.set(step.Name, step);
+                const key = step.ID ? NormalizeUUID(step.ID) : step.Name;
+                if (key && !uniqueSteps.has(key)) {
+                    uniqueSteps.set(key, step);
                 }
             }
             if (uniqueSteps.size < spec.Steps.length) {
@@ -794,11 +720,11 @@ export class AgentArchitectAgent extends BaseAgent {
             }
         }
 
-        // Deduplicate Paths (for Flow agents) by OriginStepID + DestinationStepID
+        // Preserve parallel paths with different routing conditions or priorities.
         if (spec.Paths && spec.Paths.length > 0) {
             const uniquePaths = new Map<string, typeof spec.Paths[0]>();
             for (const path of spec.Paths) {
-                const key = `${path.OriginStepID}→${path.DestinationStepID}`;
+                const key = path.ID ? NormalizeUUID(path.ID) : JSON.stringify([path.OriginStepID, path.DestinationStepID, path.Condition, path.Priority]);
                 if (!uniquePaths.has(key)) {
                     uniquePaths.set(key, path);
                 }

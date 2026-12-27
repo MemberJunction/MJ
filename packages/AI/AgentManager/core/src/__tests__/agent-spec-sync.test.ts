@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-vi.mock('@memberjunction/core', () => ({
+vi.mock('@memberjunction/core', async (original) => ({
+  RunInEntityTransaction: (await original<typeof import('@memberjunction/core')>()).RunInEntityTransaction,
   Metadata: vi.fn().mockImplementation(() => ({
     GetEntityObject: vi.fn().mockResolvedValue({
       Load: vi.fn().mockResolvedValue(true),
@@ -75,10 +76,11 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
   SubAgentSpec: vi.fn(),
 }));
 
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { AgentSpecSync } from '../agent-spec-sync';
 
 describe('AgentSpecSync', () => {
-  const mockUser = { ID: 'user-1', Email: 'test@test.com' } as never;
+  const mockUser = { ID: 'user-1', Name: 'Claire Dubois' } as UserInfo;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -226,11 +228,11 @@ describe('AgentSpecSync', () => {
         Name: 'Test',
         MaxCostPerRun: 10.0,
         MaxTokensPerRun: 5000,
-        InvocationMode: 'Chat',
+        InvocationMode: 'Top-Level',
       });
       expect(sync.spec.MaxCostPerRun).toBe(10.0);
       expect(sync.spec.MaxTokensPerRun).toBe(5000);
-      expect(sync.spec.InvocationMode).toBe('Chat');
+      expect(sync.spec.InvocationMode).toBe('Top-Level');
     });
   });
 
@@ -519,50 +521,27 @@ describe('AgentSpecSync', () => {
       expect(savedRelEntity.ChatHandlingOption).toBe('Consult');
     });
 
-    it('should round-trip CategoryID and AgentTypePromptParams and preserve them when omitted on update', async () => {
-      const savedAgentEntity: Record<string, unknown> = {
+    it('writes constructor-supplied category, base and prompt parameters without preloaded values and keeps the owner', async () => {
+      const savedAgentEntity: Partial<import('@memberjunction/core-entities').MJAIAgentEntity> = {
         ID: '00000000-0000-4000-8000-000000000010',
-        CategoryID: '00000000-0000-4000-8000-000000000020',
-        AgentTypePromptParams: JSON.stringify({ enableBindingRequests: true }),
+        OwnerUserID: '00000000-0000-4000-8000-000000000040',
         Load: vi.fn().mockResolvedValue(true),
         Save: vi.fn().mockResolvedValue(true),
         Validate: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
       };
-
-      const mockProvider = {
+      const mockProvider = Object.assign({} as IMetadataProvider, {
         GetEntityObject: vi.fn().mockResolvedValue(savedAgentEntity),
-      } as unknown as import('@memberjunction/core').IMetadataProvider;
-
-      const mockUser = { ID: 'user-1' } as unknown as import('@memberjunction/core').UserInfo;
-      const sync = new AgentSpecSync({ Name: 'VIP Draft Agent' }, mockUser, mockProvider);
-      const internals = sync as unknown as {
-        mapEntitiesToRawSpec: (...args: unknown[]) => import('@memberjunction/ai-core-plus').AgentSpec;
-        saveAgentEntity: (validate: boolean) => Promise<string>;
-      };
-
-      const mapped = internals.mapEntitiesToRawSpec(
-        {
-          ID: '00000000-0000-4000-8000-000000000010',
-          Name: 'VIP Draft Agent',
-          CategoryID: '00000000-0000-4000-8000-000000000020',
-          AgentTypePromptParams: JSON.stringify({ enableBindingRequests: true }),
-          Status: 'Active',
-          InvocationMode: 'Any',
-        },
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-      );
-
-      expect(mapped.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
-      expect(mapped.AgentTypePromptParams).toEqual({ enableBindingRequests: true });
-
-      const saveSync = new AgentSpecSync(mapped, mockUser, mockProvider);
-      await (saveSync as unknown as typeof internals).saveAgentEntity(false);
+      });
+      const saveSync = new AgentSpecSync({
+        ID: savedAgentEntity.ID, Name: 'ICF Draft Agent',
+        BaseAgentID: '00000000-0000-4000-8000-000000000030',
+        CategoryID: '00000000-0000-4000-8000-000000000020',
+        AgentTypePromptParams: { enableBindingRequests: true },
+      }, mockUser, mockProvider);
+      await saveSync.SaveToDatabaseOrThrow();
+      expect(savedAgentEntity.Save).toHaveBeenCalledOnce();
+      expect(savedAgentEntity.OwnerUserID).toBe('00000000-0000-4000-8000-000000000040');
+      expect(savedAgentEntity.BaseAgentID).toBe('00000000-0000-4000-8000-000000000030');
       expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
       expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
 
@@ -570,13 +549,15 @@ describe('AgentSpecSync', () => {
       const updateWithoutOptional = new AgentSpecSync(
         {
           ID: '00000000-0000-4000-8000-000000000010',
-          Name: 'VIP Draft Agent Renamed',
+          Name: 'ICF Draft Agent Renamed',
           StartingPayloadValidationMode: 'Fail',
         },
         mockUser,
         mockProvider,
       );
-      await (updateWithoutOptional as unknown as typeof internals).saveAgentEntity(false);
+      await updateWithoutOptional.SaveToDatabaseOrThrow();
+      expect(savedAgentEntity.OwnerUserID).toBe('00000000-0000-4000-8000-000000000040');
+      expect(savedAgentEntity.BaseAgentID).toBe('00000000-0000-4000-8000-000000000030');
       expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
       expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
     });
@@ -587,7 +568,7 @@ describe('AgentSpecSync', () => {
       const sync = new AgentSpecSync({
         Name: 'Test Agent',
         Prompts: [
-          { PromptID: 'p-1', PromptText: 'Hello', PromptRole: 'System', PromptPosition: 'First' },
+          { ID: '', PromptName: 'ICF review', PromptTypeID: '', PromptDescription: '', PromptID: 'p-1', PromptText: 'ICF', PromptRole: 'System', PromptPosition: 'First' },
         ],
       });
       expect(sync.spec.Prompts).toHaveLength(1);

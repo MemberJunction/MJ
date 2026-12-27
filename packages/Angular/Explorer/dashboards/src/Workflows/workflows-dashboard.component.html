@@ -64,15 +64,19 @@
     </mj-page-header>
 
     <mj-page-body>
+      @if (SaveWarning) {
+        <mj-alert Variant="warning" [Message]="SaveWarning"></mj-alert>
+      }
       <div class="wf-studio-body">
         @if (StudioTab === 'canvas') {
           <mj-flow-agent-editor
+            [Provider]="ProviderToUse"
             [AgentID]="studioWf.ID"
             [EditMode]="true"
             [ShowSaveControls]="true"
             [DefaultViewMode]="'split'"
             [CanvasTitle]="null"
-            (Saved)="loadData()">
+            (FlowSaved)="loadData()">
           </mj-flow-agent-editor>
         } @else if (StudioTab === 'triggers') {
           <div class="wf-triggers-pane">

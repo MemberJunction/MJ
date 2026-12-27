@@ -26,7 +26,7 @@ const CONNECTED_ACCOUNT_GUIDANCE_RE =
 const PROTECTED_INBOX_ENTITY_RE =
     /\bmj:\s*inbox\s+(threads?|messages?|entity\s+links?|accounts?|rules?)\b/i;
 
-const RAW_INBOX_CRUD_RE = /\b(get\s+record|run\s+ad-?hoc\s+query)\b/i;
+const RAW_INBOX_CRUD_RE = /\b((?:get|create|update|delete)\s+record|run\s+ad-?hoc\s+query)\b/i;
 
 const MODIFICATION_ADDS_CAPABILITY_RE =
     /\b(add\s+(existing\s+)?action|add\s+(existing\s+|new\s+|child\s+|related\s+)?sub-?agent|append\s+to\s+`?(actions|subagents)`?)\b/i;
@@ -36,7 +36,7 @@ const FALLBACK_CONNECTED_ACCOUNT_GUIDANCE_VIOLATION = `❌ MISSING: Connected Ac
 **Why critical**: Your design accesses personal Connected Accounts / Inbox / Messaging / Calendar capabilities, but does not specify Connected Account binding and least-privilege scope requirements.
 **What to do**:
 1. Document which provider(s) are needed (from CONNECTED_ACCOUNT_TYPES, e.g. Microsoft 365, Google, Slack).
-2. Recommend the narrowest scope preset: **Read Only** (default), **Draft & Organize** (drafts/labels without sending), or **Full Send & Act** (only if explicitly requested, paired with user confirmation).
+2. Map the narrowest recommended bundle to the individual scopes in the Connect Account wizard. Use these labels as guidance only. **Read Only** (default), **Draft & Organize** (drafts/labels without sending), or **Full Send & Act** (only if explicitly requested, paired with user confirmation).
 3. Recommend setting \`AgentTypePromptParams: { "enableBindingRequests": true }\` on interactive Loop agents so MemberJunction can surface \`#8305\` Universal Binding Request Cards inline in chat.`;
 
 const FALLBACK_INBOX_BINDING_GUARD_VIOLATION = `❌ SECURITY VIOLATION: Raw CRUD action proposed for personal Inbox entities
@@ -201,13 +201,19 @@ export class PlanningDesignerAgent extends BaseAgent {
 
     /**
      * Checks that designs involving personal Connected Accounts or protected Inbox entities
-     * respect `#8324` Entity-Layer Binding Guard and document minimal-privilege scope presets.
+     * respect `#8324` Entity-Layer Binding Guard and document least-privilege scope requirements.
      */
     protected checkConnectedAccountAndSecurityRequirements(
         payload: PlanningDesignerPayload | null | undefined,
         violations: string[]
     ): void {
-        const outputPlan = (payload?.TechnicalDesign || payload?.modificationPlan || '').trim();
+        // A repair plan supersedes the old design. Remove only explicit disconnection clauses,
+        // keeping additions in the same sentence subject to both checks.
+        const plan = payload?.modificationPlan?.trim() || payload?.TechnicalDesign || '';
+        const outputPlan = plan.split(/(?:[.;!\n]|\b(?:and|then|but)\b)\s*/i)
+            .filter(clause => !/^\s*(?:[-*\d.)]+\s*)?(?:remove|detach|revoke|drop|disable)\s+(?:the\s+)?(?:action\s+)?[`*'"]*(?:get\s+record|run\s+ad-?hoc\s+query)\b/i.test(clause)
+                || /\b(?:add|attach|grant|use|enable|keep)\b/i.test(clause))
+            .join(' ').trim();
         if (outputPlan.length === 0) {
             return;
         }
@@ -219,7 +225,7 @@ export class PlanningDesignerAgent extends BaseAgent {
             );
         }
 
-        const fullContextText = this.getDesignText(payload);
+        const fullContextText = payload?.modificationPlan ? outputPlan : this.getDesignText(payload);
         if (CONNECTED_ACCOUNT_RE.test(fullContextText) && !CONNECTED_ACCOUNT_GUIDANCE_RE.test(outputPlan)) {
             violations.push(
                 RenderMetadataPromptTemplate(PLANNING_DESIGNER_RESEARCH_GATE_PROMPT_NAME, { section: 'connectedAccounts' }) ??

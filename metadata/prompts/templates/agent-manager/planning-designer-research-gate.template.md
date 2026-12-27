@@ -19,7 +19,7 @@
 **What to do**: Remove `Get Record` / `Run Ad-hoc Query` for Inbox access. Discover dedicated user-scoped Inbox or Communication actions via "Find Candidate Actions" and document the required per-user Connected Account binding + minimal scopes.{% elif section == "connectedAccounts" %}❌ MISSING: Connected Accounts & Least-Privilege Policy section
 
 **Why critical**: Your design accesses personal Connected Accounts / Inbox / Messaging / Calendar capabilities, but does not specify Connected Account binding and minimal-privilege scope requirements.
-**What to do**: Add a `## Connected Accounts & Security Policy` section naming the provider(s) from `CONNECTED_ACCOUNT_TYPES`, recommending the narrowest scope preset (**Read Only**, **Draft & Organize**, or **Full Send & Act** with confirmation), and setting `AgentTypePromptParams: { "enableBindingRequests": true }` on interactive Loop agents for `#8305` Universal Binding Request Cards.{% else %}## Research Requirements Not Met
+**What to do**: Add a `## Connected Accounts & Security Policy` section naming the provider(s) from `CONNECTED_ACCOUNT_TYPES`, mapping the narrowest recommended bundle to individual scopes in the Connect Account wizard (**Read Only**, **Draft & Organize**, or **Full Send & Act** with confirmation), and setting `AgentTypePromptParams: { "enableBindingRequests": true }` on interactive Loop agents for `#8305` Universal Binding Request Cards.{% else %}## Research Requirements Not Met
 
 You must conduct thorough research before finalizing your design:
 

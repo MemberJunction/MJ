@@ -20,7 +20,7 @@
  *
  * @module @memberjunction/task-graph
  */
-import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { type IEntityDataProvider, RunInEntityTransaction, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, ExcludeByUUIDs, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     MJActionEntity,
@@ -40,6 +40,7 @@ import {
     NormalizeInvocationType,
     NormalizeTriggers,
     ValidateWorkflowSpec,
+    type SaveAsWorkflowLoss,
     type WorkflowEntityEventTrigger,
     type WorkflowScheduleTrigger,
     type WorkflowSpec,
@@ -129,6 +130,8 @@ export function GroupEntityEventTriggers(events: readonly WorkflowEntityEventTri
 export type WorkflowSyncContext = {
     ContextUser: UserInfo;
     Provider: IMetadataProvider;
+    /** Reject partial reconciliation, including unsupported notifications and conversion losses. */
+    ThrowOnReconcileError?: boolean;
 };
 
 /**
@@ -138,8 +141,10 @@ export type WorkflowSyncContext = {
  * supplies an implementation backed by `AgentSpecSync`, which is the one place that writes an agent.
  */
 export type WorkflowAgentWriter = {
-    /** Creates or updates the Flow agent for this workflow. Returns its ID. */
-    PersistFlowAgent(spec: WorkflowSpec, context: WorkflowSyncContext): Promise<string>;
+    /** Legacy writers may return just the ID. New writers also report conversion losses. */
+    PersistFlowAgent(spec: WorkflowSpec, context: WorkflowSyncContext): Promise<string | {
+        AgentID?: string; Losses: SaveAsWorkflowLoss[]; ErrorMessage?: string;
+    }>;
 };
 
 export type WorkflowSyncResult = {
@@ -150,6 +155,7 @@ export type WorkflowSyncResult = {
     ScheduledJobIDs: string[];
     /** Triggers the spec asked for that this build cannot yet reconcile, stated rather than dropped. */
     Unreconciled: string[];
+    Losses: SaveAsWorkflowLoss[];
     ErrorMessage?: string;
 };
 
@@ -163,35 +169,38 @@ export class WorkflowSpecSync {
      * and a job pointing at an agent that does not exist would be a scheduled no-op — the failure
      * mode where everything looks configured and nothing ever runs.
      */
-    public async Persist(spec: WorkflowSpec, context: WorkflowSyncContext): Promise<WorkflowSyncResult> {
-        const validation = ValidateWorkflowSpec(spec);
-        if (!validation.Valid) {
-            const message = `Workflow "${spec?.name}" is invalid:\n${FormatWorkflowValidationErrors(validation.Errors)}`;
-            LogError(`[WorkflowSpecSync] ${message}`);
-            return { Success: false, ScheduledJobIDs: [], Unreconciled: [], ErrorMessage: message };
-        }
-
-        if (!this.agentWriter) {
-            const message =
-                'No workflow agent writer is registered on this host, so the workflow could not be saved. ' +
-                'Persisting a workflow requires the agent-authoring package to be loaded.';
-            LogError(`[WorkflowSpecSync] ${message}`);
-            return { Success: false, ScheduledJobIDs: [], Unreconciled: [], ErrorMessage: message };
-        }
-
+    public async Persist(
+        spec: WorkflowSpec, context: WorkflowSyncContext, options: { ThrowOnReconcileError?: boolean } = {},
+    ): Promise<WorkflowSyncResult> {
+        const strict = options.ThrowOnReconcileError ?? context.ThrowOnReconcileError ?? false;
+        const losses: SaveAsWorkflowLoss[] = [];
+        const unreconciled: string[] = [];
         try {
-            const agentID = await this.agentWriter.PersistFlowAgent(spec, context);
-            const { ScheduledJobIDs, Unreconciled } = await this.reconcileTriggers(spec, agentID, context);
-
-            LogStatus(
-                `[WorkflowSpecSync] Saved "${spec.name}" as agent ${agentID}; ` +
-                `${ScheduledJobIDs.length} scheduled job(s) reconciled.`,
-            );
-            return { Success: true, AgentID: agentID, ScheduledJobIDs, Unreconciled };
-        } catch (e) {
-            const message = e instanceof Error ? e.message : String(e);
-            LogError(`[WorkflowSpecSync] Persist failed for "${spec.name}": ${message}`);
-            return { Success: false, ScheduledJobIDs: [], Unreconciled: [], ErrorMessage: message };
+            const validation = ValidateWorkflowSpec(spec);
+            if (!validation.Valid) throw new Error(`Workflow "${spec?.name}" is invalid:\n${FormatWorkflowValidationErrors(validation.Errors)}`);
+            if (!context.ContextUser) throw new Error('Workflow save requires a context user.');
+            const writer = this.agentWriter;
+            if (!writer) throw new Error('No workflow agent writer is registered on this host.');
+            const provider: IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> = context.Provider;
+            if (strict && (provider.SupportsEntityTransactions !== true || typeof provider.BeginEntityTransaction !== 'function')) {
+                throw new Error('Strict workflow reconciliation requires entity transaction support.');
+            }
+            return await RunInEntityTransaction(provider, async () => {
+                const saved = await writer.PersistFlowAgent(spec, context);
+                const result = typeof saved === 'string' ? { AgentID: saved, Losses: [] } : saved;
+                losses.push(...result.Losses);
+                if (!result.AgentID || result.ErrorMessage) throw new Error(result.ErrorMessage ?? 'The agent writer returned no ID.');
+                if (strict && losses.length) throw new Error(losses.map(loss => loss.Detail).join('\n'));
+                const triggers = await this.reconcileTriggers(spec, result.AgentID, context);
+                unreconciled.push(...triggers.Unreconciled);
+                if (strict && unreconciled.length) throw new Error(unreconciled.join('\n'));
+                return { Success: true, AgentID: result.AgentID, ...triggers, Losses: losses };
+            });
+        } catch (error) {
+            if (strict) throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`[WorkflowSpecSync] Persist failed for "${spec?.name}": ${message}`);
+            return { Success: false, ScheduledJobIDs: [], Unreconciled: unreconciled, Losses: losses, ErrorMessage: message };
         }
     }
 
@@ -214,6 +223,7 @@ export class WorkflowSpecSync {
         const events = triggers.filter((t): t is WorkflowEntityEventTrigger => t.type === 'EntityEvent');
         const unreconciled = await this.reconcileEntityEvents(spec, events, agentID, context);
 
+        unreconciled.push(...this.notificationIssues(spec, schedules.length));
         const typeID = await this.resolveJobTypeID(context);
         const owned = await this.findOwnedJobs(typeID, agentID, context);
         const jobIDs: string[] = [];
@@ -234,7 +244,7 @@ export class WorkflowSpecSync {
                 jobIDs.push(job.ID);
                 LogStatus(`[WorkflowSpecSync] Disabled scheduled job ${job.ID} — its trigger is no longer in the workflow.`);
             } else {
-                LogError(`[WorkflowSpecSync] Could not disable scheduled job ${job.ID}: ${job.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                unreconciled.push(`Could not disable scheduled job ${job.ID}: ${job.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
         }
 
@@ -288,6 +298,7 @@ export class WorkflowSpecSync {
             { EntityName: 'MJ: Actions', ExtraFilter: `Name='${EXECUTE_AGENT_ACTION}'`, ResultType: 'entity_object' },
             context.ContextUser,
         );
+        if (!actionResult.Success) throw new Error(`Could not read Execute Agent action: ${actionResult.ErrorMessage}`);
         const action = actionResult.Results?.[0];
         if (!action) throw new Error(`the '${EXECUTE_AGENT_ACTION}' action is not present — has the metadata seed been pushed?`);
 
@@ -494,6 +505,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!bindingResult.Success) throw new Error(`Could not read trigger filters: ${bindingResult.ErrorMessage}`);
         const binding = bindingResult.Results?.[0] ?? null;
         const expression = filter?.trim() ?? '';
 
@@ -643,7 +655,7 @@ export class WorkflowSpecSync {
         const rv = RunView.FromMetadataProvider(context.Provider);
         const scopeFilter =
             `AND ScopeEntityID ${scope.EntityID ? `= '${scope.EntityID}'` : 'IS NULL'} ` +
-            `AND ScopeRecordID ${scope.RecordID ? `= '${scope.RecordID}'` : 'IS NULL'}`;
+            `AND ScopeRecordID ${scope.RecordID ? `= '${EscapeSQLString(scope.RecordID)}'` : 'IS NULL'}`;
 
         const result = await rv.RunView<MJEntityActionEntity>(
             {
@@ -653,6 +665,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!result.Success) throw new Error(`Could not read entity actions: ${result.ErrorMessage}`);
         const candidates = result.Results ?? [];
         if (candidates.length === 0) return null;
 
@@ -665,6 +678,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!params.Success) throw new Error(`Could not read entity action parameters: ${params.ErrorMessage}`);
         const mine = (params.Results ?? []).find((p) => p.Value != null && UUIDsEqual(p.Value, agentID));
         return mine ? candidates.find((c) => UUIDsEqual(c.ID, mine.EntityActionID)) ?? null : null;
     }
@@ -688,6 +702,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!result.Success) throw new Error(`Could not read invocations: ${result.ErrorMessage}`);
         const existing = result.Results?.[0];
         if (existing) {
             if (existing.Status !== 'Active' && !(await this.reactivate(existing))) {
@@ -729,6 +744,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!paramResult.Success) throw new Error(`Could not read action parameters: ${paramResult.ErrorMessage}`);
         const actionParam = paramResult.Results?.[0];
         if (!actionParam) {
             // Surfaced rather than left as a trigger that fires and does nothing useful.
@@ -743,6 +759,7 @@ export class WorkflowSpecSync {
             },
             context.ContextUser,
         );
+        if (!existingResult.Success) throw new Error(`Could not read existing action parameters: ${existingResult.ErrorMessage}`);
         const row = existingResult.Results?.[0]
             ?? await context.Provider.GetEntityObject<MJEntityActionParamEntity>('MJ: Entity Action Params', context.ContextUser);
         if (!existingResult.Results?.[0]) row.NewRecord();
@@ -789,13 +806,27 @@ export class WorkflowSpecSync {
             { EntityName: 'MJ: Scheduled Jobs', ExtraFilter: `JobTypeID='${typeID}'`, ResultType: 'entity_object' },
             context.ContextUser,
         );
-        if (!result.Success) return [];
+        if (!result.Success) throw new Error(`Could not read scheduled jobs: ${result.ErrorMessage}`);
 
         return (result.Results ?? []).filter((job) => {
             const cfg = SafeJSONParse<Record<string, string>>(job.Configuration ?? '');
             const owner = cfg?.[WORKFLOW_OWNER_KEY];
             return !!owner && UUIDsEqual(owner, agentID);
         });
+    }
+
+    private notificationIssues(spec: WorkflowSpec, scheduleCount: number): string[] {
+        const requested = spec.notifications;
+        if (!requested) return [];
+        const issues: string[] = [];
+        if (!scheduleCount || NormalizeTriggers(spec).some(trigger => trigger.type !== 'Schedule')) {
+            issues.push('Run notifications are only supported for scheduled triggers.');
+        }
+        if (requested.condition === 'OnChange') issues.push('Scheduled jobs cannot deliver OnChange notifications.');
+        if (new UUIDSet(requested.recipients).Size > 1) {
+            issues.push('Scheduled jobs support a single notification recipient. No notification was enabled.');
+        }
+        return issues;
     }
 
     /** Creates or updates one owned Scheduled Job so it matches the trigger. */
@@ -818,15 +849,24 @@ export class WorkflowSpecSync {
         job.Description = spec.description ?? null;
         job.CronExpression = trigger.cron;
         job.Timezone = trigger.timezone ?? null;
-        job.Configuration = JSON.stringify({ [WORKFLOW_OWNER_KEY]: agentID, AgentID: agentID });
+        job.Configuration = JSON.stringify({
+            [WORKFLOW_OWNER_KEY]: agentID, AgentID: agentID, Notifications: spec.notifications,
+        });
         // The spec's own status governs. A Draft or Paused workflow persists its schedule but does
         // not fire — which is what lets someone build the whole thing, look at it, and then turn it on.
         job.Status = spec.status === 'Active' ? 'Active' : 'Disabled';
 
-        if (spec.notifications) {
-            job.NotifyOnFailure = true;
-            job.NotifyOnSuccess = spec.notifications.condition === 'Always';
-        }
+        // ScheduledJobEngine targets one NotifyUserID (null selects the owner). Never silently
+        // substitute a different recipient or approximate change detection by notifying on failure.
+        const notifications = spec.notifications;
+        const recipients = new UUIDSet(notifications?.recipients ?? []);
+        const deliver = !!notifications && notifications.condition !== 'OnChange' && recipients.Size <= 1;
+        job.NotifyUserID = deliver ? notifications.recipients[0] ?? null : null;
+        // Workflow notifications are in-app. Do not inherit a stale email opt-in from a previous job.
+        job.NotifyViaEmail = false;
+        job.NotifyViaInApp = deliver;
+        job.NotifyOnFailure = deliver;
+        job.NotifyOnSuccess = deliver && notifications.condition === 'Always';
 
         if (!(await job.Save())) {
             throw new Error(

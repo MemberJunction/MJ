@@ -41,6 +41,13 @@ describe('ValidateWorkflowSpec', () => {
         expect(ValidateWorkflowSpec(spec()).Valid).toBe(true);
     });
 
+    it('allows an empty draft without letting a blank workflow go live', () => {
+        const blank = graph({ tasks: [] });
+        expect(codes(spec({ graph: blank }))).toEqual([]);
+        expect(codes(spec({ graph: blank, status: 'Active' }))).toContain('InvalidGraph');
+        expect(codes(spec({ graph: graph({ tasks: [], workflowName: '' }) }))).toContain('InvalidGraph');
+    });
+
     it('requires a name', () => {
         expect(codes(spec({ name: '   ' }))).toContain('MissingName');
     });

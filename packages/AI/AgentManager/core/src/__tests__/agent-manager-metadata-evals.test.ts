@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { IsValidUUID } from '@memberjunction/global';
+import { ParseLookupPairs, SplitLookupReference } from '../../../../../MetadataSync/src/lib/lookup-reference';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { UserInfo } from '@memberjunction/core';
+import { IsValidUUID, UUIDSet } from '@memberjunction/global';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
 
@@ -28,7 +31,69 @@ function collectPrimaryKeys(node: unknown, out: string[] = []): string[] {
     return out;
 }
 
+function lookup(value: string) {
+    const split = SplitLookupReference(value.slice('@lookup:'.length));
+    const pairs = split && ParseLookupPairs(split.CriteriaText);
+    if (!value.startsWith('@lookup:') || !split || !pairs) throw new Error(`Malformed lookup ${value}`);
+    return { Entity: split.EntityName, Fields: Object.fromEntries(pairs.map(pair => [pair.Name, pair.Value])) };
+}
+
 describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framework evals', () => {
+    it('applies MetadataSync predicate splitting before resolving test names', () => {
+        expect(() => lookup('@lookup:MJ: Tests.Name=ICF & review')).toThrow('Malformed lookup');
+        expect(lookup('@lookup:MJ: Tests.Name=ICF&Status=Active?allowDefer').Fields).toEqual({ Name: 'ICF', Status: 'Active' });
+    });
+
+    it('ships an instantiable root Flow template with no template-level instance cap', () => {
+        const [template] = readJson<Array<{ primaryKey: { ID: string }; fields: Record<string, string> }>>(
+            'metadata/agents/.flow-workflow-base-template.json');
+        expect(IsValidUUID(template.primaryKey.ID)).toBe(true);
+        expect(template).not.toHaveProperty('sync');
+        expect(template.fields).toMatchObject({
+            Name: 'Flow Workflow Base Template', TypeID: '@lookup:MJ: AI Agent Types.Name=Flow',
+            Status: 'Active', InstantiationMode: 'Required', ExposeAsAction: false,
+        });
+        expect(JSON.stringify(template)).not.toContain('maxInstancesPerUser');
+        expect(template).not.toHaveProperty('relatedEntities');
+        const agent = { ID: template.primaryKey.ID, BaseAgentID: null, OwnerUserID: null };
+        const user = Object.assign(new UserInfo(), { ID: '00000000-0000-4000-8000-000000000032' });
+        expect(AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, [agent], [], user)).toMatchObject({
+            canRun: true, canInstantiate: true, canEdit: false,
+        });
+    });
+
+    it('routes all four prompts through active Neon, Helium and Astra vendors in order', () => {
+        type ModelRow = { fields: { ModelID: string; VendorID: string; Status: string }; primaryKey: { ID: string } };
+        const prompts = readJson<Array<{ fields: { Name: string }; relatedEntities: { 'MJ: AI Prompt Models': ModelRow[] } }>>(
+            'metadata/prompts/.agent-manager-prompts.json');
+        expect(prompts.map(p => p.fields.Name)).toEqual(['Agent Manager', 'Requirements Analyst Agent',
+            'Planning Designer Agent', 'Architect Agent'].map(name => name + ' - Main Prompt'));
+        const models = readJson<Array<{ fields: { Name: string }; relatedEntities: { 'MJ: AI Model Vendors': ModelRow[] } }>>(
+            'metadata/ai-models/.ai-models.json');
+        const route = (model: string, vendor: string, Priority: number, effort?: number) => ({
+            PromptID: '@parent:ID', ModelID: '@lookup:MJ: AI Models.Name=' + model,
+            VendorID: '@lookup:MJ: AI Vendors.Name=' + vendor, Priority, Status: 'Active',
+            ...(effort ? { EffortLevel: effort } : {}),
+        });
+        for (const prompt of prompts) {
+            const rows = prompt.relatedEntities['MJ: AI Prompt Models'];
+            expect(rows.map(row => row.fields)).toEqual([
+                route('Gemini 4 Neon', 'Google', 20, 50), route('Gemini 4 Neon', 'Vertex AI', 19, 50),
+                route('Gemini Helium', 'Google', 18), route('Gemini Helium', 'Vertex AI', 17),
+                route('GPT-6.3 Astra', 'OpenAI', 16, 50),
+            ]);
+            for (const row of rows) {
+                expect(row).not.toHaveProperty('sync');
+                expect(IsValidUUID(row.primaryKey.ID)).toBe(true);
+                const model = models.find(m => m.fields.Name === lookup(row.fields.ModelID).Fields.Name);
+                expect(model?.relatedEntities['MJ: AI Model Vendors'].some(v =>
+                    v.fields.VendorID === row.fields.VendorID && v.fields.Status === 'Active')).toBe(true);
+            }
+        }
+        const ids = collectPrimaryKeys(prompts);
+        expect(new UUIDSet(ids).Size).toBe(ids.length);
+    });
+
     it('wires grounded data sources, enableBindingRequests, and Agent Manager Quality rubric in .agent-manager.json', () => {
         const agents = readJson<Array<{ fields: Record<string, unknown>; relatedEntities: Record<string, unknown[]> }>>(
             'metadata/agents/.agent-manager.json',
@@ -136,7 +201,7 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
         }
 
         const suite = readJson<{
-            fields: { Name: string };
+            fields: { Name: string; RubricID: string };
             relatedEntities: {
                 'MJ: Test Suite Tests': Array<{ fields: { TestID: string; Sequence: number } }>;
             };
@@ -145,12 +210,14 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
 
         expect(suite.sync).toBeUndefined();
         expect(suite.fields.Name).toBe('Agent Manager Evaluation Suite');
+        expect(suite.fields.RubricID).toBe('@lookup:MJ: Rubrics.Name=Agent Manager Quality');
         const members = suite.relatedEntities['MJ: Test Suite Tests'];
         expect(members).toHaveLength(7);
 
         for (const member of members) {
-            const targetName = member.fields.TestID.replace('@lookup:MJ: Tests.Name=', '');
-            expect(testNames.has(targetName)).toBe(true);
+            const target = lookup(member.fields.TestID);
+            expect(target.Entity).toBe('MJ: Tests');
+            expect(testNames.delete(target.Fields.Name)).toBe(true);
         }
         allUuids.push(...collectPrimaryKeys(suite));
 
@@ -165,12 +232,13 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
         for (const id of allUuids) {
             expect(IsValidUUID(id)).toBe(true);
         }
-        expect(new Set(allUuids.map((id) => id.toLowerCase())).size).toBe(allUuids.length);
+        expect(new UUIDSet(allUuids).Size).toBe(allUuids.length);
     });
 
     it('verifies every @file: reference and key @lookup: target in touched Agent Manager metadata files resolves locally', () => {
         const metadataFiles = [
             'metadata/agents/.agent-manager.json',
+            'metadata/agents/.flow-workflow-base-template.json',
             'metadata/prompts/.agent-manager-prompts.json',
             'metadata/prompts/.rubric-judge-prompts.json',
             'metadata/rubrics/.agent-manager-quality.json',
@@ -184,6 +252,7 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
         ];
 
         const checkFileRefs = (node: unknown, dir: string): void => {
+            if (typeof node === 'string' && node.startsWith('@lookup:')) lookup(node);
             if (typeof node === 'string' && node.startsWith('@file:')) {
                 const target = path.resolve(dir, node.slice('@file:'.length));
                 expect(fs.existsSync(target), `Missing @file target: ${node} from ${dir}`).toBe(true);
@@ -212,10 +281,10 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
         const meetsScale = readJson<{ relatedEntities: { 'MJ: Rubric Scale Levels': Array<{ primaryKey: { ID: string } }> } }>(
             'metadata/rubric-scales/.meets.json',
         );
-        const validLevelIds = new Set(meetsScale.relatedEntities['MJ: Rubric Scale Levels'].map((l) => l.primaryKey.ID));
+        const validLevelIds = new UUIDSet(meetsScale.relatedEntities['MJ: Rubric Scale Levels'].map((l) => l.primaryKey.ID));
         const qualityRaw = fs.readFileSync(path.join(REPO_ROOT, 'metadata/rubrics/.agent-manager-quality.json'), 'utf8');
         for (const match of qualityRaw.matchAll(/"ScaleLevelID":\s*"([^"]+)"/g)) {
-            expect(validLevelIds.has(match[1]), `Unknown ScaleLevelID ${match[1]}`).toBe(true);
+            expect(validLevelIds.Has(match[1]), `Unknown ScaleLevelID ${match[1]}`).toBe(true);
         }
     });
 });

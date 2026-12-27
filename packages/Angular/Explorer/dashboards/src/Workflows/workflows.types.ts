@@ -6,6 +6,7 @@
  *
  * @module @memberjunction/ng-dashboards
  */
+import type { TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntity, MJTaskEntity } from '@memberjunction/core-entities';
 import type { BlueprintSvgLayout, RunSparkBar } from './workflow-blueprint.util';
 
@@ -134,6 +135,7 @@ export type WorkflowListItem = {
     /** How it starts — reconciled from Scheduled Jobs / Entity Actions, or "On demand". */
     TriggerSummary: string;
     TriggerKind?: WorkflowTriggerKind;
+    HasEventTrigger?: boolean;
     UpdatedAt: Date | null;
     IconClass?: string;
     StepCount?: number;
@@ -165,5 +167,5 @@ export type WorkflowDraftRequest = {
     /** The run being promoted, for `past-run`. */
     SourceRunID?: string;
     /** Drafted or projected steps ready for saving into the studio. */
-    Draft?: { workflowName: string; reasoning?: string; tasks: unknown[] };
+    Draft?: TaskGraphSpec;
 };

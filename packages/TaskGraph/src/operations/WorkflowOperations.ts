@@ -27,6 +27,7 @@ import {
     FormatWorkflowValidationErrors,
     ValidateWorkflowSpec,
     type WorkflowSpec,
+    type SaveAsWorkflowLoss,
 } from '@memberjunction/ai-core-plus';
 import { WorkflowSpecSync, type WorkflowAgentWriter } from '../WorkflowSpecSync';
 
@@ -60,7 +61,7 @@ export class WorkflowSaveServerOperation extends WorkflowSaveOperation {
         input: WorkflowSaveInput,
         provider: IMetadataProvider,
         user: UserInfo,
-    ): Promise<WorkflowSaveOutput> {
+    ): Promise<WorkflowSaveOutput & { Losses: SaveAsWorkflowLoss[] }> {
         if (!input?.spec) throw new Error('spec is required');
 
         const spec: WorkflowSpec = input.spec;
@@ -72,6 +73,7 @@ export class WorkflowSaveServerOperation extends WorkflowSaveOperation {
         return {
             success: result.Success,
             agentID: result.AgentID,
+            Losses: result.Losses,
             scheduledJobIDs: result.ScheduledJobIDs,
             // Surfaced, not swallowed: a user who asked for "run this when an invoice changes" and
             // got a workflow that never fires has no way to discover why from the UI alone.

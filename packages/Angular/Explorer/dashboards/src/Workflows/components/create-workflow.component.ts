@@ -167,12 +167,13 @@ export class CreateWorkflowComponent {
         };
 
         if (request.Mode === 'blank') {
-            this.Created.emit(request);
+            this.Created.emit({ ...request, Draft: { workflowName: request.Name, tasks: [] } });
             return;
         }
 
         if (request.Mode === 'past-run') {
-            this.Created.emit({ ...request, Draft: this.PreviewSpec ?? undefined });
+            if (this.PreviewSpec?.tasks.length) this.Created.emit({ ...request, Draft: this.PreviewSpec });
+            else this.DraftError = 'Select a run with steps to use as a starting point.';
             return;
         }
 
@@ -188,7 +189,8 @@ export class CreateWorkflowComponent {
         this.cdr.markForCheck();
         try {
             const draft = await this.draftSteps(request);
-            this.Created.emit({ ...request, Draft: draft ?? undefined });
+            if (draft?.tasks.length) this.Created.emit({ ...request, Draft: draft });
+            else this.DraftError ??= 'No steps were drafted. Try again or start blank.';
         } finally {
             this.IsDrafting = false;
             this.cdr.markForCheck();
