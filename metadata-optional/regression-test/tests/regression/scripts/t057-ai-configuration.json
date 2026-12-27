@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "70a491c8",
-  "RecordedAt": "2026-12-02T07:38:11.914Z",
+  "RecordedAt": "2026-12-26T23:05:24.136Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications and switch to AI.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the page. I need to click 'Not now' to dismiss it before opening the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Next I will open the application switcher dropdown next to the logo to switch to the AI application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'AI' is listed as element [28]. I will click it to switch to the AI application.",
+      "Instruction": "The application switcher modal is open, and 'AI' is listed as element [34]. I will click it to switch to the AI application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[24]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 811,
-            "XMax": 1063,
-            "YMax": 890
+            "XMin": 502,
+            "YMin": 1002,
+            "XMax": 778,
+            "YMax": 1081
           }
         }
       },
@@ -68,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in the AI application Overview page. I will click 'Open Configuration' [17] to navigate to the Configuration section.",
+      "Instruction": "We are on the AI Administration Overview page. The Configuration card is visible at the bottom right as element [18] ('Open Configuration'). I will click it to navigate to the Configuration section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -96,7 +119,33 @@
       }
     },
     {
-      "Instruction": "We are on the AI Configuration page in Grid View. To complete the first checkpoint (config-card-expansion), I will click the 'Default' configuration card's header [33] to expand it inline and reveal n",
+      "Instruction": "We are on the AI Configuration page in grid view. I will dismiss the Guided Tour popup by clicking 'Not now' [36], and click the header of the 'Canon Extraction Draft' configuration card [37] to expan",
+      "UrlBefore": "http://localhost:4200/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "We are on the AI Configuration page in grid view. I will dismiss the Guided Tour popup by clicking 'Not now' [36], and click the header of the 'Canon Extraction Draft' configuration card [37] to expan",
       "UrlBefore": "http://localhost:4200/app/ai/Configuration",
       "Action": {
         "Method": "click",
@@ -104,7 +153,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "Default\nDefault\nACTIVE",
+          "Name": "Canon Extraction Draft\nACTIVE",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 25,
@@ -116,12 +165,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'Default' configuration card is now expanded inline, revealing Linked Prompts and Configuration Parameters. I will set checkpointReached to 'config-card-expansion' and click the card header [29] a",
+      "Instruction": "The 'Canon Extraction Draft' configuration card is now expanded inline, revealing Parameters, Created/Updated dates, Linked Prompts, and Configuration Parameters. I am marking checkpoint 'config-card-",
       "UrlBefore": "http://localhost:4200/app/ai/Configuration",
       "Action": {
         "Method": "click",
@@ -129,7 +177,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "Default\nDefault\nACTIVE",
+          "Name": "Canon Extraction Draft\nACTIVE",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 25,
@@ -146,7 +194,7 @@
       }
     },
     {
-      "Instruction": "The 'Default' configuration card is now collapsed. Next, for the 'config-detail-and-view-toggle' checkpoint, I will click the 'List View' button [16] to switch from Grid View to List View.",
+      "Instruction": "The 'Canon Extraction Draft' card is now collapsed, completing checkpoint 1 (config-card-expansion). Now I will click the List View toggle button [17] to switch from Grid to List view for checkpoint 2",
       "UrlBefore": "http://localhost:4200/app/ai/Configuration",
       "Action": {
         "Method": "click",
@@ -168,11 +216,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Configuration?view=list"
       }
     },
     {
-      "Instruction": "We are now in List View showing the configurations table. Next, I will click the 'Grid View' button [15] to switch back to Grid View as part of the 'config-detail-and-view-toggle' checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/ai/Configuration",
+      "Instruction": "The page is now in List View showing a table of configurations. Next I will click the Grid View button [16] to switch back to the card grid layout, and then open a configuration's Details panel to com",
+      "UrlBefore": "http://localhost:4200/app/ai/Configuration?view=list",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -192,14 +243,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+        "UrlPattern": "http://localhost:4200/app/ai/Configuration?view=list"
       },
-      "CheckpointsSeen": [
-        "config-card-expansion"
-      ]
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+      }
     },
     {
-      "Instruction": "We are back in Grid View on the Configuration page. I will click 'View Details' [17] on the Default configuration card to open its detail panel.",
+      "Instruction": "We are back in Grid View after switching Grid -> List -> Grid. Now I will click the 'Details' button ([18] View Details) on the 'Canon Extraction Draft' card to open its detail panel showing status, d",
       "UrlBefore": "http://localhost:4200/app/ai/Configuration",
       "Action": {
         "Method": "click",
@@ -211,9 +262,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/button[1]",
           "BoundingBox": {
             "XMin": 391,
-            "YMin": 411,
+            "YMin": 458,
             "XMax": 485,
-            "YMax": 444
+            "YMax": 491
           }
         }
       },
@@ -232,6 +283,7 @@
     }
   ],
   "EndCheckpoints": [
-    "config-detail-and-view-toggle"
+    "config-detail-and-view-toggle",
+    "config-card-expansion"
   ]
 }

@@ -21,6 +21,36 @@ describe('NoConsoleErrorsOracle', () => {
         expect(r.passed).toBe(true);
     });
 
+    const warning = { type: 'console', level: 'warning', message: 'REDUNDANT DATA LOADING' };
+
+    it('ignores console warnings by default without attributing them to the ignore list', async () => {
+        const r = await oracle.evaluate(input({ browserDiagnostics: [warning] }), {});
+        expect(r.passed).toBe(true);
+        expect(r.message).not.toContain('ignore list');
+    });
+
+    it('fails on console warnings only with explicit opt-in and still honors exclusions', async () => {
+        const observed = input({ browserDiagnostics: [warning] });
+        const strict = await oracle.evaluate(observed, { failOnWarning: true });
+        expect(strict.passed).toBe(false);
+        expect(strict.message).toContain('console/warning: REDUNDANT DATA LOADING');
+        expect((await oracle.evaluate(observed, { failOnWarning: false })).passed).toBe(true);
+        expect((await oracle.evaluate(observed, { failOnWarning: true, ignore: ['REDUNDANT'] })).passed).toBe(true);
+    });
+
+    it.each([
+        { type: 'console', level: 'error', message: 'console failure' },
+        { type: 'console', message: 'unspecified level' },
+        { type: 'pageerror', message: 'uncaught exception' },
+        { type: 'requestfailed', message: 'network error' },
+        { type: 'crash', message: 'renderer crashed' },
+    ])('reports $message even when mixed with a warning', async diagnostic => {
+        const r = await oracle.evaluate(input({ browserDiagnostics: [warning, diagnostic] }), {});
+        expect(r.passed).toBe(false);
+        expect(r.details).toEqual({ count: 1, events: [diagnostic] });
+        expect(r.message).not.toContain(warning.message);
+    });
+
     it('fails on a console error / failed request', async () => {
         const r = await oracle.evaluate(input({
             browserDiagnostics: [

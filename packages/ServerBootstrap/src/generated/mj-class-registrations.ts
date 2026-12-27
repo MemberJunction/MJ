@@ -1613,7 +1613,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1676,6 +1676,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3837,6 +3838,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -4025,11 +4027,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
-    MJArtifactGuestShareLinkEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
@@ -4229,11 +4231,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ToursGetSurfaceToursServerOperation,
     ToursPublishTourServerOperation,
     ToursRecordEventsServerOperation,
-    DockerRenderDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
     RemoteRenderDriver,
@@ -4433,11 +4435,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
-    ReplyToInboundMessageAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -4637,11 +4639,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
     DiagnosticsSendBundleServerOperation,
-    DiagnosticsServerMiddleware,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    DiagnosticsServerMiddleware,
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
     DiagnosticsUploadClientCaptureServerOperation,
@@ -4650,7 +4652,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueServerExtension,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -4669,7 +4670,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2006;
+export const CLASS_REGISTRATIONS_COUNT = 2007;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

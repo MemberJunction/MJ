@@ -47,6 +47,7 @@ import { EvaluateReadOnlyActionToolPolicy } from './AgentActionToolPolicyHelper'
 import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
 import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeStepToolAnswer';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
+import { RecordDeterministicBindingRequestFromAction } from '../../actionable-commands/deterministic-binding-request.helper';
 
 /**
  * Execution collaborator owned by {@link AgentActionsHelper}.
@@ -176,6 +177,7 @@ export class AgentActionExecutionHelper {
                     ),
             });
             actionsHelper.RecordDispatchOutcome(ctx, params, action, actionEntity, result, normalizedParams, skipBreaker);
+            RecordDeterministicBindingRequestFromAction(ctx, params, result);
             return result;
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);

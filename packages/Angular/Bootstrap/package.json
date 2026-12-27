@@ -49,6 +49,7 @@
     "@memberjunction/ng-auth-services": "6.3.0-edge.7",
     "@memberjunction/ng-base-forms": "6.3.0-edge.7",
     "@memberjunction/ng-clustering": "6.3.0-edge.7",
+    "@memberjunction/ng-connected-accounts": "6.3.0-edge.7",
     "@memberjunction/ng-conversations": "6.3.0-edge.7",
     "@memberjunction/ng-core-entity-forms": "6.3.0-edge.7",
     "@memberjunction/ng-dashboard-viewer": "6.3.0-edge.7",
