@@ -2531,7 +2531,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (54 classes)
+// @memberjunction/server (52 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2580,8 +2580,6 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4669,8 +4667,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4713,7 +4709,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2026;
+export const CLASS_REGISTRATIONS_COUNT = 2024;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

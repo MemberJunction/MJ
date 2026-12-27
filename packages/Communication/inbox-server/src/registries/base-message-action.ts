@@ -332,10 +332,11 @@ function normalizeOffer(
 function validateAndNormalizeInputs(
   offer: InboxMessageActionOffer,
   rawInputs: Record<string, unknown> | undefined,
-): { Ok: true; Inputs: Record<string, unknown> } | { Ok: false; ErrorMessage: string } {
+): { Ok: true; Inputs: Record<string, unknown> | undefined } | { Ok: false; ErrorMessage: string } {
   const fields = offer.InputFields ?? [];
   if (fields.length === 0) {
-    return { Ok: true, Inputs: rawInputs ? { ...rawInputs } : {} };
+    // 1-click offers accept no client-supplied inputs; never forward arbitrary unvalidated keys.
+    return { Ok: true, Inputs: undefined };
   }
 
   const provided = rawInputs ?? {};
@@ -360,7 +361,10 @@ function validateSingleInputField(
   rawVal: unknown,
 ): { Ok: true; Value: unknown } | { Ok: false; ErrorMessage: string } {
   if (field.Type === 'checkbox') {
-    const boolVal = Boolean(rawVal);
+    if (rawVal !== undefined && rawVal !== null && typeof rawVal !== 'boolean') {
+      return { Ok: false, ErrorMessage: `'${field.Label}' must be a boolean.` };
+    }
+    const boolVal = rawVal === true;
     if (field.Required && !boolVal) {
       return { Ok: false, ErrorMessage: `'${field.Label}' must be confirmed to continue.` };
     }
@@ -389,8 +393,15 @@ function validateSingleInputField(
     return { Ok: true, Value: undefined };
   }
 
-  if (field.Type === 'select' && field.Options && field.Options.length > 0) {
-    const allowed = field.Options.some((opt) => opt.Value === strVal);
+  if (field.Type === 'date') {
+    if (!Number.isFinite(Date.parse(strVal))) {
+      return { Ok: false, ErrorMessage: `'${field.Label}' must be a valid date.` };
+    }
+  }
+
+  if (field.Type === 'select') {
+    const options = field.Options ?? [];
+    const allowed = options.length > 0 && options.some((opt) => opt.Value === strVal);
     if (!allowed) {
       return { Ok: false, ErrorMessage: `Invalid selection for '${field.Label}'.` };
     }
@@ -580,11 +591,9 @@ export class InboxMessageActionRegistry {
     }
 
     try {
-      const result = await runWithTimeout(
-        plugin.Execute(ctx, matchedOffer.OfferID, validatedInputs.Inputs),
-        this.pluginTimeoutMs,
-        `${plugin.ActionKey}:${matchedOffer.OfferID}`,
-      );
+      // Do NOT race Execute() against a short read timeout: abandoning an un-cancellable write
+      // causes false failures and duplicate retries while the underlying write still commits.
+      const result = await plugin.Execute(ctx, matchedOffer.OfferID, validatedInputs.Inputs);
       return result;
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);

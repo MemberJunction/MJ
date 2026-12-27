@@ -6486,7 +6486,9 @@ export class InboxService {
     | { Status: 'ok'; Context: InboxMessageActionContext }
   > {
     const effectiveAgentId =
-      trustedAgentId ?? AgentExecutionContext.Instance.GetCurrent()?.AgentID ?? null;
+      (trustedAgentId?.trim() || null) ??
+      AgentExecutionContext.Instance.GetCurrent()?.AgentID ??
+      null;
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, effectiveAgentId);
     if (gated.Status === 'not_found') {
       return { Status: 'not_found', ErrorMessage: 'Thread not found.' };
@@ -6531,16 +6533,23 @@ export class InboxService {
       canReadLinkDisplayName,
     );
 
+    const safeMessages = IsSharedGrant
+      ? await Promise.all(
+          rawMessages.map((m) =>
+            this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+          ),
+        )
+      : rawMessages;
+    const safeMessage = targetMsg
+      ? safeMessages.find((m) => UUIDsEqual(m.ID, targetMsg.ID)) ?? null
+      : null;
+
     const linkedRecords = this.buildActionLinkedRecords(provider, verifiedLinks);
-    const { Sender, Participants } = this.extractActionParticipants(rawMessages, targetMsg);
+    const { Sender, Participants } = this.extractActionParticipants(safeMessages, safeMessage);
 
     const safeThread = IsSharedGrant
       ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
       : rawThread;
-    const safeMessage =
-      targetMsg && IsSharedGrant
-        ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', targetMsg)
-        : targetMsg;
 
     return {
       Status: 'ok',
@@ -6582,15 +6591,19 @@ export class InboxService {
 
   private buildActionLinkedRecords(
     provider: IMetadataProvider,
-    verifiedLinks: ReadonlyArray<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }>,
+    verifiedLinks: ReadonlyArray<{
+      Link: MJInboxEntityLinkEntity;
+      VerifiedDisplayName: string | null;
+      Allowed: boolean;
+    }>,
   ): InboxMessageActionLinkedRecord[] {
     const entityNameById = new UUIDMap<string>();
     for (const ent of provider.Entities ?? []) {
       entityNameById.Set(ent.ID, ent.Name);
     }
     const out: InboxMessageActionLinkedRecord[] = [];
-    for (const { Link: link, VerifiedDisplayName } of verifiedLinks) {
-      if (link.State === 'Dismissed' || link.State === 'Retracted') {
+    for (const { Link: link, VerifiedDisplayName, Allowed } of verifiedLinks) {
+      if (!Allowed || link.State === 'Dismissed' || link.State === 'Retracted') {
         continue;
       }
       const entityName = entityNameById.Get(link.TargetEntityID) ?? link.TargetEntity ?? '';
@@ -6602,7 +6615,7 @@ export class InboxService {
         EntityID: link.TargetEntityID,
         EntityName: entityName,
         RecordID: link.TargetRecordID,
-        DisplayName: VerifiedDisplayName ?? link.TargetDisplayName ?? null,
+        DisplayName: VerifiedDisplayName,
         LinkType: link.LinkKind,
         State: link.State,
       });
@@ -8988,12 +9001,18 @@ export class InboxService {
     user: UserInfo,
     links: ReadonlyArray<MJInboxEntityLinkEntity>,
     canReadLinkDisplayName: boolean,
-  ): Promise<Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }>> {
+  ): Promise<
+    Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null; Allowed: boolean }>
+  > {
     const accessCache = new Map<
       string,
       Awaited<ReturnType<InboxService['ResolveEntityHovercard']>>
     >();
-    const out: Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }> = [];
+    const out: Array<{
+      Link: MJInboxEntityLinkEntity;
+      VerifiedDisplayName: string | null;
+      Allowed: boolean;
+    }> = [];
     for (const link of links) {
       const isSnapshot = link.LinkKind === 'Shared Snapshot';
       if (!isSnapshot && !UUIDsEqual(link.ResolvedForUserID, user.ID)) {
@@ -9018,7 +9037,7 @@ export class InboxService {
               DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
             )
           : null;
-      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName });
+      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName, Allowed: access.Allowed });
     }
     return out;
   }

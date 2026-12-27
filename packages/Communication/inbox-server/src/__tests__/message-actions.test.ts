@@ -590,6 +590,17 @@ describe('Axis 5: BaseInboxMessageAction & InboxMessageActionRegistry', () => {
     expect(badSelect.ErrorMessage).toContain('Invalid selection');
     expect(executeSpy).not.toHaveBeenCalled();
 
+    // 3b. String "false" for a required checkbox MUST be rejected (no Boolean("false") coercion!)
+    const stringBool = await service.ExecuteMessageAction(provider, claire, {
+      ActionKey: key,
+      OfferID: 'allowed-offer',
+      ThreadID: THREAD_HENRI_ID,
+      Inputs: { Summary: 'Discussed 2027 renewal', ShareConsent: 'false', Category: 'Email' },
+    });
+    expect(stringBool.Success).toBe(false);
+    expect(stringBool.ErrorMessage).toContain('boolean');
+    expect(executeSpy).not.toHaveBeenCalled();
+
     // 4. Valid offer + valid inputs succeeds!
     const ok = await service.ExecuteMessageAction(provider, claire, {
       ActionKey: key,
@@ -817,5 +828,127 @@ describe('Axis 5: BaseInboxMessageAction & InboxMessageActionRegistry', () => {
         process.env['INBOX_HMAC_SECRET'] = prevSecret;
       }
     }
+  });
+
+  it('excludes RLS-inaccessible private links and never falls back to stored TargetDisplayName (H1)', async () => {
+    const key = 'Test.Security.InspectLinks';
+    registeredTestKeys.push(key);
+    let capturedLinks: ReadonlyArray<InboxMessageActionContext['LinkedRecords'][number]> = [];
+
+    @RegisterClass(BaseInboxMessageAction, key)
+    class InspectLinksAction extends BaseInboxMessageAction {
+      public readonly ActionKey = key;
+      public readonly AppName = 'Common';
+      public async Evaluate(ctx: InboxMessageActionContext): Promise<ReadonlyArray<InboxMessageActionOffer>> {
+        capturedLinks = ctx.LinkedRecords;
+        return [];
+      }
+      public async Execute(): Promise<InboxMessageActionResult> {
+        return { Success: true };
+      }
+    }
+    void InspectLinksAction;
+
+    const REVOKED_DEAL_ID = 'd9999999-0000-4000-8000-000000000099';
+    const { provider, service, claire } = createInMemoryInboxHarness({
+      InitialLinks: [
+        {
+          ID: 'link-revoked-private',
+          TargetEntityID: ENT_DEALS_ID,
+          TargetEntity: 'MJ_BizApps_Sales: Deals',
+          TargetRecordID: REVOKED_DEAL_ID,
+          TargetDisplayName: 'Confidential Secret Deal Name',
+          LinkKind: 'Private Link',
+          State: 'Confirmed',
+        },
+        {
+          ID: 'link-visible-name-denied',
+          TargetEntityID: ENT_PEOPLE_ID,
+          TargetEntity: 'MJ_BizApps_Common: People',
+          TargetRecordID: PERSON_HENRI_ID,
+          TargetDisplayName: 'Stored Display Name Should Not Leak',
+          LinkKind: 'Shared Snapshot',
+          State: 'Confirmed',
+        },
+      ],
+    });
+
+    // Simulate ResolveEntityHovercard denying the revoked deal and hiding ResolvedName on the allowed link
+    vi.spyOn(service, 'ResolveEntityHovercard').mockImplementation(
+      async (_p, _u, _entityId, recordId) => {
+        if (UUIDsEqual(recordId, REVOKED_DEAL_ID)) {
+          return { Allowed: false, Reason: 'Access denied' };
+        }
+        return { Allowed: true, ResolvedName: null };
+      },
+    );
+
+    const res = await service.ListMessageActions(provider, claire, { ThreadID: THREAD_HENRI_ID });
+    expect(res.Success).toBe(true);
+    // Revoked private link is completely dropped from LinkedRecords
+    expect(capturedLinks).toHaveLength(1);
+    expect(UUIDsEqual(capturedLinks[0]!.RecordID, PERSON_HENRI_ID)).toBe(true);
+    // FLS-hidden name is null — NEVER falls back to stored link.TargetDisplayName
+    expect(capturedLinks[0]!.DisplayName).toBeNull();
+  });
+
+  it('derives Sender and Participants from FLS-projected messages on Org Shared threads (H2)', async () => {
+    const key = 'Test.Security.SharedProjection';
+    registeredTestKeys.push(key);
+    let capturedCtx: InboxMessageActionContext | null = null;
+
+    @RegisterClass(BaseInboxMessageAction, key)
+    class SharedProjectionAction extends BaseInboxMessageAction {
+      public readonly ActionKey = key;
+      public readonly AppName = 'Common';
+      public async Evaluate(ctx: InboxMessageActionContext): Promise<ReadonlyArray<InboxMessageActionOffer>> {
+        capturedCtx = ctx;
+        return [];
+      }
+      public async Execute(): Promise<InboxMessageActionResult> {
+        return { Success: true };
+      }
+    }
+    void SharedProjectionAction;
+
+    const { provider, service, claire } = createInMemoryInboxHarness();
+
+    // Simulate an Org Shared grant where projectEntityForCaller strips SenderAddress & RecipientsJSON under FLS
+    const serviceInternals = service as unknown as {
+      LoadAccessibleThread: (
+        p: IMetadataProvider,
+        u: UserInfo,
+        id: string,
+      ) => Promise<{ Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null>;
+      projectEntityForCaller: <T>(
+        p: IMetadataProvider,
+        u: UserInfo,
+        entityName: string,
+        entity: T,
+      ) => Promise<T>;
+    };
+    const origLoad = serviceInternals.LoadAccessibleThread.bind(service);
+    vi.spyOn(serviceInternals, 'LoadAccessibleThread').mockImplementation(async (p, u, id) => {
+      const base = await origLoad(p, u, id);
+      return base ? { ...base, IsSharedGrant: true } : null;
+    });
+    vi.spyOn(serviceInternals, 'projectEntityForCaller').mockImplementation(
+      async (_p, _u, entityName, entity) => {
+        if (entityName === 'MJ: Inbox Messages') {
+          return {
+            ...(entity as Record<string, unknown>),
+            SenderAddress: null,
+            RecipientsJSON: null,
+          } as typeof entity;
+        }
+        return entity;
+      },
+    );
+
+    const res = await service.ListMessageActions(provider, claire, { ThreadID: THREAD_HENRI_ID });
+    expect(res.Success).toBe(true);
+    expect(capturedCtx).not.toBeNull();
+    expect(capturedCtx!.Sender.Address).toBeNull();
+    expect(capturedCtx!.Participants.some((p) => Boolean(p.Address))).toBe(false);
   });
 });

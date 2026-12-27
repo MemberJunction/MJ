@@ -1058,8 +1058,10 @@ export class MJInboxWorkspaceController {
       MessageActionOffers: activeMessageActionOffers,
       IsLoadingMessageActions: this.isLoadingMessageActions,
       ExecutingMessageActionOfferID: this.executingMessageActionOfferID,
+      OnListMessageActions: this.callbacks.OnListMessageActions,
       OnExecuteMessageAction: this.callbacks.OnExecuteMessageAction
-        ? (offer, messageID, inputs) => this.handleExecuteMessageAction(offer, messageID ?? null, inputs)
+        ? (threadID, offer, messageID, inputs) =>
+            this.handleExecuteMessageAction(threadID, offer, messageID ?? null, inputs)
         : undefined,
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
@@ -2308,11 +2310,11 @@ export class MJInboxWorkspaceController {
   }
 
   private async handleExecuteMessageAction(
+    threadID: string,
     offer: InboxMessageActionOfferModel,
     messageID: string | null,
     inputs?: Record<string, unknown>,
   ): Promise<InboxExecuteMessageActionResult> {
-    const threadID = this.streamState.SelectedThreadID;
     if (!threadID || !this.callbacks.OnExecuteMessageAction) {
       return {
         Success: false,
@@ -2341,10 +2343,14 @@ export class MJInboxWorkspaceController {
       this.executingMessageActionOfferID = null;
       if (res.Success) {
         this.pushToast(res.Message?.trim() || `${offer.Label} completed.`, 'success');
-        if (res.RefreshConnectedRecords) {
-          this.messageActionLinksSignature = '';
+        if (InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) {
+          if (res.RefreshConnectedRecords) {
+            this.messageActionLinksSignature = '';
+          }
+          await this.refreshMessageActions(threadID);
+        } else {
+          this.syncView(false);
         }
-        await this.refreshMessageActions(threadID);
       } else {
         this.pushToast(res.ErrorMessage?.trim() || `Unable to complete "${offer.Label}".`, 'error');
         this.syncView(false);
@@ -3506,7 +3512,8 @@ export class MJInboxWorkspaceController {
         this.channelRegistryCtrl?.GetIsOpen() ||
         this.attachModalCtrl?.GetIsOpen() ||
         this.attachmentPreviewModalCtrl?.GetIsOpen() ||
-        this.rulesCtrl?.GetIsOpen(),
+        this.rulesCtrl?.GetIsOpen() ||
+        this.threadDetailCtrl?.IsActionPopoverOpen(),
     );
   }
 

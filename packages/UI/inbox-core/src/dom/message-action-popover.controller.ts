@@ -21,6 +21,7 @@ import { ClearEl, CreateBtn, CreateEl, CreateInboxIconButton, InboxDomListenerBa
 export interface InboxMessageActionPopoverOptions {
   OnSubmit?: (
     offer: InboxMessageActionOfferModel,
+    threadID: string,
     messageID: string | null,
     inputs: Record<string, unknown>,
   ) => Promise<InboxExecuteMessageActionResult>;
@@ -38,10 +39,12 @@ export class MJInboxMessageActionPopoverController {
   private isDestroyed = false;
 
   private activeOffer: InboxMessageActionOfferModel | null = null;
+  private activeThreadID: string | null = null;
   private activeMessageID: string | null = null;
   private draftValues: Record<string, unknown> = {};
   private isSubmitting = false;
   private errorMessage: string | null = null;
+  private sessionSeq = 0;
 
   constructor(options: InboxMessageActionPopoverOptions = {}) {
     this.options = { ...options };
@@ -61,8 +64,14 @@ export class MJInboxMessageActionPopoverController {
     return this.activeOffer !== null;
   }
 
-  public Open(offer: InboxMessageActionOfferModel, messageID: string | null = null): void {
+  public Open(
+    offer: InboxMessageActionOfferModel,
+    threadID: string,
+    messageID: string | null = null,
+  ): void {
+    this.sessionSeq += 1;
     this.activeOffer = offer;
+    this.activeThreadID = threadID;
     this.activeMessageID = messageID;
     this.draftValues = this.buildInitialDraftValues(offer.InputFields ?? []);
     this.isSubmitting = false;
@@ -71,9 +80,13 @@ export class MJInboxMessageActionPopoverController {
     this.focusFirstControl();
   }
 
-  public Close(): void {
-    if (!this.activeOffer || this.isSubmitting) return;
+  public Close(force = false): void {
+    if (!this.activeOffer) return;
+    if (this.isSubmitting && !force) return;
+    this.sessionSeq += 1;
+    this.isSubmitting = false;
     this.activeOffer = null;
+    this.activeThreadID = null;
     this.activeMessageID = null;
     this.draftValues = {};
     this.errorMessage = null;
@@ -83,8 +96,10 @@ export class MJInboxMessageActionPopoverController {
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.sessionSeq += 1;
     this.listeners.Clear();
     this.activeOffer = null;
+    this.activeThreadID = null;
     this.activeMessageID = null;
     this.draftValues = {};
     if (this.container) {
@@ -347,12 +362,16 @@ export class MJInboxMessageActionPopoverController {
   }
 
   private async handleSubmit(): Promise<void> {
-    if (!this.activeOffer || this.isSubmitting) return;
+    if (!this.activeOffer || !this.activeThreadID || this.isSubmitting) return;
     const offer = this.activeOffer;
+    const threadID = this.activeThreadID;
+    const messageID = this.activeMessageID;
+    const submitSession = this.sessionSeq;
     const validationErr = this.validateClientInputs(offer);
     if (validationErr) {
       this.errorMessage = validationErr;
       this.Render();
+      this.focusFirstControl();
       return;
     }
 
@@ -362,7 +381,7 @@ export class MJInboxMessageActionPopoverController {
 
     try {
       const result = this.options.OnSubmit
-        ? await this.options.OnSubmit(offer, this.activeMessageID, { ...this.draftValues })
+        ? await this.options.OnSubmit(offer, threadID, messageID, { ...this.draftValues })
         : {
             Success: true,
             ActionKey: offer.ActionKey,
@@ -370,10 +389,11 @@ export class MJInboxMessageActionPopoverController {
             RefreshConnectedRecords: false,
             CreatedLinks: [],
           };
-      if (this.isDestroyed) return;
+      if (this.isDestroyed || submitSession !== this.sessionSeq) return;
       if (result.Success) {
         this.isSubmitting = false;
         this.activeOffer = null;
+        this.activeThreadID = null;
         this.activeMessageID = null;
         this.draftValues = {};
         this.errorMessage = null;
@@ -383,12 +403,14 @@ export class MJInboxMessageActionPopoverController {
         this.isSubmitting = false;
         this.errorMessage = result.ErrorMessage?.trim() || 'Unable to execute action.';
         this.Render();
+        this.focusFirstControl();
       }
     } catch (err) {
-      if (this.isDestroyed) return;
+      if (this.isDestroyed || submitSession !== this.sessionSeq) return;
       this.isSubmitting = false;
       this.errorMessage = err instanceof Error ? err.message : String(err);
       this.Render();
+      this.focusFirstControl();
     }
   }
 

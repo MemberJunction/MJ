@@ -455,4 +455,187 @@ describe('Axis 5 Inbox UI: Suggested Actions Rail, Message Dropdown & Generic In
 
     expect(host.querySelector('[data-testid="inbox-suggested-action-stale-offer"]')).toBeNull();
   });
+
+  it('loads per-message actions when opening an earlier message dropdown (M2)', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const fixture = createICFFixtureData();
+    const earlierMsg = {
+      ...fixture.Threads[0]!.Messages[0]!,
+      ID: 'msg-marie-0',
+      SenderName: 'Marie Laurent',
+      SenderAddress: 'marie@fromagerie-lyon.example',
+      SentOrReceivedAt: '2026-12-26T10:00:00.000Z',
+    };
+    fixture.Threads[0]!.Messages = [earlierMsg, fixture.Threads[0]!.Messages[0]!];
+    fixture.Threads[0]!.MessageCount = 2;
+
+    const listSpy = vi.fn(async (threadID: string, messageID?: string | null) => {
+      if (messageID === 'msg-marie-0') {
+        return {
+          Success: true,
+          ThreadID: threadID,
+          Offers: [
+            {
+              OfferID: 'link-person:marie',
+              ActionKey: 'Common.LinkMessageToPerson',
+              Label: 'Link to Person: Marie Laurent',
+              IconClass: 'fa-solid fa-user-plus',
+              Group: 'Link' as const,
+              Priority: 10,
+              AppName: 'Common',
+            },
+          ],
+        };
+      }
+      return {
+        Success: true,
+        ThreadID: threadID,
+        Offers: [
+          {
+            OfferID: 'link-person:henri',
+            ActionKey: 'Common.LinkMessageToPerson',
+            Label: 'Link to Person: Henri Dubois',
+            IconClass: 'fa-solid fa-user-plus',
+            Group: 'Link' as const,
+            Priority: 10,
+            AppName: 'Common',
+          },
+        ],
+      };
+    });
+
+    ctrl = new MJInboxWorkspaceController({
+      Data: fixture,
+      Callbacks: {
+        OnListMessageActions: listSpy,
+        OnExecuteMessageAction: vi.fn(async (req) => ({
+          Success: true,
+          ActionKey: req.ActionKey,
+          OfferID: req.OfferID,
+          RefreshConnectedRecords: false,
+          CreatedLinks: [],
+        })),
+      },
+    });
+    ctrl.Mount(host);
+    await flushMicrotasks();
+
+    // Expand the earlier collapsed message first if collapsed
+    const expandBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-msg-marie-0"]');
+    if (expandBtn) {
+      expandBtn.click();
+      await flushMicrotasks();
+    }
+
+    const marieTrigger = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-actions-trigger-msg-marie-0"]');
+    expect(marieTrigger).toBeTruthy();
+    marieTrigger!.click();
+    await flushMicrotasks();
+
+    expect(listSpy).toHaveBeenCalledWith('thr-henri-1', 'msg-marie-0');
+    const marieItem = host.querySelector('[data-testid="inbox-msg-action-msg-marie-0-link-person:marie"]');
+    expect(marieItem?.textContent).toContain('Link to Person: Marie Laurent');
+  });
+
+  it('blocks Inbox single-key shortcuts while action popover is open and forces close on thread switch (M3/M4/M5)', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const threadActionSpy = vi.fn(async () => true);
+    let resolveExec!: (res: {
+      Success: boolean;
+      ActionKey: string;
+      OfferID: string;
+      RefreshConnectedRecords: boolean;
+      CreatedLinks: [];
+    }) => void;
+    const execSpy = vi.fn(
+      () =>
+        new Promise<{
+          Success: boolean;
+          ActionKey: string;
+          OfferID: string;
+          RefreshConnectedRecords: boolean;
+          CreatedLinks: [];
+        }>((resolve) => {
+          resolveExec = resolve;
+        }),
+    );
+
+    const logOffer: InboxMessageActionOfferModel = {
+      OfferID: 'log-comm:person-henri',
+      ActionKey: 'Common.LogPersonCommunication',
+      Label: 'Log Communication on Henri Dubois',
+      IconClass: 'fa-solid fa-clipboard-list',
+      Group: 'Log',
+      Priority: 40,
+      AppName: 'Common',
+      InputFields: [
+        { Name: 'Summary', Label: 'Summary Note', Type: 'textarea', Required: true },
+      ],
+    };
+
+    const thread2Offer: InboxMessageActionOfferModel = {
+      OfferID: 'link-person:second',
+      ActionKey: 'Common.LinkMessageToPerson',
+      Label: 'Link to Person: Second Thread',
+      IconClass: 'fa-solid fa-user-plus',
+      Group: 'Link',
+      Priority: 10,
+      AppName: 'Common',
+    };
+
+    ctrl = new MJInboxWorkspaceController({
+      Data: createICFFixtureData(),
+      EnableGlobalShortcuts: true,
+      Callbacks: {
+        OnThreadAction: threadActionSpy,
+        OnListMessageActions: async (threadID) => ({
+          Success: true,
+          ThreadID: threadID,
+          Offers: threadID === 'thr-henri-1' ? [logOffer] : [thread2Offer],
+        }),
+        OnExecuteMessageAction: execSpy,
+      },
+    });
+    ctrl.Mount(host);
+    await flushMicrotasks();
+
+    // Open typed-input popover
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-suggested-action-log-comm:person-henri"]')!.click();
+    expect(host.querySelector('[data-testid="inbox-message-action-popover"]')).toBeTruthy();
+
+    // Trigger validation error -> focus stays inside popover and pressing 'e' does NOT archive thread!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-message-action-popover-submit"]')!.click();
+    expect(host.querySelector('[data-testid="inbox-message-action-popover-error"]')).toBeTruthy();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }));
+    expect(threadActionSpy).not.toHaveBeenCalled();
+
+    // Submit valid summary on thread 1, then switch to thread 2 mid-flight -> popover force-closes
+    const summaryEl = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-action-input-Summary"]')!;
+    summaryEl.value = 'Thread 1 summary';
+    summaryEl.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-message-action-popover-submit"]')!.click();
+    await flushMicrotasks();
+
+    ctrl.ApplyNavigationState({ SelectedThreadID: 'thr-second-2' });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="inbox-message-action-popover"]')).toBeNull();
+
+    // Thread 1 action completes while user is on thread 2 -> thread 2 buttons MUST remain enabled & visible!
+    resolveExec({
+      Success: true,
+      ActionKey: 'Common.LogPersonCommunication',
+      OfferID: 'log-comm:person-henri',
+      RefreshConnectedRecords: false,
+      CreatedLinks: [],
+    });
+    await flushMicrotasks();
+
+    const secondThreadBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-suggested-action-link-person:second"]');
+    expect(secondThreadBtn).toBeTruthy();
+    expect(secondThreadBtn?.disabled).toBe(false);
+  });
 });
