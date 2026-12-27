@@ -5500,25 +5500,22 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             },
         ]);
 
+        type RecentNoteArg = Parameters<typeof comp.GetRecentNoteTimestampLabel>[0];
         const parsed = (
             comp as unknown as {
-                parsePersistedNotesJson: (raw: string) => Array<{
-                    Id: string;
-                    CreatedAtLabel?: string;
-                    CreatedAtIso?: string;
-                }>;
+                parsePersistedNotesJson: (raw: string) => Array<RecentNoteArg>;
             }
         ).parsePersistedNotesJson(persistedLegacyJson);
 
         expect(parsed.length).toBe(3);
         expect(parsed[0].CreatedAtLabel).not.toBe('Just now');
         expect(parsed[0].CreatedAtLabel).not.toBe('Saved');
-        expect(comp.GetRecentNoteTimestampLabel(parsed[0] as never)).toBe(parsed[0].CreatedAtLabel);
-        expect(comp.GetRecentNoteTimestampLabel(parsed[0] as never)).not.toBe('Just now');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[0])).toBe(parsed[0].CreatedAtLabel);
+        expect(comp.GetRecentNoteTimestampLabel(parsed[0])).not.toBe('Just now');
         expect(parsed[1].CreatedAtLabel).toBe('Saved');
-        expect(comp.GetRecentNoteTimestampLabel(parsed[1] as never)).toBe('Saved');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[1])).toBe('Saved');
         expect(parsed[2].CreatedAtLabel).toBe('Saved');
-        expect(comp.GetRecentNoteTimestampLabel(parsed[2] as never)).toBe('Saved');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[2])).toBe('Saved');
 
         // Saving a new note MUST persist CreatedAtIso and MUST NOT persist CreatedAtLabel
         const mock = createMockAuthenticatedProvider();

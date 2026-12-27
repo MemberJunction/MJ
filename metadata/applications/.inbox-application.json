@@ -3,7 +3,7 @@
     "Name": "Inbox",
     "Path": "inbox",
     "Description": "Serene multi-channel Inbox across email, messaging, shared team mailboxes, and pluggable OpenApp channels.",
-    "Icon": "fa-solid fa-inbox",
+    "Icon": "fa-solid fa-envelope",
     "DefaultForNewUser": true,
     "Color": "#4f46e5",
     "DefaultSequence": 15,
@@ -15,7 +15,7 @@
       {
         "Label": "Inbox",
         "Description": "Unified multi-channel Inbox workspace",
-        "Icon": "fa-solid fa-inbox",
+        "Icon": "fa-solid fa-envelope",
         "ResourceType": "Custom",
         "DriverClass": "InboxResource",
         "isDefault": true

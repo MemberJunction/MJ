@@ -1348,7 +1348,7 @@ export class MJInboxWorkspaceController {
     const left = CreateEl(doc, 'div', 'mj-inbox-topbar-left');
     const brand = CreateEl(doc, 'div', 'mj-inbox-brand');
     const mark = CreateEl(doc, 'span', 'mj-inbox-brand-mark');
-    const icon = CreateEl(doc, 'i', 'fa-solid fa-inbox');
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-envelope');
     icon.setAttribute('aria-hidden', 'true');
     mark.appendChild(icon);
     brand.append(mark, CreateEl(doc, 'span', undefined, 'Inbox'));
@@ -1446,7 +1446,7 @@ export class MJInboxWorkspaceController {
     const empty = CreateEl(doc, 'section', 'mj-inbox-onboarding');
     empty.dataset['testid'] = 'inbox-onboarding-empty';
     const iconWrap = CreateEl(doc, 'div', 'mj-inbox-onboarding-icon');
-    const icon = CreateEl(doc, 'i', 'fa-solid fa-inbox');
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-envelope');
     icon.setAttribute('aria-hidden', 'true');
     iconWrap.appendChild(icon);
 

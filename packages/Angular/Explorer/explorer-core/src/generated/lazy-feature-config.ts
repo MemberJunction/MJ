@@ -452,4 +452,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 203;
+export const LAZY_FEATURE_CONFIG_COUNT = 204;

@@ -496,6 +496,7 @@ export class MJRecordPreviewPopoverController {
  * Docked/inline variant of {@link MJRecordPreviewPopoverController} sharing 100% of the
  * universal card markup, Copy ID, Quick Edit, Open in New Tab, and semantic CSS tokens.
  */
+// mj-ui-layers-allow: mounted by @memberjunction/inbox-core/dom (L1 connected-records controller hosted in @memberjunction/ng-inbox)
 export class MJRecordPreviewCardController {
     private readonly controller: MJRecordPreviewPopoverController;
 

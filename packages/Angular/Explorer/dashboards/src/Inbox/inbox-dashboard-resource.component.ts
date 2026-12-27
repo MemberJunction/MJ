@@ -88,7 +88,7 @@ export class InboxDashboardResourceComponent
   }
 
   public override async GetResourceIconClass(_data: ResourceData): Promise<string> {
-    return 'fa-solid fa-inbox';
+    return 'fa-solid fa-envelope';
   }
 
   public override ngOnInit(): void {
