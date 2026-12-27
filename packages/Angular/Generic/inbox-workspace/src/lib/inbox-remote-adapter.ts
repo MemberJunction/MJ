@@ -197,6 +197,7 @@ export type InboxThreadRow = Omit<
     | 'Snippet'
     | 'LastMessageAt'
     | 'MessageCount'
+    | 'UnreadCount'
     | 'IsRead'
     | 'IsStarred'
     | 'NeedsReply'
@@ -3414,6 +3415,7 @@ export class InboxRemoteDataAdapter {
       LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
       Status: MapThreadStatus(row.Status),
       IsRead: Boolean(row.IsRead),
+      UnreadCount: typeof row.UnreadCount === 'number' ? row.UnreadCount : (row.IsRead ? 0 : 1),
       IsStarred: Boolean(row.IsStarred),
       NeedsReply: Boolean(row.NeedsReply),
       IsExternalAudience: Boolean(row.IsExternalAudience),

@@ -119,6 +119,7 @@ export function ComputeInboxThreadRowFingerprint(
     pt.Name ?? '',
     pt.Address ?? '',
     pt.ExternalUserID ?? '',
+    Boolean(pt.IsSelf),
   ]);
   return JSON.stringify([
     normalizeIdKey(thread.ID),
@@ -127,9 +128,11 @@ export function ComputeInboxThreadRowFingerprint(
     thread.SenderAddress,
     avatarLookupParticipants,
     thread.IsRead,
+    thread.UnreadCount ?? 0,
     thread.LastActivityAt,
     thread.Subject,
     thread.Snippet,
+    thread.ChannelShape,
     thread.ChannelDisplayName,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
