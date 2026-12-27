@@ -198,11 +198,95 @@ function readSafeBrandLinks(raw) {
 }
 
 /**
+ * Validates an auto-updater feed URL with the exact same strict safety rules enforced at runtime:
+ * only `https://` or loopback `http://`, with no embedded credentials, whitespace, or control chars.
+ * Returns the trimmed URL when valid, or `null` when invalid.
+ */
+export function ValidateDesktopUpdateFeedUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') {
+        return null;
+    }
+    const trimmed = rawUrl.trim();
+    if (!trimmed || CONTROL_OR_WHITESPACE_REGEX.test(trimmed) || rawAuthorityContainsCredentials(trimmed)) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+            return null;
+        }
+        return parsed.protocol === 'https:' || isLoopbackHttpUrl(parsed) ? trimmed : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Single source of truth for Decision D1 (`desktopControlEnabled`) across packaging
+ * (`electron-builder.config.mjs` macOS entitlements / Info.plist) and runtime brand stamping
+ * (`prepare-package.mjs` -> `assets/brand-config.json`), ensuring both always agree.
+ */
+export function ResolveDesktopControlEnabled(loadedBrand = null, options = {}, env = {}) {
+    if (typeof options.desktopControlEnabled === 'boolean') {
+        return options.desktopControlEnabled;
+    }
+    const rawEnv = typeof env?.MJ_DESKTOP_CONTROL_ENABLED === 'string'
+        ? env.MJ_DESKTOP_CONTROL_ENABLED.trim()
+        : '';
+    if (rawEnv === '1' || rawEnv.toLowerCase() === 'true') {
+        return true;
+    }
+    if (rawEnv === '0' || rawEnv.toLowerCase() === 'false') {
+        return false;
+    }
+    const payload = loadedBrand?.payload ?? null;
+    const runtimeSource =
+        payload?.desktopRuntimeConfig && typeof payload.desktopRuntimeConfig === 'object'
+            ? payload.desktopRuntimeConfig
+            : payload;
+    return runtimeSource?.capabilities?.desktopControlEnabled === true;
+}
+
+function deriveBrandLinuxMaintainer(brand, productName, slug) {
+    const name =
+        (typeof brand?.displayName === 'string' && brand.displayName.trim()) ||
+        (typeof productName === 'string' && productName.trim()) ||
+        slug;
+    const candidateUrls = [
+        brand?.links?.homepageUrl,
+        brand?.links?.supportUrl,
+        brand?.links?.docsUrl,
+    ];
+    let host = '';
+    for (const candidate of candidateUrls) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            try {
+                host = new URL(candidate.trim()).hostname.replace(/^www\./i, '');
+                if (host) {
+                    break;
+                }
+            } catch {
+                // Try next URL candidate
+            }
+        }
+    }
+    if (!host && Array.isArray(brand?.identity?.associatedDomains)) {
+        const firstDomain = brand.identity.associatedDomains.find(
+            (d) => typeof d === 'string' && d.trim().length > 0
+        );
+        if (firstDomain) {
+            host = firstDomain.trim().toLowerCase().replace(/^www\./i, '');
+        }
+    }
+    return host ? `${name} <support@${host}>` : name;
+}
+
+/**
  * Projects a loaded stamped brand payload into a strictly public, zero-secret runtime
  * fallback object suitable for `app://mj-shell/brand-config.json`.
  * Never includes Apple Team IDs, signing credentials, API tokens, or local host paths.
  */
-export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
+export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options = {}, env = {}) {
     const payload = loadedBrand?.payload ?? null;
     const runtimeSource =
         payload?.desktopRuntimeConfig && typeof payload.desktopRuntimeConfig === 'object'
@@ -307,6 +391,14 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
         }));
 
     const links = readSafeBrandLinks(runtimeSource?.links ?? payload?.links);
+    const desktopControlEnabled = ResolveDesktopControlEnabled(loadedBrand, options, env);
+    const publishTarget = resolveDesktopPublishTarget(options, env, loadedBrand, false);
+    const safeUpdates = {
+        ...(publishTarget.feedUrl ? { desktopFeedUrl: publishTarget.feedUrl } : {}),
+        ...(publishTarget.rawChannel ? { desktopChannel: publishTarget.rawChannel } : {}),
+        ...(publishTarget.provider ? { desktopProvider: publishTarget.provider } : {}),
+        autoUpdateEnabled: publishTarget.autoUpdateEnabled,
+    };
 
     return {
         schemaVersion: '1.0',
@@ -335,57 +427,112 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
             tabs: Array.isArray(runtimeSource?.capabilities?.tabs)
                 ? runtimeSource.capabilities.tabs.filter((t) => typeof t === 'string')
                 : ['home', 'chats', 'apps', 'you'],
-            desktopControlEnabled:
-                typeof runtimeSource?.capabilities?.desktopControlEnabled === 'boolean'
-                    ? runtimeSource.capabilities.desktopControlEnabled
-                    : false,
+            desktopControlEnabled,
             realtimeVoiceEnabled:
                 typeof runtimeSource?.capabilities?.realtimeVoiceEnabled === 'boolean'
                     ? runtimeSource.capabilities.realtimeVoiceEnabled
                     : true,
         },
         ...(links ? { links } : {}),
+        updates: safeUpdates,
         openApps,
+    };
+}
+
+function resolveDesktopPublishTarget(options = {}, env = {}, loadedBrand = null, throwOnInvalidFeedUrl = false) {
+    const brandUpdates = loadedBrand?.payload?.updates ?? {};
+    const rawFeedUrl = (
+        options.desktopFeedUrl ??
+        env?.MJ_DESKTOP_FEED_URL ??
+        brandUpdates.desktopFeedUrl ??
+        ''
+    ).trim();
+    const rawChannel = (
+        options.updateChannel ??
+        env?.MJ_DESKTOP_UPDATE_CHANNEL ??
+        brandUpdates.desktopChannel ??
+        ''
+    ).trim();
+    const channel = rawChannel || 'latest';
+
+    if (rawFeedUrl.length > 0) {
+        const validatedFeedUrl = ValidateDesktopUpdateFeedUrl(rawFeedUrl);
+        if (!validatedFeedUrl) {
+            if (throwOnInvalidFeedUrl) {
+                throw new Error(
+                    `Invalid desktop update feed URL "${rawFeedUrl}": must use https:// (or loopback http://) without credentials or whitespace.`
+                );
+            }
+            return {
+                provider: null,
+                autoUpdateEnabled: false,
+                feedUrl: undefined,
+                rawChannel,
+                channel,
+            };
+        }
+        return {
+            provider: 'generic',
+            autoUpdateEnabled: true,
+            feedUrl: validatedFeedUrl,
+            rawChannel,
+            channel,
+        };
+    }
+
+    const explicitGithubOwner = (options.githubOwner ?? env?.MJ_DESKTOP_GITHUB_OWNER ?? '').trim();
+    const explicitGithubRepo = (options.githubRepo ?? env?.MJ_DESKTOP_GITHUB_REPO ?? '').trim();
+    if (loadedBrand !== null && (!explicitGithubOwner || !explicitGithubRepo)) {
+        return {
+            provider: null,
+            autoUpdateEnabled: false,
+            feedUrl: undefined,
+            rawChannel,
+            channel,
+        };
+    }
+
+    return {
+        provider: 'github',
+        autoUpdateEnabled: true,
+        feedUrl: undefined,
+        rawChannel,
+        channel,
+        owner: explicitGithubOwner || DEFAULT_DESKTOP_GITHUB_OWNER,
+        repo: explicitGithubRepo || DEFAULT_DESKTOP_GITHUB_REPO,
     };
 }
 
 /**
  * Resolves the `electron-updater` publish provider list.
- * When `desktopFeedUrl` (or `MJ_DESKTOP_FEED_URL` or `MJ_BRAND_CONFIG.updates.desktopFeedUrl`)
- * is supplied, uses the `generic` provider (enabling Slice 3A per-brand CDN/S3/R2 update feeds);
- * otherwise targets GitHub Releases.
+ * - Rejects unsafe feed URLs at build time (matching runtime `SanitizeDesktopUpdateFeedUrl`).
+ * - When `desktopFeedUrl` (or `MJ_DESKTOP_FEED_URL` or `MJ_BRAND_CONFIG.updates.desktopFeedUrl`)
+ *   is supplied, uses the `generic` provider.
+ * - When a brand config is loaded without a feed URL or explicit GitHub owner/repo override,
+ *   returns `null` (electron-builder's explicit "do not publish" sentinel) so `app-builder-lib`
+ *   does not fall back to `package.json`'s `repository` field and emit an `app-update.yml`
+ *   pointing branded installers at MemberJunction's GitHub feed.
+ * - Otherwise targets MemberJunction GitHub Releases.
  */
 export function BuildDesktopPublishConfig(options = {}, env = process.env, loadedBrand = undefined) {
     const brand = loadedBrand === undefined ? LoadDesktopBrandConfig(env, options.brandConfigPath) : loadedBrand;
-    const brandUpdates = brand?.payload?.updates ?? {};
+    const target = resolveDesktopPublishTarget(options, env, brand, true);
 
-    const feedUrl = (
-        options.desktopFeedUrl ??
-        env.MJ_DESKTOP_FEED_URL ??
-        brandUpdates.desktopFeedUrl ??
-        ''
-    ).trim();
-    const channel =
-        (
-            options.updateChannel ??
-            env.MJ_DESKTOP_UPDATE_CHANNEL ??
-            brandUpdates.desktopChannel ??
-            'latest'
-        ).trim() || 'latest';
-
-    if (feedUrl.length > 0) {
+    if (target.provider === 'generic') {
         return [
             {
                 provider: 'generic',
-                url: feedUrl,
-                channel,
+                url: target.feedUrl,
+                channel: target.channel,
                 useMultipleRangeRequest: true,
             },
         ];
     }
 
-    const owner = (options.githubOwner ?? env.MJ_DESKTOP_GITHUB_OWNER ?? DEFAULT_DESKTOP_GITHUB_OWNER).trim();
-    const repo = (options.githubRepo ?? env.MJ_DESKTOP_GITHUB_REPO ?? DEFAULT_DESKTOP_GITHUB_REPO).trim();
+    if (target.provider !== 'github') {
+        return null;
+    }
+
     const tagNamePrefix = (
         options.githubTagPrefix ??
         env.MJ_DESKTOP_GITHUB_TAG_PREFIX ??
@@ -394,14 +541,14 @@ export function BuildDesktopPublishConfig(options = {}, env = process.env, loade
     const releaseType = (
         options.releaseType ??
         env.MJ_DESKTOP_RELEASE_TYPE ??
-        (channel !== 'latest' ? 'prerelease' : 'release')
+        (target.channel !== 'latest' ? 'prerelease' : 'release')
     ).trim();
     return [
         {
             provider: 'github',
-            owner,
-            repo,
-            channel,
+            owner: target.owner,
+            repo: target.repo,
+            channel: target.channel,
             tagNamePrefix,
             releaseType,
         },
@@ -494,12 +641,16 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
         brandDesktop.linuxDesktopName ??
         (brand ? productName : DEFAULT_DESKTOP_LINUX_MENU_NAME)
     ).trim();
+    const safeRuntimeForPolicy = BuildSafeDesktopBrandRuntimeConfig(loadedBrand, options, env);
     const linuxMaintainer = (
         options.linuxMaintainer ??
         env.MJ_DESKTOP_LINUX_MAINTAINER ??
         brandDesktop.maintainer ??
-        'MemberJunction <maintainers@memberjunction.org>'
+        (loadedBrand
+            ? deriveBrandLinuxMaintainer(brand, productName, safeRuntimeForPolicy.slug)
+            : 'MemberJunction <maintainers@memberjunction.org>')
     ).trim();
+    const desktopControlEnabled = safeRuntimeForPolicy.capabilities.desktopControlEnabled === true;
     const macArches = ParseMacTargetArches(options.macArch ?? env.MJ_DESKTOP_MAC_ARCH);
     const azureSignOptions = BuildWindowsAzureSignOptions(env);
     const publish = BuildDesktopPublishConfig(options, env, loadedBrand);
@@ -507,6 +658,11 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
     const appDir = options.appDir ?? resolve(here, '.package-stage');
     const buildResourcesDir = options.buildResourcesDir ?? resolve(here, 'build');
     const outputDir = options.outputDir ?? resolve(here, 'release');
+
+    const macEntitlementsPath = resolve(
+        buildResourcesDir,
+        desktopControlEnabled ? 'entitlements.mac.desktop-control.plist' : 'entitlements.mac.plist'
+    );
 
     const brandBaseDir = loadedBrand?.baseDir ?? here;
     const macIconPath =
@@ -551,7 +707,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
             icon: macIconPath,
             hardenedRuntime: true,
             gatekeeperAssess: false,
-            entitlements: resolve(buildResourcesDir, 'entitlements.mac.plist'),
+            entitlements: macEntitlementsPath,
             entitlementsInherit: resolve(buildResourcesDir, 'entitlements.mac.inherit.plist'),
             notarize: false, // Handled cleanly by our env-gated build/notarize.mjs afterSign hook
             // DesktopApp ships zero native `.node` addons inside app.asar, so x64 and arm64 ASARs
@@ -567,7 +723,11 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
                 NSMicrophoneUsageDescription: `${productName} uses your microphone for realtime voice conversations and meeting audio.`,
                 NSCameraUsageDescription: `${productName} uses your camera for realtime video conversations and meetings.`,
                 NSScreenCaptureUsageDescription: `${productName} uses screen recording only when you explicitly share a screen or window.`,
-                NSAppleEventsUsageDescription: `${productName} uses automation events only when you explicitly grant a time-boxed desktop control lease.`,
+                ...(desktopControlEnabled
+                    ? {
+                          NSAppleEventsUsageDescription: `${productName} uses automation events only when you explicitly grant a time-boxed desktop control lease.`,
+                      }
+                    : {}),
             },
         },
         dmg: {
