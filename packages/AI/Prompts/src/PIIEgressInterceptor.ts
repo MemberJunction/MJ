@@ -99,21 +99,85 @@ export function* ChildPromptsDepthFirst(children: AIPromptParams['childPrompts']
     }
 }
 
+type FieldReadableEntity = {
+    IsFieldReadableByActiveUser?: (fieldName: string) => boolean;
+};
+
+type RedactionModeSource = FieldReadableEntity & {
+    RedactionModeID?: string | null;
+};
+
+type DefaultRedactionModeSource = FieldReadableEntity & {
+    DefaultRedactionModeID?: string | null;
+};
+
+function canReadField(entity: FieldReadableEntity | null | undefined, fieldName: string): boolean {
+    if (!entity) return false;
+    return typeof entity.IsFieldReadableByActiveUser === 'function'
+        ? entity.IsFieldReadableByActiveUser(fieldName)
+        : true;
+}
+
+/**
+ * Reads `RedactionModeID` without triggering a `FieldSecurityError` when Field-Level Security
+ * denies the entity's active user read access to that column. When denied and a server-readable
+ * fallback entity (e.g. from `AIEngine.Instance`) is available, reads the policy from the
+ * fallback so PII egress protection still applies internally in server memory without leaking
+ * the restricted field value to the caller.
+ */
+export function ReadRedactionModeID<T extends RedactionModeSource>(
+    entity: T | null | undefined,
+    fallback?: () => RedactionModeSource | null | undefined
+): string | null | undefined {
+    if (!entity) return undefined;
+    if (canReadField(entity, 'RedactionModeID')) {
+        return entity.RedactionModeID;
+    }
+    const cached = fallback?.();
+    if (cached && cached !== entity && canReadField(cached, 'RedactionModeID')) {
+        return cached.RedactionModeID;
+    }
+    return undefined;
+}
+
+/** FLS-safe counterpart of {@link ReadRedactionModeID} for `AIConfiguration.DefaultRedactionModeID`. */
+export function ReadDefaultRedactionModeID<T extends DefaultRedactionModeSource>(
+    entity: T | null | undefined,
+    fallback?: () => DefaultRedactionModeSource | null | undefined
+): string | null | undefined {
+    if (!entity) return undefined;
+    if (canReadField(entity, 'DefaultRedactionModeID')) {
+        return entity.DefaultRedactionModeID;
+    }
+    const cached = fallback?.();
+    if (cached && cached !== entity && canReadField(cached, 'DefaultRedactionModeID')) {
+        return cached.DefaultRedactionModeID;
+    }
+    return undefined;
+}
+
 function promptMode(params: PolicyParams, prompt?: PolicyParams['prompt']): string | null | undefined {
     for (const child of ChildPromptsDepthFirst(params.childPrompts)) {
-        if (child.RedactionModeID != null) return child.RedactionModeID;
+        const mode = ReadRedactionModeID(child);
+        if (mode != null) return mode;
     }
-    return prompt?.RedactionModeID;
+    return ReadRedactionModeID(prompt);
 }
 
 /** Validate even if a higher-priority mode exists. A stale configuration must never silently disable protection. */
 function configurationMode(id?: string, configuration?: Configuration): string | null | undefined {
-    if (!id?.trim()) return configuration?.DefaultRedactionModeID;
+    if (!id?.trim()) return ReadDefaultRedactionModeID(configuration);
     try {
         const chain = AIEngine.Instance.GetConfigurationChain(id.trim());
         // The engine stops at a missing parent, leaving the final row's ParentID unresolved.
         if (chain.length && !chain.at(-1)?.ParentID) {
-            return configuration?.DefaultRedactionModeID ?? chain.find(row => row.DefaultRedactionModeID != null)?.DefaultRedactionModeID;
+            const direct = ReadDefaultRedactionModeID(configuration);
+            if (direct != null) return direct;
+            for (const row of chain) {
+                const mode = ReadDefaultRedactionModeID(row);
+                if (mode != null) return mode;
+            }
+            return undefined;
         }
     } catch {
         // Invalid hierarchies and unresolved IDs share a safe, non-retryable failure.
@@ -127,8 +191,9 @@ export function ConfiguredPIIPolicy(params: PolicyParams, prompt = params.prompt
     const runtime = typeof params.piiPolicy === 'string' ? { Mode: params.piiPolicy } : params.piiPolicy;
     if (runtime?.Mode === 'Off') return null;
     if (runtime?.Mode || runtime?.RedactionModeID != null) return runtime;
-    const id = promptMode(params, prompt) ?? params.agent?.RedactionModeID ??
-        (params.agentId ? AIEngine.Instance.GetAgentByID?.(params.agentId)?.RedactionModeID : null) ?? fallback;
+    const engineAgent = () => (params.agentId ? AIEngine.Instance.GetAgentByID?.(params.agentId) : undefined);
+    const agentMode = ReadRedactionModeID(params.agent, engineAgent) ?? ReadRedactionModeID(engineAgent());
+    const id = promptMode(params, prompt) ?? agentMode ?? fallback;
     return id == null ? null : { ...runtime, RedactionModeID: id };
 }
 

@@ -31,6 +31,7 @@ import {
 import { AIPromptParams, ExtractPromptResultText, MJAIAgentEntityExtended, PickPromptExecutionScope, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { FormatSequencedHistoryLine } from './conversation-history-format';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { ReadAgentRedactionModeID } from './helpers/AgentPIIScope.js';
 import { AIEngine } from '@memberjunction/aiengine';
 
 /**
@@ -459,7 +460,7 @@ export class ConversationCompactionManager {
         }
         // Direct compaction callers can omit ExecutionScope. Keep their agent and conversation protected too.
         promptParams.agentId ??= input.Agent.ID;
-        promptParams.agent ??= { RedactionModeID: input.Agent.RedactionModeID };
+        promptParams.agent ??= { RedactionModeID: ReadAgentRedactionModeID(input.Agent) };
         promptParams.conversationId ??= input.ConversationId;
         promptParams.provider ??= input.Provider;
         promptParams.prompt = prompt;

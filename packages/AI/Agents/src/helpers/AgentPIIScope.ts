@@ -9,6 +9,40 @@ import { SafeResolveEffectiveAgentProperties } from './AgentHelperResolver.js';
 type AgentPIIParams = Pick<ExecuteAgentParams, 'agent' | 'piiPolicy' | 'conversationId' | 'PIIConversationID' | 'configurationId'>;
 type PromptPIIScope = Pick<AIPromptExecutionScope, 'agent' | 'agentId' | 'piiPolicy' | 'conversationId'>;
 
+type FieldReadableRedactionSource = {
+    RedactionModeID?: string | null;
+    IsFieldReadableByActiveUser?: (fieldName: string) => boolean;
+};
+
+function canReadRedactionMode(entity: FieldReadableRedactionSource | null | undefined): boolean {
+    if (!entity) return false;
+    return typeof entity.IsFieldReadableByActiveUser === 'function'
+        ? entity.IsFieldReadableByActiveUser('RedactionModeID')
+        : true;
+}
+
+function readPromptRedactionMode(entity: FieldReadableRedactionSource | null | undefined): string | null | undefined {
+    return canReadRedactionMode(entity) ? entity?.RedactionModeID : undefined;
+}
+
+/**
+ * Reads `RedactionModeID` from an agent entity without triggering `FieldSecurityError` when
+ * Field-Level Security denies the entity's active user read access to that column. Falls back
+ * to the server-readable `AIEngine` record when available so PII enforcement still applies
+ * internally in server memory without exposing the restricted field to the caller.
+ */
+export function ReadAgentRedactionModeID(agent: MJAIAgentEntityExtended | null | undefined): string | null | undefined {
+    if (!agent) return undefined;
+    if (canReadRedactionMode(agent)) {
+        return agent.RedactionModeID;
+    }
+    const cached = agent.ID ? AIEngine.Instance.GetAgentByID?.(agent.ID) : undefined;
+    if (cached && cached !== agent && canReadRedactionMode(cached)) {
+        return cached.RedactionModeID;
+    }
+    return undefined;
+}
+
 /** Actions and helper prompts can run before the first turn renders the agent's prompt tree. */
 function linkedPromptMode(agent: MJAIAgentEntityExtended): string | undefined {
     if (!agent?.ID) return undefined;
@@ -21,18 +55,18 @@ function linkedPromptMode(agent: MJAIAgentEntityExtended): string | undefined {
     if (!links.length && !systemID) return undefined;
     const prompts = IndexByUUID(engine.Prompts ?? []);
     for (const link of links) {
-        const mode = prompts.Get(link.PromptID)?.RedactionModeID;
+        const mode = readPromptRedactionMode(prompts.Get(link.PromptID));
         if (mode != null) return mode;
     }
-    return systemID ? prompts.Get(systemID)?.RedactionModeID ?? undefined : undefined;
+    return systemID ? readPromptRedactionMode(prompts.Get(systemID)) ?? undefined : undefined;
 }
 
 function agentMode(agent: MJAIAgentEntityExtended, config?: AgentConfiguration) {
     // Reuse the rendered prompt pair on the turn path. Before setup (notably naming), consult the active links.
     const mode = config?.childPrompt || config?.systemPrompt
-        ? config.childPrompt?.RedactionModeID ?? config.systemPrompt?.RedactionModeID
+        ? readPromptRedactionMode(config.childPrompt) ?? readPromptRedactionMode(config.systemPrompt)
         : linkedPromptMode(agent);
-    return mode ?? agent?.RedactionModeID;
+    return mode ?? ReadAgentRedactionModeID(agent);
 }
 
 function hasExplicitMode(policy: AgentPIIParams['piiPolicy']): boolean {
@@ -44,7 +78,7 @@ export function AgentPromptPIIScope(params: AgentPIIParams, runID?: string, conf
     return {
         piiPolicy: params.piiPolicy,
         agentId: params.agent?.ID,
-        agent: { RedactionModeID: hasExplicitMode(params.piiPolicy) ? params.agent?.RedactionModeID : agentMode(params.agent, config) },
+        agent: { RedactionModeID: hasExplicitMode(params.piiPolicy) ? ReadAgentRedactionModeID(params.agent) : agentMode(params.agent, config) },
         conversationId: params.PIIConversationID ?? params.conversationId ?? runID
     };
 }

@@ -4,7 +4,7 @@ import { AIPromptParams, ChildPromptParam, type MJAIModelEntityExtended, type MJ
 import { UserInfo } from '@memberjunction/core';
 import { PIIProtectionEngine, PIIVault } from '@memberjunction/pii-protection';
 import { AIPromptRunner } from '../AIPromptRunner.js';
-import { BasePIIEgressService, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressInterceptor, PIIEgressError, ResolveAIPromptPIIPolicy } from '../PIIEgressInterceptor.js';
+import { BasePIIEgressService, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressInterceptor, PIIEgressError, ReadDefaultRedactionModeID, ReadRedactionModeID, ResolveAIPromptPIIPolicy } from '../PIIEgressInterceptor.js';
 import { GetPIIAudit, RehydrateCompletion } from '../PIIPromptMessages.js';
 import { StubLLMCreation } from './__fixtures__/llm-class-factory.js';
 
@@ -360,5 +360,28 @@ describe('actual runner egress boundary', () => {
         expect(sent[1]).toContain('Catalog: [[PII:EMAIL_ADDRESS_2]]');
         expect(chunks.join('')).toBe('retry@example.org[');
         expect(result.data.choices[0].message.content).toBe('retry@example.org');
+    });
+
+    it('reads RedactionModeID and DefaultRedactionModeID safely when FLS denies access on the entity', () => {
+        const deniedAgent = {
+            ID: 'agent-fls',
+            IsFieldReadableByActiveUser: (fieldName: string) => fieldName !== 'RedactionModeID',
+            get RedactionModeID(): string | null {
+                throw new Error('FieldSecurityError: Field RedactionModeID denied');
+            }
+        };
+        const deniedConfig = {
+            IsFieldReadableByActiveUser: (fieldName: string) => fieldName !== 'DefaultRedactionModeID',
+            get DefaultRedactionModeID(): string | null {
+                throw new Error('FieldSecurityError: Field DefaultRedactionModeID denied');
+            }
+        };
+
+        expect(ReadRedactionModeID(deniedAgent)).toBeUndefined();
+        expect(ReadDefaultRedactionModeID(deniedConfig)).toBeUndefined();
+        expect(ConfiguredPIIPolicy({ agent: deniedAgent }, undefined, deniedConfig)).toBeNull();
+        expect(ConfiguredPIIPolicy({ agentId: 'agent-fls', agent: deniedAgent }, undefined, deniedConfig)).toEqual({
+            RedactionModeID: 'catalog-agent'
+        });
     });
 });
