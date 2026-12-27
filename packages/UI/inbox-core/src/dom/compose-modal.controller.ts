@@ -14,6 +14,7 @@ import {
   CreateNewComposeDraft,
   FilterRecipientCandidates,
   FindUnbackedAttachments,
+  IsExternalSendConfirmationError,
   IsPlausibleRecipientAddress,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -1335,10 +1336,10 @@ export class MJInboxComposeModalController {
       this.Close();
       return;
     }
-    if (result.AudienceHash) {
+    if (IsExternalSendConfirmationError(result)) {
       this.draft = {
         ...this.draft,
-        ServerAudienceHash: result.AudienceHash,
+        ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
       };
       this.errorMessage = `${result.ErrorMessage ?? 'Please confirm the verified external audience'} — re-check Acknowledge external audience and click Send again.`;

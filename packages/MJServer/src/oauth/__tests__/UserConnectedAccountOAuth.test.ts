@@ -26,7 +26,13 @@ import {
     SealSignedLaunchTicket,
     SealSignedOAuthState,
 } from '../connectedAccountStateCrypto.js';
-import { ConnectedAccountOAuthError } from '../UserConnectedAccountOAuthHelpers.js';
+import {
+    CANONICAL_PROVIDER_SCOPE_ALLOWLIST,
+    ConnectedAccountOAuthError,
+    ResolveIncrementalOAuthScopes,
+    ResolveRequestedOAuthScopes,
+} from '../UserConnectedAccountOAuthHelpers.js';
+import { CONNECTED_ACCOUNT_PROVIDER_CATALOG } from '../connectedAccountCatalog.js';
 import {
     CreateConnectedAccountCorsMiddleware,
     ResolveAllowedConnectedAccountOrigin,
@@ -3150,5 +3156,29 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             HmacSecret: TEST_HMAC_SECRET,
         });
         expect(await inactiveService.ListProviderAvailability()).toHaveLength(0);
+    });
+
+    it('includes ChatMessage.Send in Microsoft 365 OAuth catalog, canonical scope allowlist, incremental consent, and UtilityMailboxesOnly non-mailbox scopes', () => {
+        const m365Catalog = CONNECTED_ACCOUNT_PROVIDER_CATALOG.find((item) => item.Slug === 'microsoft365');
+        expect(m365Catalog?.AvailableScopes).toContain('ChatMessage.Send');
+        expect(CANONICAL_PROVIDER_SCOPE_ALLOWLIST['microsoft365']).toContain('ChatMessage.Send');
+
+        const incremental = ResolveIncrementalOAuthScopes({
+            TypeCode: 'microsoft365',
+            DefaultScopes: m365Catalog?.DefaultScopes,
+            ExistingGrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
+            RequestedScopes: ['ChatMessage.Send'],
+        });
+        expect(incremental.split(' ')).toContain('ChatMessage.Send');
+
+        const requested = ResolveRequestedOAuthScopes(
+            {
+                TypeCode: 'microsoft365',
+                DefaultScopes: m365Catalog?.DefaultScopes,
+            },
+            'openid profile email offline_access User.Read Chat.Read ChatMessage.Send'
+        );
+        expect(requested.split(' ')).toContain('ChatMessage.Send');
+        expect(AreScopesNonMailboxOnly(['openid', 'profile', 'User.Read', 'Chat.Read', 'ChatMessage.Send'])).toBe(true);
     });
 });

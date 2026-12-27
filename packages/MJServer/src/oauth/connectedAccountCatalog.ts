@@ -242,6 +242,7 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'Channel.ReadBasic.All',
             'ChannelMessage.Read.All',
             'Chat.Read',
+            'ChatMessage.Send',
         ],
         CredentialNames: ['OAuth - Microsoft 365', 'ConnectedAccount:Microsoft 365', 'OAuth:microsoft365'],
         EnvPrefix: 'OAUTH_MICROSOFT365',

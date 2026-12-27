@@ -17,6 +17,7 @@ export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
 export * from './entities/MJInboxThreadEntityServer.server.js';
 export * from './ai/inbox-ai-service.js';
+export * from './engine/inbox-agent-binding-gate.js';
 export * from './engine/inbox-triage-workflow-helpers.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';

@@ -206,6 +206,7 @@ export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonl
         'ChannelMessage.Read.All',
         'ChannelMember.Read.All',
         'Chat.Read',
+        'ChatMessage.Send',
     ]),
     google: Object.freeze([
         'openid',

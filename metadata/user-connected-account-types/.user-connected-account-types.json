@@ -98,6 +98,11 @@
             "scope": "Chat.Read",
             "label": "Teams Chats & DMs",
             "description": "Read your 1:1 and group Microsoft Teams chats"
+          },
+          {
+            "scope": "ChatMessage.Send",
+            "label": "Teams Chats & DMs (Send & React)",
+            "description": "Send replies and add emoji reactions in your 1:1 and group Microsoft Teams chats"
           }
         ]
       },

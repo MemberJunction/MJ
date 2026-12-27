@@ -548,6 +548,7 @@ const NON_MAILBOX_CHAT_OR_MEETING_PREFIXES: readonly string[] = [
     'channel.',
     'channelmessage.',
     'chat.',
+    'chatmessage.',
     'onlinemeetings.',
     'onlinemeetingtranscript.',
     'https://www.googleapis.com/auth/chat.',

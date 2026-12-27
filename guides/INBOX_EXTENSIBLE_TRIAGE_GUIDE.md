@@ -383,3 +383,45 @@ With variables:
 | `AllowedProviderActionKeys` | `null` (all non-broadcast) | Case-insensitive set intersection | Non-null allowlist restricts provider actions strictly to intersection; malformed values fail closed to `[]`. |
 | `AllowedWorkflowAgentIDs` | `null` (any permitted agent) | UUID set intersection | Restricts `TriggerAgentID` strictly to intersection; malformed values fail closed to `[]`. |
 | `ExternalBroadcast` actions | Always `RequiresConfirmation: true` | Immutable fail-closed | Can **never** execute autonomously in ingestion and **never** bypass `EvaluateSendGovernance` or human confirmation. |
+
+---
+
+## 8. 2-Layer Agent Inbox Binding Gate
+
+Unified Inbox enforces a strict **2-Layer Agent Binding Gate** so AI agents can **never** silently read, search, draft, triage, or act on a user's connected Outlook, Teams, Gmail, or Slack accounts without explicit per-user consent.
+
+### Layer 1 — Skill & Action Assignment (`metadata/`)
+
+- **Dedicated Personal Executive Agents (`Chief of Staff` / derived personal instances such as `Pepper`):** `Chief of Staff` (`AcceptsSkills: "Limited"`, `SkillActivationMode: "Auto"`) holds an explicit `MJ: AI Agent Skills` grant to the `Inbox Management` skill (`metadata/ai-agent-skills/.chief-of-staff-inbox-management.json`), which bundles `Search Inbox Messages`, `Get Inbox Thread`, `Draft Inbox Reply`, `Send Inbox Message`, `Categorize & Tag Inbox Thread`, `Attach Inbox Message to Record`, and `Snooze or Archive Inbox Thread`. Derived personal agents inherit the skill via `BaseAgentID`, while still requiring their **own** per-agent connected-account binding at Layer 2.
+- **General Ambient Agents (`Sage`):** `Sage` holds zero direct `MJ: AI Agent Actions` rows for Inbox. Because `Sage` uses `AcceptsSkills: "All"` and `SkillActivationMode: "Auto"`, it can discover `Inbox Management` on demand when a user explicitly asks about email/chat — **and Layer 2 immediately enforces per-user `MJ: User Connected Account Bindings` consent fail-closed**, surfacing a 1-click inline **Binding Request Card** in Chat rather than leaking any message content.
+
+### Layer 2 — Per-User Connected Account Binding Gate (`InboxService` + `inbox-actions.ts`)
+
+Every Inbox action extracts the server-stamped `TrustedAgentID` from `params.Context` (never from LLM-supplied arguments) and passes it through `InboxService` (`ListThreads`, `Search`, `GetThread`, `DraftReply`, `SendOrReply`, `SendDraft`, `TriageThread`, `SimulateTriagePlan`, `ExplainThreadTriage`, `ExecuteProviderAction`, `UpdateAccessibleThread`, `AttachToRecord`, and `SetThreadTags`):
+
+1. **Human UI Callers (`TrustedAgentID == null`):** `ResolveAgentAccessibleInboxAccounts(provider, user, null)` returns all active user-accessible `MJ: Inbox Accounts` unchanged with zero binding lookups (zero regression for Explorer, Mobile, and Browser Extension users).
+2. **AI Agent Callers (`TrustedAgentID != null`):**
+   - Queries `MJ: User Connected Account Bindings` for `UserID = user.ID`, matching polymorphic `(TargetEntityID / TargetEntity = 'MJ: AI Agents', TargetRecordID = agentId)` with `IsEnabled === true` and valid `AllowedScopesJSON` (`ParseBindingAllowedScopesStrict`, rejecting disabled rows, non-agent targets, malformed JSON, wildcards, and explicit empty `[]` allowlists).
+   - Connected Inbox accounts (`UserConnectedAccountID != null`) are **strictly filtered** to the agent's active bound set (and narrowed channel-driver scope allowlist when `AllowedScopesJSON` is non-null).
+   - Native virtual accounts without `UserConnectedAccountID` (such as `MJCollaboration`) remain accessible unless restricted by governance.
+   - **Fail-Closed `AGENT_NOT_BOUND`:**
+     - When `Search`, `ListThreads`, or `SimulateTriagePlan` runs without an explicit `AccountID` and the user has `>= 1` active connected Inbox account while the agent has `0` bound connected accounts, the call fails closed with `ErrorCode: 'AGENT_NOT_BOUND'` and zero threads/snippets.
+     - When a partially bound agent (bound to Account A, not Account B) runs `Search` or `SimulateTriagePlan`, queries are constrained strictly to Account A + native accounts; targeting Account B's `AccountID` or any Account B `ThreadID` (`GetThread`, `DraftReply`, `SendOrReply`, `TriageThread`, `ExplainThreadTriage`, `ExecuteProviderAction`, `UpdateAccessibleThread`, `AttachToRecord`, `SetThreadTags`) fails closed with `ErrorCode: 'AGENT_NOT_BOUND'`.
+     - Cross-user foreign `ThreadID`s still fail first in `LoadAccessibleThread` with plain `NOT_FOUND`, never leaking the existence of another user's connected accounts.
+3. **Inline Binding Request Card Wire Contract (`#8302` / `#8305`):**
+   - On `AGENT_NOT_BOUND`, Inbox actions return `ResultCode: 'AGENT_NOT_BOUND'` with **zero** message/thread output parameters and emit:
+     - `BindingRequestJSON`: `{ ErrorCode: 'AGENT_NOT_BOUND', AgentID, Message, AccountTypeCode, ConnectedAccountID, RequiredScopes, UnboundAccounts: [{ AccountID, ConnectedAccountID, ProviderName, AccountTypeCode, DisplayLabel, DriverClass }] }`
+     - `StructuredErrorJSON`: `#8305` `ParsedStructuredErrorShape` (`Code: 'AGENT_NOT_BOUND'`, `PolicyField: 'ConnectedAccountBinding'`, `AccountTypeCode`, `ProviderSlug`, `ConnectedAccountID`, `RequiredScopes`) so `RecordDeterministicBindingRequestFromAction` automatically renders a 1-click inline `request:binding` card in Chat.
+     - `ActionableCommandJSON`: `#8302` `open:resource` fallback CTA navigating directly to `My Agents -> Agents` (`tab: 'connected-accounts'`).
+
+```mermaid
+flowchart TD
+    A["Inbox Action Invoked"] --> B["Extract TrustedAgentID from BaseAgent.StampActionContext"]
+    B --> C{"TrustedAgentID == null?"}
+    C -- "Yes (Human UI)" --> D["Allow all user-accessible InboxAccounts (RLS/FLS)"]
+    C -- "No (AI Agent)" --> E["ResolveAgentAccessibleInboxAccounts(provider, user, agentId)"]
+    E --> F["Query MJ: User Connected Account Bindings\n(UserID, TargetEntity='MJ: AI Agents', TargetRecordID=agentId, IsEnabled=1)"]
+    F --> G{"Connected Account Bound & Scope-Valid?"}
+    G -- "Yes (or Native MJCollaboration)" --> H["Execute strictly over accessible account subset"]
+    G -- "No (0 bound connected accounts or target account unbound)" --> I["FAIL CLOSED: AGENT_NOT_BOUND\nEmit BindingRequestJSON + StructuredErrorJSON + ActionableCommandJSON\nZERO thread/message content returned"]
+```

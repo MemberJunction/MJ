@@ -3,6 +3,7 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { LockedByTierMap } from '../governance/governance-policy-engine.js';
+import type { InboxAgentBindingDenial } from './inbox-agent-binding-gate.js';
 import type {
   InboxTriageDisposition,
   InboxTriageProvenance,
@@ -330,6 +331,8 @@ export interface InboxSimulateTriagePlanInput {
   ProposedSteeringText?: string | null;
   SampleSize?: number;
   IncludeAITriage?: boolean;
+  /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
+  TrustedAgentID?: string | null;
 }
 
 /** Before/After state snapshot for a single thread inside a simulation diff. */
@@ -363,7 +366,9 @@ export interface InboxTriageSimulationResult {
   ChangedThreadCount: number;
   Threads: InboxSimulatedThreadDiff[];
   Warnings: string[];
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Prior state of a single user rule captured for 1-click plan rollback. */
@@ -433,7 +438,9 @@ export interface InboxExplainThreadTriageResult {
   Provenance: InboxTriageProvenance | null;
   LockedByTier: LockedByTierMap;
   AvailableProviderActions: InboxAvailableProviderAction[];
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Input passed to `InboxService.ExecuteProviderAction`. */
@@ -444,6 +451,8 @@ export interface InboxExecuteProviderActionRequest {
   SemanticAlias?: ProviderActionSemanticAlias | null;
   Params?: Readonly<Record<string, ProviderActionParamValue | ReadonlyArray<string>>>;
   ConfirmedByHuman?: boolean;
+  /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
+  TrustedAgentID?: string | null;
 }
 
 /** Result returned by `InboxService.ExecuteProviderAction`. */
@@ -454,7 +463,9 @@ export interface InboxExecuteProviderActionServiceResult {
   PropagatedToSource: boolean;
   RequiresConfirmation?: boolean;
   UndoToken?: Record<string, string | number | boolean | null>;
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /**
