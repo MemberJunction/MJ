@@ -394,5 +394,7 @@ export class AIDashboardsModule {
 export {
   AIAgentActivityWidgetComponent,
   AI_AGENT_ACTIVITY_WIDGET_CLASS,
-  LoadAIAgentActivityWidget
+  LoadAIAgentActivityWidget,
+  AgentConnectedAccountsPanelComponent,
+  ConnectedAccountBindingsDrawerComponent
 };

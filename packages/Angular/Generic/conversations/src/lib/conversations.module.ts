@@ -95,6 +95,7 @@ import { TaskWidgetComponent } from './components/tasks/task-widget.component';
 import { AgentProcessPanelComponent } from './components/agent/agent-process-panel.component';
 import { ActiveAgentIndicatorComponent } from './components/agent/active-agent-indicator.component';
 import { AgentInstanceEditorModalComponent } from './components/agent/agent-instance-editor-modal.component';
+import { AgentPreviewPopoverComponent } from './components/agent/agent-preview-popover.component';
 import { ActiveTasksPanelComponent } from './components/active-tasks/active-tasks-panel.component';
 import { MembersModalComponent } from './components/members/members-modal.component';
 import { ExportModalComponent } from './components/export/export-modal.component';
@@ -305,6 +306,7 @@ const COMPONENTS = [
     NotetakerStudioComponent,
     AgentApprovalCardComponent,
     AgentHandoffCardComponent,
+    AgentPreviewPopoverComponent,
     CitedSourcesBarComponent
   ],
   exports: [
@@ -333,6 +335,7 @@ const COMPONENTS = [
     NotetakerStudioComponent,
     AgentApprovalCardComponent,
     AgentHandoffCardComponent,
+    AgentPreviewPopoverComponent,
     CitedSourcesBarComponent
   ]
 })
