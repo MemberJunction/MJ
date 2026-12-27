@@ -25,6 +25,9 @@ import type {
   AgentPreviewSummary,
 } from './agent-preview-popover.model';
 
+const AGENT_PREVIEW_POPOVER_WIDTH_PX = 356; // Gives footer actions ("Configure Bindings" + "Agent Settings") breathing room without right-edge clipping
+const AGENT_PREVIEW_VIEWPORT_MARGIN_PX = 12; // Matches ComputePopoverPosition viewport edge margin
+
 /**
  * Reusable hover/focus preview card (`<mj-agent-preview-popover>`) for any `@Agent`
  * mention chip or agent avatar/header in Chat.
@@ -329,7 +332,14 @@ export class AgentPreviewPopoverComponent
       win.innerHeight,
       this.lastMeasuredHeight
     );
-    this.PopoverStyle = Style;
+    const margin = Math.min(AGENT_PREVIEW_VIEWPORT_MARGIN_PX, win.innerWidth / 4, win.innerHeight / 4);
+    const width = Math.min(AGENT_PREVIEW_POPOVER_WIDTH_PX, win.innerWidth - margin * 2);
+    const left = Math.max(margin, Math.min(this._anchorRect.left, win.innerWidth - width - margin));
+    this.PopoverStyle = {
+      ...Style,
+      left: `${left}px`,
+      width: `${width}px`,
+    };
   }
 
   private installGlobalListeners(): void {

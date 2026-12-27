@@ -483,5 +483,40 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
     expect(css).not.toMatch(/\.mj-btn\b/);
     expect(css).toContain('var(--mj-bg-surface-elevated)');
     expect(css).toContain('var(--mj-status-success-bg)');
+    expect(css).toMatch(/\.mj-agent-preview-footer\s*\{[^}]*flex-wrap:\s*wrap/);
+  });
+
+  it('widens the popover to 356px on desktop viewports and clamps left offset so footer buttons never clip', () => {
+    TestBed.configureTestingModule({
+      imports: [AgentPreviewPopoverComponent],
+    });
+    const fixture = TestBed.createComponent(AgentPreviewPopoverComponent);
+    const component = fixture.componentInstance;
+    component.SummaryOverride = {
+      AgentID: SAGE_AGENT_ID,
+      Name: 'Sage',
+      Status: 'Active',
+      Description: 'Helpful assistant',
+      IconClass: 'fa-solid fa-brain',
+      LogoURL: null,
+      AccountBindings: [],
+      BoundAccountCount: 0,
+      TotalAccountCount: 0,
+    };
+    component.AnchorRect = {
+      top: 120,
+      bottom: 144,
+      left: window.innerWidth - 100,
+      right: window.innerWidth - 20,
+      width: 80,
+      height: 24,
+    };
+    component.Visible = true;
+    fixture.detectChanges();
+
+    const expectedWidth = Math.min(356, window.innerWidth - 24);
+    expect(component.PopoverStyle['width']).toBe(`${expectedWidth}px`);
+    const leftPx = Number.parseFloat(component.PopoverStyle['left']);
+    expect(leftPx + expectedWidth).toBeLessThanOrEqual(window.innerWidth - 12);
   });
 });
