@@ -533,6 +533,8 @@ export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer {
   private baseVerification?: VersionVerification;
   private targetVerification?: VersionVerification;
   private scopeRevision = 0;
+  /** Invalidate cached miniatures even while new verification results are still pending. */
+  @Input() public VerificationRevision = 0;
 
   @Input() public set Provider(provider: IMetadataProvider | null | undefined) {
     this.provider = provider;
@@ -548,7 +550,7 @@ export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer {
     this.scopeRevision++;
   }
   public get PreviewScope(): string {
-    return [this.scopeRevision, this.Provider?.CurrentUser?.ID, this.baseVerification?.Revision,
+    return [this.VerificationRevision, this.scopeRevision, this.Provider?.CurrentUser?.ID, this.baseVerification?.Revision,
       this.targetVerification?.Revision].join(':');
   }
 

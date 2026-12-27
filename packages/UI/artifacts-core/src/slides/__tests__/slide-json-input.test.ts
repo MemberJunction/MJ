@@ -3,7 +3,10 @@ import * as Y from 'yjs';
 import { ValidateSlideDeckJsonInput } from '../slide-json-input.js';
 import { GetDefaultSlideDeckEngine } from '../slide-deck-engine.js';
 import { PrepareSlideDeckForExport } from '../../export/slide-export-preparation.js';
-import { PopulateSlideDeckCrdt, ReorderSlidesInYDoc } from '../../collab/yjs-crdt-codec.js';
+import {
+    DeleteSlideFromYDoc, InitializeSlideDeckMetadata, PopulateSlideDeckCrdt, ReadEffectiveContentFromYDoc, ReorderSlidesInYDoc,
+    SyncContentTextFromSlideCrdt, UpdateDeckMetaInYDoc, UpdateSlideInYDoc
+} from '../../collab/yjs-crdt-codec.js';
 
 it('rejects non-string block identity fields', () => {
   const d = {
@@ -68,4 +71,65 @@ it('H06 withholds malformed legacy fields before publishing a live execution res
     }]]));
     expect(JSON.stringify(result.FrozenDeck)).not.toContain('restricted result');
     expect(result.Verification.DeniedBlockIds.size).toBe(1);
+});
+
+it('H01 does not resurrect the seed after concurrent deletes', () => {
+    const engine = GetDefaultSlideDeckEngine();
+    const d = engine.CreateDefaultDeck();
+    d.Slides = d.Slides.slice(0, 2);
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    const raw = JSON.stringify(d);
+    a.getText('content').insert(0, raw);
+    PopulateSlideDeckCrdt(a, raw);
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+
+    DeleteSlideFromYDoc(a, d.Slides[0].SlideID);
+    DeleteSlideFromYDoc(b, d.Slides[1].SlideID);
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+
+    const current = ReadEffectiveContentFromYDoc(a, true);
+    expect(current).not.toBe(raw);
+    expect(a.getMap('slidesById').size).toBe(0);
+    expect(ReadEffectiveContentFromYDoc(b, true)).toBe(current);
+    expect(SyncContentTextFromSlideCrdt(a).toString()).toBe(current);
+    expect(ValidateSlideDeckJsonInput(current).Valid).toBe(true);
+    const deck = engine.ParseDeckSpec(current);
+    expect(deck.DeckID).toBe(d.DeckID);
+    expect(deck.Slides).toHaveLength(1);
+    expect(deck.Slides[0]).toMatchObject({ Title: '', Layout: 'Blank' });
+
+    // Even after order cleanup a stale full-deck fallback cannot seed this room again.
+    const order = a.getArray('slideOrder');
+    order.delete(0, order.length);
+    UpdateDeckMetaInYDoc(a, { ...d, Title: 'Retitled deck' });
+    UpdateSlideInYDoc(a, { ...deck.Slides[0], Title: 'New content' }, d);
+    const edited = engine.ParseDeckSpec(ReadEffectiveContentFromYDoc(a, true));
+    expect(edited.Title).toBe('Retitled deck');
+    expect(edited.Slides.map(slide => slide.Title)).toEqual(['New content']);
+    a.destroy();
+    b.destroy();
+});
+
+it('M04 migrates malformed legacy timestamps once without using the current clock', () => {
+    const doc = new Y.Doc();
+    const engine = GetDefaultSlideDeckEngine();
+    const deck = engine.CreateDefaultDeck();
+    const raw = JSON.stringify({ ...deck, UpdatedAt: 'not a timestamp' });
+    doc.getText('content').insert(0, raw);
+    PopulateSlideDeckCrdt(doc, raw);
+    const meta = doc.getMap<string>('deckMeta');
+    meta.delete('UpdatedAt');
+    meta.delete('StructuredInitialized');
+
+    expect(InitializeSlideDeckMetadata(doc)).toBe(true);
+    expect(meta.get('StructuredInitialized')).toBe('true');
+    expect(meta.get('UpdatedAt')).toBe('1970-01-01T00:00:00.000Z');
+    const before = ReadEffectiveContentFromYDoc(doc, true);
+    const state = Y.encodeStateVector(doc);
+    expect(InitializeSlideDeckMetadata(doc)).toBe(false);
+    expect(ReadEffectiveContentFromYDoc(doc, true)).toBe(before);
+    expect(Y.encodeStateVector(doc)).toEqual(state);
+    doc.destroy();
 });

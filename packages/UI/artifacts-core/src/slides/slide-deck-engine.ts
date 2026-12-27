@@ -25,6 +25,7 @@ import {
 import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
+    HasValidBlockIdentity,
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
@@ -2975,6 +2976,8 @@ export function VerifyAndProjectFrozenBlockForExport(
     options: FrozenBlockExportVerificationOptions | undefined
 ): FrozenBlockExportVerificationResult {
     const rawSnap = block.FrozenSnapshot;
+    const refused = { HasSnapshot: true, Verified: false, FlsAllowed: false, FlsScrubbedColumns: false };
+    if (!HasValidBlockIdentity(block, options?.HostArtifactID)) return refused;
     const occurrence = SlideBlockOccurrenceKey(slide, region, block);
     if (!rawSnap && (options?.DeniedBlockIds?.has(occurrence) || options?.RestrictedBlockIds?.has(occurrence))) {
         return { HasSnapshot: true, Verified: !!options.RestrictedBlockIds?.has(occurrence), FlsAllowed: false, FlsScrubbedColumns: true };
@@ -2983,7 +2986,6 @@ export function VerifyAndProjectFrozenBlockForExport(
         return { HasSnapshot: false, Verified: false, FlsAllowed: true, FlsScrubbedColumns: false };
     }
     const host = options?.HostArtifactID?.trim();
-    const refused = { HasSnapshot: true, Verified: false, FlsAllowed: false, FlsScrubbedColumns: false };
     if (options?.DeniedBlockIds?.has(occurrence) || block.Mode !== 'Frozen' || rawSnap.SecurityWarningAcknowledged !== true ||
         (typeof rawSnap === 'object' && 'SnapshotVerified' in rawSnap && rawSnap.SnapshotVerified === false) ||
         typeof rawSnap.FrozenByUserID !== 'string' || !rawSnap.FrozenByUserID.trim() ||

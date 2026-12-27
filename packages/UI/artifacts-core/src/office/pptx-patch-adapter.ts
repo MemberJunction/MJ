@@ -1,3 +1,4 @@
+import { ReadPptxRunStyle } from '../slides/slide-deck-pptx-engine.js';
 import { GetDefaultSlideDeckEngine, type FrozenBlockExportVerificationOptions, type SlideDeckSpec } from '../slides/slide-deck-engine.js';
 import {
     ReadPptxMetadata, ReplacePptxMetadata, type CustomPptxMeta, type CustomPptxMetaSlide
@@ -7,6 +8,7 @@ import type {
     OfficeAnchoredCommentItem,
     OfficeExportMode,
     OfficeFidelityReport,
+    OfficeFidelityWarning,
 } from './office-round-trip-types.js';
 import {
     BuildSafeZipArchive,
@@ -124,11 +126,12 @@ export class PptxPatchAdapter {
         // tables and geometry with export, and is also the safe fallback for unsupported edits.
         const deck = this.exportedDeck(updatedDeck, metadata, options);
         const generated = ExtractSafeZipArchive(GetDefaultSlideDeckEngine().ExportDeckToPptxBytes(deck, {
-            ...options, IncludeHiddenSlides: true
+            ...options, IncludeHiddenSlides: true, PatchPageOrder: this.nativePageOrder(original, metadata)
         }));
         const target = ReadPptxMetadata(this.readText(generated, customPath));
         const changed = new Set<string>();
-        const problem = this.patchPages(original, generated, metadata, target, changed);
+        const warnings: OfficeFidelityWarning[] = [];
+        const problem = this.patchPages(original, generated, metadata, target, changed, warnings);
         const entries = problem ? generated : original;
         const paths = this.resolveOrderedSlidePaths(entries);
         const pages = problem ? target.Slides : metadata.Slides;
@@ -141,18 +144,20 @@ export class PptxPatchAdapter {
         const preserved = problem ? [] : [...entries.keys()].filter(name => !changed.has(name)).sort();
         return {
             Bytes: BuildSafeZipArchive(Array.from(entries, ([Name, Data]) => ({ Name, Data }))),
-            Report: this.report(fileName, paths.length, preserved, commentsWritten, problem)
+            Report: this.report(fileName, paths.length, preserved, commentsWritten, warnings, problem)
         };
     }
 
-    private report(fileName: string, count: number, preserved: string[], comments: number, problem?: string): OfficeFidelityReport {
+    private report(fileName: string, count: number, preserved: string[], comments: number,
+        warnings: OfficeFidelityWarning[], problem?: string): OfficeFidelityReport {
         const warning = `Regenerated ${fileName} because ${problem}. Native-only edits may be lost.`;
         return {
             Format: 'pptx', FileName: fileName, UsedLosslessPatch: !problem, PreservedPassThroughParts: preserved,
             HeadingsCount: count, TablesCount: 0, ItemCount: count, TrackedChangesCount: 0, CommentsCount: comments,
             RestoredMjBlocksCount: 0, RestoredDesignPresetID: null,
-            Warnings: problem ? [{ Severity: 'warning', Code: 'PPTX_REGENERATED', Count: 1, Message: warning }] : [],
-            SummaryText: problem ? warning :
+            Warnings: problem ? [{ Severity: 'warning', Code: 'PPTX_REGENERATED', Count: 1, Message: warning }] : warnings,
+            SummaryText: problem ? warning : warnings.length ?
+                `Patched ${fileName} with native formatting changes in ${warnings.length} text shapes.` :
                 `Losslessly patched ${fileName} (${preserved.length} parts preserved byte-for-byte, ${comments} comments synced).`
         };
     }
@@ -165,7 +170,17 @@ export class PptxPatchAdapter {
             (options?.IncludeHiddenSlides == null && present.has(s.SlideID))) };
     }
 
-    private patchPages(original: Archive, generated: Archive, meta: CustomPptxMeta, target: CustomPptxMeta, changed: Set<string>): string | undefined {
+    private nativePageOrder(original: Archive, metadata: CustomPptxMeta) {
+        const pages = metadata.Slides;
+        const paths = this.resolveOrderedSlidePaths(original);
+        if (!pages || pages.length !== paths.length) return;
+        const positions = new Map(paths.map((path, index) => [path, index]));
+        if (positions.size !== pages.length || pages.some(page => !positions.has(page?.PartPath))) return;
+        return pages.map(page => ({ SlideID: page.SlideID, Position: positions.get(page.PartPath)! }));
+    }
+
+    private patchPages(original: Archive, generated: Archive, meta: CustomPptxMeta, target: CustomPptxMeta,
+        changed: Set<string>, warnings: OfficeFidelityWarning[]): string | undefined {
         const paths = this.resolveOrderedSlidePaths(original);
         const pages = meta.Slides ?? [];
         const byIdentity = new Map<string, CustomPptxMetaSlide>();
@@ -187,7 +202,7 @@ export class PptxPatchAdapter {
             const page = byIdentity.get(key);
             if (!page || page.SlideID !== next.SlideID) return 'slide identity or pagination changed';
             byIdentity.delete(key);
-            const problem = this.patchPage(original, generated, page, next, changed);
+            const problem = this.patchPage(original, generated, page, next, changed, warnings);
             if (problem) return problem;
         }
         const current = this.readText(original, customPath);
@@ -211,7 +226,7 @@ export class PptxPatchAdapter {
     }
 
     private patchPage(original: Archive, generated: Archive, page: CustomPptxMetaSlide, next: CustomPptxMetaSlide,
-        changed: Set<string>): string | undefined {
+        changed: Set<string>, warnings: OfficeFidelityWarning[]): string | undefined {
         const path = page.PartPath;
         const before = this.readText(original, path);
         const projection = this.readText(generated, next.PartPath);
@@ -221,7 +236,7 @@ export class PptxPatchAdapter {
         if (!before || !projection || !existingRels.includes('</Relationships>')) return 'a native slide or its relationships are missing';
         const links = new PptxPatchLinks(existingRels, generatedRels);
         const projected = links.Remap(projection);
-        const result = this.patchShapes(before, projected);
+        const result = this.patchShapes(before, projected, warnings);
         if ('Problem' in result) return result.Problem;
         if (page.Layout !== next.Layout || JSON.stringify(page.Regions) !== JSON.stringify(next.Regions) ||
             !this.sameGraphics(before, projected) || !this.sameResources(original, generated, path, next.PartPath)) {
@@ -234,7 +249,7 @@ export class PptxPatchAdapter {
         this.updatePart(original, path, updated, changed);
         this.updatePart(original, relPath, links.Relationships(before, updated), changed);
         Object.assign(page, next, { PartPath: path });
-        return this.patchNotes(original, generated, path, next.PartPath, changed);
+        return this.patchNotes(original, generated, path, next.PartPath, changed, warnings);
     }
 
     private updatePart(files: Archive, path: string, value: string, changed: Set<string>): void {
@@ -262,19 +277,20 @@ export class PptxPatchAdapter {
         });
     }
 
-    private patchNotes(original: Archive, generated: Archive, path: string, nextPath: string, changed: Set<string>): string | undefined {
+    private patchNotes(original: Archive, generated: Archive, path: string, nextPath: string,
+        changed: Set<string>, warnings: OfficeFidelityWarning[]): string | undefined {
         const previous = this.resolveNotesSlidePath(original, path);
         const next = this.resolveNotesSlidePath(generated, nextPath);
         if (!previous && !next) return;
         if (!previous || !next) return 'speaker notes were added or removed';
-        const result = this.patchShapes(this.readText(original, previous), this.readText(generated, next));
+        const result = this.patchShapes(this.readText(original, previous), this.readText(generated, next), warnings);
         if ('Problem' in result) return result.Problem;
         this.updatePart(original, previous, result.Xml, changed);
         return;
     }
 
     /** Semantic names identify authored shapes. Preserve all other XML, including native animation trees. */
-    private patchShapes(before: string, projected: string): { Xml: string } | { Problem: string } {
+    private patchShapes(before: string, projected: string, warnings: OfficeFidelityWarning[]): { Xml: string } | { Problem: string } {
         const targets = new Map<string, { body: string; transform: string | null }>();
         let moved: string | undefined;
         for (const shape of this.extractAllFullTags(projected, 'p:sp')) {
@@ -300,13 +316,49 @@ export class PptxPatchAdapter {
             if (!body) return { Problem: `the ${name} shape has no editable text` };
             targets.delete(name);
             if (target.transform !== this.extractFullTag(shape, 'a:xfrm')) moved = name;
-            if (body === target.body) continue;
+            if (body === target.body || this.textSemantics(body) === this.textSemantics(target.body)) continue;
+            if (this.replacesNativeFormatting(body, target.body)) warnings.push({
+                Severity: 'warning', Code: 'PPTX_NATIVE_FORMATTING_REPLACED', Count: 1,
+                Message: 'An edited text shape required replacing native PowerPoint formatting.'
+            });
             parts.push(before.slice(cursor, span.Start), shape.replace(body, () => target.body));
             cursor = span.End;
         }
         if (targets.size) return { Problem: `the ${targets.keys().next().value} shape is missing` };
         if (moved) return { Problem: `the ${moved} text frame changed geometry` };
         return { Xml: parts.join('') + before.slice(cursor) };
+    }
+
+    /** Links have already been mapped to local relationship IDs. Ignore splits introduced by
+     * native styling while keeping supported run properties and paragraph boundaries distinct. */
+    private textSemantics(body: string): string {
+        return JSON.stringify(this.extractAllFullTags(body, 'a:p').map(paragraph => {
+            const props = this.extractFullTag(paragraph, 'a:pPr') ?? '';
+            const list = this.extractFullTag(props, 'a:buAutoNum') ?? this.extractFullTag(props, 'a:buChar');
+            const runs: { style: string; text: string }[] = [];
+            for (const run of this.extractAllFullTags(paragraph, 'a:r')) {
+                const text = DecodeOfficeXml(this.extractTagInner(run, 'a:t') ?? '');
+                if (!text) continue;
+                const properties = this.extractFullTag(run, 'a:rPr') ?? '';
+                const link = ReadOfficeXmlAttr(this.extractFullTag(properties, 'a:hlinkClick') ?? '', 'r:id');
+                const style = JSON.stringify([ReadPptxRunStyle(properties), link]);
+                const previous = runs.at(-1);
+                if (previous?.style === style) previous.text += text;
+                else runs.push({ style, text });
+            }
+            return [list, list && ReadOfficeXmlAttr(props, 'lvl'), ReadOfficeXmlAttr(props, 'algn'), runs];
+        }));
+    }
+
+    private replacesNativeFormatting(before: string, after: string): boolean {
+        // Ignore changes to writer-supported emphasis, links and code. Any remaining old run
+        // formatting absent from the replacement (underline, highlighting, etc.) is a loss.
+        const styles = (body: string) => this.extractAllFullTags(body, 'a:rPr').map(props => props
+            .replace(/\s+(?:b|i|strike)=(?:"[^"]*"|'[^']*')/g, '')
+            .replace(/<a:hlinkClick\b[^>]*\/>/g, '')
+            .replace(/<a:latin\b[^>]*typeface="Consolas"[^>]*\/>/g, ''));
+        const replacement = new Set(styles(after));
+        return styles(before).some(style => !replacement.has(style));
     }
 
     private applyCommentsToPackage(

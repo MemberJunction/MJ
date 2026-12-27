@@ -1,7 +1,7 @@
+import { PaddedPngDataUri } from './png-fixture.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
     BuildSafeZipArchive,
-    BytesToBase64Isomorphic,
     DecodeUtf8,
     EncodeUtf8,
     ExtractSafeZipArchive,
@@ -34,17 +34,6 @@ function makeIncompressibleBytes(length: number, seed = 0x12345678): Uint8Array 
         out[i] = state & 0xff;
     }
     return out;
-}
-
-/** Builds a minimal valid PNG signature + incompressible payload of the requested size (~80 KB). */
-function makeLargePngDataUri(byteLength: number): string {
-    const bytes = makeIncompressibleBytes(byteLength, 0x9e3779b9);
-    // Standard 8-byte PNG magic signature required by HasValidPngDataUriInternal
-    const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    for (let i = 0; i < pngMagic.length; i++) {
-        bytes[i] = pngMagic[i];
-    }
-    return `data:image/png;base64,${BytesToBase64Isomorphic(bytes)}`;
 }
 
 describe('F-1: BuildSafeZipArchive 32-bit local-header offsets & >64 KiB PPTX round-trip', () => {
@@ -118,7 +107,7 @@ describe('F-1: BuildSafeZipArchive 32-bit local-header offsets & >64 KiB PPTX ro
 
     it('round-trips a 2-slide PPTX deck with an 80 KB embedded PNG brand logo (>64 KiB)', () => {
         const engine = new SlideDeckEngine();
-        const logoDataUri = makeLargePngDataUri(80 * 1024);
+        const logoDataUri = PaddedPngDataUri(makeIncompressibleBytes(80 * 1024, 0x9e3779b9));
 
         const deck: SlideDeckSpec = {
             SchemaVersion: '1.0',

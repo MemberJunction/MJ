@@ -1,6 +1,9 @@
+import { GetDefaultArtifactVersionDiffEngine } from '../../diff/artifact-version-diff.engine.js';
 import { ValidateSlideDeckJsonInput } from '../slide-json-input.js';
 import { describe, expect, it } from 'vitest';
-import { SerializeDocumentBlock, type DocumentBlockSpec, type DocumentBlockExecutionResult } from '../../docs/document-blocks.js';
+import { ExpandSlidesForOverflowSafeOutput } from '../slide-overflow.js';
+import { EstimateSlideTextLines } from '../slide-geometry.js';
+import { BuildBlockIdentityBinding, BuildFrozenSnapshotCacheKey, SerializeDocumentBlock, type DocumentBlockSpec, type DocumentBlockExecutionResult } from '../../docs/document-blocks.js';
 import { SlideDeckEngine, VerifyAndProjectFrozenBlockForExport, type SlideDeckSpec } from '../slide-deck-engine.js';
 import { ParseSlideRegionMarkdown, RenderSlideMarkdownHtml } from '../slide-markdown.js';
 import { BuildSlideRenderPlan, RenderSlideSceneHtml } from '../slide-scene-renderer.js';
@@ -91,7 +94,7 @@ describe('output integrity', () => {
 
     it('C07 allocates separate image and caption space', () => {
         const deck = fixture();
-        Object.assign(deck.Slides[0].Regions[0], { Kind: 'image', ImageUrl: 'data:image/png;base64,iVBORw0KGgo=', MarkdownContent: 'Image credit.' });
+        Object.assign(deck.Slides[0].Regions[0], { Kind: 'image', ImageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', MarkdownContent: 'Image credit.' });
         expect(engine.BuildStandaloneHtmlDeck(deck).Html).toContain('Image credit.');
         expect(engine.RenderPrintHtml(deck)).toContain('Image credit.');
         expect(pptxSlides(deck)[0]).toContain('Image credit.');
@@ -208,8 +211,14 @@ describe('output integrity', () => {
         deck.Slides.push(photo);
         deck.Theme.LogoVariants = { ForLightSurface: 'https://cdn.example/1', ForDarkSurface: 'https://cdn.example/2' };
         photo.Regions[0].ImageUrl = 'https://cdn.example/3';
+        // Distinct one-pixel PNGs ensure native deduplication cannot mask a missing asset.
+        const pngs = [
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgFNP7DwABpgFFR3GmWgAAAABJRU5ErkJggg==',
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgEtP7DwABqgFGpHh3DgAAAABJRU5ErkJggg==',
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgFtP7DwABrgFHiZq+SAAAAABJRU5ErkJggg=='
+        ];
         const resolved = await ResolveDeckWithInlinePngLogo(deck, {
-            AssetFetchImpl: async input => new Response(new Uint8Array([137,80,78,71,13,10,26,10, Number(String(input).at(-1))]))
+            AssetFetchImpl: async input => new Response(Buffer.from(pngs[Number(String(input).at(-1)) - 1], 'base64'))
         });
         const entries = InspectPptxArchiveEntries(engine.ExportDeckToPptxBytes(resolved));
         expect([...entries.keys()].filter(name => name.startsWith('ppt/media/'))).toHaveLength(3);
@@ -311,4 +320,137 @@ it('H07 keeps adjacent tables with identical headers distinct and preserves surr
     const html = engine.RenderPrintHtml(d);
     expect(html.match(/href="https:\/\/example.org\/a\(b\)"/g)).toHaveLength(31);
     expect(html.match(/<table class="mj-financial-table">/g)?.length).toBeGreaterThan(pptxSlides(d).length);
+});
+
+it.each(['Title', 'SectionHeader'] as const)('H04 fits %s paragraphs after continuation layout changes', (layout) => {
+    const d = fixture();
+    const s = engine.CreateSlide(layout);
+    d.Slides = [s];
+    s.Title = 'Summary';
+    s.Subtitle = '';
+    s.Visual = { FitPolicy: 'fixed' };
+
+    const p = 'Quarterly revenue grew faster than expected. '.repeat(11).trim();
+
+    s.Regions = [
+        {
+            RegionID: 'main',
+            Kind: 'rich-text',
+            Label: '',
+            MarkdownContent: `${p}\n\n${p}`,
+        },
+    ];
+
+    const out = ExpandSlidesForOverflowSafeOutput(d);
+
+    expect(out.Slides.map((page) => page.Regions[0].MarkdownContent)).toEqual([p, p]);
+    for (const page of out.Slides) {
+        const box = BuildSlideRenderPlan(page, out).Geometry.Regions[0].ContentBounds;
+        const lines = EstimateSlideTextLines(page.Regions[0].MarkdownContent, box.Width, 17);
+        expect(lines * 17 * 1.4).toBeLessThanOrEqual(box.Height);
+    }
+});
+
+it('H04 refuses an indivisible word that exceeds even the extended cover', () => {
+    const d = fixture();
+    const slide = engine.CreateSlide('Title');
+    d.Slides = [slide];
+    slide.Regions = [{ RegionID: 'main', Label: '', Kind: 'rich-text', MarkdownContent: 'W'.repeat(800) }];
+    expect(() => ExpandSlidesForOverflowSafeOutput(d)).toThrow(/word or link cannot fit/);
+});
+
+it('H06 renders legacy malformed blocks without crashing', () => {
+    const d = fixture();
+    const r = d.Slides[0].Regions[0];
+
+    r.Kind = 'mj-block';
+    r.BlockSpec = frozen('b', 'SENSITIVE_ROW');
+    Object.assign(r.BlockSpec, { QueryName: 52 });
+    r.MarkdownContent = 'Before.\n' + SerializeDocumentBlock(r.BlockSpec) + '\nAfter.';
+
+    const legacy = engine.ParseDeckSpec(JSON.stringify(d));
+
+    expect(() => engine.BuildStandaloneHtmlDeck(legacy)).not.toThrow();
+    expect(() => engine.ExportDeckToPptxBytes(legacy)).not.toThrow();
+    expect(() => BuildBlockIdentityBinding(r.BlockSpec!)).not.toThrow();
+    expect(BuildFrozenSnapshotCacheKey(r.BlockSpec)).toBe('');
+    const slide = legacy.Slides[0];
+    const keys = new Set([slide.SlideID + ':' + r.RegionID + ':b']);
+    const plan = BuildSlideRenderPlan(slide, legacy, { VerifiedBlockIds: keys });
+    for (const output of [
+        engine.BuildStandaloneHtmlDeck(legacy).Html,
+        RenderSlideSceneHtml(plan),
+        pptxSlides(legacy, keys).join(''),
+    ]) {
+        expect(output).toContain('Before.');
+        expect(output).toContain('After.');
+        expect(output).toMatch(/unverified/i);
+        expect(output).not.toContain('SENSITIVE_ROW');
+    }
+});
+
+it('H06 refuses malformed source and snapshot identities even with a guest occurrence grant', () => {
+    const slide = fixture().Slides[0];
+    const region = slide.Regions[0];
+    const grant = { VerifiedBlockIds: new Set([`${slide.SlideID}:${region.RegionID}:b`]) };
+    for (const field of ['QueryID', 'ViewID', 'EntityName', 'DashboardID', 'ComponentName', 'ArtifactID', 'Binding']) {
+        const block = frozen('b', 'PRIVATE');
+        if (field === 'Binding') Object.assign(block.FrozenSnapshot!, { Binding: { ArtifactID: 52 } });
+        else Object.assign(block, { [field]: 52 });
+        expect(BuildFrozenSnapshotCacheKey(block)).toBe('');
+        expect(VerifyAndProjectFrozenBlockForExport(slide, region, block, grant).Verified).toBe(false);
+    }
+});
+
+describe('slide comparison integrity', () => {
+    const diffEngine = GetDefaultArtifactVersionDiffEngine();
+
+    it('C01 excludes frozen payloads from ordinary redlines', () => {
+        const d = fixture();
+        const r = d.Slides[0].Regions[0];
+        const raw = (value: string) => {
+            r.BlockSpec = frozen('b', value);
+            r.MarkdownContent = SerializeDocumentBlock(r.BlockSpec);
+            return JSON.stringify(d);
+        };
+        const diff = diffEngine.ComputeSlidesVisualDiff(raw('ROW_A'), raw('ROW_B'));
+        expect(JSON.stringify(diff.Slides[0].RegionDeltas[0].RedlineSpans)).not.toContain('ROW_');
+    });
+
+    it('C01 retains prose and summaries on added, removed and paired slides and regions', () => {
+        const d = fixture();
+        const slide = d.Slides[0];
+        const raw = (id: string) => {
+            const block = frozen('Sales', 'ROW_' + id);
+            block.FrozenSnapshot!.SnapshotContentHash = 'HASH_' + id;
+            const content = ['Before.', SerializeDocumentBlock(block), 'Between.',
+                SerializeDocumentBlock({ Kind: 'SavedQuery', QueryName: 'Costs', BlockID: 'q', Mode: 'Live' }), 'After.'];
+            const region = { ...slide.Regions[0], MarkdownContent: content.join('\n') };
+            const paired = { ...slide, Regions: [region, { ...region, RegionID: id }] };
+            return JSON.stringify({ ...d, Slides: [paired, { ...slide, Title: id, SlideID: id, Regions: [region] }] });
+        };
+        const diff = diffEngine.ComputeSlidesVisualDiff(raw('base'), raw('target'));
+        const regions = diff.Slides.flatMap(item => item.RegionDeltas);
+        expect(regions.map(r => r.Status).sort()).toEqual(['added', 'added', 'modified', 'removed', 'removed']);
+        for (const region of regions) {
+            expect(region.RedlineSpans.map(span => span.Text).join('')).toBe(
+                'Before.\n[Frozen Block: SavedQuery — Sales]\nBetween.\n[Live Block: SavedQuery — Costs]\nAfter.');
+        }
+    });
+
+    it('M05 reserves normalized identity matches before matching slides by title', () => {
+        const d = fixture();
+        const slide = d.Slides[0];
+        slide.Title = 'Results';
+        slide.SlideID = 'original';
+        const base = JSON.stringify(d);
+        d.Slides.unshift({ ...slide, SlideID: 'copy' });
+        for (const id of ['original', ' ORIGINAL ']) {
+            slide.SlideID = id;
+            const diff = diffEngine.ComputeSlidesVisualDiff(base, JSON.stringify(d));
+            expect(diff.AddedSlides).toBe(1);
+            expect(diff.Slides[0]).toMatchObject({ Status: 'added', SlideID: 'copy', BaseSlide: null });
+            expect(diff.Slides[1].BaseSlide?.SlideID).toBe('original');
+        }
+    });
 });

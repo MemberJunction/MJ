@@ -83,14 +83,24 @@ function place(context: SlideLayoutContext, slots: SlideRect[], padding = 0): Sl
     return frame;
 }
 
+/** The same unscaled line box governs compact cover selection, pagination and scene CSS. */
+export const SlideCoverBodyType = { Size: 17, Minimum: 15, LineHeight: 1.4 } as const;
+
 function cover(context: SlideLayoutContext): SlideGeometry {
     const { Frame: frame, Slide: slide, ScaleX: k } = context;
     const section = slide.Layout === 'SectionHeader';
     frame.Master = rect(72*k, 56, 1136*k, 48);
     frame.Logo = rect(72*k, 56, 200*k, 48);
     frame.Footer = rect(72*k, 668, 1136*k, 28);
-    const extended = slide.Regions.length > 1 || slide.Regions.some(region =>
-        region.Kind !== 'rich-text' || region.BlockSpec || /[|\n]/.test(String(region.MarkdownContent ?? '')));
+    // Pagination can turn a composition into a single paragraph. Only return to
+    // the compact tagline layout if that paragraph still fits at the scene size.
+    const tagline = rect(76*k, 564, 960*k, 72);
+    const { Size, LineHeight } = SlideCoverBodyType;
+    const extended = slide.Regions.length > 1 || slide.Regions.some(region => {
+        const text = String(region.MarkdownContent ?? '');
+        return region.Kind !== 'rich-text' || region.BlockSpec || /[|\n]|^\s*(?:#{1,6}|[-*+]|\d+[.)])\s/.test(text) ||
+            EstimateSlideTextLines(text, tagline.Width, Size) * Math.ceil(Size * LineHeight) > tagline.Height;
+    });
     // Reclaim the cover's whitespace when it carries a composition rather than one tagline.
     // Two 100px frames can each accommodate a three-row table at the 14px legibility floor.
     if (extended) {
@@ -107,7 +117,7 @@ function cover(context: SlideLayoutContext): SlideGeometry {
     if (context.Motif !== 'minimal') {
         frame.Decorations.push({ Kind: 'rule', Bounds: rect(76*k, extended ? 420 : 536, (section ? 140 : 96)*k, 5) });
     }
-    const body = extended ? rect(76*k, 440, 1128*k, 208) : rect(76*k, 564, 960*k, 72);
+    const body = extended ? rect(76*k, 440, 1128*k, 208) : tagline;
     return place(context, grid(body, slide.Regions.length, slide.Regions.length > 2 ? 2 : 1, context.Gap, 8));
 }
 const labeledLayouts: readonly SlideLayoutKind[] = ['Timeline', 'Quadrant', 'Comparison', 'BentoGrid', 'TwoColumn'];

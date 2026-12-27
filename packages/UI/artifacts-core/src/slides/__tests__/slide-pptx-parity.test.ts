@@ -12,10 +12,8 @@ import {
 } from '../../export/slide-deck-export.util.js';
 
 const engine = new SlideDeckEngine();
-const png = Uint8Array.from([
-    0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
-    0, 0, 0, 32, 0, 0, 0, 1
-]);
+// A complete 32×1 PNG exercises the native logo aspect ratio.
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAABCAYAAAC/iqxnAAAADElEQVR4nGNgGGAAAACBAAFuXGsbAAAAAElFTkSuQmCC', 'base64');
 const pngUri = EncodePngBytesToDataUri(png);
 
 function fixture(layout: SlideLayoutKind, regions: SlideRegionSpec[]): SlideDeckSpec {
@@ -493,6 +491,17 @@ describe('M05 native automatic numbering', () => {
         files.set(k, new TextEncoder().encode(xml));
         const bytes = BuildSafeZipArchive([...files].map(([Name, Data]) => ({ Name, Data })));
         const imported = engine.ImportDeckFromPptxBytes(bytes);
-        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe(source.replace('\n\n', '\n'));
+        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe(source);
     });
+});
+
+it.each(['1. one\n2. two', '- one\n- two'])('M06 separates prose after native list %s', list => {
+    const d = engine.CreateDefaultDeck();
+    d.Slides = [engine.CreateSlide('TitleAndBody')];
+    const source = list + '\n\nAfter';
+    d.Slides[0].Regions[0].MarkdownContent = source;
+    const imported = engine.ImportDeckFromPptxBytes(engine.ExportDeckToPptxBytes(d));
+    const markdown = imported.Slides[0].Regions[0].MarkdownContent;
+    expect(markdown).toBe(source);
+    expect(RenderSlideMarkdownHtml(markdown)).toMatch(/<\/[ou]l>\s*<p>After<\/p>/);
 });

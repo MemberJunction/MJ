@@ -1,4 +1,4 @@
-import { PlanSlideTextFit } from './slide-text-fit.js';
+import { PlanSlideTextFit, SlideBodyFontSize } from './slide-text-fit.js';
 import { ResolveSlideTokens } from './slide-visual-tokens.js';
 import { RegisterOutputPage } from './slide-block-occurrences.js';
 import { ParseDocumentBlocks, SerializeDocumentBlock, type DocumentBlockSpec } from '../docs/document-blocks.js';
@@ -125,8 +125,7 @@ function blockPiece(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBl
 }
 
 function regionPieces(slide: SlideSpec, region: SlideRegionSpec, frame: SlideRect, options?: FrozenBlockExportVerificationOptions) {
-    const font = slide.Layout === 'Quote' ? 40 : region.Kind === 'big-number' || slide.Layout === 'Title' ||
-        slide.Layout === 'SectionHeader' ? 17 : 20;
+    const font = SlideBodyFontSize(slide, region);
     const segments = ParseDocumentBlocks(region.MarkdownContent);
     let matched = false;
     const pieces = segments.flatMap(segment => {
@@ -204,6 +203,7 @@ function checkTextFrames(slide: SlideSpec, deck: SlideDeckSpec, options?: Standa
     if (fit.Overflow) {
         throw new Error(`Slide "${slide.SlideID}" ${fit.Overflow} cannot fit at readable size. Shorten the text or choose a roomier layout.`);
     }
+    return geometry;
 }
 
 function expandSlide(slide: SlideSpec, deck: SlideDeckSpec, options?: StandaloneHtmlDeckOptions) {
@@ -252,7 +252,15 @@ export function ExpandSlidesForOverflowSafeOutput(deck: SlideDeckSpec, options?:
     }
     const expanded = { ...deck, Slides: slides };
     for (const page of slides) {
-        if (!page.Hidden || options?.IncludeHiddenSlides) checkTextFrames(page, expanded, options);
+        if (page.Hidden && !options?.IncludeHiddenSlides) continue;
+        const geometry = checkTextFrames(page, expanded, options);
+        // Content-sensitive layouts can change after splitting. Recheck the actual
+        // final frames, including the first page and its now-shorter body.
+        page.Regions.forEach((region, index) => {
+            if (pageRegion(page, region, geometry.Regions[index].ContentBounds, options).length > 1) {
+                throw new Error(`Content cannot fit in slide "${page.Title}", region "${region.RegionID}" after pagination.`);
+            }
+        });
     }
     return expanded;
 }

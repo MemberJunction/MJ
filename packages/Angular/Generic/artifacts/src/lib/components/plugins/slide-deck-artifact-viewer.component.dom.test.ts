@@ -1983,6 +1983,54 @@ describe('Slide edit and repair integrity', () => {
     expect(html).toContain('*new* | [not](https://example.org)');
   });
 
+  it('H05 preserves references across mixed table and prose edits', () => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent =
+      'Before.\n\n|Claim|Amount|\n|---|---|\n|[Market][url]|42|\n\n[url]: https://example.org/a(b)';
+    const f = makeDeckFixture({ customDeck: d });
+    const v = f.componentInstance;
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('p')!.textContent = 'After.';
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const source = v.ActiveSlide.Regions[0].MarkdownContent;
+    expect(source).toContain('After.');
+    expect(source).toMatch(/\[Market\]\[url\]\s*\|\s*43/);
+    expect(source).toContain('[url]: https://example.org/a(b)');
+    expect(v.RenderRegionHtml(source)).toContain('href="https://example.org/a(b)"');
+  });
+
+  it.each([
+    { title: '  Slide  ', layout: 'Title', input: '  Slide  ', expected: '  Slide  ', changed: false },
+    { title: 'Three Slide Deck', layout: 'Title', input: '', expected: 'Three Slide Deck', changed: false },
+    { title: 'Clear this', layout: 'Blank', input: '', expected: '', changed: true },
+  ] as const)('M08 restores or clears "$title" on $layout slide blur', ({ title, layout, input, expected, changed }) => {
+    const d = makeThreeSlideDeck();
+    Object.assign(d.Slides[0], { Title: title, Layout: layout });
+    const f = makeDeckFixture({ customDeck: d });
+    const v = f.componentInstance;
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    for (const value of ['Temporary value', input]) {
+      el.textContent = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(el.textContent).toBe(expected);
+    expect(v.ActiveSlide.Title).toBe(expected);
+    expect(v.HasUnsavedChanges).toBe(changed);
+  });
+
+  it('M08 immediately reflects the required title back to the rendered editor after clearing it', () => {
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    el.innerText = '';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(el.innerText).toBe('Three Slide Deck');
+    expect(f.componentInstance.HasUnsavedChanges).toBe(false);
+  });
+
   it('H02 edits the actual reference-linked table and leaves an identical fenced example untouched', () => {
     const d = denseDeck();
     const table = '|Claim|Amount|\n|---|---|\n|[Market][url]|42|';

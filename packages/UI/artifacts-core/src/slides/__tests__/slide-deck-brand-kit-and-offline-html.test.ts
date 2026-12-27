@@ -1,3 +1,4 @@
+import { PaddedPngDataUri } from '../../__tests__/png-fixture.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
     BuildBlockIdentityBinding,
@@ -953,7 +954,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(customXml).not.toContain('data:image/png;base64,');
 
         // 5. >1 MiB PNG logo round-trips cleanly through ExportDeckToPptxBytes -> ImportDeckFromPptxBytes
-        const largePngDataUri = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(1_200_000)}`;
+        const largePngDataUri = PaddedPngDataUri(new Uint8Array(900 * 1024));
         const largeLogoDeck = engine.CreateDefaultDeck('Large PPTX Logo', 'deck-large-pptx-logo');
         largeLogoDeck.Theme.LogoDataUri = largePngDataUri;
         const largePptx = engine.ExportDeckToPptxBytes(largeLogoDeck);

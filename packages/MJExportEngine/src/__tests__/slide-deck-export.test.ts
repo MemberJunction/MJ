@@ -11,6 +11,7 @@ import {
   type SlideDeckSpec,
   type SlideRegionSpec,
 } from '@memberjunction/core-entities';
+import { EncodeRgbaToPng } from '../diagram-png-encoder.js';
 import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx, BuildSlideDeckPptxAsync } from '../slide-deck-export';
 
 const LIVE_NOTE = 'Open the presentation in MJ Explorer to see live data.';
@@ -158,7 +159,7 @@ describe('BuildSlideDeckPptx', () => {
     const deck = buildDeck();
     deck.Slides[0].Regions = [{
       RegionID: 'photo', Label: 'Photo', MarkdownContent: '', Kind: 'image',
-      ImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      ImageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
     }];
     const xml = slideXml(BuildSlideDeckPptx(deck, noResults).Bytes, 1);
     expect(xml.match(/<p:pic>/g)).toHaveLength(1);
@@ -349,7 +350,8 @@ it('M03 resolves approved photos and logo variants and reports denied assets', a
   deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
   deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
   deck.Theme.LogoVariants = { ForDarkSurface: 'https://cdn.example/logo', ForLightSurface: 'https://other.example/logo' };
-  const load = vi.fn(async () => new Response(new Uint8Array([137,80,78,71,13,10,26,10,1])));
+  const png = new Uint8Array(EncodeRgbaToPng(1, 1, new Uint8Array([1, 2, 3, 255])));
+  const load = vi.fn(async () => new Response(png));
   const result = await BuildSlideDeckPptxAsync(deck, noResults, {
     ApproveAssetUrl: url => new URL(url).origin === 'https://cdn.example', AssetFetchImpl: load,
   });
@@ -357,4 +359,18 @@ it('M03 resolves approved photos and logo variants and reports denied assets', a
   expect(result.Warnings).toHaveLength(1);
   expect(result.FrozenDeck.Theme.LogoVariants?.ForDarkSurface).toMatch(/^data:image/);
   expect(slideXml(result.Bytes, 1)).toContain('<p:pic>');
+});
+
+it('M07 rejects a truncated PNG download instead of embedding a native picture', async () => {
+  const deck = buildDeck();
+  deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
+  deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
+  const result = await BuildSlideDeckPptxAsync(deck, noResults, {
+    ApproveAssetUrl: () => true,
+    AssetFetchImpl: async () => new Response(new Uint8Array([137,80,78,71,13,10,26,10,1])),
+  });
+  expect(result.Warnings).toHaveLength(1);
+  expect(result.Warnings?.[0]).toContain('Could not embed image');
+  expect(result.FrozenDeck.Slides[0].Regions[0].ImageUrl).toBeUndefined();
+  expect(slideXml(result.Bytes, 1)).not.toContain('<p:pic>');
 });

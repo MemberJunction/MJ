@@ -1,3 +1,4 @@
+import { ReadSlideRaster } from '../slides/slide-raster.js';
 import { IsSupportedPptxImageDataUri } from '../slides/slide-deck-pptx-engine.js';
 import { IndexSlideBlockOccurrences, SlideBlockOccurrenceKey, SlideBlockResult } from '../slides/slide-block-occurrences.js';
 import { ParseSlideRegionMarkdown } from '../slides/slide-markdown.js';
@@ -166,43 +167,13 @@ export function BuildSlidePictureXml(
       </p:pic>`;
 }
 
-/** Detects PNG/JPEG/GIF/WebP MIME type strictly from raw binary magic bytes. */
+/**
+ * Reject partial downloads and MIME spoofs before creating a data URI. In particular, legacy
+ * inline PNG compatibility must never apply to untrusted network bytes.
+ */
 export function SniffRasterMimeFromBytes(bytes: Uint8Array): string | null {
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return 'image/png';
-  }
-  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38
-  ) {
-    return 'image/gif';
-  }
-  if (
-    bytes.byteLength >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return null;
+  const raster = ReadSlideRaster(bytes);
+  return raster ? 'image/' + raster.Format : null;
 }
 
 /** Encodes raw bytes as a `data:<mimeType>;base64,...` URI safely across browser and Node runtimes. */

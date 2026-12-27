@@ -1,6 +1,6 @@
 import type { SlideDeckSpec, SlideRegionSpec, SlideSpec } from './slide-deck-engine.js';
 import {
-    ComputeMetricFrames, EstimateSlideTextLines, SlideHeadingTypography,
+    ComputeMetricFrames, EstimateSlideTextLines, SlideHeadingTypography, SlideCoverBodyType,
     type SlideGeometry, type SlideRect
 } from './slide-geometry.js';
 
@@ -16,6 +16,13 @@ interface TextStyle {
     Minimum: number;
     LineHeight: number;
     SingleLine?: boolean;
+}
+
+/** Unscaled body size for export. A fixed-fit page must fit without help from DOM scaling. */
+export function SlideBodyFontSize(slide: SlideSpec, region: SlideRegionSpec): number {
+    if (slide.Layout === 'Title' || slide.Layout === 'SectionHeader') return SlideCoverBodyType.Size;
+    if (slide.Layout === 'Quote') return 40;
+    return region.Kind === 'big-number' ? 17 : 20;
 }
 
 function fitSlot(slide: SlideSpec, name: string, text: string, box: SlideRect | undefined, style: TextStyle): TextSlot {

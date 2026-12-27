@@ -154,6 +154,7 @@ export function EncodeControlSaveVersionFrame(thumbnailDataUrl?: string | null):
 export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     doc.getText('content').length > 0 ||
+    HasStructuredSlideDeck(doc) ||
     doc.getArray<string>('slideOrder').length > 0 ||
     doc.getMap<string>('worksheetsById').size > 0
   );
@@ -376,6 +377,39 @@ export function ApplyMinimalTextDiffToYText(yText: Y.Text, nextContent: string):
   return true;
 }
 
+/** The marker survives concurrent deletes. DeckID identifies rooms seeded before the marker existed. */
+export function HasStructuredSlideDeck(doc: Y.Doc): boolean {
+  const meta = doc.getMap<string>('deckMeta');
+  return meta.get('StructuredInitialized') === 'true' || meta.has('DeckID') || doc.getMap('slidesById').size > 0;
+}
+
+function validDeckTimestamp(value?: string): string | undefined {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+// An undated deck must have a stable compaction hash even when its legacy mirror is malformed.
+const UNDATED_DECK_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
+function readDeckTimestamp(doc: Y.Doc): string {
+  const current = validDeckTimestamp(doc.getMap<string>('deckMeta').get('UpdatedAt'));
+  if (current) return current;
+  const legacy = safeJsonParse<Partial<SlideDeckSpec>>(doc.getText('content').toString());
+  return validDeckTimestamp(legacy?.UpdatedAt) ?? UNDATED_DECK_TIMESTAMP;
+}
+
+/** Seed or migrate room metadata once, inside the caller's initialization transaction. */
+export function InitializeSlideDeckMetadata(doc: Y.Doc, source?: Partial<SlideDeckSpec>): boolean {
+  if (!source && !HasStructuredSlideDeck(doc)) return false;
+  const meta = doc.getMap<string>('deckMeta');
+  const timestamp = source ? validDeckTimestamp(source.UpdatedAt) ?? UNDATED_DECK_TIMESTAMP : readDeckTimestamp(doc);
+  const setMarker = meta.get('StructuredInitialized') !== 'true';
+  const setTime = meta.get('UpdatedAt') !== timestamp;
+  if (setMarker) meta.set('StructuredInitialized', 'true');
+  if (setTime) meta.set('UpdatedAt', timestamp);
+  return setMarker || setTime;
+}
+
 /**
  * Populates `deckMeta`, `slidesById`, and `slideOrder` CRDT structures inside `doc` when
  * `rawContent` is a valid serialized `SlideDeckSpec` JSON document.
@@ -401,7 +435,7 @@ export function PopulateSlideDeckCrdt(doc: Y.Doc, rawContent: string): void {
   const slidesById = doc.getMap<string>('slidesById');
   const slideOrder = doc.getArray<string>('slideOrder');
 
-  deckMeta.set('UpdatedAt', parsed.UpdatedAt ?? '');
+  InitializeSlideDeckMetadata(doc, parsed);
   deckMeta.set('DeckID', parsed.DeckID || 'deck-1');
   deckMeta.set('Title', parsed.Title || 'Presentation');
   deckMeta.set('Subtitle', parsed.Subtitle || '');
@@ -447,9 +481,7 @@ export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
   const slideOrder = doc.getArray<string>('slideOrder');
   const slidesById = doc.getMap<string>('slidesById');
   const deckMeta = doc.getMap<string>('deckMeta');
-  if (slidesById.size === 0) {
-    return null;
-  }
+  if (!HasStructuredSlideDeck(doc)) return null;
 
   const orderedIds = slideOrder.toArray();
   const placedIds = new Set<string>();
@@ -484,20 +516,32 @@ export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
 
   const errors = SlideIdentityErrors(slides);
   if (errors.length || slides.length !== slidesById.size) throw new Error(errors[0] ?? 'Invalid collaborative slide');
-  // Raw text may be stale or concatenated in legacy rooms. Never overlay it on a structured deck.
+  // Project an empty room without writing during a read. All peers edit the same stable blank ID.
+  if (!slides.length) {
+    slides.push({
+      SlideID: 'blank-after-delete', SlideNumber: 1, Layout: 'Blank', Title: '', SpeakerNotes: '',
+      Regions: GetDefaultSlideDeckEngine().BuildRegionsForLayout('Blank'),
+    });
+  }
+  // Only a validated timestamp may come from a legacy mirror. Its slides and title can be stale.
+  const theme = deckMeta.get('Theme');
+  const master = deckMeta.get('Master');
   const merged: Partial<SlideDeckSpec> = {
     SchemaVersion: '1.0',
     DeckID: deckMeta.get('DeckID') || 'deck-1',
     Title: deckMeta.get('Title') || 'Presentation',
     Subtitle: deckMeta.get('Subtitle') || undefined,
     AspectRatio: deckMeta.get('AspectRatio') === '4:3' ? '4:3' : '16:9',
-    Theme: safeJsonParse<SlideDeckSpec['Theme']>(deckMeta.get('Theme') ?? '') ?? undefined,
-    Master: safeJsonParse<SlideDeckSpec['Master']>(deckMeta.get('Master') ?? '') ?? undefined,
+    Theme: theme ? JSON.parse(theme) as SlideDeckSpec['Theme'] : undefined,
+    Master: master ? JSON.parse(master) as SlideDeckSpec['Master'] : undefined,
     Slides: slides,
-    UpdatedAt: deckMeta.get('UpdatedAt') || undefined,
+    UpdatedAt: readDeckTimestamp(doc),
   };
 
-  return JSON.stringify(merged, null, 2);
+  const json = JSON.stringify(merged, null, 2);
+  if (slidesById.size) return json;
+  // Sparse legacy metadata needs the same theme and master defaults as server compaction.
+  return JSON.stringify(GetDefaultSlideDeckEngine().ParseDeckSpec(json), null, 2);
 }
 
 // The mirror is a projection, outside both the shared update stream and local undo history.
@@ -519,6 +563,14 @@ export function SyncContentTextFromSlideCrdt(doc: Y.Doc): Y.Text {
   return mirror;
 }
 
+function prepareDeckForScopedWrite(doc: Y.Doc, fallback?: SlideDeckSpec): void {
+  if (!HasStructuredSlideDeck(doc) && fallback) {
+    PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fallback));
+  } else {
+    InitializeSlideDeckMetadata(doc);
+  }
+}
+
 /** Surgically updates a single slide in `slidesById` and `slideOrder` inside a `'local'` Yjs transaction. */
 export function UpdateSlideInYDoc(
   doc: Y.Doc,
@@ -527,15 +579,13 @@ export function UpdateSlideInYDoc(
   syncContentText = false,
 ): void {
   const existing = doc.getMap<string>('slidesById');
-  const ids = existing.size ? [...existing.keys()] : fullDeckFallback?.Slides.map(item => item.SlideID) ?? [];
+  const ids = HasStructuredSlideDeck(doc) ? [...existing.keys()] : fullDeckFallback?.Slides.map(item => item.SlideID) ?? [];
   const errors = SlideIdentityErrors([slide]);
   if (errors.length || !slide.SlideID?.trim() || ids.some(id => id !== slide.SlideID && NormalizeUuid(id) === NormalizeUuid(slide.SlideID))) {
     throw new Error(errors[0] ?? 'Invalid or duplicate SlideID');
   }
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback);
     const slidesById = doc.getMap<string>('slidesById');
     const slideOrder = doc.getArray<string>('slideOrder');
     slidesById.set(slide.SlideID, JSON.stringify(slide));
@@ -557,7 +607,7 @@ export function ReorderSlidesInYDoc(
   syncContentText = false,
 ): void {
   const slideOrder = doc.getArray<string>('slideOrder');
-  const existing = slideOrder.length ? slideOrder.toArray() : fullDeckFallback?.Slides.map(s => s.SlideID) ?? [];
+  const existing = HasStructuredSlideDeck(doc) ? slideOrder.toArray() : fullDeckFallback?.Slides.map(s => s.SlideID) ?? [];
   const requested = new Set(orderedSlideIds);
   const nextOrder = [...orderedSlideIds, ...new Set(existing.filter(id => !requested.has(id)))];
   const errors = SlideIdentityErrors(nextOrder.map(SlideID => ({ SlideID })));
@@ -565,9 +615,7 @@ export function ReorderSlidesInYDoc(
     throw new Error(errors[0] ?? 'Invalid SlideID');
   }
   doc.transact(() => {
-    if (!slideOrder.length && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback);
     slideOrder.delete(0, slideOrder.length);
     slideOrder.insert(0, nextOrder);
     if (syncContentText) {
@@ -584,15 +632,15 @@ export function DeleteSlideFromYDoc(
   syncContentText = false,
 ): void {
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback);
     const slidesById = doc.getMap<string>('slidesById');
     const slideOrder = doc.getArray<string>('slideOrder');
     slidesById.delete(slideId);
-    const nextOrder = slideOrder.toArray().filter((id) => id !== slideId);
-    slideOrder.delete(0, slideOrder.length);
-    slideOrder.insert(0, nextOrder);
+    // Tombstone only this ID so concurrent deletes cannot reinsert one another's order entries.
+    const order = slideOrder.toArray();
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (order[i] === slideId) slideOrder.delete(i, 1);
+    }
     if (syncContentText) {
       SyncContentTextFromSlideCrdt(doc);
     }
@@ -606,9 +654,7 @@ export function UpdateDeckMetaInYDoc(
   syncContentText = false,
 ): void {
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(deck));
-    }
+    prepareDeckForScopedWrite(doc, deck);
     const deckMeta = doc.getMap<string>('deckMeta');
     deckMeta.set('DeckID', deck.DeckID);
     deckMeta.set('Title', deck.Title);
@@ -967,12 +1013,8 @@ export function ReadEffectiveContentFromYDoc(
   seedFallback = '',
   spreadsheetEngine: SpreadsheetEngine = GetDefaultSpreadsheetEngine(),
 ): string {
-  if (doc.getMap('slidesById').size > 0) {
-    const reconstructed = ReconstructSlideDeckJsonFromCrdt(doc);
-    if (reconstructed) {
-      return reconstructed;
-    }
-  }
+  const deck = ReconstructSlideDeckJsonFromCrdt(doc);
+  if (deck) return deck;
   const worksheetsById = doc.getMap<string>('worksheetsById');
   if (worksheetsById.size > 0) {
     const reconstructed = ReconstructWorkbookJsonFromCrdt(doc, spreadsheetEngine);

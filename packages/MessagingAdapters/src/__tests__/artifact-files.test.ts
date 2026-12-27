@@ -547,7 +547,9 @@ describe('presentations', () => {
         deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
         deck.Theme.LogoVariants = { ForLightSurface: 'https://other.example/logo' };
         useArtifact('type-slides', JSON.stringify(deck), 'Report');
-        const load = vi.fn(async () => new Response(new Uint8Array([137,80,78,71,13,10,26,10,1])));
+        const png = Uint8Array.from(Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+        const load = vi.fn(async () => new Response(png));
         vi.stubEnv('MJ_SLIDES_ASSET_ORIGINS', 'https://cdn.example');
         vi.stubGlobal('fetch', load);
         try {

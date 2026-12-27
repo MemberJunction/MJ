@@ -134,3 +134,30 @@ it('H10 honors a hidden automatic combo-series label when grouping and truncatin
     expect(chart.Categories).toEqual(['US']);
     expect(chart.Series).toEqual([{ Name: 'Revenue', Values: [12] }]);
 });
+
+it.each(['Revenue', undefined])('H07 preserves sum and secondary count with field %s', (secondaryValueField) => {
+    const b = block();
+    const s = b.FrozenSnapshot!;
+
+    s.Rows = [
+        { Market: 'A', Revenue: 10 },
+        { Market: 'A', Revenue: 30 },
+    ];
+    s.DisplayState = {
+        chartType: 'combo',
+        categoryField: 'Market',
+        valueField: 'Revenue',
+        op: 'sum',
+        secondaryValueField,
+        secondaryOp: 'count',
+        secondarySeriesLabel: 'Deals',
+    };
+
+    expect(BuildSlideChartModel(b, '')?.Series.map((x) => x.Values)).toEqual([[40], [2]]);
+});
+
+it('H07 defaults an unspecified combo secondary measure to a per-category count', () => {
+    const spec = block();
+    spec.FrozenSnapshot!.DisplayState = { chartType: 'combo', categoryField: 'Market', valueField: 'Revenue', op: 'sum' };
+    expect(BuildSlideChartModel(spec, '')?.Series[1]).toEqual({ Name: 'Count (Line)', Values: [1, 1] });
+});

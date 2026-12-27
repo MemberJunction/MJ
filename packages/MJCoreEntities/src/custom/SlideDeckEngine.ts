@@ -9,8 +9,12 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import {
     HasPngSignature as CoreHasPngSignature,
+    HasStructuredSlideDeck,
+    InitializeSlideDeckMetadata,
+    ReconstructSlideDeckJsonFromCrdt,
     HasValidPngDataUri as CoreHasValidPngDataUri,
     MAX_STANDALONE_HTML_DATA_URI_CHARS as CORE_MAX_STANDALONE_HTML_DATA_URI_CHARS,
+    PrepareSlideDeckForExport,
     RegisterDefaultSlideDeckHostAdapter,
     SLIDE_DECK_THEME_PRESETS as CORE_SLIDE_DECK_THEME_PRESETS,
     SLIDE_LAYOUT_CATALOG as CORE_SLIDE_LAYOUT_CATALOG,
@@ -42,6 +46,8 @@ import {
     type StandaloneHtmlDeckResult as CoreStandaloneHtmlDeckResult,
 } from '@memberjunction/artifacts-core';
 import { DocumentLiveBlockEngine } from './DocumentLiveBlockEngine.js';
+
+type CollaborationDoc = Parameters<typeof HasStructuredSlideDeck>[0];
 
 export type SlideLayoutKind = CoreSlideLayoutKind;
 export type SlideTransitionKind = CoreSlideTransitionKind;
@@ -147,6 +153,22 @@ export class SlideDeckEngine extends CoreSlideDeckEngine {
         return new SlideDeckEngine();
     }
 
+    /** Includes initialized rooms where concurrent edits removed every slide. */
+    public HasStructuredDeck(doc: CollaborationDoc): boolean {
+        return HasStructuredSlideDeck(doc);
+    }
+
+    /** Returns whether the seed or legacy room needed a metadata update. */
+    public InitializeCollaborativeDeck(doc: CollaborationDoc, source?: Partial<SlideDeckSpec>): boolean {
+        return InitializeSlideDeckMetadata(doc, source);
+    }
+
+    /** Canonical checkpoint using the same slide ordering and empty-room policy as the client. */
+    public SerializeCollaborativeDeck(doc: CollaborationDoc): string | null {
+        const json = ReconstructSlideDeckJsonFromCrdt(doc);
+        return json ? this.SerializeDeckSpec(this.ParseDeckSpec(json)) : null;
+    }
+
     /** Guard both hydration and serialization of identity-keyed collaboration maps. */
     public AssertUniqueSlideIdentities(slides: readonly SlideSpec[]): void {
         const errors = SlideIdentityErrors(slides);
@@ -187,6 +209,18 @@ export class SlideDeckEngine extends CoreSlideDeckEngine {
         },
     ): SlideDeckSpec {
         return super.FreezeDeckLiveBlocksForPresentation(deck, blockResultsByBlockId, user, options);
+    }
+
+    /** Verify persisted snapshots before selecting a native export or a source archive patch. */
+    public PreparePptxExport(deck: SlideDeckSpec, contextUser: UserInfo, provider: IMetadataProvider, hostArtifactId: string) {
+        const viewer = { ContextUser: contextUser, Provider: provider, HostArtifactID: hostArtifactId };
+        const prepared = PrepareSlideDeckForExport(deck, new Map<string, DocumentBlockExecutionResult>(), {
+            ...viewer, HostAdapter: this.GetHostAdapter()
+        });
+        return {
+            FrozenDeck: prepared.FrozenDeck,
+            Verification: { ...prepared.Verification, ContextUser: contextUser, Provider: provider }
+        };
     }
 
     public override ExportDeckToPptxBytes(

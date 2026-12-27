@@ -552,7 +552,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 if (revError) return { success: false, data: null, errorMessage: revError };
                 return ExecuteSlideDesignTool(toolName, contentStr, input,
                     (content) => this.ComputeRevisionHash(content),
-                    (deck) => this.assertDeckUnlockedForGlobalEdit(deck, this.extractLockContext(context)));
+                    (deck, proposed) => this.checkStructuralLocks(deck, proposed, context));
             }
             case 'add_slide':
                 return await this.handleAddSlide(contentStr, input, context);
@@ -692,6 +692,16 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             return 'Stale revision hash: the presentation was modified concurrently. Re-read the deck before applying updates.';
         }
         return null;
+    }
+
+    /** Validate the actual proposal, including deletions, renumbered slides and in-place repairs. */
+    private checkStructuralLocks(deck: SlideDeckSpec, proposed: readonly SlideSpec[], context?: ArtifactToolExecutionContext): string | null {
+        const affected = deck.Slides.filter((slide, index) => {
+            if (!slide.Locked && !slide.Regions.some(region => region.Locked)) return false;
+            const next = proposed[index];
+            return !next || !UUIDsEqual(slide.SlideID, next.SlideID) || JSON.stringify(slide) !== JSON.stringify(next);
+        });
+        return this.assertDeckUnlockedForGlobalEdit({ ...deck, Slides: affected }, this.extractLockContext(context));
     }
 
     private assertDeckUnlockedForGlobalEdit(
@@ -839,12 +849,6 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         if (slideId && deck.Slides.some((slide) => UUIDsEqual(slide.SlideID, slideId))) {
             return { success: false, data: null, errorMessage: `Duplicate SlideID "${slideId}".` };
         }
-        if (insertAtIndex !== undefined && insertAtIndex >= 0 && insertAtIndex < deck.Slides.length) {
-            const shifted = { ...deck, Slides: deck.Slides.slice(insertAtIndex) };
-            const reason = this.assertDeckUnlockedForGlobalEdit(shifted, this.extractLockContext(context));
-            if (reason) return { success: false, data: null, errorMessage: reason };
-        }
-
         let initialRegions: SlideRegionSpec[] | undefined;
         if (input.regions !== undefined) {
             if (input.markdownContent) {
@@ -879,6 +883,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             InsertAtIndex: insertAtIndex
         });
 
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,
@@ -1017,6 +1023,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             };
         }
 
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,
@@ -1070,6 +1078,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             dupRes.DuplicatedSlide.Title = input.title.trim();
         }
 
+        const reason = this.checkStructuralLocks(deck, dupRes.Deck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(dupRes.Deck);
         return {
             success: true,
@@ -1100,27 +1110,9 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         }
 
         const deck = SlideDeckEngine.Instance.ParseDeckSpec(contentStr);
-        const lockContext = this.extractLockContext(context);
-        const originalIndexBySlideId = new Map<string, number>();
-        deck.Slides.forEach((s, idx) => originalIndexBySlideId.set(s.SlideID, idx));
-
         const updatedDeck = SlideDeckEngine.Instance.ReorderSlides(deck, slideIds);
-        for (let newIdx = 0; newIdx < updatedDeck.Slides.length; newIdx++) {
-            const slide = updatedDeck.Slides[newIdx];
-            const prevIdx = originalIndexBySlideId.get(slide.SlideID);
-            if (prevIdx !== newIdx) {
-                const slidePerm = SlideDeckEngine.Instance.CanActorEditSlide(
-                    slide,
-                    lockContext.ActorUserID,
-                    lockContext.OwnerUserID,
-                    lockContext.IsEditor
-                );
-                if (!slidePerm.Allowed) {
-                    return { success: false, data: null, errorMessage: slidePerm.Reason };
-                }
-            }
-        }
-
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,

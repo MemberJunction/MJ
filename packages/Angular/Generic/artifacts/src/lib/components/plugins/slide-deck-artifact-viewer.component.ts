@@ -124,7 +124,7 @@ import {
   SlideBlockOccurrenceKey, ResolveSlideAxisLabels, ComputeImageFrames, type SlideSceneOptions,
   BuildSlideRenderPlan, BuildSlideChartModel, ComputeMetricFrames, PlanSlideRepairs,
   RenderSlideChartHtml, RenderSlideDecoration, RenderSlideMarkdownHtml, SlideCssTokens,
-  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
+  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, RestoreSlideMarkdownDefinitions, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
 } from '@memberjunction/artifacts-core';
 import { FitSlideSceneGroups, ObserveStage, ToLogicalCoordinates, type SlideFitResult } from '@memberjunction/artifacts-core/dom';
 import { EnsureSlideSceneStyles } from '../slides/slide-miniature.component';
@@ -6149,13 +6149,22 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable || this.WorkspaceMode !== 'edit') return;
     const slide = this.Deck.Slides.find(item => item.SlideID === SlideID);
     if (!slide) return;
-    const text = (Editor.innerText ?? Editor.textContent ?? '').trim();
+    const raw = Editor.innerText ?? Editor.textContent ?? '';
     if (Field === 'Title' || Field === 'Subtitle') {
-      if (text !== (slide[Field] ?? '') && (text || Field === 'Subtitle')) {
-        this.applySingleSlideMetadataPatch(SlideID, { [Field]: text });
+      const original = slide[Field] ?? '';
+      // innerText can collapse edge spaces under the headline's pre-line styling.
+      if (raw === original || (raw === original.trim() && Editor.textContent === original)) return;
+      const text = raw.trim();
+      if (Field === 'Title' && !text && slide.Layout !== 'Blank') {
+        if (Editor.innerText != null) Editor.innerText = original;
+        else Editor.textContent = original;
+        return;
       }
+      if (text !== original) this.applySingleSlideMetadataPatch(SlideID, { [Field]: text });
+      if (raw !== text) Editor.textContent = text;
       return;
     }
+    const text = raw.trim();
     const region = slide.Regions.find(item => item.RegionID === RegionID);
     if (!region) return;
     const value = Field === 'MarkdownContent' ? this.convertEditableRegionDomToMarkdown(Editor, region) :
@@ -11017,11 +11026,12 @@ export class SlideDeckArtifactViewerComponent
     }
     const lines: string[] = [];
     this.collectEditableBlockLines(el, lines, unchanged, tables);
-    return lines
+    const edited = lines
       .map((line) => line.replace(/^•\s+/, '- ').trimEnd())
       .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
       .join('\n')
       .trim();
+    return RestoreSlideMarkdownDefinitions(original, edited);
   }
 
   /** Splice table-only edits into their original source, retaining adjacent reference definitions and whitespace. */

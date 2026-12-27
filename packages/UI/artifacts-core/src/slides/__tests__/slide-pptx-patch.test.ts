@@ -167,3 +167,88 @@ describe('M06 unresolved document properties', () => {
         expect(patched.Report.UsedLosslessPatch).toBe(true);
     });
 });
+
+describe('Round 3 native PowerPoint edits', () => {
+    function reverseSlides(bytes: Uint8Array) {
+        return editXml(bytes, 'ppt/presentation.xml', xml =>
+            xml.replace(/(<p:sldId [^>]+\/>)(<p:sldId [^>]+\/>)/, '$2$1'));
+    }
+
+    it('H02 reserves existing identities during native insertion', () => {
+        const d = fixture();
+        d.Slides[0].SlideID = 'slide-1';
+        const original = engine.ExportDeckToPptxBytes(d);
+        d.Slides.push(engine.CreateSlide('TitleAndBody'));
+        const two = engine.ExportDeckToPptxBytes(d);
+        const native = editXml(two, 'docProps/custom.xml', () => readXml(original, 'docProps/custom.xml'));
+        const slides = engine.ImportDeckFromPptxBytes(reverseSlides(native)).Slides;
+        expect(new Set(slides.map(s => s.SlideID)).size).toBe(2);
+        expect(slides[1].SlideID).toBe('slide-1');
+    });
+
+    it('H02 rejects ambiguous region metadata after import', () => {
+        const d = fixture();
+        d.Slides[0] = engine.CreateSlide('TwoColumn');
+        const [left, right] = d.Slides[0].Regions;
+        const native = editXml(engine.ExportDeckToPptxBytes(d), 'docProps/custom.xml',
+            xml => xml.replace(right.RegionID, ' ' + left.RegionID.toUpperCase() + ' '));
+        expect(() => engine.ImportDeckFromPptxBytes(native)).toThrow(/Duplicate RegionID/);
+    });
+
+    it('M01 preserves the untouched native body and warns on replacing double underlining', () => {
+        const d = fixture();
+        d.Slides[0].Title = 'One';
+        d.Slides[0].Regions[0].MarkdownContent = 'Budget';
+        const path = 'ppt/slides/slide1.xml';
+        const native = editXml(engine.ExportDeckToPptxBytes(d), path, xml =>
+            xml.replace(/<a:rPr (?=(?:(?!<\/a:r>).)*<a:t>Budget<\/a:t>)/, '<a:rPr u="dbl" '));
+        const body = readXml(native, path).match(/<p:txBody>(?:(?!<\/p:txBody>).)*u="dbl".*?<\/p:txBody>/)![0];
+        const imported = engine.ImportDeckFromPptxBytes(native);
+        imported.Slides[0].Title = 'New title';
+        const patch = engine.PatchDeckPptxBytes(native, imported);
+        expect(patch.Report.UsedLosslessPatch).toBe(true);
+        expect(patch.Report.Warnings).toEqual([]);
+        expect(readXml(patch.Bytes, path)).toContain(body);
+        imported.Slides[0].Regions[0].MarkdownContent = 'Forecast';
+        const changed = engine.PatchDeckPptxBytes(patch.Bytes, imported);
+        expect(readXml(changed.Bytes, path)).toContain('Forecast');
+        expect(changed.Report.Warnings).toContainEqual(expect.objectContaining({ Code: 'PPTX_NATIVE_FORMATTING_REPLACED' }));
+    });
+
+    it('M01 round-trips supported run styles before comparing a title-only patch', () => {
+        const d = fixture();
+        d.Slides[0].Title = 'One';
+        d.Slides[0].Regions[0].MarkdownContent = '**Budget** and *actuals* from `Sales` [report](https://example.org)';
+        const path = 'ppt/slides/slide1.xml';
+        const native = editXml(engine.ExportDeckToPptxBytes(d), path, xml =>
+            xml.replace(/<a:rPr (?=(?:(?!<\/a:r>).)*<a:t>Budget<\/a:t>)/, '<a:rPr u="dbl" '));
+        const imported = engine.ImportDeckFromPptxBytes(native);
+        imported.Slides[0].Title = 'New title';
+        const patched = engine.PatchDeckPptxBytes(native, imported);
+        expect(patched.Report.Warnings).toEqual([]);
+        expect(readXml(patched.Bytes, path)).toContain('u="dbl"');
+        imported.Slides[0].Regions[0].MarkdownContent = 'Budget and actuals from Sales [report](https://example.org)';
+        const edited = engine.PatchDeckPptxBytes(native, imported);
+        expect(readXml(edited.Bytes, path)).not.toContain('u="dbl"');
+        expect(edited.Report.Warnings).toContainEqual(expect.objectContaining({ Code: 'PPTX_NATIVE_FORMATTING_REPLACED' }));
+    });
+
+    it('M02 numbers pages and automatic sections in physical presentation order', () => {
+        const d = fixture();
+        d.Slides = [engine.CreateSlide('SectionHeader'), engine.CreateSlide('SectionHeader')];
+        d.Master.ShowSlideNumbers = true;
+        d.Slides[0].Title = 'One';
+        d.Slides[1].Title = 'Two';
+        const native = reverseSlides(engine.ExportDeckToPptxBytes(d));
+        d.Slides[0].Title = 'Edited';
+        const patched = engine.PatchDeckPptxBytes(native, d);
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        expect(engine.ImportDeckFromPptxBytes(patched.Bytes).Slides.map(s => s.Title)).toEqual(['Two', 'Edited']);
+        const first = readXml(patched.Bytes, 'ppt/slides/slide2.xml');
+        const second = readXml(patched.Bytes, 'ppt/slides/slide1.xml');
+        expect(first).toContain('01 / 02');
+        expect(second).toContain('02 / 02');
+        expect(first).toContain('<a:t>01</a:t>');
+        expect(second).toContain('<a:t>02</a:t>');
+    });
+});

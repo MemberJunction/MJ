@@ -68,7 +68,8 @@ function numericValue(value: BlockDataValue): number | null {
 function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config: BlockRecord) {
     const explicit = fields(block.YColumns);
     const measures = explicit.length ? explicit : fields(config.seriesFields);
-    if (!measures.length && config.valueField) measures.push(...fields([config.valueField, config.secondaryValueField]));
+    if (!measures.length && config.valueField) measures.push(...fields([config.valueField]));
+    const secondaryField = field(config.secondaryValueField);
     const numeric = snap.Columns.filter(col => /^(number|numeric|int|integer|decimal|float|currency|money|double)$/i.test(col.Type || '') ||
         snap.Rows.some(row => Number.isFinite(row[col.Name])));
     const category = field(block.XColumn) || field(config.categoryField) || field(config.groupByField);
@@ -76,12 +77,17 @@ function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config:
     const label = category ? lookup(category) : snap.Columns.find(col =>
         !numeric.includes(col) && !measures.includes(col.Name) && snap.Rows.some(row => row[col.Name] != null)) ??
         (numeric.length > 1 && !measures.includes(numeric[0].Name) ? numeric[0] : undefined);
-    const selected = measures.length ? measures.map(lookup).filter(col => col !== undefined) : numeric;
+    const selected = measures.length ? measures.map(lookup).filter(col => col !== undefined) :
+        numeric.filter(col => col.Name !== secondaryField);
     const hidden = new Set(fields(config.hiddenSeries).map(name => name.toLowerCase()));
     const series = selected.filter(col => col !== label && !hidden.has(col.Name.toLowerCase()) && !hidden.has((col.DisplayName || col.Name).toLowerCase()));
     const pivot = field(config.seriesField);
     if ((category && !label) || (pivot && !lookup(pivot))) return null;
-    return { label, series, hidden, pivot };
+    // A column can serve both roles. The secondary measure has its own aggregation and visibility.
+    const secondary = secondaryField ? lookup(secondaryField) : undefined;
+    const secondaryOp = field(config.secondaryOp) || (secondaryField ? 'avg' : 'count');
+    const implicitCount = config.chartType === 'combo' && !secondaryField && secondaryOp === 'count';
+    return { label, series, hidden, pivot, secondary, secondaryOp, implicitCount };
 }
 
 function aggregate(rows: BlockRecord[], key: string, op: string): number | null {
@@ -162,29 +168,27 @@ function orderAndLimitCategories(groups: CategoryGroup[], config: BlockRecord, p
 function projectSeries(
     rows: BlockRecord[], categories: string[], roles: ChartRoles, config: BlockRecord
 ): Pick<ExtractedBlockChartData, 'Categories' | 'Series'> {
-    const { series, pivot, hidden } = roles;
-    if (!config.op && !pivot && !config.valueField && !config.dateBucket && !config.sortBy && !config.topN && !config.maxCategories) {
+    const { series, pivot, hidden, secondary, secondaryOp, implicitCount } = roles;
+    if (!secondary && !implicitCount && !config.op && !pivot && !config.valueField && !config.dateBucket && !config.sortBy && !config.topN && !config.maxCategories) {
         return { Categories: categories, Series: series.map(col => ({
             Name: col.DisplayName || col.Name, Values: rows.map(row => numericValue(row[col.Name]))
         })) };
     }
-    const op = field(config.op) || (series.length ? 'sum' : 'count');
+    const op = field(config.op) || (config.chartType === 'combo' || !series.length ? 'count' : 'sum');
     const { groups, names } = groupCategories(rows, categories, pivot);
-    const secondary = series.find(col => col.Name === config.secondaryValueField);
     const primary: DocumentBlockColumn[] = op === 'count' && !config.valueField
-        ? [{ Name: 'Count', DisplayName: 'Count' }] : series.filter(col => col !== secondary);
+        ? [{ Name: 'Count', DisplayName: 'Count' }] : series;
     const ordered = orderAndLimitCategories(groups, config, primary, op);
     const projected = names.filter(name => !hidden.has(name.toLowerCase())).flatMap(name => primary.map(col => ({
         Name: name && primary.length === 1 ? name : [name, col.DisplayName || col.Name].filter(Boolean).join(' · '),
         Values: ordered.map(group => aggregate(group.Series.get(name) ?? [], col.Name, op))
     })));
-    if (secondary) {
-        const secondaryOp = field(config.secondaryOp) || 'avg';
-        const automatic = `${secondaryOp.toUpperCase()}(${secondary.Name})`;
-        const name = field(config.secondarySeriesLabel) || (config.chartType === 'combo' ? automatic : secondary.DisplayName || secondary.Name);
+    if (secondary || implicitCount) {
+        const automatic = secondary ? `${secondaryOp.toUpperCase()}(${secondary.Name})` : 'Count (Line)';
+        const name = field(config.secondarySeriesLabel) || (config.chartType === 'combo' ? automatic : secondary?.DisplayName || secondary?.Name || automatic);
         projected.push({
             Name: name,
-            Values: ordered.map(group => aggregate(group.Rows, secondary.Name, secondaryOp))
+            Values: ordered.map(group => aggregate(group.Rows, secondary?.Name ?? '', secondaryOp))
         });
     }
     return { Categories: ordered.map(group => group.Label), Series: projected.filter(item => !hidden.has(item.Name.toLowerCase())) };

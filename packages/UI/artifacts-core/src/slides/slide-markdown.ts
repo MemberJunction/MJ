@@ -236,7 +236,7 @@ type PaginationBlock =
     | { Type: 'text'; Source: string; Visible?: string };
 
 /** Serialize a safe run to standalone inline Markdown, with no dependency on reference definitions. */
-function markdownRun(run: SlideMarkdownRun): string {
+export function SerializeSlideMarkdownRun(run: SlideMarkdownRun): string {
     let source = run.Text.replace(/([\\`*_~<>[\]])/g, '\\$1');
     if (run.Code) {
         const fence = '`'.repeat(1 + Math.max(0, ...Array.from(run.Text.matchAll(/`+/g), m => m[0].length)));
@@ -251,7 +251,7 @@ function markdownRun(run: SlideMarkdownRun): string {
 
 /** Keep the parsed rows self-contained so a continuation can be rendered independently. */
 export function SerializeSlideTableRow(row: SlideMarkdownRun[][]): string {
-    return '| ' + row.map(cell => cell.map(markdownRun).join('').replace(/\|/g, '\\|')).join(' | ') + ' |';
+    return '| ' + row.map(cell => cell.map(SerializeSlideMarkdownRun).join('').replace(/\|/g, '\\|')).join(' | ') + ' |';
 }
 
 // Replace links in their actual token positions only. Code samples, escaped brackets,
@@ -264,7 +264,7 @@ function resolvePaginationLinks(raw: string, tokens: readonly Token[]): string {
         const start = raw.indexOf(token.raw, cursor);
         if (start < 0) continue;
         source += raw.slice(cursor, start);
-        if (token.type === 'link') source += inlineRuns([token]).map(markdownRun).join('');
+        if (token.type === 'link') source += inlineRuns([token]).map(SerializeSlideMarkdownRun).join('');
         else if (token.type === 'list') {
             source += token.items.map(item => resolvePaginationLinks(item.raw, item.tokens)).join('');
         } else if ('tokens' in token && token.tokens) source += resolvePaginationLinks(token.raw, token.tokens);
@@ -303,6 +303,19 @@ export function ParseSlidePaginationBlocks(source: string): PaginationBlock[] {
         }
     }
     return blocks;
+}
+
+/**
+ * Link definitions have no DOM node. Restore their original spelling after mixed edits,
+ * using lexer tokens so a definition inside a code sample never becomes an active link.
+ */
+export function RestoreSlideMarkdownDefinitions(original: string, edited: string): string {
+    const definitions = parser.ParseToTokens(original).filter(
+        (token): token is Extract<Token, { type: 'def' }> => token.type === 'def');
+    if (!definitions.length || !edited) return edited;
+    const existing = parser.ParseToTokens(edited).links;
+    const missing = definitions.filter(token => !Object.hasOwn(existing, token.tag)).map(token => token.raw.trimEnd());
+    return [edited, ...missing].join('\n\n');
 }
 
 /** Return original-source offsets at complete blocks or top-level list items. */

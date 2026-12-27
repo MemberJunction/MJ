@@ -8,6 +8,7 @@ import {
     ParseRangeAddress,
     type SlideDeckSpec,
     type SlideRegionSpec,
+    type SlideSpec,
 } from '@memberjunction/artifacts-core';
 import {
     type ArtifactSynthesisChartRef, type DocumentBlockSpec,
@@ -233,7 +234,7 @@ function failure(errorMessage: string): ArtifactToolResult {
 /** Apply the L0 plan once, after checking permission for the target and all slides that would be renumbered. */
 export function ExecuteSlideDesignTool(
     tool: DesignTool, content: string, input: ArtifactToolArgs,
-    hash: (serialized: string) => string, checkLocks: (deck: SlideDeckSpec) => string | null,
+    hash: (serialized: string) => string, checkLocks: (deck: SlideDeckSpec, proposed: readonly SlideSpec[]) => string | null,
 ): ArtifactToolResult {
     const deck = SlideDeckEngine.Instance.ParseDeckSpec(content);
     if (tool === 'analyze_deck_design') {
@@ -245,8 +246,6 @@ export function ExecuteSlideDesignTool(
     if (index < 0) return failure('A valid slideId is required.');
     const slide = deck.Slides[index];
     const split = tool === 'split_slide';
-    const lockError = checkLocks({ ...deck, Slides: split ? deck.Slides.slice(index) : [slide] });
-    if (lockError) return failure(lockError);
     const report = AnalyzeSlideDensity(slide, { AspectRatio: deck.AspectRatio });
     const plan = PlanSlideRepairs(slide, report).find((repair) =>
         (split ? repair.Kind === 'split' || repair.Kind === 'paginate-table' : repair.Kind === 'spill-to-notes')
@@ -254,6 +253,8 @@ export function ExecuteSlideDesignTool(
     if (!plan) return failure('No safe repair available. Check the content boundaries, region ID and locks.');
     const slides = [...deck.Slides];
     slides.splice(index, 1, ...plan.Slides);
+    const lockError = checkLocks(deck, slides);
+    if (lockError) return failure(lockError);
     if (new Set(slides.map((item) => item.SlideID.toLowerCase())).size !== slides.length) return failure('Duplicate slide ID.');
     const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec({
         ...deck, Slides: slides.map((item, i) => ({ ...item, SlideNumber: i + 1 })), UpdatedAt: new Date().toISOString(),

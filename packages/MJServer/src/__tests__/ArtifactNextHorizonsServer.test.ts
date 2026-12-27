@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { OfficeArchiveRoundTripEngine } from '../operations/OfficeArchiveRoundTripEngine.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
@@ -442,6 +443,77 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         await ArtifactCollaborationServer.Instance.Shutdown();
         ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(null);
         vi.restoreAllMocks();
+    });
+
+    it('H03 projects the same signed snapshot in both PPTX paths', () => {
+        const e = SlideDeckEngine.Instance;
+        const d = e.CreateDefaultDeck();
+        d.Slides = [e.CreateSlide('TitleAndBody')];
+        const original = e.ExportDeckToPptxBytes(d);
+
+        const source = {
+            Kind: 'SavedQuery',
+            BlockID: 'b',
+            QueryName: 'Sales',
+        } as const;
+
+        const snap = {
+            FrozenAt: '2026-01-01T00:00:00Z',
+            FrozenByUserID: OWNER_ID,
+            FrozenByUserName: 'Owner',
+            Columns: [{ Name: 'Data', DisplayName: 'Data' }],
+            Rows: [{ Data: 'SALESDATA' }],
+            TotalRowCount: 1,
+            SecurityWarningAcknowledged: true,
+            Binding: BuildBlockIdentityBinding(source, ARTIFACT_ID),
+        };
+
+        const r = d.Slides[0].Regions[0];
+        r.Kind = 'mj-block';
+        r.MarkdownContent = '';
+        r.BlockSpec = {
+            ...source,
+            Mode: 'Frozen',
+            FrozenSnapshot: {
+                ...snap,
+                SnapshotContentHash: ComputeFrozenSnapshotHash(snap),
+            },
+        };
+
+        const read = (OriginalBytes: Uint8Array | null) =>
+            e.ImportDeckFromPptxBytes(
+                OfficeArchiveRoundTripEngine.Instance['generateExportBytes']({
+                    OriginalBytes,
+                    TypeName: 'Presentation',
+                    TargetFormat: 'pptx',
+                    FileName: 'a.pptx',
+                    Title: d.Title,
+                    Author: 'Owner',
+                    Content: e.SerializeDeckSpec(d),
+                    ExportMode: 'clean',
+                    Comments: [],
+                    Suggestions: [],
+                    IncludeHiddenSlides: false,
+                    ContextUser: OWNER_USER,
+                    Provider: currentProvider,
+                    HostArtifactID: ARTIFACT_ID,
+                }).Bytes
+            ).Slides[0].Regions[0].MarkdownContent;
+
+        const projection = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ProjectFrozenSnapshotForViewer');
+        const clean = read(null);
+        expect(clean).toEqual(read(original));
+        expect(clean).toContain('SALESDATA');
+        expect(projection).toHaveBeenCalledTimes(2);
+        for (const [, user, provider] of projection.mock.calls) {
+            expect(user).toBe(OWNER_USER);
+            expect(provider).toBe(currentProvider);
+        }
+        snap.Rows[0].Data = 'TAMPERED';
+        for (const bytes of [null, original]) {
+            expect(read(bytes)).not.toContain('TAMPERED');
+            expect(read(bytes)).toMatch(/unverified/i);
+        }
     });
 
     it('C01 keeps malformed legacy decks intact instead of collapsing duplicate identities into maps', async () => {

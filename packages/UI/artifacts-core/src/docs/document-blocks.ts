@@ -1097,9 +1097,23 @@ export function NormalizeFrozenSnapshotIdentityBinding(
     return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/**
- * Builds the canonical {@link FrozenSnapshotIdentityBinding} for a {@link DocumentBlockSpec} (`S3`).
- */
+/** Legacy persisted JSON can bypass the source editor's type checks. Never coerce a
+ * malformed identity into a different valid binding or a reusable verification key. */
+export function HasValidBlockIdentity(
+    spec: FrozenSnapshotCacheKeySpec, hostArtifactId?: string | null, snapshot = spec.FrozenSnapshot
+): boolean {
+    const binding = snapshot?.Binding;
+    if (binding != null && (typeof binding !== 'object' || Array.isArray(binding))) return false;
+    return typeof spec.BlockID === 'string' && !!spec.BlockID.trim() && typeof spec.Kind === 'string' && !!spec.Kind.trim() &&
+        (hostArtifactId == null || typeof hostArtifactId === 'string') &&
+        [spec.QueryID, spec.QueryName, spec.ViewID, spec.ViewName, spec.EntityName, spec.ViewTypeID, spec.ViewTypeName,
+            spec.DashboardID, spec.DashboardName, spec.ComponentID, spec.ComponentName, spec.ArtifactID,
+            spec.SourceID, spec.SourceType, snapshot?.EntityName, snapshot?.ViewID, snapshot?.ViewName,
+            snapshot?.ViewTypeID, snapshot?.ViewTypeName, binding?.ArtifactID, binding?.BlockID, binding?.Kind,
+            binding?.SourceTargetID].every(value => value === undefined || typeof value === 'string');
+}
+
+/** Builds the canonical identity binding. An empty expected binding fails verification. */
 export function BuildBlockIdentityBinding(
     spec: Pick<
         DocumentBlockSpec,
@@ -1118,6 +1132,7 @@ export function BuildBlockIdentityBinding(
     >,
     hostArtifactId?: string | null
 ): FrozenSnapshotIdentityBinding {
+    if (!HasValidBlockIdentity(spec, hostArtifactId)) return {};
     let sourceTargetId: string | undefined;
     switch (spec.Kind) {
         case 'SavedQuery':
@@ -1195,7 +1210,7 @@ export function BuildFrozenSnapshotCacheKey(
     explicitSnapshot?: FrozenBlockSnapshot | null
 ): string {
     const snap = explicitSnapshot ?? spec.FrozenSnapshot;
-    if (!snap) {
+    if (!snap || !HasValidBlockIdentity(spec, hostArtifactId, snap)) {
         return '';
     }
     const canonicalPayload = BuildFrozenSnapshotCanonicalPayload(snap);
@@ -1334,6 +1349,9 @@ export function ValidateFrozenBlockSnapshot(
     if (expectedBinding) {
         const normExpected = NormalizeFrozenSnapshotIdentityBinding(expectedBinding);
         const normActual = NormalizeFrozenSnapshotIdentityBinding(snap.Binding);
+        if (!normExpected) {
+            return { Valid: false, SnapshotVerified: false, ErrorMessage: 'Invalid expected block identity.' };
+        }
         if (normExpected) {
             if (!normActual) {
                 return {

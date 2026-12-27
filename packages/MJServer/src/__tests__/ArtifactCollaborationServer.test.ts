@@ -148,6 +148,56 @@ function createTestUser(id: string, name: string, email: string): UserInfo {
     return u;
 }
 
+it('M04 extracts identical serialized content from a legacy room missing UpdatedAt', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const doc = new Y.Doc();
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    deck.UpdatedAt = '2020-01-01T00:00:00Z';
+    const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+    doc.getText('content').insert(0, raw);
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    const meta = doc.getMap<string>('deckMeta');
+    meta.delete('UpdatedAt');
+    meta.delete('StructuredInitialized');
+
+    const first = server['extractRoomSerializedContent'](doc);
+    const second = server['extractRoomSerializedContent'](doc);
+    expect(second).toBe(first);
+    expect(SlideDeckEngine.Instance.ParseDeckSpec(first).UpdatedAt).toBe(deck.UpdatedAt);
+    expect(SlideDeckEngine.Instance.InitializeCollaborativeDeck(doc)).toBe(true);
+    expect(meta.get('UpdatedAt')).toBe(deck.UpdatedAt);
+    expect(server['extractRoomSerializedContent'](doc)).toBe(first);
+    doc.destroy();
+});
+
+it('H01 extracts a blank presentation from an initialized empty slide map during compaction', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const doc = new Y.Doc();
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+    doc.getText('content').insert(0, raw);
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    doc.getMap('slidesById').clear();
+    doc.getMap('deckMeta').set('Title', 'Updated');
+    const content = server['extractRoomSerializedContent'](doc);
+    expect(server.DeserializeWorkingStateBytesToContent(Y.encodeStateAsUpdate(doc))).toBe(content);
+    const extracted = SlideDeckEngine.Instance.ParseDeckSpec(content);
+    expect(extracted.Title).toBe('Updated');
+    expect(extracted.Slides).toHaveLength(1);
+    expect(extracted.Slides[0]).toMatchObject({ Layout: 'Blank', Title: '' });
+
+    // An unrelated metadata merge based on the old seed must keep the concurrent deletion.
+    server['syncSlideDeckStructuresIfPresent'](doc, JSON.stringify({ ...deck, Subtitle: 'Concurrent edit' }), {
+        baselineContent: raw, preserveConcurrentAdditions: true,
+    });
+    expect(doc.getMap('slidesById').size).toBe(0);
+    expect(doc.getArray('slideOrder').length).toBe(0);
+    const merged = SlideDeckEngine.Instance.ParseDeckSpec(server['extractRoomSerializedContent'](doc));
+    expect(merged.Title).toBe('Updated');
+    expect(merged.Subtitle).toBe('Concurrent edit');
+    doc.destroy();
+});
+
 describe('ArtifactCollaborationServer server watermarks drop BaseVersionText once compacted', () => {
     type WatermarkRecorder = {
         recordServerWatermark(room: {

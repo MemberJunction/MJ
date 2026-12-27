@@ -99,6 +99,20 @@ describe('SlideDeckToolLibrary', () => {
         expect(mutatedSlide?.SpeakerNotes).toBe('Final note');
     });
 
+    it.each(['duplicate_slide', 'delete_slide'])('M03 rejects %s when it shifts an owner-locked second slide', async tool => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        Object.assign(deck.Slides[1], { Locked: true, LockedByUserID: ownerId, AllowEditors: false });
+        const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+        const args = { slideId: deck.Slides[0].SlideID };
+        const context = { actorUserId: editorId, ownerUserId: ownerId, isEditor: true };
+        const rejected = await lib.InvokeTool(tool, args, raw, context);
+        expect(rejected.success).toBe(false);
+        expect(rejected.errorMessage).toContain(deck.Slides[1].SlideID);
+        expect(rejected.data).toBeNull();
+        const allowed = await lib.InvokeTool(tool, args, raw, { ...context, actorUserId: ownerId });
+        expect(allowed.success).toBe(true);
+    });
+
     it('clears the sole region in place via delete_slide_element and rejects batch_mutate_slides if any slide is locked', async () => {
         const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Lock Deck', 'deck-lock');
         const singleSlide = deck.Slides.find((s) => s.Regions.length === 1) ?? deck.Slides[0];

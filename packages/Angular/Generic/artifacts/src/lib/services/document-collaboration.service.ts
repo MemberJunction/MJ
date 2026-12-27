@@ -22,6 +22,8 @@ import {
   ExtractCollaboratorsFromAwareness,
   ExtractDocumentOutline,
   FilterDocumentSlashCommands,
+  HasStructuredSlideDeck,
+  HasYDocStructuredContent,
   HydrateYDocFromRoomResetPayload,
   MAX_RECONNECT_ATTEMPTS as CoreMaxReconnectAttempts,
   MERGE_CONFLICT_WARNING_MESSAGE as CoreMergeConflictWarningMessage,
@@ -1370,13 +1372,9 @@ export class DocumentCollaborationSession {
       if (doc !== this.Doc) {
         return;
       }
-      if (doc.getMap('slidesById').size) SyncContentTextFromSlideCrdt(doc);
+      if (HasStructuredSlideDeck(doc)) SyncContentTextFromSlideCrdt(doc);
       if (origin === 'remote') {
-        if (
-          this.ContentText.length > 0 ||
-          doc.getArray<string>('slideOrder').length > 0 ||
-          doc.getMap<string>('worksheetsById').size > 0
-        ) {
+        if (HasYDocStructuredContent(doc)) {
           this.seededInDoc = true;
           this.hasCompletedInitialSync = true;
           this.setLiveSyncUnavailable(false);
@@ -1781,7 +1779,7 @@ export class DocumentCollaborationSession {
 
     this.Doc.transact(() => {
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
-      if (this.Doc.getMap('slidesById').size) return;
+      if (HasStructuredSlideDeck(this.Doc)) return;
       ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
       PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
     }, 'local');

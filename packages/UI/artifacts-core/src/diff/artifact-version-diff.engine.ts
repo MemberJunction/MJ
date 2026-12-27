@@ -13,7 +13,8 @@
 
 import { ComputeDocumentLineDiff, ComputeDocumentWordDiff } from '../collab/collab-helpers.js';
 import type { DocumentWordDiffSpan } from '../collab/collab-types.js';
-import { ParseDocumentBlocks, type DocumentBlockSpec } from '../docs/document-blocks.js';
+import { NormalizeUuid } from '../common/uuid.js';
+import { ParseDocumentBlocks, type BlockDataValue, type DocumentBlockSpec } from '../docs/document-blocks.js';
 import {
   ColumnIndexToLetter,
   FormatCellAddress,
@@ -519,6 +520,68 @@ function defaultBuildComponentCompleteCode(spec: ArtifactComponentSpecLike): str
   return parts.join('\n\n');
 }
 
+// Redlines are prose, independent of the viewer-scoped preview. Never tokenize a snapshot.
+function slideRedlineText(markdown: string): string {
+  if (!markdown.includes(':::mj-block')) return markdown;
+  return ParseDocumentBlocks(markdown).map(segment => {
+    const block = segment.BlockSpec;
+    if (!block) {
+      // Malformed and unterminated directives are returned as prose by the parser.
+      const start = segment.RawText.search(/^[ \t]*:::mj-block(?:\s|$)/m);
+      return start < 0 ? segment.RawText : segment.RawText.slice(0, start) + '[Unavailable Block]';
+    }
+    const mode = block.Mode === 'Frozen' ? 'Frozen' : 'Live';
+    const name = block.Title || block.QueryName || block.ViewName || block.EntityName;
+    const label = typeof name === 'string' ? ' — ' + name : '';
+    return typeof block.Kind === 'string' ? `[${mode} Block: ${block.Kind}${label}]` : '[Unavailable Block]';
+  }).join('\n');
+}
+
+/** Remove structured snapshots and their Markdown copies before building JSON, split or unified slide diffs. */
+export function SlideComparisonSource(content: string | null | undefined, knownPresentation = true): string {
+  const raw = content ?? '';
+  if (!raw.trimStart().startsWith('{')) return knownPresentation ? slideRedlineText(raw) : raw;
+  try {
+    const deck = JSON.parse(raw) as SlideDeckSpec;
+    // A host can mount the universal tabs before it resolves the visual renderer.
+    if (!knownPresentation && !Array.isArray(deck?.Slides)) return raw;
+    return JSON.stringify(deck, (key: string, value: BlockDataValue) => {
+      if (key === 'FrozenSnapshot') return undefined;
+      return typeof value === 'string' ? slideRedlineText(value) : value;
+    });
+  } catch {
+    return knownPresentation ? '[Invalid presentation]' : raw;
+  }
+}
+
+/** Reserve exact IDs across the entire deck before falling back to titles on either side. */
+function matchSlideIndices(base: SlideSpec[], target: SlideSpec[]) {
+  const pairs = new Map<number, number>();
+  const matched = new Set<number>();
+  const pairBy = (keyFor: (slide: SlideSpec) => string): void => {
+    const candidates = new Map<string, number[]>();
+    // Reverse insertion makes pop() take the first unmatched occurrence in presentation order.
+    for (let i = base.length - 1; i >= 0; i--) {
+      if (matched.has(i)) continue;
+      const key = keyFor(base[i]);
+      if (!key) continue;
+      const indices = candidates.get(key) ?? [];
+      indices.push(i);
+      candidates.set(key, indices);
+    }
+    target.forEach((slide, index) => {
+      if (pairs.has(index)) return;
+      const prior = candidates.get(keyFor(slide))?.pop();
+      if (prior === undefined) return;
+      matched.add(prior);
+      pairs.set(index, prior);
+    });
+  };
+  pairBy(slide => NormalizeUuid(slide.SlideID));
+  pairBy(slide => slide.Title.trim().toLowerCase());
+  return { pairs, matched };
+}
+
 /**
  * Pure L0 structural diff engine for all MemberJunction artifact types.
  */
@@ -776,33 +839,17 @@ export class ArtifactVersionDiffEngine {
     const branding = this.compareSlideBranding(baseDeck, targetDeck);
     deckDeltas.push(...branding);
     const sharedVisualChange = deckDeltas.some(delta => !['Deck Title', 'Subtitle'].includes(delta.Label));
-    const baseById = new Map<string, SlideSpec>();
-    for (const s of baseDeck.Slides) {
-      baseById.set(s.SlideID, s);
-    }
-    const matchedBaseIds = new Set<string>();
+    const { pairs, matched } = matchSlideIndices(baseDeck.Slides, targetDeck.Slides);
     const slideItems: SlideVisualDiffItem[] = [];
 
-    for (const targetSlide of targetDeck.Slides) {
-      let baseSlide = baseById.get(targetSlide.SlideID) ?? null;
-      if (!baseSlide) {
-        const candidate = baseDeck.Slides.find(
-          (bs) =>
-            !matchedBaseIds.has(bs.SlideID) &&
-            bs.Title.trim().length > 0 &&
-            bs.Title.trim().toLowerCase() === targetSlide.Title.trim().toLowerCase(),
-        );
-        if (candidate) {
-          baseSlide = candidate;
-        }
-      }
-
-      if (!baseSlide) {
+    for (const [index, targetSlide] of targetDeck.Slides.entries()) {
+      const baseIndex = pairs.get(index);
+      if (baseIndex === undefined) {
         slideItems.push(this.buildAddedSlideDiff(targetSlide));
         continue;
       }
 
-      matchedBaseIds.add(baseSlide.SlideID);
+      const baseSlide = baseDeck.Slides[baseIndex];
       const paired = this.buildPairedSlideDiff(baseSlide, targetSlide, sharedVisualChange);
       for (const delta of paired.PropertyDeltas ?? []) {
         deckDeltas.push({ ...delta, Label: `Slide ${targetSlide.SlideNumber} · ${delta.Label}` });
@@ -817,8 +864,8 @@ export class ArtifactVersionDiffEngine {
       slideItems.push(paired);
     }
 
-    for (const baseSlide of baseDeck.Slides) {
-      if (!matchedBaseIds.has(baseSlide.SlideID)) {
+    for (const [index, baseSlide] of baseDeck.Slides.entries()) {
+      if (!matched.has(index)) {
         const removedItem = this.buildRemovedSlideDiff(baseSlide);
         const insertAt = Math.min(Math.max(0, baseSlide.SlideNumber - 1), slideItems.length);
         slideItems.splice(insertAt, 0, removedItem);
@@ -1636,7 +1683,7 @@ export class ArtifactVersionDiffEngine {
         Label: r.Label,
         Kind: r.Kind,
         Status: 'added',
-        RedlineSpans: [{ Type: 'insert', Text: r.MarkdownContent || r.BigNumberValue || '' }],
+        RedlineSpans: [{ Type: 'insert', Text: slideRedlineText(r.MarkdownContent || r.BigNumberValue || '') }],
         PropertyDeltas: [],
       })),
       SpeakerNotesChanged: Boolean(slide.SpeakerNotes?.trim()),
@@ -1666,7 +1713,7 @@ export class ArtifactVersionDiffEngine {
         Label: r.Label,
         Kind: r.Kind,
         Status: 'removed',
-        RedlineSpans: [{ Type: 'delete', Text: r.MarkdownContent || r.BigNumberValue || '' }],
+        RedlineSpans: [{ Type: 'delete', Text: slideRedlineText(r.MarkdownContent || r.BigNumberValue || '') }],
         PropertyDeltas: [],
       })),
       SpeakerNotesChanged: Boolean(slide.SpeakerNotes?.trim()),
@@ -1764,7 +1811,7 @@ export class ArtifactVersionDiffEngine {
           Label: tr.Label,
           Kind: tr.Kind,
           Status: 'added',
-          RedlineSpans: [{ Type: 'insert', Text: tr.MarkdownContent || tr.BigNumberValue || '' }],
+          RedlineSpans: [{ Type: 'insert', Text: slideRedlineText(tr.MarkdownContent || tr.BigNumberValue || '') }],
           PropertyDeltas: [],
         });
         continue;
@@ -1799,6 +1846,8 @@ export class ArtifactVersionDiffEngine {
         this.pushScalarDelta(propDeltas, 'Embedded block', br.BlockSpec?.Kind ?? '', tr.BlockSpec?.Kind ?? '');
       }
 
+      const baseText = slideRedlineText(br.MarkdownContent ?? '');
+      const targetText = slideRedlineText(tr.MarkdownContent ?? '');
       const mdChanged = (br.MarkdownContent ?? '').trim() !== (tr.MarkdownContent ?? '').trim();
       const status: DiffStatusKind =
         mdChanged || propDeltas.length > 0 ? 'modified' : 'unchanged';
@@ -1808,9 +1857,9 @@ export class ArtifactVersionDiffEngine {
         Label: tr.Label,
         Kind: tr.Kind,
         Status: status,
-        RedlineSpans: mdChanged
-          ? ComputeDocumentWordDiff(br.MarkdownContent ?? '', tr.MarkdownContent ?? '').Spans
-          : [{ Type: 'equal', Text: tr.MarkdownContent ?? '' }],
+        RedlineSpans: baseText !== targetText
+          ? ComputeDocumentWordDiff(baseText, targetText).Spans
+          : [{ Type: 'equal', Text: targetText }],
         PropertyDeltas: propDeltas,
       });
     }
@@ -1822,7 +1871,7 @@ export class ArtifactVersionDiffEngine {
           Label: br.Label,
           Kind: br.Kind,
           Status: 'removed',
-          RedlineSpans: [{ Type: 'delete', Text: br.MarkdownContent || br.BigNumberValue || '' }],
+          RedlineSpans: [{ Type: 'delete', Text: slideRedlineText(br.MarkdownContent || br.BigNumberValue || '') }],
           PropertyDeltas: [],
         });
       }
@@ -2494,8 +2543,9 @@ export class ArtifactVersionDiffEngine {
     oldVal: string,
     newVal: string,
   ): void {
-    const o = oldVal.trim();
-    const n = newVal.trim();
+    // Legacy block identity fields can have a non-string JSON value. Never stringify such a payload.
+    const o = typeof oldVal === 'string' ? oldVal.trim() : '';
+    const n = typeof newVal === 'string' ? newVal.trim() : '';
     if (o === n) return;
     if (!o && n) {
       list.push({ Label: label, Status: 'added', OldValue: '—', NewValue: n });

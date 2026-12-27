@@ -1,7 +1,10 @@
+import { HasSlidePngSignature, ReadSlideRaster } from './slide-raster.js';
+import { NormalizeUuid } from '../common/uuid.js';
+import { SlideIdentityErrors } from './slide-json-input.js';
 import {
     PptxPageIdentities, ReadPptxMetadata, type CustomPptxMeta, type CustomPptxMetaSlide, type CustomPptxRegion
 } from './slide-pptx-metadata.js';
-import { PlanSlideTextFit } from './slide-text-fit.js';
+import { PlanSlideTextFit, SlideBodyFontSize } from './slide-text-fit.js';
 import { EstimateSlideTableRowHeight, ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
 import { HasSlideChartConfiguration, ExtractSlideChartDataFromSnapshot, type ExtractedBlockChartData } from './slide-chart-model.js';
 import { ParseColorRgb } from '../brand/brand-kit-theme.js';
@@ -23,7 +26,7 @@ import {
 } from './slide-geometry.js';
 import { ResolveSlideTokens, type ResolvedSlideTokens } from './slide-visual-tokens.js';
 import { GroupPptxRegionContent, PptxProseParagraphs, PptxProseShapeName } from './slide-pptx-content.js';
-import { ExtractSlideMarkdownParagraphsForPptx, type SlideMarkdownNode, type SlideMarkdownParagraph, type SlideMarkdownRun } from './slide-markdown.js';
+import { ExtractSlideMarkdownParagraphsForPptx, SerializeSlideMarkdownRun, type SlideMarkdownNode, type SlideMarkdownParagraph, type SlideMarkdownRun } from './slide-markdown.js';
 import {
     type DocumentBlockSpec
 } from '../docs/document-blocks.js';
@@ -49,6 +52,8 @@ import type {
 export interface SlideDeckPptxExportOptions extends FrozenBlockExportVerificationOptions {
     /** When `true`, slides with `Hidden: true` are exported with `<p:sld show="0">`; defaults to `false` (excluded). */
     IncludeHiddenSlides?: boolean;
+    /** Metadata order and native presentation positions, used only to patch an unchanged set of pages. */
+    PatchPageOrder?: readonly { SlideID: string; Position: number }[];
     /** Function validating image/logo URLs; injected from `SlideDeckEngine.SanitizeImageUrl`. */
     SanitizeImageUrl?: (raw: string | undefined | null) => string | undefined;
 }
@@ -187,16 +192,6 @@ function encodeBytesToBase64(bytes: Uint8Array): string | undefined {
     }
 }
 
-function hasPngSignature(bytes: Uint8Array): boolean {
-    return (
-        bytes.byteLength >= 4 &&
-        bytes[0] === 0x89 &&
-        bytes[1] === 0x50 &&
-        bytes[2] === 0x4e &&
-        bytes[3] === 0x47
-    );
-}
-
 /**
  * Checks whether `raw` is a syntactically valid `data:image/png;base64,...` URI whose decoded
  * bytes begin with the PNG magic signature.
@@ -219,18 +214,8 @@ function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | 
         return null;
     }
     const bytes = decodeBase64ToBytes(payload);
-    if (!bytes || bytes.length < 8 || !hasPngSignature(bytes)) {
-        return null;
-    }
-    // Allow signature-only legacy thumbnails. Use IHDR pixel dimensions whenever present.
-    let aspect = 3;
-    if (bytes.length >= 24 && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52) {
-        const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const width = header.getUint32(16);
-        const height = header.getUint32(20);
-        if (width && height) aspect = width / height;
-    }
-    return { Bytes: bytes, Aspect: aspect };
+    const media = bytes && ReadSlideRaster(bytes);
+    return bytes && media?.Format === 'png' ? { Bytes: bytes, Aspect: media.Aspect } : null;
 }
 
 function containRect(bounds: SlideRect, aspect: number): SlideRect {
@@ -750,26 +735,9 @@ function decodeRaster(src?: string): (DecodedPngMedia & { Format: string }) | un
     const match = /^data:image\/(jpe?g|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(src ?? '');
     if (!match) return undefined;
     const bytes = decodeBase64ToBytes(match[2]);
-    if (!bytes || bytes.length < 10) return undefined;
-    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (match[1].toLowerCase() === 'gif' && data.getUint32(0) === 0x47494638) {
-        const width = data.getUint16(6, true);
-        const height = data.getUint16(8, true);
-        return width && height ? { Bytes: bytes, Aspect: width / height, Format: 'gif' } : undefined;
-    }
-    if (data.getUint16(0) !== 0xffd8) return undefined;
-    // JPEG SOF segments specify height, then width. Walk the segment lengths, not the compressed scan.
-    for (let i = 2; i + 9 <= bytes.length && bytes[i] === 0xff; ) {
-        const marker = bytes[i + 1];
-        if (marker === 0xda || marker === 0xd9) break;
-        if (marker >= 0xc0 && marker <= 0xc3) {
-            const height = data.getUint16(i + 5);
-            const width = data.getUint16(i + 7);
-            if (width && height) return { Bytes: bytes, Aspect: width / height, Format: 'jpeg' };
-        }
-        i += data.getUint16(i + 2) + 2;
-    }
-    return undefined;
+    const media = bytes && ReadSlideRaster(bytes);
+    const format = match[1].toLowerCase() === 'gif' ? 'gif' : 'jpeg';
+    return bytes && media?.Format === format ? { ...media, Bytes: bytes } : undefined;
 }
 
 type TextStyle = Partial<Pick<TextShapeOptions,
@@ -1012,7 +980,7 @@ class PptxSlideCanvas {
         return paragraphs.reduce((sum, p) => {
             if (p.TableRow) return sum + EstimateSlideTableRowHeight(p.TableRow, bounds.Width);
             const width = Math.max(1, bounds.Width - (p.Bullet ? 36 : 0));
-            const size = p.Heading ? 24 : this.slide.Layout === 'Quote' ? 40 : 20;
+            const size = p.Heading ? 24 : SlideBodyFontSize(this.slide, region);
             const lines = Math.max(1, Math.ceil(p.Runs.reduce((n, r) => n + r.Text.length, 0) * size * 0.65 / width));
             return sum + lines * size * 1.4 + (p.Heading || p.Bullet ? 12 : 0);
         }, 1);
@@ -1031,9 +999,8 @@ class PptxSlideCanvas {
         const quote = region.Kind === 'quote';
         const align = region.Visual?.Alignment === 'center' || this.slide.Layout === 'Timeline' ? 'ctr'
             : region.Visual?.Alignment === 'end' ? 'r' : 'l';
-        const hero = this.slide.Layout === 'Title' || this.slide.Layout === 'SectionHeader';
         const name = PptxProseShapeName(region, part, count);
-        this.text(name, bounds, '', this.slide.Layout === 'Quote' ? 40 : hero ? 17 : 20, {
+        this.text(name, bounds, '', SlideBodyFontSize(this.slide, region), {
             align, paragraphs, placeholderType: 'body', italic: quote
         });
     }
@@ -1094,6 +1061,21 @@ class PptxSlideCanvas {
     }
 }
 
+// PowerPoint can reorder individual continuation pages. Assign their source identities before
+// applying that permutation, then render and number the actual physical presentation.
+function orderedExportPages(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions) {
+    const slides = deck.Slides.filter(slide => options?.IncludeHiddenSlides || !slide.Hidden);
+    const identities = PptxPageIdentities(slides);
+    const order = options?.PatchPageOrder;
+    if (!order || order.length !== slides.length ||
+        order.some((page, i) => page.SlideID !== slides[i].SlideID)) return { slides, identities };
+    const indices = slides.map((_, i) => i).sort((a, b) => order[a].Position - order[b].Position);
+    return {
+        slides: indices.map(i => slides[i]),
+        identities: indices.map((i, j) => ({ ...identities[i], PartPath: identities[j].PartPath }))
+    };
+}
+
 /**
  * Exports a {@link SlideDeckSpec} headlessly to valid ECMA-376 `.pptx` archive bytes (`NW-4`).
  */
@@ -1108,8 +1090,7 @@ export function ExportDeckToPptxBytesInternal(
     const slideH = SLIDE_H_STD;
     const sldSzType = isFourByThree ? 'screen4x3' : 'screen16x9';
 
-    const includeHidden = options?.IncludeHiddenSlides === true;
-    const slidesToExport = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
+    const { slides: slidesToExport, identities } = orderedExportPages(deck, options);
 
     const bodyFont = primaryFontName(deck.Theme?.BodyFont, 'Calibri');
 
@@ -1305,7 +1286,6 @@ export function ExportDeckToPptxBytesInternal(
         const media = writer.Media(url, true);
         return media ? `ppt/media/${media.Path}` : options?.SanitizeImageUrl?.(url);
     };
-    const identities = PptxPageIdentities(slidesToExport);
     const customMeta: CustomPptxMeta = {
         DeckID: deck.DeckID,
         Subtitle: deck.Subtitle,
@@ -1464,11 +1444,23 @@ function escapeNativeLineStarts(text: string): string {
         .replace(/^(\s*\d+)([.)])(?=\s)/gm, '$1\\$2');
 }
 
-function paragraphText(xml: string, rels?: SlideRelationships): string {
+// Keep the semantic styles that an author can change. Native-only decoration
+// stays in the source archive and is preserved by the patcher.
+export function ReadPptxRunStyle(xml: string) {
+    const properties = /<a:rPr\b[^>]*>/i.exec(xml)?.[0] ?? '';
+    const flag = (key: string) => /^(1|true)$/.test(ReadOfficeXmlAttr(properties, key));
+    return {
+        Bold: flag('b'), Italic: flag('i'), Strike: ReadOfficeXmlAttr(properties, 'strike') === 'sngStrike',
+        Code: ReadOfficeXmlAttr(/<a:latin\b[^>]*>/i.exec(xml)?.[0] ?? '', 'typeface') === 'Consolas'
+    };
+}
+
+function paragraphText(xml: string, rels?: SlideRelationships, preserveStyle = false): string {
     const chunks: string[] = [];
     for (const run of xml.matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
         const raw = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(run[1])?.[1] ?? '');
-        const text = rels ? escapeNativeMarkdown(raw) : raw;
+        const text = preserveStyle ? SerializeSlideMarkdownRun({ Text: raw, ...ReadPptxRunStyle(run[1] ?? '') })
+            : rels ? escapeNativeMarkdown(raw) : raw;
         const link = /<a:hlinkClick\b[^>]*\br:id="([^"]+)"/i.exec(run[1] ?? '')?.[1];
         const rel = link ? rels?.get(link) : undefined;
         if (rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)) {
@@ -1480,12 +1472,18 @@ function paragraphText(xml: string, rels?: SlideRelationships): string {
     return rels ? escapeNativeLineStarts(text) : text;
 }
 
-function extractParagraphsFromXmlBlock(xmlFragment: string, rels?: SlideRelationships): string {
+function extractParagraphsFromXmlBlock(
+    xmlFragment: string, rels?: SlideRelationships, bodyStyle?: { GeneratedLabel: boolean }
+): string {
     const paragraphs: string[] = [];
     const levels: ListState[] = [];
     for (const p of xmlFragment.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
-        const joined = paragraphText(p[1], rels);
+        const preserveStyle = !!bodyStyle && (!bodyStyle.GeneratedLabel || paragraphs.length > 0);
+        const joined = paragraphText(p[1], rels, preserveStyle);
+        const afterList = levels.length > 0;
         const prefix = rels && joined.trim() ? listPrefix(p[1], levels) : '';
+        // Without a block boundary Markdown treats ordinary prose as a lazy list continuation.
+        if (afterList && !prefix && joined.trim() && paragraphs.at(-1)?.trim()) paragraphs.push('');
         paragraphs.push(prefix + joined);
     }
     return paragraphs.join('\n').trim();
@@ -1554,7 +1552,7 @@ function importedTable(body: string, rels: SlideRelationships): string {
 
 function rasterUri(bytes: Uint8Array | undefined): string | undefined {
     if (!bytes || bytes.length < 8) return;
-    const type = hasPngSignature(bytes) ? 'png' :
+    const type = HasSlidePngSignature(bytes) ? 'png' :
         bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' : 'gif';
     const payload = encodeBytesToBase64(bytes);
     const uri = `data:image/${type};base64,${payload}`;
@@ -1625,12 +1623,29 @@ function applyMetric(region: SlideRegionSpec, field: string, text: string): void
     if (field === 'Narrative') appendStaticText(region, text);
 }
 
+// Keep positional IDs where possible, reserving all metadata-owned names before assigning
+// IDs to new native slides or shapes. The monotonic counter avoids scanning from one per part.
+function fallbackIdentity(prefix: string, reserved: Set<string>) {
+    let next = 1;
+    return (position: number) => {
+        next = Math.max(next, position);
+        while (reserved.has(prefix + next)) next++;
+        const id = prefix + next++;
+        reserved.add(id);
+        return id;
+    };
+}
+
 function importShapes(slideXml: string, context: ImportContext, index: number) {
     const { regions, shapes, pictures, labels } = mappedRegions(context.Metadata);
     const metrics = new Map<string, SlideRegionSpec>();
     let slideTitle = context.Metadata?.EmptyTitle ? '' : `Slide ${index + 1}`;
     let slideSubtitle: string | undefined;
-    function extra(label: string, id = `region-${regions.length + 1}`): SlideRegionSpec {
+    const reserved = new Set(regions.map(region => NormalizeUuid(region.RegionID)));
+    const newRegionID = fallbackIdentity('region-', reserved);
+    function extra(label: string, preferred?: string): SlideRegionSpec {
+        const id = preferred && !reserved.has(NormalizeUuid(preferred)) ? preferred : newRegionID(regions.length + 1);
+        reserved.add(NormalizeUuid(id));
         const region: SlideRegionSpec = { RegionID: id, Kind: 'rich-text', Label: label, MarkdownContent: '' };
         regions.push(region);
         return region;
@@ -1658,7 +1673,9 @@ function importShapes(slideXml: string, context: ImportContext, index: number) {
             const ph = /<p:ph\b[^>]*\btype="([^"]*)"/i.exec(body)?.[1];
             const plain = ph === 'title' || ph === 'ctrTitle' || ph === 'subTitle' || name === 'Title' ||
                 name === 'Subtitle' || /^Metric(Label|Value|Delta)-/.test(name);
-            const text = extractParagraphsFromXmlBlock(body, plain ? undefined : context.Relationships);
+            const bodyStyle = !plain && ph === 'body' && mapped?.Kind !== 'quote'
+                ? { GeneratedLabel: labels.has(shapeId) } : undefined;
+            const text = extractParagraphsFromXmlBlock(body, plain ? undefined : context.Relationships, bodyStyle);
             if (ph === 'title' || ph === 'ctrTitle' || name === 'Title') slideTitle = text;
             else if (ph === 'subTitle' || name === 'Subtitle') slideSubtitle = text;
             else if (text) {
@@ -1717,9 +1734,12 @@ export function ImportDeckFromPptxBytesInternal(
 
     const customMeta = ReadPptxMetadata(readText('docProps/custom.xml') ?? '');
     const metadataByPart = new Map<string, CustomPptxMetaSlide>();
+    const reserved = new Set<string>();
+    const newSlideID = fallbackIdentity('slide-', reserved);
     customMeta.Slides?.forEach((slide, index) => {
         // Legacy MJ packages wrote slideN.xml in original metadata order, even after native reorder.
-        if (typeof slide?.SlideID !== 'string') return;
+        if (typeof slide?.SlideID !== 'string' || !slide.SlideID.trim()) return;
+        reserved.add(NormalizeUuid(slide.SlideID));
         const path = slide.PartPath ?? `ppt/slides/slide${index + 1}.xml`;
         metadataByPart.set(path, slide);
     });
@@ -1845,7 +1865,7 @@ export function ImportDeckFromPptxBytesInternal(
         }
 
         return {
-            SlideID: metaSlide?.SlideID || `slide-${idx + 1}`,
+            SlideID: metaSlide?.SlideID ?? newSlideID(idx + 1),
             SlideNumber: idx + 1,
             Layout: metaSlide?.Layout || 'TitleAndBody',
             Visual: NormalizeSlideVisual(metaSlide?.Visual),
@@ -1860,6 +1880,9 @@ export function ImportDeckFromPptxBytesInternal(
             Hidden: showZero
         };
     });
+
+    const errors = SlideIdentityErrors(slides);
+    if (errors.length) throw new Error('Invalid .pptx identities: ' + errors.join('; '));
 
     const master: SlideMasterSpec = customMeta.Master ?? {
         HeaderText: '',
