@@ -3838,6 +3838,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     HelloWorldHandler,
 ];
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
