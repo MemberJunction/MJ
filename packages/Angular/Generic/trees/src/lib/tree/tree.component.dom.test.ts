@@ -375,15 +375,22 @@ describe('TreeComponent (DOM)', () => {
       expect(detect).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves change detection to the caller when asked', () => {
+    it('leaves change detection to the caller when asked, while still syncing tree view expanded IDs', () => {
       const fixture = renderTree();
       const i = fixture.componentInstance;
-      withNodeMap(i, [branch({ ID: 'root' }), leaf({ ID: 'x', ParentID: 'root' })]);
+      const root = branch({ ID: 'root' });
+      const x = leaf({ ID: 'x', ParentID: 'root' });
+      root.Children = [x];
+      i.Nodes = [root];
+      withNodeMap(i, [root, x]);
       const detect = vi.spyOn(cdrOf(i), 'detectChanges');
 
       i.ExpandToNodes(['x'], false);
-      i.ExpandToNode('x', false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
 
+      root.Expanded = false;
+      i.ExpandToNode('x', false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
       expect(detect).not.toHaveBeenCalled();
     });
   });

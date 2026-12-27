@@ -117,6 +117,77 @@ describe('user filter compilation', () => {
     expect(RemoveTopLevelCondition(filter, 0)?.filters.length).toBe(1);
     expect(RemoveTopLevelCondition(STATUS_OPEN, 0)).toBeNull();
   });
+
+  it('resolves relative dates on date fields instead of stringifying to [object Object]', () => {
+    const now = new Date('2026-06-15T12:00:00.000Z');
+    const entity = makeEntity();
+    const where = BuildUserFilterWhereClause(
+      {
+        logic: 'and',
+        filters: [
+          { field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } },
+        ],
+      },
+      entity,
+      now
+    );
+    expect(where).not.toContain('[object Object]');
+    expect(where).toContain('[__mj_CreatedAt] >=');
+    expect(where).toContain('2026-05-16');
+
+    // Relative date on a non-date field or arbitrary unrecognized object is safely dropped.
+    expect(
+      SanitizeUserFilter(
+        {
+          logic: 'and',
+          filters: [
+            { field: 'CustomerName', operator: 'eq', value: { relative: 'last', amount: 7, unit: 'days' } },
+            { field: 'CustomerName', operator: 'eq', value: { arbitrary: 'payload' } as unknown as string },
+          ],
+        },
+        entity,
+        now
+      )
+    ).toBeNull();
+
+    // Chips format relative dates human-readably.
+    const chips = UserFilterChips(
+      {
+        logic: 'and',
+        filters: [
+          { field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } },
+        ],
+      },
+      BuildFilterFields(entity, new Set(['__mj_createdat']))
+    );
+    expect(chips).toEqual([{ key: '0', label: '__mj_CreatedAt', value: 'is on or after last 30 days' }]);
+  });
+
+  it('compiles between and in operators cleanly and omits dropped non-simple conditions from chips', () => {
+    const entity = makeEntity();
+    const where = BuildUserFilterWhereClause(
+      {
+        logic: 'and',
+        filters: [
+          { field: 'Quantity', operator: 'between', value: [5, 10] },
+          { field: 'Status', operator: 'in', value: ['Open', 'Closed'] },
+        ],
+      },
+      entity
+    );
+    expect(where).toContain('[Quantity] BETWEEN 5 AND 10');
+    expect(where).toContain("[Status] IN ('Open', 'Closed')");
+
+    const mixed: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [
+        { type: 'list', listId: 'list-1', operator: 'in' } as unknown as CompositeFilterDescriptor['filters'][number],
+        { field: 'Status', operator: 'eq', value: 'Open' },
+      ],
+    };
+    const chips = UserFilterChips(mixed, BuildFilterFields(entity, new Set()));
+    expect(chips).toEqual([{ key: '1', label: 'Status', value: 'equals Open' }]);
+  });
 });
 
 type GridInternals = {

@@ -1394,8 +1394,32 @@ export function GenerateSingularName(pluralName: string): string {
     return head + singularizeOneWord(tail);
 }
 
+/** Unchanging singular/plural nouns and Latin/Greek/English exceptions that regular suffix rules mangle. */
+const SINGULAR_EXCEPTIONS: Readonly<Record<string, string>> = {
+    news: 'news',
+    series: 'series',
+    species: 'species',
+    movies: 'movie',
+    cookies: 'cookie',
+    zombies: 'zombie',
+    calories: 'calorie',
+    brownies: 'brownie',
+    analyses: 'analysis',
+    diagnoses: 'diagnosis',
+    bases: 'basis',
+    crises: 'crisis',
+    theses: 'thesis',
+    hypotheses: 'hypothesis',
+    parentheses: 'parenthesis',
+    synopses: 'synopsis',
+};
+
 function singularizeOneWord(word: string): string {
     const lower = word.toLowerCase();
+    const exception = SINGULAR_EXCEPTIONS[lower];
+    if (exception) {
+        return exception === lower ? word : matchTailCase(word, exception);
+    }
     if (/(us|is|ss)$/.test(lower)) return word;
     if (/(sses|[^aeiou]uses)$/.test(lower)) return word.slice(0, -2);
     if (lower.endsWith('ses')) return word.slice(0, -1);

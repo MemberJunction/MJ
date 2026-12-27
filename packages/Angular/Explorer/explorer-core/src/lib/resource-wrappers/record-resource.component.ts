@@ -46,7 +46,9 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
         // AppContextSnapshot$ delivery.
         merge(
             this.navigationService.AppContextSnapshot$,
-            this.navigationService.ResourceReattached$.pipe(filter((resource) => resource === this)),
+            ...(this.navigationService.ResourceReattached$
+                ? [this.navigationService.ResourceReattached$.pipe(filter((resource) => resource === this))]
+                : []),
         )
             .pipe(observeOn(asapScheduler), takeUntil(this.destroy$))
             .subscribe(() => this.publishAgentContext());

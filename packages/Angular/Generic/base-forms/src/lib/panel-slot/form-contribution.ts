@@ -106,7 +106,15 @@ const recordStateMemo = new WeakMap<readonly FormContributionRegistration[], [Fo
 export function RegistrationsForRecordState<T extends FormContributionRegistration>(
     registrations: T[],
     recordIsSaved: boolean | undefined,
-): T[] {
+): T[];
+export function RegistrationsForRecordState<T extends FormContributionRegistration>(
+    registrations: readonly T[],
+    recordIsSaved: boolean | undefined,
+): readonly T[];
+export function RegistrationsForRecordState<T extends FormContributionRegistration>(
+    registrations: readonly T[],
+    recordIsSaved: boolean | undefined,
+): readonly T[] {
     if (recordIsSaved === undefined) return registrations;
     if (!registrations.some((reg) => !IsVisibleForRecordState(reg.Metadata?.visibleWhen, recordIsSaved))) return registrations;
     let memo = recordStateMemo.get(registrations);
@@ -491,7 +499,7 @@ function sortWinners(winners: FormContributionWinner[]): FormContributionWinner[
  */
 export function ResolveFormContributions(input: ResolveFormContributionsInput): ResolveFormContributionsResult {
     const peers = visibleRelationships(input.RelatedEntities, input.IsaChildEntityIDs);
-    const registrations = RegistrationsForRecordState([...input.Registrations], input.RecordIsSaved);
+    const registrations = RegistrationsForRecordState(input.Registrations, input.RecordIsSaved);
     const winners = ResolveFormContributionWinners(input.EntityName, registrations).Winners;
     const baked = new Set(input.BakedSectionKeys);
     const sectionKeyOf = CreateRelatedEntitySectionKeyResolver(peers);

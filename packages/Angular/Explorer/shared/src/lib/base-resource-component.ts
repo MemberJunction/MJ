@@ -271,8 +271,8 @@ export abstract class BaseResourceComponent extends BaseNavigationComponent impl
 
     /** Internal: call {@link OnReattached} each time the cache reattaches this instance. */
     private setupReattachSubscription(): void {
-        this.navigationService.ResourceReattached$
-            .pipe(
+        this.navigationService?.ResourceReattached$
+            ?.pipe(
                 filter(resource => resource === this),
                 takeUntil(this.destroy$)
             )

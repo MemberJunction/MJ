@@ -853,6 +853,15 @@ describe('GenerateSingularName', () => {
     expect(GenerateSingularName('Children')).toBe('Child');
   });
 
+  it('handles -ie, Greek -ses, and invariant nouns without mangling them', () => {
+    expect(GenerateSingularName('Movies')).toBe('Movie');
+    expect(GenerateSingularName('Series')).toBe('Series');
+    expect(GenerateSingularName('Species')).toBe('Species');
+    expect(GenerateSingularName('Analyses')).toBe('Analysis');
+    expect(GenerateSingularName('Diagnoses')).toBe('Diagnosis');
+    expect(GenerateSingularName('News')).toBe('News');
+  });
+
   it('singularizes only the last word of a multi-word name', () => {
     expect(GenerateSingularName('Contact People')).toBe('Contact Person');
     expect(GenerateSingularName('MJ: AI Models')).toBe('MJ: AI Model');

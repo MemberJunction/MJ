@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { EscapeSQLString } from '@memberjunction/global';
 import { LogError, Metadata, RunView } from '@memberjunction/core';
 import type { MJTagEntity, MJTaggedItemEntity, MJTagScopeEntity } from '@memberjunction/core-entities';
 import { TagScopeFilterBuilder, type TagScopeContext } from '@memberjunction/tag-engine-base';
@@ -233,12 +234,14 @@ export class TagChipsComponent extends BaseAngularComponent implements OnInit {
     }
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const escaped = term.replace(/'/g, "''");
+      // Escape quotes/NUL bytes and LIKE wildcards (!, %, _, [) using ESCAPE '!', which works on
+      // both SQL Server and PostgreSQL and crosses the GraphQL client-clause screen cleanly.
+      const escaped = EscapeSQLString(term).replace(/[!%_\[]/g, (ch) => `!${ch}`);
       // Active tags only, limited to the scope context when one is set.
       const visibility = TagScopeFilterBuilder.Instance.BuildVisibilityFilter(this._scopeContext, this.ProviderToUse);
       const result = await rv.RunView<TagSuggestion>({
         EntityName: 'MJ: Tags',
-        ExtraFilter: `(${visibility}) AND Name LIKE '%${escaped}%'`,
+        ExtraFilter: `(${visibility}) AND Name LIKE '%${escaped}%' ESCAPE '!'`,
         Fields: ['ID', 'Name'],
         OrderBy: 'Name',
         MaxRows: 8,
@@ -320,7 +323,7 @@ export class TagChipsComponent extends BaseAngularComponent implements OnInit {
         LogError(`tag-chips: create-tag save failed: ${tag.LatestResult?.CompleteMessage ?? 'unknown'}`);
         return;
       }
-      if (!(await this.saveTagScopes(tag.ID, scopes))) return;
+      if (!(await this.saveTagScopesOrRollback(tag, scopes))) return;
       await this.applyTagToRecord(tag.ID, tag.Name);
     } catch (e) {
       LogError(`tag-chips: create-and-add failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -347,21 +350,51 @@ export class TagChipsComponent extends BaseAngularComponent implements OnInit {
     return resolved;
   }
 
-  /** Writes one `MJ: Tag Scopes` row per scope. Returns false on the first failure. */
-  private async saveTagScopes(tagId: string, scopes: ResolvedScope[]): Promise<boolean> {
+  /**
+   * Writes one `MJ: Tag Scopes` row per scope. If any scope save fails or throws,
+   * rolls back all previously written scope rows and the newly created tag so no
+   * orphan or partially-scoped tag is left behind.
+   */
+  private async saveTagScopesOrRollback(tag: MJTagEntity, scopes: ResolvedScope[]): Promise<boolean> {
+    if (scopes.length === 0) return true;
     const md = this.metadata();
-    for (const s of scopes) {
-      const scope = await md.GetEntityObject<MJTagScopeEntity>('MJ: Tag Scopes', this.ProviderToUse.CurrentUser ?? undefined);
-      scope.NewRecord();
-      scope.TagID = tagId;
-      scope.ScopeEntityID = s.ScopeEntityID;
-      scope.ScopeRecordID = s.ScopeRecordID;
-      if (!(await scope.Save())) {
-        LogError(`tag-chips: tag scope save failed; tag left unapplied: ${scope.LatestResult?.CompleteMessage ?? 'unknown'}`);
-        return false;
+    const savedScopes: MJTagScopeEntity[] = [];
+    try {
+      for (const s of scopes) {
+        const scope = await md.GetEntityObject<MJTagScopeEntity>('MJ: Tag Scopes', this.ProviderToUse.CurrentUser ?? undefined);
+        scope.NewRecord();
+        scope.TagID = tag.ID;
+        scope.ScopeEntityID = s.ScopeEntityID;
+        scope.ScopeRecordID = s.ScopeRecordID;
+        if (!(await scope.Save())) {
+          LogError(`tag-chips: tag scope save failed; rolling back tag creation: ${scope.LatestResult?.CompleteMessage ?? 'unknown'}`);
+          await this.rollbackCreatedTag(tag, savedScopes);
+          return false;
+        }
+        savedScopes.push(scope);
+      }
+      return true;
+    } catch (e) {
+      LogError(`tag-chips: tag scope save threw; rolling back tag creation: ${e instanceof Error ? e.message : String(e)}`);
+      await this.rollbackCreatedTag(tag, savedScopes);
+      return false;
+    }
+  }
+
+  /** Compensating delete for a failed multi-scope tag creation (best-effort, logs on rollback failure). */
+  private async rollbackCreatedTag(tag: MJTagEntity, savedScopes: MJTagScopeEntity[]): Promise<void> {
+    for (let i = savedScopes.length - 1; i >= 0; i--) {
+      try {
+        await savedScopes[i].Delete();
+      } catch (e) {
+        LogError(`tag-chips: rollback of tag scope failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    return true;
+    try {
+      await tag.Delete();
+    } catch (e) {
+      LogError(`tag-chips: rollback of tag ${tag.ID} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   private clearSuggestions(): void {

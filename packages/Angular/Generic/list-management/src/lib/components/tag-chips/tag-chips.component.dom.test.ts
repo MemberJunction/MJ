@@ -26,12 +26,18 @@ interface Harness {
   provider: IMetadataProvider;
   queries: RunViewParams[];
   saved: SavedRow[];
+  deleted: SavedRow[];
 }
 
-function harness(suggestionRows: Array<{ ID: string; Name: string }> = [], failEntity?: string): Harness {
+function harness(
+  suggestionRows: Array<{ ID: string; Name: string }> = [],
+  failEntity?: string,
+  failOnSaveCount?: number,
+): Harness {
   const queries: RunViewParams[] = [];
   const filterOf = (p: RunViewParams): string => (typeof p.ExtraFilter === 'string' ? p.ExtraFilter : '');
   const saved: SavedRow[] = [];
+  const deleted: SavedRow[] = [];
   const base = createFakeProvider({
     runViewResults: (p: RunViewParams) => {
       queries.push(p);
@@ -40,15 +46,23 @@ function harness(suggestionRows: Array<{ ID: string; Name: string }> = [], failE
     entityByName: (name: string) => (ENTITIES[name] ? ({ ID: ENTITIES[name], Name: name } as EntityInfo) : undefined),
   });
   let seq = 0;
+  let entitySaveAttempts = 0;
   const getEntityObject = async (entityName: string) => {
     const fields: Record<string, unknown> = {};
     const record = {
       NewRecord: () => true,
       LatestResult: { CompleteMessage: 'fake failure' },
       Save: async () => {
-        if (entityName === failEntity) return false;
+        if (entityName === failEntity) {
+          entitySaveAttempts++;
+          if (failOnSaveCount == null || entitySaveAttempts === failOnSaveCount) return false;
+        }
         fields['ID'] = fields['ID'] ?? `${entityName}-${++seq}`;
         saved.push({ Entity: entityName, Fields: { ...fields } });
+        return true;
+      },
+      Delete: async () => {
+        deleted.push({ Entity: entityName, Fields: { ...fields } });
         return true;
       },
     };
@@ -61,7 +75,7 @@ function harness(suggestionRows: Array<{ ID: string; Name: string }> = [], failE
     });
   };
   Object.assign(base, { GetEntityObject: getEntityObject });
-  return { provider: base, queries, saved };
+  return { provider: base, queries, saved, deleted };
 }
 
 async function settle(): Promise<void> {
@@ -93,7 +107,7 @@ describe('TagChipsComponent scope (DOM)', () => {
     const filter = suggestionFilter(h);
     expect(filter).toContain(`Status='Active'`);
     expect(filter).not.toContain('vwTagScopes');
-    expect(filter).toContain(`Name LIKE '%dono%'`);
+    expect(filter).toContain(`Name LIKE '%dono%' ESCAPE '!'`);
     const q = h.queries.find((p) => p.ExtraFilter === filter);
     expect(q?.ResultType).toBe('simple');
     expect(q?.Fields).toEqual(['ID', 'Name']);
@@ -166,7 +180,17 @@ describe('TagChipsComponent scope (DOM)', () => {
     expect('IsGlobal' in h.saved[0].Fields).toBe(false);
   });
 
-  it('does not apply a scoped tag whose scope row fails to save', async () => {
+  it('escapes SQL quotes and LIKE wildcards in suggestion searches', async () => {
+    const h = harness();
+    const f = render(h);
+    await settle();
+    await f.componentInstance.OnAddInputChange("50%_O'Neil![x]");
+
+    const filter = suggestionFilter(h);
+    expect(filter).toContain(`Name LIKE '%50!%!_O''Neil!!![x]%' ESCAPE '!'`);
+  });
+
+  it('rolls back the tag when its first scope row fails to save', async () => {
     const h = harness([], 'MJ: Tag Scopes');
     const f = render(h, { ScopeContext: SCOPE });
     await settle();
@@ -174,7 +198,26 @@ describe('TagChipsComponent scope (DOM)', () => {
     await f.componentInstance.OnCreateNew();
 
     expect(h.saved.map((s) => s.Entity)).toEqual(['MJ: Tags']);
-    expect(h.saved[0].Fields['IsGlobal']).toBe(false);
+    expect(h.deleted.map((d) => d.Entity)).toEqual(['MJ: Tags']);
+    expect(h.deleted[0].Fields['ID']).toBe(h.saved[0].Fields['ID']);
+    expect(f.componentInstance.tags).toEqual([]);
+  });
+
+  it('rolls back previously saved scopes and the tag when the second scope row fails to save', async () => {
+    const h = harness([], 'MJ: Tag Scopes', 2);
+    const ctx: TagScopeContext = {
+      scopes: [
+        { entityName: 'Companies', recordId: 'co-1' },
+        { entityId: 'ent-regions', recordId: 'rg-9' },
+      ],
+    };
+    const f = render(h, { ScopeContext: ctx });
+    await settle();
+    f.componentInstance.AddInput = 'Gala';
+    await f.componentInstance.OnCreateNew();
+
+    expect(h.saved.map((s) => s.Entity)).toEqual(['MJ: Tags', 'MJ: Tag Scopes']);
+    expect(h.deleted.map((d) => d.Entity)).toEqual(['MJ: Tag Scopes', 'MJ: Tags']);
     expect(f.componentInstance.tags).toEqual([]);
   });
 
