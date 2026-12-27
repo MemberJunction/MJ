@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { ConfigLoader } from '../utils/config-loader.js';
 import { StateManager } from '../state/StateManager.js';
-import { SQLGenerator, type SQLGeneratorProvider } from '../generators/SQLGenerator.js';
+import { SQLGenerator } from '../generators/SQLGenerator.js';
 import { MarkdownGenerator } from '../generators/MarkdownGenerator.js';
 import { ReportGenerator } from '../generators/ReportGenerator.js';
 import { HTMLGenerator } from '../generators/HTMLGenerator.js';
@@ -26,9 +26,12 @@ import { BUILT_IN_PLUGINS } from '../plugins/builtins.js';
 import type { AutoDocExporter, AutoDocExporterOptions, AutoDocPluginConfigEntry } from '../plugins/types.js';
 import type { DatabaseDocumentation } from '../types/state.js';
 import type { AutoDocConnectionConfig } from '../types/driver.js';
+import {
+  ResolveExportProvider,
+  ResolveSQLGeneratorProvider,
+  type ExportProvider
+} from '../utils/provider-resolution.js';
 // DatabaseConnection is lazy-imported only when --apply is used (requires DB credentials)
-
-export type ExportProvider = AutoDocExporterOptions['Provider'];
 
 /** Sub-directory of the output directory that holds the subject-area diagrams. */
 const ERD_CLUSTER_DIR = 'erd';
@@ -36,29 +39,6 @@ const ERD_CLUSTER_DIR = 'erd';
 const ERD_MODES: ErdMode[] = ['full', 'clusters', 'both'];
 const ERD_COLUMN_MODES: ErdColumnMode[] = ['all', 'keys', 'none'];
 const EXPORT_PROVIDERS: ExportProvider[] = ['sqlserver', 'mysql', 'postgresql'];
-
-/**
- * Resolves the database platform for dialect-specific export outputs.
- * Precedence: explicit `--provider` flag > `state.database.provider` > `config.database.provider` > `'sqlserver'`.
- */
-export function ResolveExportProvider(
-  flagProvider: ExportProvider | undefined,
-  stateProvider: DatabaseDocumentation['database']['provider'],
-  configProvider: DBAutoDocConfig['database']['provider']
-): ExportProvider {
-  const candidate = flagProvider ?? stateProvider ?? configProvider;
-  if (candidate === 'postgresql' || candidate === 'mysql' || candidate === 'sqlserver') {
-    return candidate;
-  }
-  return 'sqlserver';
-}
-
-/**
- * Maps an export provider to the SQL dialect supported by SQLGenerator.
- */
-export function ResolveSQLGeneratorProvider(provider: ExportProvider): SQLGeneratorProvider {
-  return provider === 'postgresql' ? 'postgresql' : 'sqlserver';
-}
 
 type ExportFlags = Interfaces.InferredFlags<typeof Export.flags>;
 
