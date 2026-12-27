@@ -1,0 +1,258 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: Message Triage Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
+      "Description": "First-class MJ Flow workflow orchestrating Unified Inbox message triage across ingestion and manual re-triage: loads principal-scoped context into server memory, evaluates $0 deterministic rules (short-circuiting LLM calls whenever rules decide or AI triage is disabled), optionally invokes prompt-injection-hardened AI classification, persists outcomes & source label sync, and conditionally fires an extensible Urgent / VIP escalation hook.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-inbox"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Load Context",
+            "Description": "Loads thread messages, sender and audience details, active deterministic rules, 3-tier governance policy, user Inbox/UserSettings steering, resolved T0 entity links, and channel capabilities under ContextUser (held in server memory, never copied into run logs).",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Load Triage Context",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "ContextLoaded": "ContextLoaded",
+              "ContextSummary": "ContextSummary",
+              "ThreadID": "ThreadID",
+              "MessageID": "MessageID"
+            },
+            "Status": "Active",
+            "PositionX": 80,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "97CB300D-98DC-4F82-8B8C-C25EBC2BED1D"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Evaluate Rules&AgentID=@parent:AgentID",
+                  "Condition": "payload.ContextLoaded === true",
+                  "Priority": 100,
+                  "Description": "Proceed to $0 deterministic rule evaluation only after principal-scoped thread context loads cleanly."
+                },
+                "primaryKey": {
+                  "ID": "821622C9-1529-46F3-B748-F17597F7E3A1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Evaluate Rules",
+            "Description": "Runs the $0 compiled deterministic rule engine in governance order (Org Lock -> Org Default -> User) and decides whether AI classification is required.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Evaluate Deterministic Triage Rules",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "RulesEvaluated": "RulesEvaluated",
+              "MatchedDeterministic": "MatchedDeterministic",
+              "RequiresLLM": "RequiresLLM",
+              "MatchedRuleIDs": "MatchedRuleIDs"
+            },
+            "Status": "Active",
+            "PositionX": 360,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "A71749AD-3E6B-4489-B552-56ED1E037386"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true && (payload.RequiresLLM === false || (payload.MatchedDeterministic === true && !payload.RequiresLLM))",
+                  "Priority": 200,
+                  "Description": "Path A ($0 deterministic fast path): skip AI Classify and Triage completely and jump directly to Apply Outcomes and Sync."
+                },
+                "primaryKey": {
+                  "ID": "41988C25-420F-4E36-BDBF-39B35E96AB00"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=AI Classify and Triage&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Path B (default / needs AI): run AI Classify and Triage for threads not short-circuited by deterministic rules."
+                },
+                "primaryKey": {
+                  "ID": "DB0011E0-6781-4FCF-8FF0-D34B12AF9C73"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AI Classify and Triage",
+            "Description": "Invokes the prompt-injection-hardened Inbox triage LLM prompt, honoring personal user steering, resolved T0 entity context, and optional smart-model override.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: AI Classify Thread",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "AIClassified": "AIClassified",
+              "AISkipped": "AISkipped",
+              "PromptRunID": "PromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 640,
+            "PositionY": 220,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "C94CF52D-FA0B-4F32-A01E-EE237175B4F9"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.AIClassified === true || payload.AISkipped === true",
+                  "Priority": 200,
+                  "Description": "Persist AI classification alongside deterministic rule locks and metadata."
+                },
+                "primaryKey": {
+                  "ID": "D3D3F445-0FB1-48BF-9212-F4D87A969881"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Recovery path: even if AI classification times out or fails in a custom override, still proceed to Apply Outcomes and Sync so deterministic rule outcomes persist."
+                },
+                "primaryKey": {
+                  "ID": "1825632C-049D-4C87-99A4-77253A5C49A1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Apply Outcomes and Sync",
+            "Description": "Persists priority, NeedsReply, summary, category, native tags, and provenance onto the thread and dispatches declarative provider actions and source label sync.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Apply Triage Outcomes",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "OutcomesApplied": "OutcomesApplied",
+              "Priority": "Priority",
+              "IsVIP": "IsVIP",
+              "AlreadyEscalated": "AlreadyEscalated",
+              "CategoryID": "CategoryID",
+              "NeedsReply": "NeedsReply",
+              "PromptRunID": "PromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 940,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "3772E762-8F50-467B-83B4-79E8677493E3"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Urgent / VIP Hook&AgentID=@parent:AgentID",
+                  "Condition": "payload.OutcomesApplied === true && payload.AlreadyEscalated !== true && (payload.Priority === 'Urgent' || payload.IsVIP === true)",
+                  "Priority": 100,
+                  "Description": "Conditionally invoke the extensible Urgent / VIP escalation hook whenever Apply Outcomes succeeded, active escalation reasons (Urgent/VIP) do not already have a durable completion marker on the thread, and Priority is Urgent or IsVIP is true."
+                },
+                "primaryKey": {
+                  "ID": "F3D41F86-76F5-4E4D-9A66-9548E1F366C9"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Urgent / VIP Hook",
+            "Description": "Extensible default escalation hook for Urgent or VIP threads. Swap this step visually in Workflow Studio or subclass InboxHandleUrgentEscalationAction to route alerts to Slack, Teams, Tasks, or Chief of Staff.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Handle Urgent Escalation",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource",
+              "Priority": "payload.Priority",
+              "IsVIP": "payload.IsVIP",
+              "NeedsReply": "payload.NeedsReply"
+            },
+            "ActionOutputMapping": {
+              "EscalationSummary": "EscalationSummary"
+            },
+            "Status": "Active",
+            "PositionX": 1240,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "89915857-16F8-4B81-A01A-1D762C8714E8"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "09447C84-499C-447E-811A-FE50EE6179CF"
+    }
+  }
+]

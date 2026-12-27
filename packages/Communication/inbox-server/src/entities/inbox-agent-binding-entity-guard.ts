@@ -61,6 +61,7 @@ import {
   type AgentAccessibleInboxAccountsResult,
   type InboxAgentBindingDenial,
 } from '../engine/inbox-agent-binding-gate.js';
+import { MatchActiveInboxTriageWorkflowScope } from './inbox-server-scope.js';
 
 /** Personal Inbox entities guarded at the Entity & RunView layer whenever an agent is active. */
 export const INBOX_AGENT_BINDING_PROTECTED_ENTITIES = Object.freeze([
@@ -627,7 +628,24 @@ export async function EvaluateActiveAgentInboxAccess(
     });
   }
 
-  const access = await resolveGuardInboxAccess(effectiveProvider, effectiveUser, frame, entityName);
+  const matchedWorkflowScope = MatchActiveInboxTriageWorkflowScope({
+    AgentID: frame.AgentID,
+    UserID: effectiveUser.ID,
+  });
+  const canMemoizeOnScope = Boolean(matchedWorkflowScope && matchedWorkflowScope.Provider === effectiveProvider);
+  const memoizedAccess = canMemoizeOnScope ? matchedWorkflowScope?.State.MemoizedGuardAccess : undefined;
+
+  let access: AgentAccessibleInboxAccountsResult;
+  if (memoizedAccess) {
+    access = memoizedAccess;
+  } else {
+    const rawAccess = await resolveGuardInboxAccess(effectiveProvider, effectiveUser, frame, entityName);
+    access = applyNarrowTriageWorkflowScopeGrant(rawAccess, frame, effectiveUser);
+    if (canMemoizeOnScope && matchedWorkflowScope && !access.FailClosedAllConnectedUnbound) {
+      matchedWorkflowScope.State.MemoizedGuardAccess = access;
+    }
+  }
+
   if (access.FailClosedAllConnectedUnbound) {
     throw new AgentInboxBindingError({
       AgentID: frame.AgentID,
@@ -643,6 +661,59 @@ export async function EvaluateActiveAgentInboxAccess(
     Access: access,
     User: effectiveUser,
     Provider: effectiveProvider,
+  };
+}
+
+/**
+ * When executing inside a server-minted {@link InboxTriageWorkflowScopeFrame} whose
+ * `(WorkflowAgentID, UserID)` matches the active agent frame, promotes ONLY the single
+ * authorized `scope.AccountID` (verified to belong to `effectiveUser`'s accessible accounts)
+ * into `AccessibleAccounts`. Every other connected account of `effectiveUser` stays unbound
+ * and strictly blocked fail-closed by `#8324`.
+ */
+function applyNarrowTriageWorkflowScopeGrant(
+  access: AgentAccessibleInboxAccountsResult,
+  frame: AgentExecutionContextFrame,
+  effectiveUser: UserInfo,
+): AgentAccessibleInboxAccountsResult {
+  const scope = MatchActiveInboxTriageWorkflowScope({
+    AgentID: frame.AgentID,
+    UserID: effectiveUser.ID,
+  });
+  if (!scope) {
+    return access;
+  }
+  const targetAccount = access.AllUserAccounts.find((a) => UUIDsEqual(a.ID, scope.AccountID));
+  if (!targetAccount) {
+    return access;
+  }
+  if (access.AccessibleAccountIDs.Has(targetAccount.ID)) {
+    return access;
+  }
+
+  const nextAccessible = [...access.AccessibleAccounts, targetAccount];
+  const nextAccessibleIds = new UUIDSet([...access.AccessibleAccountIDs, targetAccount.ID]);
+  const nextBoundConnectedIds = new UUIDSet([...access.BoundConnectedAccountIDs]);
+  if (targetAccount.UserConnectedAccountID?.trim()) {
+    nextBoundConnectedIds.Add(targetAccount.UserConnectedAccountID.trim());
+  }
+  const nextUnbound = access.UnboundConnectedAccounts.filter(
+    (h) => !UUIDsEqual(h.AccountID, targetAccount.ID),
+  );
+  const nextBoundCount =
+    targetAccount.UserConnectedAccountID?.trim()
+      ? access.BoundConnectedAccountCount + 1
+      : access.BoundConnectedAccountCount;
+
+  return {
+    ...access,
+    AccessibleAccounts: nextAccessible,
+    AccessibleAccountIDs: nextAccessibleIds,
+    BoundConnectedAccountIDs: nextBoundConnectedIds,
+    UnboundConnectedAccounts: nextUnbound,
+    BoundConnectedAccountCount: nextBoundCount,
+    FailClosedAllConnectedUnbound: false,
+    BindingDenial: null,
   };
 }
 

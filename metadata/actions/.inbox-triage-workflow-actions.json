@@ -1,0 +1,1061 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: Load Triage Context",
+      "Description": "Step 1 of the Inbox Message Triage Workflow: loads principal-scoped thread messages, sender/audience details, active deterministic rules, resolved 3-tier governance policy, user Inbox/UserSettings steering, resolved T0 entity links, and channel capabilities under ContextUser, holding sensitive message content strictly in-memory inside the server workflow scope.",
+      "DriverClass": "Inbox: Load Triage Context",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": 30000,
+      "IconClass": "fa-solid fa-envelope-open-text",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to load triage context for.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "9BE14D53-1394-422B-87ED-A239E2841A0E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID (populated on ingestion and emitted after resolution).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F0B3890F-9DDA-4ECF-98A7-149922D7F7FB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9E075B00-32E0-4C3B-B2FE-A0B41795DBA2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ImportedSourceTags",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "LogValue": false,
+            "Description": "Source tags already imported during sync so downstream write-back avoids echo loops.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9AB38BB4-945C-4226-BA19-A175D9B87DF4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContextLoaded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating principal-scoped triage context loaded cleanly into server memory.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAB6B648-619F-4DB4-970F-E849780D5D7B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContextSummary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Privacy-safe metadata summary containing only IDs, counts, and routing flags (no message body, subject, sender, or steering text).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C4570CED-FA32-4569-9CCE-090A972E8C4D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1A3E80F6-BFD0-418C-BCAD-58F802DF2FAB"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Triage context loaded cleanly under ContextUser."
+          },
+          "primaryKey": {
+            "ID": "9F1F387B-43AE-4569-B0E3-8710B33E7842"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding for the thread's Inbox account."
+          },
+          "primaryKey": {
+            "ID": "904D6E1C-2F08-416F-864C-E30A2E9190F1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "FFF3876E-666C-44FF-BAB1-69982862B133"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required to load principal-scoped triage context."
+          },
+          "primaryKey": {
+            "ID": "DBBA266B-F4BC-43C7-89DD-18B260CCE72A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "4E8DBAAE-55BB-4CAD-9F71-5B509DFD51A7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "8FB5436E-2839-42F0-9CBB-77E82AABB6AF"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "DB2BC5C6-F01F-48D3-9197-09D26FC8C295"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Evaluate Deterministic Triage Rules",
+      "Description": "Step 2 of the Inbox Message Triage Workflow: evaluates compiled $0 deterministic MJ: Inbox Rules in governance order (Org Lock -> Org Default -> User) and signals whether the downstream LLM step can be short-circuited.",
+      "DriverClass": "Inbox: Evaluate Deterministic Triage Rules",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": 30000,
+      "IconClass": "fa-solid fa-filter",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record being evaluated.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "5E370D79-A759-4931-B4F0-AFE30B2932B2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DE9E4C4E-C2B4-40E0-AB6A-FE91177464DB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "62100EEB-7DF2-4AF3-8307-BC5E215C331D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RulesEvaluated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating deterministic rules finished evaluating.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "43716724-FFD5-4854-89E8-1AFB6D5BF491"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MatchedDeterministic",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when one or more deterministic MJ: Inbox Rules matched the thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DCA9641D-3EBA-4A73-8887-1867FE9EAC60"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequiresLLM",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "False when deterministic rules or $0 governance policy short-circuit Step 3 (AI Classify Thread).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1A1FCF87-8A50-4DEF-A6D9-FE67C89C2577"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MatchedRuleIDs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "IDs of MJ: Inbox Rules that matched the thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "09B60312-6968-479A-9AA0-14A170182987"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with binding remediation hints.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E952888-0E72-40EC-90CA-778876C06ADC"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Deterministic rules evaluated cleanly with zero LLM calls."
+          },
+          "primaryKey": {
+            "ID": "4BE09138-8A81-46F5-ACBB-6BCCCA680D33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding."
+          },
+          "primaryKey": {
+            "ID": "477EF977-89CE-4970-B7DE-8196CF3E3867"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "98D04F64-9D9A-42D5-B500-F1DDF0362B35"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required to evaluate deterministic rules."
+          },
+          "primaryKey": {
+            "ID": "E0275230-EB7E-4E46-936F-780655A70287"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "D837502B-D11D-4375-88C5-C9C66B504C38"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "0FA84C86-1E8B-4638-8A0A-5BF7AA47CD98"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2DC497DF-AF81-43EA-A555-CF42E7BD8A8C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: AI Classify Thread",
+      "Description": "Step 3 of the Inbox Message Triage Workflow: runs the prompt-injection-hardened Inbox triage prompt (respecting user steering, T0 resolved entity context, org governance policy, and optional smart-model override).",
+      "DriverClass": "Inbox: AI Classify Thread",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": 180000,
+      "IconClass": "fa-solid fa-sparkles",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to classify.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "1C1B39B0-EF97-48EE-870E-58FB54866E1F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FE0508C8-B2AE-443F-B958-55324C5DB172"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "27CEB5ED-5826-4633-8D40-A5F8CC3BED62"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIClassified",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when AI classification completed without skip or error.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "89773815-B9DA-4159-B203-F8609F943E3C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AISkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when AI classification was skipped by governance policy or configuration.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C6242585-C012-49B2-8B63-975187530C42"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "AI prompt run ID produced by InboxAIService.TriageMessage, if executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FB517E5C-AA6B-4800-A572-E3803FD52494"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with binding remediation hints.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C2E61F75-8E0E-4F2D-B067-4C0E3E574809"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "AI triage classification completed."
+          },
+          "primaryKey": {
+            "ID": "2BB61116-68B1-4EA4-9D8E-DE06A5E54054"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "AI triage was skipped due to effective governance policy or missing prompt."
+          },
+          "primaryKey": {
+            "ID": "4A6860B8-2777-4A71-82AD-EFB1F5A847B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding."
+          },
+          "primaryKey": {
+            "ID": "502138A3-2987-4F2E-B21D-DAB65FE54467"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "320535E3-3122-4E38-BDF2-8B1278AF5412"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required to classify a thread."
+          },
+          "primaryKey": {
+            "ID": "E417A38D-1F6F-4C48-AE74-45C006393F5D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "6FA3065E-7B48-439A-8FB2-7A683A6A5BAA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "0E7A7F7F-9D4F-4495-9F18-0447B8A2CDDC"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "43828038-B4F9-4FCE-BCE0-06255A83BC63"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Apply Triage Outcomes",
+      "Description": "Step 4 of the Inbox Message Triage Workflow: persists priority, NeedsReply, summary, category, native tags, and provenance onto the thread/message and dispatches declarative provider actions and source label sync.",
+      "DriverClass": "Inbox: Apply Triage Outcomes",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-check-double",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to update.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "97AC1151-284B-48B1-B06E-D4221E6DD422"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9E5119F5-D727-4599-A6D6-4C09BA9405A6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C3BA0156-1291-40EA-B788-74BF41BDA2EC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ImportedSourceTags",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "LogValue": false,
+            "Description": "Source tags imported on sync to exclude from echo write-back.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7FB3763E-84B2-4347-B64D-68CBCE79D5B3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OutcomesApplied",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating triage outcomes persisted cleanly.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6AC1BAB8-C5EF-42E1-9486-F9D5E9DDF1A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Priority",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Final resolved thread triage priority ('Urgent' | 'High' | 'Normal' | 'Low').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "653C69D8-8DAE-4AA0-A35F-1F644C5D8E43"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsVIP",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the thread matched VIP category, VIP tag, or subclass VIP criteria.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "07269CC4-B8EF-45D8-A87A-07AA05BF2F59"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlreadyEscalated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True on Ingestion when every active escalation reason (Urgent/VIP) already has a durable Step 5 triageEscalation completion marker on the thread, preventing duplicate alerts while allowing failed or re-entered escalations to retry.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "29F04291-D7D6-4CA8-8F20-EB15A93FDD43"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: Inbox Categories ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E85131E-B957-4A4E-9575-FBA6551D5F65"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsReply",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether the thread requires a reply.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8B9AAAE4-F994-4003-B036-4BA407C6B6D9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "AI prompt run ID when Step 3 executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2D1F517B-603D-43E8-9154-6A01042B1A5A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with binding remediation hints.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ED67EAE8-4A3F-4F20-A415-AD18184392AE"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Triage outcomes persisted and synchronized cleanly."
+          },
+          "primaryKey": {
+            "ID": "B74B460C-6F19-4091-A671-FD02A593FFE0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding."
+          },
+          "primaryKey": {
+            "ID": "F8316862-A8B2-43BB-B793-54674D7093E7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "EB0C2AE9-8DE2-4B5E-A990-CBC1394F28E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to persist triage updates onto MJ: Inbox Threads."
+          },
+          "primaryKey": {
+            "ID": "643539ED-E7A4-4B26-88EE-184C4070A0F3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required to apply triage outcomes."
+          },
+          "primaryKey": {
+            "ID": "2D6A5608-5326-4D3A-92A9-6D19D0D7D259"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "7AE05A43-5A3A-4B62-B7E6-155F87DC0ACD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "C637A5E7-5140-474B-BF00-382EF3CD383C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "61F7898B-6006-47CC-82BF-E8817D2A52CF"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Handle Urgent Escalation",
+      "Description": "Step 5 of the Inbox Message Triage Workflow (conditional on Priority === 'Urgent' or IsVIP === true when not already durably escalated): clean default no-op / telemetry hook that orgs can subclass via @RegisterClass(BaseAction, 'Inbox: Handle Urgent Escalation', 2) (automatically maintaining durable deduplication markers) or visually swap in Workflow Studio to alert Slack, Teams, Tasks, or Chief of Staff.",
+      "DriverClass": "Inbox: Handle Urgent Escalation",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-bell-exclamation",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the urgent or VIP MJ: Inbox Threads record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "6EEEFE10-5190-46EF-8A85-CF58A2729F53"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7CE30E14-5534-480D-BF6A-00D493CB92CB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6F016EA7-F32A-43F3-99B6-4FD9411CCDDF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Priority",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resolved triage priority for the thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FC717330-10B9-4B67-9BDD-4FB02988CC55"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsVIP",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether the thread was flagged as VIP.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C08E8ED7-1DA4-4DFD-ABCE-C98221BE1BC1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsReply",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether the thread requires a reply.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "141CD95C-ABFC-4D49-9B4B-CF91E33AB569"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EscalationSummary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Privacy-safe escalation summary containing only handler status, IDs, and flags (no message summary or text).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D01D8D33-7F61-4EB2-8301-B1AD29A535F6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with binding remediation hints.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7F470FC7-C175-4388-B32E-3C633DB94E86"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Urgent / VIP escalation hook completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "CF3178E6-CC3C-4574-9D33-3CBD78E5B940"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding."
+          },
+          "primaryKey": {
+            "ID": "36E7DA64-153D-4459-A3AA-72CB6281B755"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "5C755090-5E02-498F-ADE2-D9E3D445BBF2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required to run urgent escalation."
+          },
+          "primaryKey": {
+            "ID": "B6759D60-DD7D-4C62-9A36-D8235D288502"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "A9BD990F-21CC-4BF7-B41C-C6171E1C1590"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "9D67ABD2-16B8-4111-86C1-813F3490A34A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2E3AC9F5-BE28-4E68-ABC4-65F97507F74A"
+    }
+  }
+]

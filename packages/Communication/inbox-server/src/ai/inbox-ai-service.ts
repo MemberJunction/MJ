@@ -579,6 +579,10 @@ export interface InboxTriageMessageInput {
   DeclaredProviderActions?: ReadonlyArray<ProviderActionDescriptor>;
   /** Optional Smart-Model Final Override configuration (gated by `GovernancePolicy.AllowSmartModelOverride`). */
   SmartOverride?: InboxSmartOverrideOptions | null;
+  /** Optional cancellation token propagated from an Action timeout or upstream AbortSignal. */
+  CancellationToken?: AbortSignal;
+  /** Optional callback invoked as soon as the fast baseline pass completes, before any Smart Override pass. */
+  OnBaselineCompleted?: (baseline: InboxTriageResult) => void;
 }
 
 /** Result of invoking {@link InboxAIService.TriageMessage}. */
@@ -661,11 +665,26 @@ export class InboxAIService {
       };
     }
 
+    if (input.CancellationToken?.aborted) {
+      return {
+        Skipped: false,
+        PromptID: prompt.ID,
+        SuggestedTags: [],
+        ErrorMessage:
+          typeof input.CancellationToken.reason === 'string'
+            ? input.CancellationToken.reason
+            : 'Triage prompt execution was cancelled.',
+      };
+    }
+
     const baseData = this.buildTriagePromptData(categories, input);
     const params = new AIPromptParams();
     params.prompt = prompt;
     params.contextUser = user;
     params.data = baseData;
+    if (input.CancellationToken) {
+      params.cancellationToken = input.CancellationToken;
+    }
 
     const runResult = await this.runnerFactory().ExecutePrompt<InboxTriageOutput>(params);
     if (!runResult.success) {
@@ -686,6 +705,7 @@ export class InboxAIService {
       input.DeclaredProviderActions,
       false,
     );
+    input.OnBaselineCompleted?.(baseline);
 
     if (this.shouldRunSmartOverride(resolvedPolicy, input, baseline)) {
       return this.RunSmartOverride(provider, user, resolvedPolicy, input, baseline, categories, prompt, baseData);
@@ -725,6 +745,10 @@ export class InboxAIService {
       return { ...baseline, SmartOverrideApplied: false };
     }
 
+    if (input.CancellationToken?.aborted) {
+      return { ...baseline, SmartOverrideApplied: false };
+    }
+
     const baseData = preloadedBaseData ?? this.buildTriagePromptData(categories, input);
     const params = new AIPromptParams();
     params.prompt = promptToRun;
@@ -733,6 +757,9 @@ export class InboxAIService {
       ...baseData,
       smartOverrideBlock: buildSmartOverridePromptBlock(baseline, input.SmartOverride?.Instructions),
     };
+    if (input.CancellationToken) {
+      params.cancellationToken = input.CancellationToken;
+    }
 
     const overrideRun = await this.runnerFactory().ExecutePrompt<InboxTriageOutput>(params);
     if (!overrideRun.success) {

@@ -1,0 +1,444 @@
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type {
+  MJInboxAccountEntity,
+  MJInboxChannelTypeEntity,
+  MJInboxMessageEntity,
+  MJInboxThreadEntity,
+} from '@memberjunction/core-entities';
+import type {
+  ConfiguredWorkflowResolutionErrorCode,
+  ConfiguredWorkflowResolutionSource,
+} from '@memberjunction/ai-agents';
+import type {
+  InboxExecutedAutomationSummary,
+  InboxSmartOverrideOptions,
+  InboxTriageProvenance,
+  InboxTriageResult,
+  InboxAIService,
+} from '../ai/inbox-ai-service.js';
+import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
+import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import type {
+  InboxRuleEvaluationResult,
+  InboxRuleRecord,
+  MatchedRuleActionTrigger,
+  MatchedRuleAgentTrigger,
+  MatchedRuleProviderAction,
+} from '../rules/deterministic-rule-engine.js';
+import type {
+  AgentAccessibleInboxAccountsResult,
+  InboxAgentBindingDenial,
+} from './inbox-agent-binding-gate.js';
+import type { InboxUserSettings } from './inbox-triage-workflow-helpers.js';
+
+/** Origin of a triage workflow execution. */
+export type InboxTriageTriggerSource = 'Ingestion' | 'ManualReTriage';
+
+/**
+ * Full principal-scoped snapshot of a thread's triage inputs loaded by Step 1
+ * (`Inbox: Load Triage Context`).
+ *
+ * Security (`#8324` / H1): held strictly in-memory inside the server-minted
+ * `AsyncLocalStorage` workflow scope frame (`InboxTriageWorkflowScopeFrame.State`) so email
+ * bodies, subjects, participants, user steering, and active rules are NEVER copied into
+ * unguarded `MJ: AI Agent Runs`, `MJ: AI Agent Run Steps`, or `MJ: Action Execution Logs`.
+ */
+export interface InboxLoadedTriageContext {
+  ThreadID: string;
+  AccountID: string;
+  MessageID: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  Subject: string | null;
+  Snippet: string | null;
+  SenderName: string | null;
+  SenderAddress: string | null;
+  RecipientAddresses: string[];
+  BodyText: string;
+  ChannelKind: MJInboxMessageEntity['SourceChannelKind'];
+  IsExternalAudience: boolean;
+  Direction: MJInboxMessageEntity['Direction'];
+  HasAttachments: boolean;
+  IsOrgShared: boolean;
+  IsSharedGrant: boolean;
+  IsSharedNonOwner: boolean;
+  ExistingCollapsedCount: number;
+  ActiveRules: InboxRuleRecord[];
+  ResolvedPolicy: ResolvedInboxPolicyResult;
+  UserSettings: InboxUserSettings | null;
+  UserTriageSteering: string | null;
+  ResolvedEntityContext: string[];
+  DeclaredProviderActions: ProviderActionDescriptor[];
+  UserRoleNames: string[];
+  ImportedSourceTags: string[];
+  IsVIP: boolean;
+}
+
+/**
+ * Lean, privacy-safe summary emitted by Step 1 (`Inbox: Load Triage Context`) into the Flow
+ * payload. Contains ONLY IDs and routing booleans — zero message body, subject, sender,
+ * recipient, steering, or rule contents.
+ */
+export interface InboxTriageContextSummary {
+  ThreadID: string;
+  AccountID: string;
+  MessageID: string | null;
+  ChannelKind: MJInboxMessageEntity['SourceChannelKind'];
+  IsOrgShared: boolean;
+  IsVIP: boolean;
+  ActiveRuleCount: number;
+  AITriageEnabled: boolean;
+}
+
+/**
+ * JSON-serializable projection of {@link InboxRuleEvaluationResult} held in-memory inside the
+ * server workflow scope frame between Step 2, Step 3, and Step 4.
+ */
+export interface InboxRuleEvaluationSnapshot {
+  MatchedRuleIDs: string[];
+  MatchedRuleNames: string[];
+  CategoryName: string | null;
+  CategoryLocked: boolean;
+  Priority: MJInboxThreadEntity['TriagePriority'] | null;
+  PriorityLocked: boolean;
+  TagsToAdd: string[];
+  Archive: boolean;
+  MarkRead: boolean;
+  MarkNeedsReply: boolean | null;
+  SnoozeUntilIso: string | null;
+  Collapse: boolean;
+  SkipAITriage: boolean;
+  ProviderActions: MatchedRuleProviderAction[];
+  TriggerActions: MatchedRuleActionTrigger[];
+  TriggerAgents: MatchedRuleAgentTrigger[];
+  SmartOverridePromptID: string | null;
+  SmartOverrideInstructions: string | null;
+}
+
+/** Convert a live {@link InboxRuleEvaluationResult} into a JSON-safe {@link InboxRuleEvaluationSnapshot}. */
+export function ToRuleEvaluationSnapshot(result: InboxRuleEvaluationResult): InboxRuleEvaluationSnapshot {
+  return {
+    MatchedRuleIDs: [...result.MatchedRuleIDs],
+    MatchedRuleNames: [...result.MatchedRuleNames],
+    CategoryName: result.CategoryName,
+    CategoryLocked: result.CategoryLocked,
+    Priority: result.Priority,
+    PriorityLocked: result.PriorityLocked,
+    TagsToAdd: [...result.TagsToAdd],
+    Archive: result.Archive,
+    MarkRead: result.MarkRead,
+    MarkNeedsReply: result.MarkNeedsReply,
+    SnoozeUntilIso: result.SnoozeUntil ? result.SnoozeUntil.toISOString() : null,
+    Collapse: result.Collapse,
+    SkipAITriage: result.SkipAITriage,
+    ProviderActions: result.ProviderActions.map((a) => ({
+      ...a,
+      ...(a.Params ? { Params: { ...a.Params } } : {}),
+    })),
+    TriggerActions: result.TriggerActions.map((a) => ({ ...a })),
+    TriggerAgents: result.TriggerAgents.map((a) => ({ ...a })),
+    SmartOverridePromptID: result.SmartOverridePromptID,
+    SmartOverrideInstructions: result.SmartOverrideInstructions,
+  };
+}
+
+/** Convert a serialized {@link InboxRuleEvaluationSnapshot} back into {@link InboxRuleEvaluationResult}. */
+export function FromRuleEvaluationSnapshot(snapshot: InboxRuleEvaluationSnapshot): InboxRuleEvaluationResult {
+  const snoozeDate =
+    snapshot.SnoozeUntilIso && !Number.isNaN(Date.parse(snapshot.SnoozeUntilIso))
+      ? new Date(snapshot.SnoozeUntilIso)
+      : null;
+  return {
+    MatchedRuleIDs: [...(snapshot.MatchedRuleIDs ?? [])],
+    MatchedRuleNames: [...(snapshot.MatchedRuleNames ?? [])],
+    CategoryName: snapshot.CategoryName ?? null,
+    CategoryLocked: Boolean(snapshot.CategoryLocked),
+    Priority: snapshot.Priority ?? null,
+    PriorityLocked: Boolean(snapshot.PriorityLocked),
+    TagsToAdd: [...(snapshot.TagsToAdd ?? [])],
+    Archive: Boolean(snapshot.Archive),
+    MarkRead: Boolean(snapshot.MarkRead),
+    MarkNeedsReply: snapshot.MarkNeedsReply ?? null,
+    SnoozeUntil: snoozeDate,
+    Collapse: Boolean(snapshot.Collapse),
+    SkipAITriage: Boolean(snapshot.SkipAITriage),
+    ProviderActions: (snapshot.ProviderActions ?? []).map((a) => ({
+      ...a,
+      ...(a.Params ? { Params: { ...a.Params } } : {}),
+    })),
+    TriggerActions: (snapshot.TriggerActions ?? []).map((a) => ({ ...a })),
+    TriggerAgents: (snapshot.TriggerAgents ?? []).map((a) => ({ ...a })),
+    SmartOverridePromptID: snapshot.SmartOverridePromptID ?? null,
+    SmartOverrideInstructions: snapshot.SmartOverrideInstructions ?? null,
+  };
+}
+
+/** Escalation trigger reason durably recorded once Step 5 completes cleanly. */
+export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
+
+/**
+ * Durable marker written onto `MJ: Inbox Messages.MetadataJSON.triageEscalation` ONLY after
+ * Step 5 (`Inbox: Handle Urgent Escalation`) completes without error.
+ */
+export interface InboxTriageEscalationMarker {
+  HandledAt: string;
+  HandledBy: string;
+  Reasons: InboxTriageEscalationReason[];
+}
+
+/** Full persisted triage outcome returned in-memory by Step 4 (`Inbox: Apply Triage Outcomes`). */
+export interface InboxAppliedTriageOutcome {
+  Success: boolean;
+  ThreadID: string;
+  MessageID: string | null;
+  Priority: MJInboxThreadEntity['TriagePriority'] | null;
+  IsVIP: boolean;
+  /** Durable escalation reasons already completed on this thread prior to this run. */
+  PriorEscalatedReasons?: InboxTriageEscalationReason[];
+  /** `true` on Ingestion when every active escalation reason (Urgent/VIP) was already durably handled. */
+  AlreadyEscalated?: boolean;
+  CategoryID: string | null;
+  CategoryName: string | null;
+  Summary: string | null;
+  NeedsReply?: boolean;
+  SuggestedTags: string[];
+  RuleTagsApplied: string[];
+  PromptRunID: string | null;
+  Provenance: InboxTriageProvenance | null;
+  ExecutedActions: InboxExecutedAutomationSummary[];
+  PropagatedSourceTags: string[];
+  Errors: string[];
+  ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
+  NotFound?: boolean;
+}
+
+/** Full escalation result returned in-memory by Step 5 (`Inbox: Handle Urgent Escalation`). */
+export interface InboxUrgentEscalationOutcome {
+  Escalated: boolean;
+  HandledBy: string;
+  Reason: string;
+  ThreadID: string;
+  MessageID: string | null;
+  Priority: MJInboxThreadEntity['TriagePriority'] | null;
+  IsVIP: boolean;
+  CategoryName: string | null;
+  Summary: string | null;
+  Metadata?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Privacy-safe escalation summary persisted to the Flow payload by Step 5.
+ * Contains NO email summary, subject, or message text.
+ */
+export interface InboxUrgentEscalationSummary {
+  Escalated: boolean;
+  HandledBy: string;
+  ThreadID: string;
+  MessageID: string | null;
+  Priority: MJInboxThreadEntity['TriagePriority'] | null;
+  IsVIP: boolean;
+  Metadata?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Batch-level ingestion prerequisites loaded once per `runIngestionPipeline` batch and reused
+ * across every message in the batch via the server scope frame (avoiding N*4 redundant DB queries).
+ */
+export interface InboxTriageIngestionBatchCache {
+  readonly Account: MJInboxAccountEntity;
+  readonly ChannelType: MJInboxChannelTypeEntity;
+  readonly ActiveRules: ReadonlyArray<InboxRuleRecord>;
+  readonly ResolvedPolicy: ResolvedInboxPolicyResult;
+  readonly UserSettings: InboxUserSettings | null;
+}
+
+/**
+ * Mutable per-run server-side state held inside {@link InboxTriageWorkflowScopeFrame} (Node
+ * `AsyncLocalStorage`, never serialized to DB). Keeps sensitive email bodies, subjects, rules,
+ * steering, and triage summaries strictly out of unguarded `MJ: AI Agent Runs` / `Run Steps` /
+ * `Action Execution Logs` tables while passing typed data seamlessly across all 5 steps.
+ */
+export interface InboxTriageWorkflowRuntimeState {
+  LoadedContext?: InboxLoadedTriageContext;
+  EvaluatedRuleOutcome?: InboxRuleEvaluationSnapshot;
+  AIClassification?: InboxTriageResult;
+  AppliedOutcome?: InboxAppliedTriageOutcome;
+  EscalationOutcome?: InboxUrgentEscalationOutcome;
+  Step3ErrorMessage?: string;
+  Step5ErrorMessage?: string;
+  readonly ImportedSourceTags?: ReadonlyArray<string>;
+  readonly BatchCache?: InboxTriageIngestionBatchCache;
+  /** Per-run memoized `#8324` guard access (scoped strictly to this single run). */
+  MemoizedGuardAccess?: AgentAccessibleInboxAccountsResult;
+}
+
+/**
+ * Lean, privacy-safe payload threaded through `'Inbox: Message Triage Workflow'`.
+ * Holds ONLY IDs, routing booleans, and non-content metadata — zero message bodies, subjects,
+ * sender/recipient addresses, user steering, or triage summaries.
+ */
+export interface InboxTriageWorkflowPayload {
+  ThreadID: string;
+  MessageID?: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  ImportedSourceTags?: string[];
+  ContextLoaded?: boolean;
+  ContextSummary?: InboxTriageContextSummary;
+  RulesEvaluated?: boolean;
+  MatchedDeterministic?: boolean;
+  RequiresLLM?: boolean;
+  MatchedRuleIDs?: string[];
+  AIClassified?: boolean;
+  AISkipped?: boolean;
+  OutcomesApplied?: boolean;
+  Priority?: MJInboxThreadEntity['TriagePriority'] | null;
+  IsVIP?: boolean;
+  AlreadyEscalated?: boolean;
+  CategoryID?: string | null;
+  NeedsReply?: boolean;
+  PromptRunID?: string | null;
+  EscalationSummary?: InboxUrgentEscalationSummary;
+  /**
+   * Optional output slot populated by custom org workflows that replace Step 4 with their own
+   * action. The shipped Step 4 action stores the full outcome in-memory on `scope.State` instead.
+   */
+  AppliedOutcome?: InboxAppliedTriageOutcome;
+}
+
+/** Input passed to {@link InboxTriageWorkflowServiceRuntime.LoadTriageThreadContext}. */
+export interface LoadTriageThreadContextInput {
+  ThreadID: string;
+  MessageID?: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  ImportedSourceTags?: ReadonlyArray<string>;
+  TrustedAgentID?: string | null;
+}
+
+/** Result returned by {@link InboxTriageWorkflowServiceRuntime.LoadTriageThreadContext}. */
+export type LoadTriageThreadContextResult =
+  | { Status: 'not_found' }
+  | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+  | { Status: 'ok'; Context: InboxLoadedTriageContext };
+
+/** Input passed to {@link InboxTriageWorkflowServiceRuntime.ApplyTriageWorkflowOutcome}. */
+export interface ApplyTriageWorkflowOutcomeInput {
+  ThreadID: string;
+  MessageID?: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  ImportedSourceTags?: ReadonlyArray<string>;
+  Context?: InboxLoadedTriageContext | null;
+  RuleOutcome?: InboxRuleEvaluationSnapshot | null;
+  AIClassification?: InboxTriageResult | null;
+  TrustedAgentID?: string | null;
+  IsVIPOverride?: boolean;
+}
+
+/** Result returned by {@link InboxTriageWorkflowServiceRuntime.CheckThreadAgentBinding}. */
+export type CheckThreadAgentBindingResult =
+  | { Status: 'not_found' }
+  | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+  | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean };
+
+/**
+ * Minimal runtime surface exposed by `InboxService` to the 5 triage workflow step actions
+ * (avoids circular imports between `inbox-service.ts` and `actions/triage-workflow-actions.ts`).
+ */
+export interface InboxTriageWorkflowServiceRuntime {
+  readonly AIService: InboxAIService;
+  LoadTriageThreadContext(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: LoadTriageThreadContextInput,
+  ): Promise<LoadTriageThreadContextResult>;
+  ApplyTriageWorkflowOutcome(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: ApplyTriageWorkflowOutcomeInput,
+  ): Promise<
+    | { Status: 'not_found' }
+    | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+    | { Status: 'ok'; Outcome: InboxAppliedTriageOutcome }
+  >;
+  CheckThreadAgentBinding(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    trustedAgentId?: string | null,
+  ): Promise<CheckThreadAgentBindingResult>;
+  RecordUrgentEscalationHandled(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageID?: string | null;
+      HandledBy: string;
+      Priority: MJInboxThreadEntity['TriagePriority'] | null;
+      IsVIP: boolean;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<boolean>;
+}
+
+/** Input passed to {@link InboxTriageWorkflowRunner.Execute}. */
+export interface InboxTriageWorkflowRunInput {
+  Provider: IMetadataProvider;
+  User: UserInfo;
+  Service: InboxTriageWorkflowServiceRuntime;
+  ThreadID: string;
+  AccountID: string;
+  MessageID?: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  ImportedSourceTags?: ReadonlyArray<string>;
+  ApplicationID?: string | null;
+  /** Optional batch-level prerequisites preloaded once per ingestion sync batch. */
+  BatchCache?: InboxTriageIngestionBatchCache;
+  /**
+   * When `true`, refuses to fall back to direct in-process action execution if the default
+   * workflow metadata is not seeded (useful in tests and strict deployments).
+   */
+  RequireConfiguredWorkflow?: boolean;
+}
+
+/** Structured outcome returned by {@link InboxTriageWorkflowRunner.Execute}. */
+export interface InboxTriageWorkflowRunResult {
+  Success: boolean;
+  ExecutedViaWorkflow: boolean;
+  WorkflowAgentID?: string;
+  WorkflowAgentName?: string;
+  ResolutionSource?: ConfiguredWorkflowResolutionSource;
+  DisabledBySetting?: boolean;
+  IsMisconfigured?: boolean;
+  ErrorCode?: ConfiguredWorkflowResolutionErrorCode | 'WORKFLOW_EXECUTION_FAILED';
+  ErrorMessage?: string;
+  Payload?: InboxTriageWorkflowPayload;
+  AppliedOutcome?: InboxAppliedTriageOutcome;
+  EscalationOutcome?: InboxUrgentEscalationOutcome;
+  Errors: string[];
+}
+
+/** Injectable seam executing the configured Inbox Message Triage Flow workflow. */
+export interface InboxTriageWorkflowRunner {
+  Execute(input: InboxTriageWorkflowRunInput): Promise<InboxTriageWorkflowRunResult>;
+}
+
+/** Build {@link InboxSmartOverrideOptions} from a rule evaluation snapshot and user settings. */
+export function BuildTriageSmartOverrideOptions(
+  ruleOutcome: InboxRuleEvaluationSnapshot | null | undefined,
+  userSettings: InboxUserSettings | null | undefined,
+): InboxSmartOverrideOptions | null {
+  if (ruleOutcome?.SmartOverridePromptID || ruleOutcome?.SmartOverrideInstructions) {
+    return {
+      PromptID: ruleOutcome.SmartOverridePromptID,
+      Instructions: ruleOutcome.SmartOverrideInstructions,
+      Force: true,
+    };
+  }
+  if (userSettings?.Triage.EnableSmartModelOverride) {
+    return {
+      PromptID: userSettings.Triage.PreferredSmartPromptID ?? null,
+      Instructions: userSettings.Triage.SmartOverrideInstructions ?? null,
+      Force: Boolean(userSettings.Triage.SmartOverrideInstructions?.trim()),
+    };
+  }
+  return null;
+}

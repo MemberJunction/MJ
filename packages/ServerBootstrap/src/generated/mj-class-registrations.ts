@@ -2441,7 +2441,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (66 classes)
+// @memberjunction/inbox-server (71 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2455,12 +2455,15 @@ import {
     ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
     GmailOAuthInboxProvider,
+    InboxAIClassifyThreadAction,
+    InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxEvaluateDeterministicRulesAction,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -2469,11 +2472,13 @@ import {
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
+    InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -2529,7 +2534,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (52 classes)
+// @memberjunction/server (54 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2578,6 +2583,8 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4544,12 +4551,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
     GmailOAuthInboxProvider,
+    InboxAIClassifyThreadAction,
+    InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxEvaluateDeterministicRulesAction,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -4558,11 +4568,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
+    InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -4653,16 +4665,18 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4705,7 +4719,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2022;
+export const CLASS_REGISTRATIONS_COUNT = 2029;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

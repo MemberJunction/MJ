@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Inbox.TriageWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Inbox: Message Triage Workflow",
+      "Comments": "Global default MJ Flow workflow executed by Unified Inbox during message ingestion and manual re-triage. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive). Setting this to 'disabled', 'none', or 'off' disables the entire triage workflow — including deterministic/Org Lock rules, auto-archive, rule automations, and AI triage. To keep $0 deterministic and Org Lock rules running without LLM calls, leave Inbox.TriageWorkflow enabled and set EnableAITriage = false in MJ: Inbox Governance Policies. Deployments wanting custom triage, VIP routing, or escalation logic can clone or author a Flow workflow in Workflow Studio and update this setting globally (ApplicationID = null) or per-application."
+    },
+    "primaryKey": {
+      "ID": "EC324C51-AF78-4D9B-8B29-C35D18772E8E"
+    }
+  }
+]

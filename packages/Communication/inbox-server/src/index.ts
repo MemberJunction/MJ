@@ -23,12 +23,22 @@ export * from './entities/MJInboxThreadEntityServer.server.js';
 export * from './ai/inbox-ai-service.js';
 export * from './engine/inbox-agent-binding-gate.js';
 export * from './engine/inbox-triage-workflow-helpers.js';
+export * from './engine/inbox-triage-workflow-types.js';
+export * from './engine/inbox-triage-workflow-runner.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
+export * from './actions/triage-workflow-actions.js';
 
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+import {
+  InboxAIClassifyThreadAction,
+  InboxApplyTriageOutcomesAction,
+  InboxEvaluateDeterministicRulesAction,
+  InboxHandleUrgentEscalationAction,
+  InboxLoadTriageContextAction,
+} from './actions/triage-workflow-actions.js';
 
 // Register Entity-Layer Agent Inbox Binding Guard hooks at module load so RunView/RunViews,
 // GraphQL single-record resolvers, and BaseEntity Load/Save/Delete enforce per-user bindings
@@ -38,4 +48,9 @@ RegisterInboxAgentBindingEntityGuard();
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
+  void InboxLoadTriageContextAction;
+  void InboxEvaluateDeterministicRulesAction;
+  void InboxAIClassifyThreadAction;
+  void InboxApplyTriageOutcomesAction;
+  void InboxHandleUrgentEscalationAction;
 }
