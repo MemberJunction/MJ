@@ -172,7 +172,9 @@ export class AgentStepValidationHelper {
         const effectiveChatOption =
             chatHandlingOption !== undefined
                 ? chatHandlingOption
-                : (SafeResolveEffectiveAgentProperties(params.agent)?.ChatHandlingOption ?? params.agent.ChatHandlingOption);
+                : ctx.OpenSubAgentConsults.size > 0
+                  ? 'Consult'
+                  : (SafeResolveEffectiveAgentProperties(params.agent)?.ChatHandlingOption ?? params.agent.ChatHandlingOption);
         const effectiveOption = effectiveChatOption;
 
         if (effectiveOption) {
