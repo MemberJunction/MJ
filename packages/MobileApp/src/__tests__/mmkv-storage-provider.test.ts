@@ -76,4 +76,34 @@ describe('MMKVStorageProvider', () => {
             updatedAt: '2026-02-01T00:00:00.000Z',
         });
     });
+
+    it('wipes all stored items, category indexes, and in-memory overflow when ClearAll() is called', async () => {
+        const backing = new Map<string, string>();
+        let failWrites = false;
+        const mmkv = {
+            getString: (k: string) => backing.get(k),
+            set: (k: string, v: string) => {
+                if (failWrites) throw new Error('QuotaExceededError');
+                backing.set(k, v);
+            },
+            delete: (k: string) => {
+                backing.delete(k);
+            },
+            getAllKeys: () => Array.from(backing.keys()),
+            clearAll: () => {
+                backing.clear();
+            },
+        };
+        const provider = new MMKVStorageProvider(mmkv as never);
+        await provider.SetItem('k1', { a: 1 }, 'datasets');
+        failWrites = true;
+        await provider.SetItem('k2', { b: 2 }, 'datasets');
+        expect(await provider.GetItem('k1', 'datasets')).toEqual({ a: 1 });
+        expect(await provider.GetItem('k2', 'datasets')).toEqual({ b: 2 });
+
+        provider.ClearAll();
+        expect(await provider.GetItem('k1', 'datasets')).toBeNull();
+        expect(await provider.GetItem('k2', 'datasets')).toBeNull();
+        expect(await provider.GetCategoryKeys('datasets')).toEqual([]);
+    });
 });

@@ -20,6 +20,7 @@ import {
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { AreSameMobileServerEndpoints, BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
+import { ClearFreshLoginRequired, IsFreshLoginRequired } from '@/auth/fresh-login';
 import { AssertAuth0Configured, DEFAULT_AUTH0_SCOPES, Env } from '@/config/env';
 
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
@@ -145,6 +146,7 @@ export function BuildAuth0AuthRequest(config?: Partial<Auth0ProviderConfig>): Au
         redirectUri: GetAuth0RedirectUri(),
         responseType: ResponseType.Code,
         usePKCE: true,
+        extraParams: IsFreshLoginRequired() ? { prompt: 'login' } : undefined,
     });
 }
 
@@ -215,6 +217,7 @@ export async function ExchangeAuth0Code(
     });
     auth0SessionGeneration += 1;
     await PersistAuth0Tokens(tokens);
+    ClearFreshLoginRequired();
     return tokens;
 }
 

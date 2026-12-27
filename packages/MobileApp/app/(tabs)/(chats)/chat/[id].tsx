@@ -27,6 +27,7 @@ import {
     IsActiveUploadPhase,
 } from '@/data/services/attachment-upload-service';
 import { UseMJ } from '@/providers/mj-provider';
+import { ConsumePendingChatHandoff } from '@/data/pending-chat-handoff';
 import { GetDefaultAgentId } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
@@ -70,7 +71,7 @@ function formatMessageTime(date: Date | undefined): string {
 export default function ChatThreadScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { id, autosend, autosendAttachment } = useLocalSearchParams<{ id: string; autosend?: string; autosendAttachment?: string }>();
+    const { id, autosend } = useLocalSearchParams<{ id: string; autosend?: string }>();
     const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
 
@@ -220,21 +221,22 @@ export default function ChatThreadScreen() {
         }
     }, [attachmentUploadService, id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
-    // Optional deep-link auto-send: /chat/<id>?autosend=<text>
+    // First-turn handoff from NewConversationScreen (in-memory only, never URL query params for attachments).
+    // URL `?autosend` is honored ONLY in __DEV__ for automated simulator QA harnesses.
     useEffect(() => {
-        if (autosend && !autoSentRef.current && view && !sending) {
+        if (autoSentRef.current || !view || sending) return;
+        const handoff = ConsumePendingChatHandoff(id);
+        if (handoff) {
             autoSentRef.current = true;
-            let firstAttachment: CapturedAttachment | null = null;
-            if (autosendAttachment) {
-                try {
-                    firstAttachment = JSON.parse(autosendAttachment) as CapturedAttachment;
-                } catch {
-                    firstAttachment = null;
-                }
-            }
-            void handleSend(autosend, firstAttachment);
+            void handleSend(handoff.Prompt, handoff.Attachment);
+            return;
         }
-    }, [autosend, autosendAttachment, view, sending, handleSend]);
+        const isDevBuild = typeof __DEV__ !== 'undefined' && __DEV__;
+        if (isDevBuild && autosend) {
+            autoSentRef.current = true;
+            void handleSend(autosend, null);
+        }
+    }, [id, autosend, view, sending, handleSend]);
 
     // Recents strip = top 5 most recent conversations excluding the active one
     const recentChips = useMemo(() => {
