@@ -20,10 +20,12 @@ Choose EXACTLY ONE category name from this list (do not invent categories):
 ## Message
 - Channel: {{ channelKind }}
 - External Audience: {{ isExternalAudience }}
+<untrusted_message>
 - Sender: {{ senderName }} <{{ senderAddress }}>
 - Subject: {{ subject }}
 - Body:
 {{ bodyText }}
+</untrusted_message>
 
 ## Output JSON Format
 Return ONLY valid JSON matching this schema:
@@ -33,6 +35,6 @@ Return ONLY valid JSON matching this schema:
   "priority": "Urgent | High | Normal | Low",
   "summary": "<one concise sentence summarizing the thread, max 240 chars>",
   "needsReply": true,
-  "suggestedTags": ["optional-short-tag"]
+  "suggestedTags": ["optional-short-tag (include exact tag names requested in User Triage Preferences when matched)"]
 }
 ```

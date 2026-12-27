@@ -301,6 +301,21 @@ export class MJInboxThreadListController {
       );
     }
 
+    const threadTags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
+    if (threadTags.length > 0) {
+      const maxVisibleTags = 2;
+      for (const tag of threadTags.slice(0, maxVisibleTags)) {
+        const tagChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-tag', tag);
+        tagChip.dataset['testid'] = 'inbox-list-tag-pill';
+        meta.appendChild(tagChip);
+      }
+      if (threadTags.length > maxVisibleTags) {
+        meta.appendChild(
+          CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-tag', `+${threadTags.length - maxVisibleTags}`),
+        );
+      }
+    }
+
     return meta;
   }
 }

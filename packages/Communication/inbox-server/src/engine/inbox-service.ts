@@ -74,6 +74,7 @@ import {
   BuildCanonicalReplyAudience,
   ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
+  ComputeMergedSourceTags,
   InboxChannelError,
   InboxChannelRegistry,
   IsUuidIdentifier,
@@ -81,6 +82,7 @@ import {
   MergeInboxMetadataJson,
   NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
+  ParseAccountSourceSyncOptions,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
@@ -109,7 +111,7 @@ import type {
   InboxUISlotName,
   PrincipalScopedInboxTools,
 } from '../registries/base-agent-extension.js';
-import { InboxAIService } from '../ai/inbox-ai-service.js';
+import { InboxAIService, SanitizeSuggestedTags } from '../ai/inbox-ai-service.js';
 import {
   IsPlaceholderProviderMessageId,
   RunInInboxServerWriteScope,
@@ -1358,7 +1360,8 @@ export class InboxService {
   }
 
   /**
-   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders` and/or `IsActive`).
+   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncTagsToSource`,
+   * `writeCorrelationIdToSource`, and/or `IsActive`).
    * Clears `SyncCursorJSON` when `IncludedFolders` changes or `ResetCursor` is true so the
    * next sync reflects the updated folder selection cleanly.
    */
@@ -1370,12 +1373,16 @@ export class InboxService {
       IncludedFolders?: string[];
       IsActive?: boolean;
       ResetCursor?: boolean;
+      SyncTagsToSource?: boolean;
+      WriteCorrelationIdToSource?: boolean;
     },
   ): Promise<{
     Success: boolean;
     AccountID: string;
     IsActive?: boolean;
     IncludedFolders?: string[];
+    SyncTagsToSource?: boolean;
+    WriteCorrelationIdToSource?: boolean;
     ErrorMessage?: string;
   }> {
     const account = await this.loadAccount(provider, user, input.AccountID);
@@ -1392,19 +1399,28 @@ export class InboxService {
       };
     }
 
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    let driverCaps: Pick<
+      BaseInboxChannelProvider['Capabilities'],
+      'SupportsSourceTags' | 'SupportsSourceCorrelationMetadata'
+    > | undefined;
+    if (channelType) {
+      try {
+        driverCaps = this.ChannelRegistry.ResolveDriver(channelType).Capabilities;
+      } catch {
+        driverCaps = undefined;
+      }
+    }
+
     let nextPolicyJson = account.SyncPolicyJSON;
     let foldersChanged = false;
     let effectiveIncludedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
-    if (Array.isArray(input.IncludedFolders)) {
-      const cleaned = input.IncludedFolders
-        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-        .map((f) => f.trim());
-      const normalized = cleaned.length > 0 ? [...new Set(cleaned)] : ['Inbox'];
-      const prevNorm = [...effectiveIncludedFolders].map((f) => f.toLowerCase()).sort().join('|');
-      const nextNorm = [...normalized].map((f) => f.toLowerCase()).sort().join('|');
-      foldersChanged = prevNorm !== nextNorm;
-      effectiveIncludedFolders = normalized;
+    const hasPolicyFieldUpdate =
+      Array.isArray(input.IncludedFolders) ||
+      typeof input.SyncTagsToSource === 'boolean' ||
+      typeof input.WriteCorrelationIdToSource === 'boolean';
 
+    if (hasPolicyFieldUpdate) {
       let existingObj: Record<string, unknown> = {};
       if (account.SyncPolicyJSON && account.SyncPolicyJSON.trim()) {
         try {
@@ -1416,11 +1432,34 @@ export class InboxService {
           existingObj = {};
         }
       }
-      delete existingObj['IncludedFolders'];
-      existingObj['includedFolders'] = normalized;
+
+      if (Array.isArray(input.IncludedFolders)) {
+        const cleaned = input.IncludedFolders
+          .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+          .map((f) => f.trim());
+        const normalized = cleaned.length > 0 ? [...new Set(cleaned)] : ['Inbox'];
+        const prevNorm = [...effectiveIncludedFolders].map((f) => f.toLowerCase()).sort().join('|');
+        const nextNorm = [...normalized].map((f) => f.toLowerCase()).sort().join('|');
+        foldersChanged = prevNorm !== nextNorm;
+        effectiveIncludedFolders = normalized;
+        delete existingObj['IncludedFolders'];
+        existingObj['includedFolders'] = normalized;
+      }
+
+      if (typeof input.SyncTagsToSource === 'boolean') {
+        delete existingObj['SyncTagsToSource'];
+        existingObj['syncTagsToSource'] = input.SyncTagsToSource;
+      }
+
+      if (typeof input.WriteCorrelationIdToSource === 'boolean') {
+        delete existingObj['WriteCorrelationIdToSource'];
+        existingObj['writeCorrelationIdToSource'] = input.WriteCorrelationIdToSource;
+      }
+
       nextPolicyJson = JSON.stringify(existingObj);
     }
 
+    const effectiveSourceSync = ParseAccountSourceSyncOptions(nextPolicyJson, driverCaps);
     const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
     const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged);
 
@@ -1465,6 +1504,8 @@ export class InboxService {
       AccountID: account.ID,
       IsActive: nextIsActive,
       IncludedFolders: effectiveIncludedFolders,
+      SyncTagsToSource: effectiveSourceSync.SyncTagsToSource,
+      WriteCorrelationIdToSource: effectiveSourceSync.WriteCorrelationIdToSource,
     };
   }
 
@@ -1587,12 +1628,30 @@ export class InboxService {
         };
       }
     }
-    if (triage.SuggestedTags.length > 0) {
+    const sanitizedSuggestedTags = SanitizeSuggestedTags(triage.SuggestedTags);
+    if (sanitizedSuggestedTags.length > 0) {
       try {
-        await this.ApplyNativeTags(provider, user, thread.ID, triage.SuggestedTags);
+        await this.ApplyNativeTags(provider, user, thread.ID, sanitizedSuggestedTags);
       } catch {
         // Non-fatal: keep the saved priority/category/summary even if tagging fails.
       }
+    }
+    const sourceTagsToPropagate = computeTriageSourceTags(
+      sanitizedSuggestedTags,
+      triage.CategoryID ? triage.CategoryName : null,
+    );
+    if (sourceTagsToPropagate.length > 0 && account && channelType) {
+      await this.propagateTagsToSourceIfEnabled(
+        provider,
+        user,
+        thread,
+        account,
+        channelType,
+        realMessages,
+        sourceTagsToPropagate,
+        'add',
+        resolvedPolicy.EffectivePolicy.InternalDomains,
+      );
     }
 
     return {
@@ -1603,8 +1662,101 @@ export class InboxService {
       CategoryName: triage.CategoryName ?? null,
       Summary: patch.TriageSummary ?? triage.Summary ?? null,
       NeedsReply: triage.NeedsReply,
-      SuggestedTags: triage.SuggestedTags,
+      SuggestedTags: sanitizedSuggestedTags,
       PromptRunID: triage.PromptRunID,
+    };
+  }
+
+  /**
+   * Add, remove, or replace native MJ tags (`MJ: Tags` + `MJ: Tagged Items`) on an accessible
+   * `MJ: Inbox Threads` record, and mirror the mutation back to the source channel (e.g. Outlook
+   * categories) when enabled on the account and supported by the channel provider.
+   */
+  public async SetThreadTags(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    tags: ReadonlyArray<string>,
+    mode: 'add' | 'remove' | 'replace' = 'add',
+  ): Promise<{
+    Success: boolean;
+    ThreadID: string;
+    Tags: string[];
+    PropagatedToSource: boolean;
+    ErrorMessage?: string;
+  }> {
+    const access = await this.LoadAccessibleThread(provider, user, threadId);
+    if (!access) {
+      return {
+        Success: false,
+        ThreadID: threadId,
+        Tags: [],
+        PropagatedToSource: false,
+        ErrorMessage: 'Thread not found.',
+      };
+    }
+    const { Thread: thread, IsSharedGrant } = access;
+    const cleanedTags = ComputeMergedSourceTags([], tags, 'replace');
+
+    try {
+      if (mode === 'add') {
+        if (cleanedTags.length > 0) {
+          await this.ApplyNativeTags(provider, user, thread.ID, cleanedTags);
+        }
+      } else if (mode === 'remove') {
+        if (cleanedTags.length > 0) {
+          await this.removeNativeTags(provider, user, thread.ID, cleanedTags);
+        }
+      } else {
+        const existing = await this.loadTagsForThread(provider, user, thread.ID);
+        const keepSet = new Set(cleanedTags.map((t) => t.toLowerCase()));
+        const toRemove = existing.filter((t) => !keepSet.has(t.toLowerCase()));
+        if (toRemove.length > 0) {
+          await this.removeNativeTags(provider, user, thread.ID, toRemove);
+        }
+        if (cleanedTags.length > 0) {
+          await this.ApplyNativeTags(provider, user, thread.ID, cleanedTags);
+        }
+      }
+    } catch (err) {
+      return {
+        Success: false,
+        ThreadID: thread.ID,
+        Tags: await this.loadTagsForThread(provider, user, thread.ID),
+        PropagatedToSource: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const currentTags = await this.loadTagsForThread(provider, user, thread.ID);
+    let propagated = false;
+    const [messages, account, resolvedPolicy] = await Promise.all([
+      this.loadThreadMessages(provider, user, thread.ID, IsSharedGrant),
+      this.loadAccount(provider, user, thread.AccountID),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+    if (account && channelType) {
+      const realMessages = messages.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
+      const prop = await this.propagateTagsToSourceIfEnabled(
+        provider,
+        user,
+        thread,
+        account,
+        channelType,
+        realMessages,
+        mode === 'replace' ? currentTags : cleanedTags,
+        mode,
+        resolvedPolicy.EffectivePolicy.InternalDomains,
+      );
+      propagated = prop.PropagatedToSource;
+    }
+
+    return {
+      Success: true,
+      ThreadID: thread.ID,
+      Tags: currentTags,
+      PropagatedToSource: propagated,
     };
   }
 
@@ -1824,8 +1976,35 @@ export class InboxService {
     // Always run ingestion for messages already persisted by the driver, even if
     // persistence stopped partway or account bookkeeping failed, so rules/T0/triage/extension events never get skipped.
     if (syncResult.NewMessageIDs.length > 0) {
-      const pipelineOutcome = await this.runIngestionPipeline(provider, user, account, channelType, syncResult.NewMessageIDs);
+      const pipelineOutcome = await this.runIngestionPipeline(
+        provider,
+        user,
+        account,
+        channelType,
+        syncResult.NewMessageIDs,
+        syncResult.SourceTagsByMessageID,
+      );
       pipelineErrors.push(...pipelineOutcome.Errors);
+    }
+
+    // Import source tags observed on already-persisted messages without echoing back to source.
+    const sourceTagsMap = syncResult.SourceTagsByMessageID;
+    if (sourceTagsMap) {
+      const newIdSet = new UUIDSet(syncResult.NewMessageIDs);
+      for (const msgId of Object.keys(sourceTagsMap)) {
+        const tags = sourceTagsMap[msgId];
+        if (!Array.isArray(tags) || tags.length === 0 || newIdSet.Has(msgId)) continue;
+        try {
+          const existingMsg = await this.loadAccessibleMessage(provider, user, msgId);
+          if (existingMsg?.ThreadID) {
+            await this.ApplyNativeTags(provider, user, existingMsg.ThreadID, tags);
+          }
+        } catch (err) {
+          LogError(
+            `InboxService.SyncAccount failed to import source tags for existing message '${msgId}': ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
     }
 
     const errors: string[] = [];
@@ -4329,6 +4508,210 @@ export class InboxService {
     return applied;
   }
 
+  private async removeNativeTags(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    tagNames: ReadonlyArray<string>,
+  ): Promise<number> {
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    if (!threadEntity || tagNames.length === 0) {
+      return 0;
+    }
+    const removeSet = new Set(tagNames.map((t) => t.trim().toLowerCase()).filter(Boolean));
+    if (removeSet.size === 0) {
+      return 0;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const itemsRes = await rv.RunView<MJTaggedItemEntity>(
+      {
+        EntityName: 'MJ: Tagged Items',
+        ExtraFilter: `EntityID = '${EscapeSQLString(threadEntity.ID)}' AND RecordID = '${EscapeSQLString(threadId)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!itemsRes.Success || itemsRes.Results.length === 0) {
+      return 0;
+    }
+    const tagNameById = await this.resolveTagNamesById(
+      provider,
+      user,
+      itemsRes.Results.filter((i) => !i.Tag).map((i) => i.TagID),
+    );
+    let removed = 0;
+    for (const item of itemsRes.Results) {
+      const resolvedName = (item.Tag || tagNameById.Get(item.TagID) || '').trim().toLowerCase();
+      if (!resolvedName || !removeSet.has(resolvedName)) continue;
+      if (!(await item.Delete())) {
+        throw new Error(
+          `Failed to remove native tag '${resolvedName}' from thread '${threadId}': ${item.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+      }
+      removed++;
+    }
+    return removed;
+  }
+
+  private async resolveTagNamesById(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    tagIds: ReadonlyArray<string>,
+  ): Promise<UUIDMap<string>> {
+    const out = new UUIDMap<string>();
+    const uniqueIds = [...new Set(tagIds.filter(Boolean))];
+    if (uniqueIds.length === 0) return out;
+    const rv = RunView.FromMetadataProvider(provider);
+    const inList = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const res = await rv.RunView<{ ID: string; Name: string }>(
+      {
+        EntityName: 'MJ: Tags',
+        Fields: ['ID', 'Name'],
+        ExtraFilter: `ID IN (${inList})`,
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (res.Success) {
+      for (const row of res.Results) {
+        if (row.ID && row.Name) {
+          out.Set(row.ID, row.Name);
+        }
+      }
+    }
+    return out;
+  }
+
+  private async propagateTagsToSourceIfEnabled(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    account: MJInboxAccountEntity,
+    channelType: MJInboxChannelTypeEntity,
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    tags: ReadonlyArray<string>,
+    mode: 'add' | 'remove' | 'replace',
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<{ PropagatedToSource: boolean; ErrorMessage?: string }> {
+    if (mode !== 'replace' && tags.length === 0) {
+      return { PropagatedToSource: false };
+    }
+    let driver: BaseInboxChannelProvider;
+    try {
+      driver = this.ChannelRegistry.ResolveDriver(channelType);
+    } catch {
+      return { PropagatedToSource: false };
+    }
+    if (!driver.Capabilities.SupportsSourceTags) {
+      return { PropagatedToSource: false };
+    }
+    const syncOpts = ParseAccountSourceSyncOptions(account.SyncPolicyJSON, driver.Capabilities);
+    if (!syncOpts.SyncTagsToSource) {
+      return { PropagatedToSource: false };
+    }
+    const providerMessageIds = messages
+      .filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled')
+      .map((m) => (m.ProviderMessageID ?? '').trim())
+      .filter((id) => id.length > 0 && !IsPlaceholderProviderMessageId(id));
+    if (providerMessageIds.length === 0) {
+      return { PropagatedToSource: false };
+    }
+    try {
+      const res = await driver.SetSourceTags(
+        this.buildChannelContext(provider, user, channelType, account, internalDomains),
+        {
+          ThreadProviderID: thread.ProviderThreadID,
+          ProviderMessageIDs: [...new Set(providerMessageIds)],
+          Tags: tags,
+          Mode: mode,
+        },
+      );
+      if (!res.Success && res.ErrorMessage) {
+        LogError(
+          `InboxService.propagateTagsToSourceIfEnabled failed on thread '${thread.ID}': ${res.ErrorMessage}`,
+        );
+      }
+      return { PropagatedToSource: res.PropagatedToSource, ErrorMessage: res.ErrorMessage };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`InboxService.propagateTagsToSourceIfEnabled error on thread '${thread.ID}': ${msg}`);
+      return { PropagatedToSource: false, ErrorMessage: msg };
+    }
+  }
+
+  private async stampMessageCorrelationIfEnabled(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    msg: MJInboxMessageEntity,
+    account: MJInboxAccountEntity,
+    channelType: MJInboxChannelTypeEntity,
+    driver: BaseInboxChannelProvider,
+    internalDomains: ReadonlyArray<string>,
+    isSharedNonOwner: boolean,
+  ): Promise<boolean> {
+    if (!driver.Capabilities.SupportsSourceCorrelationMetadata) {
+      return false;
+    }
+    const syncOpts = ParseAccountSourceSyncOptions(account.SyncPolicyJSON, driver.Capabilities);
+    if (!syncOpts.WriteCorrelationIdToSource) {
+      return false;
+    }
+    const providerMsgId = (msg.ProviderMessageID ?? '').trim();
+    if (!providerMsgId || IsPlaceholderProviderMessageId(providerMsgId)) {
+      return false;
+    }
+    if (isMessageCorrelationStamped(msg.MetadataJSON)) {
+      return false;
+    }
+    try {
+      const res = await driver.WriteSourceCorrelationMetadata(
+        this.buildChannelContext(provider, user, channelType, account, internalDomains),
+        {
+          ThreadProviderID: thread.ProviderThreadID,
+          ProviderMessageIDs: [providerMsgId],
+          MJThreadID: thread.ID,
+          MJMessageIDs: { [providerMsgId]: msg.ID },
+        },
+      );
+      if (!res.Success || !res.PropagatedToSource) {
+        if (res.ErrorMessage) {
+          LogError(
+            `InboxService.stampMessageCorrelationIfEnabled failed on message '${msg.ID}': ${res.ErrorMessage}`,
+          );
+        }
+        return false;
+      }
+      const stampedJson = MergeInboxMetadataJson(msg.MetadataJSON, {
+        mjCorrelationStamped: true,
+        mjCorrelationStampedAt: new Date().toISOString(),
+      });
+      msg.MetadataJSON = stampedJson;
+      if (isSharedNonOwner) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        await RunInInboxServerWriteScope(systemUser.ID, ['MJ: Inbox Messages'], () =>
+          StampRecordAsSystem<MJInboxMessageEntity>({
+            EntityName: 'MJ: Inbox Messages',
+            Key: msg.PrimaryKey,
+            Provider: provider,
+            Caller: user,
+            Apply: (record) => {
+              record.MetadataJSON = stampedJson;
+            },
+          }),
+        );
+      } else {
+        await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      }
+      return true;
+    } catch (err) {
+      LogError(
+        `InboxService.stampMessageCorrelationIfEnabled error on message '${msg.ID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
   /**
    * Preview promotion pre-flight findings & click-to-redact output across BOTH subject and body.
    * Fails closed on any unresolved anchor/offset or foreign `MessageID`.
@@ -5367,6 +5750,7 @@ export class InboxService {
     account: MJInboxAccountEntity,
     channelType: MJInboxChannelTypeEntity,
     newMessageIds: ReadonlyArray<string>,
+    sourceTagsByMessageId?: Readonly<Record<string, ReadonlyArray<string>>>,
   ): Promise<{ Errors: string[] }> {
     const errors: string[] = [];
     const recordFailure = (context: string, err: unknown): void => {
@@ -5382,8 +5766,9 @@ export class InboxService {
     let resolversRes;
     let extRes;
     let resolvedPolicy;
+    let userTriageSteering: string | null = null;
     try {
-      [rulesRes, resolversRes, extRes, resolvedPolicy] = await Promise.all([
+      [rulesRes, resolversRes, extRes, resolvedPolicy, userTriageSteering] = await Promise.all([
         rv.RunView<InboxRuleRecord>(
           { EntityName: 'MJ: Inbox Rules', ExtraFilter: 'IsActive = 1', ResultType: 'simple' },
           user,
@@ -5399,10 +5784,18 @@ export class InboxService {
         isOrgShared
           ? LoadAndResolveOrgInboxPolicy(provider, user)
           : LoadAndResolveEffectiveInboxPolicy(provider, user),
+        isOrgShared ? Promise.resolve(null) : this.loadUserTriageSteering(provider, user),
       ]);
     } catch (err) {
       recordFailure(`failed to load pipeline prerequisites for account '${account.ID}'`, err);
       return { Errors: errors };
+    }
+
+    let channelDriver: BaseInboxChannelProvider | null = null;
+    try {
+      channelDriver = this.ChannelRegistry.ResolveDriver(channelType);
+    } catch {
+      channelDriver = null;
     }
 
     const rules = (rulesRes.Success ? rulesRes.Results : []).filter(
@@ -5437,6 +5830,34 @@ export class InboxService {
         ThreadProviderID: thread.ProviderThreadID,
         ChannelType: channelType,
       });
+
+      // 0a. Import source tags/categories from synced provider payload into native MJ: Tags (never echo back to source).
+      const importedSourceTags = sourceTagsByMessageId?.[msg.ID] ?? [];
+      const importedLower = new Set(importedSourceTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+      if (importedSourceTags.length > 0) {
+        try {
+          await this.ApplyNativeTags(provider, user, thread.ID, importedSourceTags);
+        } catch (err) {
+          recordFailure(`source tag import failed on message '${msg.ID}' thread '${thread.ID}'`, err);
+        }
+      }
+
+      // 0b. Stamp MJ correlation metadata onto newly synced source messages once (fail-soft).
+      if (channelDriver) {
+        await this.stampMessageCorrelationIfEnabled(
+          provider,
+          user,
+          thread,
+          msg,
+          account,
+          channelType,
+          channelDriver,
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+          threadIsSharedNonOwner,
+        );
+      }
+
+      const pipelineTagsForSource: string[] = [];
 
       // 1. Deterministic zero-AI rules (Org Lock / Org Default only for Org Shared accounts)
       let categoryLockedByOrgRule = false;
@@ -5509,6 +5930,7 @@ export class InboxService {
         if (tagsToAdd.length > 0) {
           try {
             await this.ApplyNativeTags(provider, user, thread.ID, tagsToAdd);
+            pipelineTagsForSource.push(...tagsToAdd);
           } catch (err) {
             recordFailure(`rule tag apply failed on message '${msg.ID}' thread '${thread.ID}'`, err);
           }
@@ -5572,6 +5994,7 @@ export class InboxService {
       // Respect Org Lock rule values so AI triage never overwrites locked category or priority (F-12).
       // For Org Shared accounts, restrict triage categories strictly to org-wide rows (OwnerUserID IS NULL).
       let suggestedTags: string[] = [];
+      let triageCategoryForSource: string | null = null;
       try {
         const triage = await this.AIService.TriageMessage(provider, user, resolvedPolicy, {
           ChannelKind: channelKind,
@@ -5581,12 +6004,14 @@ export class InboxService {
           Subject: msg.Subject ?? thread.Subject,
           BodyText: bodyText,
           OrgOnly: isOrgShared,
+          UserTriagePreferences: userTriageSteering,
         });
         if (!triage.Skipped && !triage.ErrorMessage) {
           const triagePatch: InboxThreadIngestionPatch = {};
           let triageDirty = false;
           if (triage.CategoryID && !categoryLockedByOrgRule) {
             triagePatch.TriageCategoryID = triage.CategoryID;
+            triageCategoryForSource = triage.CategoryName ?? null;
             triageDirty = true;
           }
           if (triage.Priority && !priorityLockedByOrgRule) {
@@ -5607,7 +6032,7 @@ export class InboxService {
             triagePatch.NeedsReply = triage.NeedsReply;
             triageDirty = true;
           }
-          suggestedTags = triage.SuggestedTags;
+          suggestedTags = SanitizeSuggestedTags(triage.SuggestedTags);
           if (triageDirty) {
             const savedTriageUpdate = await this.saveThreadForIngestion(
               provider,
@@ -5630,9 +6055,31 @@ export class InboxService {
       if (suggestedTags.length > 0) {
         try {
           await this.ApplyNativeTags(provider, user, thread.ID, suggestedTags);
+          pipelineTagsForSource.push(...suggestedTags);
         } catch (err) {
           recordFailure(`triage tag apply failed on message '${msg.ID}' thread '${thread.ID}'`, err);
         }
+      }
+      if (triageCategoryForSource) {
+        pipelineTagsForSource.push(triageCategoryForSource);
+      }
+
+      // 3b. Mirror newly applied MJ tags/category back to source (skip any tag just imported from source to prevent echo loops).
+      const tagsToPropagateToSource = ComputeMergedSourceTags([], pipelineTagsForSource, 'replace').filter(
+        (t) => !importedLower.has(t.toLowerCase()),
+      );
+      if (tagsToPropagateToSource.length > 0) {
+        await this.propagateTagsToSourceIfEnabled(
+          provider,
+          user,
+          thread,
+          account,
+          channelType,
+          [msg],
+          tagsToPropagateToSource,
+          'add',
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+        );
       }
 
       // 4. Optional Axis 4 Agent Extensions (strictly zero calls when 0 enabled)
@@ -8510,16 +8957,25 @@ export class InboxService {
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     if (!threadEntity) return [];
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<{ Tag: string }>(
+    const res = await rv.RunView<{ Tag?: string | null; TagID?: string | null }>(
       {
         EntityName: 'MJ: Tagged Items',
-        Fields: ['Tag'],
+        Fields: ['Tag', 'TagID'],
         ExtraFilter: `EntityID = '${EscapeSQLString(threadEntity.ID)}' AND RecordID = '${EscapeSQLString(threadId)}'`,
         ResultType: 'simple',
       },
       user,
     );
-    return res.Success ? res.Results.map((r) => r.Tag).filter(Boolean) : [];
+    if (!res.Success || res.Results.length === 0) return [];
+    const missingIds = res.Results
+      .filter((r) => !r.Tag && typeof r.TagID === 'string' && r.TagID.length > 0)
+      .map((r) => r.TagID as string);
+    const resolvedById =
+      missingIds.length > 0 ? await this.resolveTagNamesById(provider, user, missingIds) : new UUIDMap<string>();
+    const names = res.Results
+      .map((r) => (r.Tag && r.Tag.trim() ? r.Tag.trim() : r.TagID ? (resolvedById.Get(r.TagID) ?? '') : ''))
+      .filter(Boolean);
+    return ComputeMergedSourceTags([], names, 'replace');
   }
 
   private async loadThreadIdsForTag(provider: IMetadataProvider, user: UserInfo, tagName: string): Promise<string[]> {
@@ -9507,5 +9963,26 @@ function parseChatParticipantsFromMetadataJson(raw: string | null | undefined): 
       .filter((p) => Boolean(p.Name || p.Address));
   } catch {
     return [];
+  }
+}
+
+function computeTriageSourceTags(
+  suggestedTags: ReadonlyArray<string>,
+  categoryName: string | null | undefined,
+): string[] {
+  const combined: string[] = [...suggestedTags];
+  if (typeof categoryName === 'string' && categoryName.trim().length > 0) {
+    combined.push(categoryName.trim());
+  }
+  return ComputeMergedSourceTags([], combined, 'replace');
+}
+
+function isMessageCorrelationStamped(metadataJson: string | null | undefined): boolean {
+  if (!metadataJson || !metadataJson.trim()) return false;
+  try {
+    const parsed = JSON.parse(metadataJson) as { mjCorrelationStamped?: unknown };
+    return parsed?.mjCorrelationStamped === true;
+  } catch {
+    return false;
   }
 }

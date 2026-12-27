@@ -103,6 +103,7 @@ import {
   type InboxSearchResultItem,
   type InboxSendDraftSubmission,
   type InboxSendResultModel,
+  type InboxSetThreadTagsResult,
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
@@ -364,6 +365,9 @@ interface ParsedCapabilities {
   ReadStateMode?: string;
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
+  SupportsReactions?: boolean;
+  SupportsSourceTags?: boolean;
+  SupportsSourceCorrelationMetadata?: boolean;
 }
 
 interface ParsedTextQuoteAnchor {
@@ -844,10 +848,39 @@ class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Inbox.UpdateAccountSyncPolicy` server operation. */
 class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation<
-  { AccountID: string; IncludedFolders?: string[]; IsActive?: boolean; ResetCursor?: boolean },
-  { Success: boolean; AccountID: string; IsActive?: boolean; IncludedFoldersJSON?: string; ErrorMessage?: string }
+  {
+    AccountID: string;
+    IncludedFolders?: string[];
+    IsActive?: boolean;
+    ResetCursor?: boolean;
+    SyncTagsToSource?: boolean;
+    WriteCorrelationIdToSource?: boolean;
+  },
+  {
+    Success: boolean;
+    AccountID: string;
+    IsActive?: boolean;
+    IncludedFoldersJSON?: string;
+    SyncTagsToSource?: boolean;
+    WriteCorrelationIdToSource?: boolean;
+    ErrorMessage?: string;
+  }
 > {
   public readonly OperationKey = 'Inbox.UpdateAccountSyncPolicy';
+}
+
+/** Lightweight client proxy for `Inbox.SetThreadTags` server operation. */
+class InboxSetThreadTagsClientOperation extends BaseRemotableOperation<
+  { ThreadID: string; Tags: string[]; Mode: 'add' | 'remove' | 'replace' },
+  {
+    Success: boolean;
+    ThreadID: string;
+    TagsJSON?: string;
+    PropagatedToSource?: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.SetThreadTags';
 }
 
 /** Lightweight client proxy for `Inbox.TriageThread` server operation. */
@@ -1257,8 +1290,44 @@ export class InboxRemoteDataAdapter {
       IncludedFolders: res.Output.IncludedFoldersJSON
         ? safeParseArray<string>(res.Output.IncludedFoldersJSON)
         : undefined,
+      SyncTagsToSource: res.Output.SyncTagsToSource,
+      WriteCorrelationIdToSource: res.Output.WriteCorrelationIdToSource,
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
+  }
+
+  /** Add, remove, or replace native MJ tags on a thread via `Inbox.SetThreadTags` (mirroring to source when enabled). */
+  public async SetThreadTags(
+    threadID: string,
+    tags: string[],
+    mode: 'add' | 'remove' | 'replace' = 'add',
+  ): Promise<InboxSetThreadTagsResult> {
+    try {
+      const res = await new InboxSetThreadTagsClientOperation().Execute(
+        { ThreadID: threadID, Tags: tags, Mode: mode },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          ThreadID: threadID,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to update thread tags.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        ThreadID: res.Output.ThreadID || threadID,
+        Tags: safeParseArray<string>(res.Output.TagsJSON),
+        PropagatedToSource: Boolean(res.Output.PropagatedToSource),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ThreadID: threadID,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   /** Run user-initiated 1-click AI Triage on a single thread via `Inbox.TriageThread`. */
@@ -2833,6 +2902,11 @@ export class InboxRemoteDataAdapter {
         ? caps.ReadStateMode
         : 'Bidirectional';
 
+    const defaultSourceSyncCapable =
+      row.DriverClass === 'OutlookGraph' ||
+      row.DriverClass === 'SharedMailbox' ||
+      row.DriverClass === 'LocalJsonMultiSource';
+
     return {
       ID: row.ID,
       Name: row.Name,
@@ -2851,6 +2925,13 @@ export class InboxRemoteDataAdapter {
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
+        ...(typeof caps.SupportsReactions === 'boolean' ? { SupportsReactions: caps.SupportsReactions } : {}),
+        SupportsSourceTags:
+          typeof caps.SupportsSourceTags === 'boolean' ? caps.SupportsSourceTags : defaultSourceSyncCapable,
+        SupportsSourceCorrelationMetadata:
+          typeof caps.SupportsSourceCorrelationMetadata === 'boolean'
+            ? caps.SupportsSourceCorrelationMetadata
+            : defaultSourceSyncCapable,
       },
     };
   }
@@ -2868,10 +2949,28 @@ export class InboxRemoteDataAdapter {
       GroupLabel?: unknown;
       displayName?: unknown;
       DisplayName?: unknown;
+      syncTagsToSource?: unknown;
+      SyncTagsToSource?: unknown;
+      writeCorrelationIdToSource?: unknown;
+      WriteCorrelationIdToSource?: unknown;
     }>(
       row.SyncPolicyJSON,
       {},
     );
+    const defaultSyncTags = ch?.Capabilities.SupportsSourceTags ?? false;
+    const defaultWriteCorr = ch?.Capabilities.SupportsSourceCorrelationMetadata ?? false;
+    const syncTagsToSource =
+      typeof policy.syncTagsToSource === 'boolean'
+        ? policy.syncTagsToSource
+        : typeof policy.SyncTagsToSource === 'boolean'
+          ? policy.SyncTagsToSource
+          : defaultSyncTags;
+    const writeCorrelationIdToSource =
+      typeof policy.writeCorrelationIdToSource === 'boolean'
+        ? policy.writeCorrelationIdToSource
+        : typeof policy.WriteCorrelationIdToSource === 'boolean'
+          ? policy.WriteCorrelationIdToSource
+          : defaultWriteCorr;
     const rawGroupLabel =
       typeof policy.GroupLabel === 'string' && policy.GroupLabel.trim()
         ? policy.GroupLabel.trim()
@@ -2904,6 +3003,8 @@ export class InboxRemoteDataAdapter {
       HealthStatus: MapAccountHealth(row.HealthStatus),
       LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
       IsActive: Boolean(row.IsActive),
+      SyncTagsToSource: syncTagsToSource,
+      WriteCorrelationIdToSource: writeCorrelationIdToSource,
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
     };

@@ -43,6 +43,7 @@ export interface LocalJsonNormalizedItem {
   IsRead: boolean;
   IsArchived?: boolean;
   ExtraMetadata?: Record<string, unknown>;
+  SourceTags?: string[];
   CursorTimestampMs: number | null;
 }
 
@@ -188,6 +189,8 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSourceTags: true,
+        SupportsSourceCorrelationMetadata: true,
       };
   }
 }
@@ -245,6 +248,24 @@ function mapEmailMessages(
     const tsIso = m.ReceivedAt || m.SentAt || m.CreatedAt;
     const ms = Date.parse(tsIso);
     const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
+    const rawRecord = m as unknown as {
+      Categories?: unknown;
+      categories?: unknown;
+      Tags?: unknown;
+      tags?: unknown;
+    };
+    const rawTagList = Array.isArray(rawRecord.Categories)
+      ? rawRecord.Categories
+      : Array.isArray(rawRecord.categories)
+        ? rawRecord.categories
+        : Array.isArray(rawRecord.Tags)
+          ? rawRecord.Tags
+          : Array.isArray(rawRecord.tags)
+            ? rawRecord.tags
+            : null;
+    const sourceTags = rawTagList
+      ? rawTagList.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map((t) => t.trim())
+      : [];
     out.push({
       ProviderThreadID: m.ThreadID?.trim() || m.ID,
       ProviderMessageID: m.ID,
@@ -272,6 +293,7 @@ function mapEmailMessages(
           sizeBytes: a.SizeBytes,
         })),
       },
+      ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
       CursorTimestampMs: Number.isFinite(ms) ? ms : null,
     });
   }

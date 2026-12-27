@@ -1292,6 +1292,16 @@ export class MJInboxConnectedWorkspaceComponent
                     ...a,
                     ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
                     ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
+                    ...(typeof res.SyncTagsToSource === 'boolean'
+                      ? { SyncTagsToSource: res.SyncTagsToSource }
+                      : typeof request.SyncTagsToSource === 'boolean'
+                        ? { SyncTagsToSource: request.SyncTagsToSource }
+                        : {}),
+                    ...(typeof res.WriteCorrelationIdToSource === 'boolean'
+                      ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
+                      : typeof request.WriteCorrelationIdToSource === 'boolean'
+                        ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
+                        : {}),
                   }
                 : a,
             ),
@@ -1325,6 +1335,24 @@ export class MJInboxConnectedWorkspaceComponent
             ),
           };
           this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnSetThreadTags: async (request) => {
+        const res = await getAdapter().SetThreadTags(request.ThreadID, request.Tags, request.Mode);
+        if (res.Success && Array.isArray(res.Tags)) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              UUIDsEqual(t.ID, request.ThreadID) ? { ...t, Tags: res.Tags! } : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        } else if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Unable to update thread tags.',
+            Style: 'error',
+          });
         }
         return res;
       },

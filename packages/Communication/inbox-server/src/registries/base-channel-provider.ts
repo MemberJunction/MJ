@@ -99,6 +99,105 @@ const TEAMS_CHAT_MESSAGES_PAGE_SIZE = 25; // bounds per-chat Graph message reads
 /** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
 const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
 
+/** Open-type extension name used when stamping MJ correlation metadata onto Microsoft Graph messages. */
+export const MJ_INBOX_GRAPH_EXTENSION_NAME = 'io.memberjunction.inbox';
+
+/** Per-account bidirectional source tagging & correlation write-back preferences parsed from `SyncPolicyJSON`. */
+export interface InboxAccountSourceSyncOptions {
+  SyncTagsToSource: boolean;
+  WriteCorrelationIdToSource: boolean;
+}
+
+/**
+ * Resolve per-account source tag and correlation write-back flags from `MJ: Inbox Accounts.SyncPolicyJSON`.
+ * Both default to `true` when the channel provider supports the capability (or when capabilities are omitted),
+ * and honor explicit boolean overrides (`syncTagsToSource` / `SyncTagsToSource`, `writeCorrelationIdToSource` / `WriteCorrelationIdToSource`).
+ */
+export function ParseAccountSourceSyncOptions(
+  syncPolicyJson: string | null | undefined,
+  capabilities?: Pick<InboxChannelCapabilities, 'SupportsSourceTags' | 'SupportsSourceCorrelationMetadata'>,
+): InboxAccountSourceSyncOptions {
+  const defaultSyncTags = capabilities ? Boolean(capabilities.SupportsSourceTags) : true;
+  const defaultWriteCorr = capabilities ? Boolean(capabilities.SupportsSourceCorrelationMetadata) : true;
+  if (!syncPolicyJson || !syncPolicyJson.trim()) {
+    return {
+      SyncTagsToSource: defaultSyncTags,
+      WriteCorrelationIdToSource: defaultWriteCorr,
+    };
+  }
+  try {
+    const parsed: unknown = JSON.parse(syncPolicyJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        SyncTagsToSource: defaultSyncTags,
+        WriteCorrelationIdToSource: defaultWriteCorr,
+      };
+    }
+    const obj = parsed as {
+      syncTagsToSource?: unknown;
+      SyncTagsToSource?: unknown;
+      writeCorrelationIdToSource?: unknown;
+      WriteCorrelationIdToSource?: unknown;
+    };
+    const rawSyncTags =
+      typeof obj.syncTagsToSource === 'boolean'
+        ? obj.syncTagsToSource
+        : typeof obj.SyncTagsToSource === 'boolean'
+          ? obj.SyncTagsToSource
+          : defaultSyncTags;
+    const rawWriteCorr =
+      typeof obj.writeCorrelationIdToSource === 'boolean'
+        ? obj.writeCorrelationIdToSource
+        : typeof obj.WriteCorrelationIdToSource === 'boolean'
+          ? obj.WriteCorrelationIdToSource
+          : defaultWriteCorr;
+    return {
+      SyncTagsToSource: rawSyncTags,
+      WriteCorrelationIdToSource: rawWriteCorr,
+    };
+  } catch {
+    return {
+      SyncTagsToSource: defaultSyncTags,
+      WriteCorrelationIdToSource: defaultWriteCorr,
+    };
+  }
+}
+
+/**
+ * Compute deduplicated, case-insensitive merged source tags for `'add' | 'remove' | 'replace'`
+ * while preserving existing non-targeted user tags and original display casing.
+ */
+export function ComputeMergedSourceTags(
+  existingTags: ReadonlyArray<string>,
+  targetTags: ReadonlyArray<string>,
+  mode: 'add' | 'remove' | 'replace',
+): string[] {
+  const dedupePreserveCase = (list: ReadonlyArray<string>): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of list) {
+      const cleaned = raw.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+    return out;
+  };
+
+  const cleanedTarget = dedupePreserveCase(targetTags);
+  if (mode === 'replace') {
+    return cleanedTarget;
+  }
+  const cleanedExisting = dedupePreserveCase(existingTags);
+  if (mode === 'add') {
+    return dedupePreserveCase([...cleanedExisting, ...cleanedTarget]);
+  }
+  const removeSet = new Set(cleanedTarget.map((t) => t.toLowerCase()));
+  return cleanedExisting.filter((t) => !removeSet.has(t.toLowerCase()));
+}
+
 /**
  * Resolve the configured folder allowlist (`includedFolders`) from an account's `SyncPolicyJSON`.
  * Defaults strictly to `['Inbox']` when unset, invalid, or empty so Outlook sync never pulls
@@ -281,6 +380,64 @@ export interface InboxChannelCapabilities {
   SupportsProviderSearch: boolean;
   /** Whether the channel supports message emoji reactions (read and toggle). */
   SupportsReactions?: boolean;
+  /** Whether the channel supports reading and writing source-side tags/categories/labels (e.g. Outlook categories). */
+  SupportsSourceTags?: boolean;
+  /** Whether the channel supports stamping MJ correlation metadata onto source messages (e.g. Graph openTypeExtension). */
+  SupportsSourceCorrelationMetadata?: boolean;
+}
+
+/** Source-side tag/category/label descriptor returned by {@link BaseInboxChannelProvider.GetSourceTags}. */
+export interface InboxSourceTag {
+  Name: string;
+  SourceID?: string;
+  Color?: string;
+}
+
+/** Input passed to {@link BaseInboxChannelProvider.GetSourceTags}. */
+export interface InboxGetSourceTagsInput {
+  ThreadProviderID?: string | null;
+  ProviderMessageID: string;
+}
+
+/** Outcome returned by {@link BaseInboxChannelProvider.GetSourceTags}. */
+export interface InboxGetSourceTagsResult {
+  Success: boolean;
+  Tags: InboxSourceTag[];
+  ErrorMessage?: string;
+}
+
+/** Input passed to {@link BaseInboxChannelProvider.SetSourceTags}. */
+export interface InboxSetSourceTagsInput {
+  ThreadProviderID?: string | null;
+  ProviderMessageIDs: ReadonlyArray<string>;
+  Tags: ReadonlyArray<string>;
+  Mode: 'add' | 'remove' | 'replace';
+}
+
+/** Outcome returned by {@link BaseInboxChannelProvider.SetSourceTags}. */
+export interface InboxSetSourceTagsResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  AppliedTags: string[];
+  UpdatedCount: number;
+  ErrorMessage?: string;
+}
+
+/** Input passed to {@link BaseInboxChannelProvider.WriteSourceCorrelationMetadata}. */
+export interface InboxSourceCorrelationInput {
+  ThreadProviderID?: string | null;
+  ProviderMessageIDs: ReadonlyArray<string>;
+  MJThreadID: string;
+  MJMessageIDs?: Readonly<Record<string, string>>;
+  MJRecordUrl?: string;
+}
+
+/** Outcome returned by {@link BaseInboxChannelProvider.WriteSourceCorrelationMetadata}. */
+export interface InboxSourceCorrelationResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  UpdatedCount: number;
+  ErrorMessage?: string;
 }
 
 /** Single reactor descriptor inside a persisted message reaction bucket. */
@@ -395,6 +552,8 @@ export interface InboxChannelSyncResult {
   NextCursorJSON?: string | null;
   /** IDs of newly persisted `MJ: Inbox Messages` rows for downstream ingestion steps. */
   NewMessageIDs: string[];
+  /** Optional map of persisted `MJ: Inbox Messages.ID` -> source tags/categories imported during sync. */
+  SourceTagsByMessageID?: Record<string, string[]>;
   /** Non-fatal partial persistence error when a message failed mid-batch. */
   ErrorMessage?: string;
   /** Account health status associated with {@link ErrorMessage}, if any. */
@@ -914,6 +1073,39 @@ export abstract class BaseInboxChannelProvider {
       ErrorMessage: `Channel driver '${this.DriverClass}' does not support message reactions.`,
     };
   }
+
+  /**
+   * Optional hook reading source-side tags/categories/labels for a synced message
+   * (e.g. Microsoft Graph Outlook `categories`). Defaults to a safe no-op.
+   */
+  public async GetSourceTags(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxGetSourceTagsInput,
+  ): Promise<InboxGetSourceTagsResult> {
+    return { Success: true, Tags: [] };
+  }
+
+  /**
+   * Optional hook writing source-side tags/categories/labels onto synced message(s)
+   * (`add` / `remove` / `replace`). Defaults to a safe no-op for channels without source tags.
+   */
+  public async SetSourceTags(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxSetSourceTagsInput,
+  ): Promise<InboxSetSourceTagsResult> {
+    return { Success: true, PropagatedToSource: false, AppliedTags: [], UpdatedCount: 0 };
+  }
+
+  /**
+   * Optional hook stamping MJ correlation metadata (`MJThreadID` / `MJMessageID`) onto
+   * source message(s) (e.g. Microsoft Graph `openTypeExtension`). Defaults to a safe no-op.
+   */
+  public async WriteSourceCorrelationMetadata(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxSourceCorrelationInput,
+  ): Promise<InboxSourceCorrelationResult> {
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
 }
 
 /**
@@ -1383,7 +1575,7 @@ async function upsertSyncedMessage(
           }
         }
       }
-      return { CreatedThread: false, CreatedMessage: false };
+      return { CreatedThread: false, CreatedMessage: false, MessageID: existingExact.ID };
     }
     if (data.InternetMessageID) {
       const movedMatchId = await reconcileByInternetMessageId(
@@ -1788,11 +1980,36 @@ function extractHasAttachmentsFromSourceItem(sourceItem: unknown): boolean {
   return obj.hasAttachments === true || obj.HasAttachments === true;
 }
 
+function extractSourceTagsFromSourceItem(sourceItem: unknown): string[] {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return [];
+  }
+  const obj = sourceItem as { categories?: unknown; Categories?: unknown; tags?: unknown; Tags?: unknown };
+  const raw = Array.isArray(obj.categories)
+    ? obj.categories
+    : Array.isArray(obj.Categories)
+      ? obj.Categories
+      : Array.isArray(obj.tags)
+        ? obj.tags
+        : Array.isArray(obj.Tags)
+          ? obj.Tags
+          : null;
+  if (!raw) {
+    return [];
+  }
+  return ComputeMergedSourceTags(
+    [],
+    raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
+    'replace',
+  );
+}
+
 interface ExtractedSourceItemMetadata {
   DeclaredBody: DeclaredSourceBody;
   InternetMessageID: string | null;
   IsRead: boolean | null;
   HasAttachments: boolean;
+  SourceTags?: string[];
 }
 
 interface PagedFetchResult {
@@ -1868,17 +2085,20 @@ async function fetchAllMessagesPaged(
       const internetMessageId = extractInternetMessageIdFromSourceItem(sourceArr[i]);
       const isRead = extractReadStateFromSourceItem(sourceArr[i]);
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
+      const sourceTags = extractSourceTagsFromSourceItem(sourceArr[i]);
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
         isRead !== null ||
-        hasAttachments
+        hasAttachments ||
+        sourceTags.length > 0
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
           InternetMessageID: internetMessageId,
           IsRead: isRead,
           HasAttachments: hasAttachments,
+          ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
         });
       }
     }
@@ -2186,6 +2406,8 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsSourceTags: true,
+    SupportsSourceCorrelationMetadata: true,
   };
 
   public async SyncAccount(
@@ -2327,6 +2549,287 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       UseDraftSend: true,
     });
   }
+
+  public override async GetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxGetSourceTagsInput,
+  ): Promise<InboxGetSourceTagsResult> {
+    return graphGetSourceTags(ctx, input);
+  }
+
+  public override async SetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxSetSourceTagsInput,
+  ): Promise<InboxSetSourceTagsResult> {
+    return graphSetSourceTags(ctx, input);
+  }
+
+  public override async WriteSourceCorrelationMetadata(
+    ctx: InboxChannelProviderContext,
+    input: InboxSourceCorrelationInput,
+  ): Promise<InboxSourceCorrelationResult> {
+    return graphWriteSourceCorrelationMetadata(ctx, input);
+  }
+}
+
+interface GraphRestEndpointInfo {
+  AccessToken: string;
+  MessagesBaseUrl: string;
+}
+
+async function resolveGraphRestEndpoint(
+  ctx: InboxChannelProviderContext,
+): Promise<{ Ok: true; Endpoint: GraphRestEndpointInfo } | { Ok: false; ErrorMessage: string }> {
+  try {
+    const { credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+    const delegatedToken = extractDelegatedAccessToken(credentials);
+    if (delegatedToken) {
+      return {
+        Ok: true,
+        Endpoint: {
+          AccessToken: delegatedToken,
+          MessagesBaseUrl: `${GRAPH_V1_BASE_URL}/me/messages`,
+        },
+      };
+    }
+    const rec = credentials as Record<string, unknown>;
+    const appAccessToken =
+      typeof rec['accessToken'] === 'string' && rec['accessToken'].trim()
+        ? rec['accessToken'].trim()
+        : null;
+    if (appAccessToken && mailbox) {
+      return {
+        Ok: true,
+        Endpoint: {
+          AccessToken: appAccessToken,
+          MessagesBaseUrl: `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(mailbox)}/messages`,
+        },
+      };
+    }
+    return {
+      Ok: false,
+      ErrorMessage: 'Microsoft Graph REST access token is unavailable for this account.',
+    };
+  } catch (err) {
+    return {
+      Ok: false,
+      ErrorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function fetchGraphCategoriesForMessage(
+  endpoint: GraphRestEndpointInfo,
+  providerMessageId: string,
+): Promise<InboxGetSourceTagsResult> {
+  try {
+    const url = `${endpoint.MessagesBaseUrl}/${encodeURIComponent(providerMessageId)}?$select=categories`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${endpoint.AccessToken}`,
+        Accept: 'application/json',
+        Prefer: 'IdType="ImmutableId"',
+      },
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return {
+        Success: false,
+        Tags: [],
+        ErrorMessage: `Microsoft Graph GetSourceTags failed (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+      };
+    }
+    const payload = (await res.json()) as { categories?: unknown };
+    const categories = Array.isArray(payload.categories)
+      ? payload.categories.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      : [];
+    return {
+      Success: true,
+      Tags: ComputeMergedSourceTags([], categories, 'replace').map((Name) => ({ Name })),
+    };
+  } catch (err) {
+    return {
+      Success: false,
+      Tags: [],
+      ErrorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function graphGetSourceTags(
+  ctx: InboxChannelProviderContext,
+  input: InboxGetSourceTagsInput,
+): Promise<InboxGetSourceTagsResult> {
+  const messageId = input.ProviderMessageID?.trim();
+  if (!messageId || IsPlaceholderProviderMessageId(messageId)) {
+    return { Success: true, Tags: [] };
+  }
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return { Success: false, Tags: [], ErrorMessage: resolved.ErrorMessage };
+  }
+  return fetchGraphCategoriesForMessage(resolved.Endpoint, messageId);
+}
+
+async function graphSetSourceTags(
+  ctx: InboxChannelProviderContext,
+  input: InboxSetSourceTagsInput,
+): Promise<InboxSetSourceTagsResult> {
+  const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+    (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+  );
+  if (realIds.length === 0) {
+    return { Success: true, PropagatedToSource: false, AppliedTags: [], UpdatedCount: 0 };
+  }
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      AppliedTags: [],
+      UpdatedCount: 0,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+
+  let updatedCount = 0;
+  let lastApplied: string[] = [];
+  const errors: string[] = [];
+
+  for (const id of realIds) {
+    try {
+      let existingNames: string[] = [];
+      if (input.Mode === 'add' || input.Mode === 'remove') {
+        const current = await fetchGraphCategoriesForMessage(resolved.Endpoint, id);
+        if (!current.Success) {
+          errors.push(current.ErrorMessage ?? `Failed to read current categories for message '${id}'.`);
+          continue;
+        }
+        existingNames = current.Tags.map((t) => t.Name);
+      }
+      const nextCategories = ComputeMergedSourceTags(existingNames, input.Tags, input.Mode);
+      const patchUrl = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
+      const res = await fetch(patchUrl, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify({ categories: nextCategories }),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        errors.push(
+          `Microsoft Graph SetSourceTags failed for '${id}' (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+        );
+        continue;
+      }
+      updatedCount++;
+      lastApplied = nextCategories;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return {
+    Success: errors.length === 0,
+    PropagatedToSource: updatedCount > 0,
+    AppliedTags: lastApplied,
+    UpdatedCount: updatedCount,
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
+}
+
+async function graphWriteSourceCorrelationMetadata(
+  ctx: InboxChannelProviderContext,
+  input: InboxSourceCorrelationInput,
+): Promise<InboxSourceCorrelationResult> {
+  const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+    (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+  );
+  if (realIds.length === 0) {
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      UpdatedCount: 0,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+
+  let updatedCount = 0;
+  const errors: string[] = [];
+
+  for (const id of realIds) {
+    try {
+      const mjMessageId = input.MJMessageIDs?.[id];
+      const baseFields: Record<string, string> = {
+        mjThreadId: input.MJThreadID,
+        ...(mjMessageId ? { mjMessageId } : {}),
+        ...(input.MJRecordUrl ? { mjRecordUrl: input.MJRecordUrl } : {}),
+      };
+      const postUrl = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}/extensions`;
+      const postRes = await fetch(postUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify({
+          '@odata.type': 'microsoft.graph.openTypeExtension',
+          extensionName: MJ_INBOX_GRAPH_EXTENSION_NAME,
+          ...baseFields,
+        }),
+      });
+      if (postRes.ok) {
+        updatedCount++;
+        continue;
+      }
+      if (postRes.status === 409) {
+        const patchUrl = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}/extensions/${encodeURIComponent(MJ_INBOX_GRAPH_EXTENSION_NAME)}`;
+        const patchRes = await fetch(patchUrl, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Prefer: 'IdType="ImmutableId"',
+          },
+          body: JSON.stringify(baseFields),
+        });
+        if (patchRes.ok) {
+          updatedCount++;
+          continue;
+        }
+        const patchErr = await patchRes.text().catch(() => '');
+        errors.push(
+          `Microsoft Graph correlation PATCH failed for '${id}' (HTTP ${patchRes.status}): ${patchErr.slice(0, 200).trim() || patchRes.statusText}`,
+        );
+        continue;
+      }
+      const postErr = await postRes.text().catch(() => '');
+      errors.push(
+        `Microsoft Graph correlation POST failed for '${id}' (HTTP ${postRes.status}): ${postErr.slice(0, 200).trim() || postRes.statusText}`,
+      );
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return {
+    Success: errors.length === 0,
+    PropagatedToSource: updatedCount > 0,
+    UpdatedCount: updatedCount,
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
 }
 
 function extractDelegatedAccessToken(credentials: ProviderCredentialsBase): string | null {
@@ -2826,6 +3329,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
     SupportsReactions: true,
+    SupportsSourceTags: false,
+    SupportsSourceCorrelationMetadata: false,
   };
 
   /**
@@ -3307,6 +3812,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
     SupportsReactions: true,
+    SupportsSourceTags: false,
+    SupportsSourceCorrelationMetadata: false,
   };
 
   public override async ToggleReaction(
@@ -3875,6 +4382,8 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsSourceTags: true,
+    SupportsSourceCorrelationMetadata: true,
   };
 
   public async SyncAccount(
@@ -3905,6 +4414,27 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       UseDraftSend: true,
     });
   }
+
+  public override async GetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxGetSourceTagsInput,
+  ): Promise<InboxGetSourceTagsResult> {
+    return graphGetSourceTags(ctx, input);
+  }
+
+  public override async SetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxSetSourceTagsInput,
+  ): Promise<InboxSetSourceTagsResult> {
+    return graphSetSourceTags(ctx, input);
+  }
+
+  public override async WriteSourceCorrelationMetadata(
+    ctx: InboxChannelProviderContext,
+    input: InboxSourceCorrelationInput,
+  ): Promise<InboxSourceCorrelationResult> {
+    return graphWriteSourceCorrelationMetadata(ctx, input);
+  }
 }
 
 @RegisterClass(BaseInboxChannelProvider, 'LocalJsonMultiSource')
@@ -3913,6 +4443,8 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   public readonly Capabilities: InboxChannelCapabilities = {
     ...BuildLocalJsonSourceCapabilities('Email'),
     SupportsReactions: true,
+    SupportsSourceTags: true,
+    SupportsSourceCorrelationMetadata: true,
   };
 
   public override async ToggleReaction(
@@ -3922,6 +4454,89 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     return { Success: true, PropagatedToSource: true };
   }
   private readonly overlayDrivers = new Map<string, LocalJsonCommunicationProvider>();
+  private readonly sourceTagsByKey = new Map<string, string[]>();
+  private readonly sourceCorrelationByKey = new Map<
+    string,
+    { MJThreadID: string; MJMessageID?: string; MJRecordUrl?: string }
+  >();
+
+  private buildLocalMetaKey(accountId: string, providerMessageId: string): string {
+    return `${accountId.trim().toLowerCase()}::${providerMessageId.trim()}`;
+  }
+
+  public override async GetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxGetSourceTagsInput,
+  ): Promise<InboxGetSourceTagsResult> {
+    const id = input.ProviderMessageID?.trim();
+    if (!id || IsPlaceholderProviderMessageId(id)) {
+      return { Success: true, Tags: [] };
+    }
+    const stored = this.sourceTagsByKey.get(this.buildLocalMetaKey(ctx.Account.ID, id)) ?? [];
+    return {
+      Success: true,
+      Tags: stored.map((Name) => ({ Name })),
+    };
+  }
+
+  public override async SetSourceTags(
+    ctx: InboxChannelProviderContext,
+    input: InboxSetSourceTagsInput,
+  ): Promise<InboxSetSourceTagsResult> {
+    const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+      (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+    );
+    if (realIds.length === 0) {
+      return { Success: true, PropagatedToSource: false, AppliedTags: [], UpdatedCount: 0 };
+    }
+    let lastApplied: string[] = [];
+    for (const id of realIds) {
+      const key = this.buildLocalMetaKey(ctx.Account.ID, id);
+      const existing = this.sourceTagsByKey.get(key) ?? [];
+      const merged = ComputeMergedSourceTags(existing, input.Tags, input.Mode);
+      this.sourceTagsByKey.set(key, merged);
+      lastApplied = merged;
+    }
+    return {
+      Success: true,
+      PropagatedToSource: true,
+      AppliedTags: lastApplied,
+      UpdatedCount: realIds.length,
+    };
+  }
+
+  public override async WriteSourceCorrelationMetadata(
+    ctx: InboxChannelProviderContext,
+    input: InboxSourceCorrelationInput,
+  ): Promise<InboxSourceCorrelationResult> {
+    const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+      (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+    );
+    if (realIds.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    for (const id of realIds) {
+      const key = this.buildLocalMetaKey(ctx.Account.ID, id);
+      this.sourceCorrelationByKey.set(key, {
+        MJThreadID: input.MJThreadID,
+        ...(input.MJMessageIDs?.[id] ? { MJMessageID: input.MJMessageIDs[id] } : {}),
+        ...(input.MJRecordUrl ? { MJRecordUrl: input.MJRecordUrl } : {}),
+      });
+    }
+    return {
+      Success: true,
+      PropagatedToSource: true,
+      UpdatedCount: realIds.length,
+    };
+  }
+
+  /** Read back stamped correlation metadata stored in-memory for a local message (primarily for deterministic verification). */
+  public GetStoredSourceCorrelation(
+    accountId: string,
+    providerMessageId: string,
+  ): { MJThreadID: string; MJMessageID?: string; MJRecordUrl?: string } | null {
+    return this.sourceCorrelationByKey.get(this.buildLocalMetaKey(accountId, providerMessageId)) ?? null;
+  }
 
   /**
    * Return accurate per-source {@link InboxChannelCapabilities} across all 4 virtual sources
@@ -3936,6 +4551,8 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
    */
   public ResetOverlays(): void {
     this.overlayDrivers.clear();
+    this.sourceTagsByKey.clear();
+    this.sourceCorrelationByKey.clear();
   }
 
   private resolveLocalDriver(channelType: MJInboxChannelTypeEntity, account: MJInboxAccountEntity): {
@@ -4060,6 +4677,11 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         IsRead: item.IsRead,
         IsArchived: item.IsArchived,
         ExtraMetadata: item.ExtraMetadata,
+        SourceTags: ComputeMergedSourceTags(
+          this.sourceTagsByKey.get(this.buildLocalMetaKey(ctx.Account.ID, item.ProviderMessageID)) ?? [],
+          item.SourceTags ?? [],
+          'add',
+        ),
         SkipDedupeCheck: true,
         CursorTimestampMs: item.CursorTimestampMs,
       };
@@ -5062,6 +5684,7 @@ interface NormalizedSyncItem {
   IsRead?: boolean;
   IsArchived?: boolean;
   ExtraMetadata?: Record<string, unknown>;
+  SourceTags?: string[];
   SkipDedupeCheck?: boolean;
   CursorTimestampMs: number | null;
   AlreadyPersisted?: boolean;
@@ -5084,6 +5707,7 @@ async function persistNormalizedSyncItems(
   let syncedThreads = 0;
   let syncedMessages = 0;
   const newMessageIds: string[] = [];
+  const sourceTagsByMessageId: Record<string, string[]> = {};
   const handledTimestampsMs: number[] = [];
   let earliestFailedMs: number | null = null;
   let hasFailedWithoutTimestamp = false;
@@ -5125,6 +5749,9 @@ async function persistNormalizedSyncItems(
         syncedMessages++;
         if (outcome.MessageID) newMessageIds.push(outcome.MessageID);
       }
+      if (outcome.MessageID && item.SourceTags && item.SourceTags.length > 0) {
+        sourceTagsByMessageId[outcome.MessageID] = item.SourceTags;
+      }
       if (item.CursorTimestampMs !== null) {
         handledTimestampsMs.push(item.CursorTimestampMs);
       }
@@ -5160,6 +5787,9 @@ async function persistNormalizedSyncItems(
     SyncedMessages: syncedMessages,
     NextCursorJSON: nextCursorJson,
     NewMessageIDs: newMessageIds,
+    ...(Object.keys(sourceTagsByMessageId).length > 0
+      ? { SourceTagsByMessageID: sourceTagsByMessageId }
+      : {}),
     ...(errorMessages.length > 0
       ? {
           ErrorMessage: errorMessages.join('; '),
@@ -5217,6 +5847,9 @@ async function persistFetchedMessages(
       SentAt: raw.SentAt ?? null,
       ReceivedAt: receivedAt,
       IsRead: isRead,
+      ...(sourceMeta?.SourceTags && sourceMeta.SourceTags.length > 0
+        ? { SourceTags: sourceMeta.SourceTags }
+        : {}),
       CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : null,
     });
   }

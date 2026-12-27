@@ -898,6 +898,8 @@ export interface InboxUpdateAccountSyncPolicyInput {
   IncludedFolders?: string[];
   IsActive?: boolean;
   ResetCursor?: boolean;
+  SyncTagsToSource?: boolean;
+  WriteCorrelationIdToSource?: boolean;
 }
 
 export interface InboxUpdateAccountSyncPolicyOutput {
@@ -905,6 +907,8 @@ export interface InboxUpdateAccountSyncPolicyOutput {
   AccountID: string;
   IsActive?: boolean;
   IncludedFoldersJSON?: string;
+  SyncTagsToSource?: boolean;
+  WriteCorrelationIdToSource?: boolean;
   ErrorMessage?: string;
 }
 
@@ -926,6 +930,56 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       AccountID: res.AccountID,
       IsActive: res.IsActive,
       IncludedFoldersJSON: res.IncludedFolders ? JSON.stringify(res.IncludedFolders) : undefined,
+      SyncTagsToSource: res.SyncTagsToSource,
+      WriteCorrelationIdToSource: res.WriteCorrelationIdToSource,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxSetThreadTagsInput {
+  ThreadID: string;
+  Tags: string[];
+  Mode?: 'add' | 'remove' | 'replace';
+}
+
+export interface InboxSetThreadTagsOutput {
+  Success: boolean;
+  ThreadID: string;
+  TagsJSON?: string;
+  PropagatedToSource?: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SetThreadTags')
+export class InboxSetThreadTagsServerOperation extends BaseRemotableOperation<
+  InboxSetThreadTagsInput,
+  InboxSetThreadTagsOutput
+> {
+  public readonly OperationKey = 'Inbox.SetThreadTags';
+
+  protected override async InternalExecute(
+    input: InboxSetThreadTagsInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSetThreadTagsOutput> {
+    const mode: 'add' | 'remove' | 'replace' =
+      input.Mode === 'remove' || input.Mode === 'replace' ? input.Mode : 'add';
+    const tags = Array.isArray(input.Tags)
+      ? input.Tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      : [];
+    const res = await getSharedInboxService().SetThreadTags(
+      provider,
+      user,
+      input.ThreadID,
+      tags,
+      mode,
+    );
+    return {
+      Success: res.Success,
+      ThreadID: res.ThreadID,
+      TagsJSON: JSON.stringify(res.Tags ?? []),
+      PropagatedToSource: res.PropagatedToSource,
       ErrorMessage: res.ErrorMessage,
     };
   }

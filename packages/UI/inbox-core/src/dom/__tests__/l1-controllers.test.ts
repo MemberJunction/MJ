@@ -6400,4 +6400,85 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
       ctrl.Destroy();
     }
   });
+
+  it('renders source tag & correlation sync toggles in Settings -> AI & Categories and thread tag pills with add/remove', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    data.ChannelTypes[0]!.Capabilities = {
+      ...data.ChannelTypes[0]!.Capabilities,
+      SupportsSourceTags: true,
+      SupportsSourceCorrelationMetadata: true,
+    };
+    data.Accounts[0] = {
+      ...data.Accounts[0]!,
+      SyncTagsToSource: true,
+      WriteCorrelationIdToSource: true,
+    };
+
+    const updatePolicySpy = vi.fn().mockImplementation(async (req: { AccountID: string; SyncTagsToSource?: boolean; WriteCorrelationIdToSource?: boolean }) => ({
+      Success: true,
+      AccountID: req.AccountID,
+      SyncTagsToSource: req.SyncTagsToSource ?? true,
+      WriteCorrelationIdToSource: req.WriteCorrelationIdToSource ?? true,
+    }));
+    const setTagsSpy = vi.fn().mockImplementation(async (req: { ThreadID: string; Tags: string[]; Mode: 'add' | 'remove' | 'replace' }) => ({
+      Success: true,
+      ThreadID: req.ThreadID,
+      Tags: req.Mode === 'add' ? ['Renewals', ...req.Tags] : [],
+      PropagatedToSource: true,
+    }));
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnUpdateAccountSyncPolicy: updatePolicySpy,
+        OnSetThreadTags: setTagsSpy,
+      },
+    });
+    ctrl.Mount(host);
+    try {
+      // 1. Existing tag renders in thread detail & thread list
+      expect(host.querySelectorAll('[data-testid="inbox-thread-tag-pill"]')).toHaveLength(1);
+      expect(host.querySelector('[data-testid="inbox-thread-tag-pill"]')?.textContent).toContain('Renewals');
+      expect(host.querySelector('[data-testid="inbox-list-tag-pill"]')?.textContent).toBe('Renewals');
+
+      // 2. Quick + Tag adds a new tag via OnSetThreadTags
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-add-tag-btn"]')!.click();
+      const input = host.querySelector<HTMLInputElement>('[data-testid="inbox-thread-add-tag-input"]')!;
+      input.value = 'Funny Message';
+      input.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-add-tag-submit"]')!.click();
+      await flushMicrotasks();
+      expect(setTagsSpy).toHaveBeenCalledWith({
+        ThreadID: 'thread-1',
+        Tags: ['Funny Message'],
+        Mode: 'add',
+      });
+      expect(host.querySelectorAll('[data-testid="inbox-thread-tag-pill"]')).toHaveLength(2);
+
+      // 3. Clicking × on a tag removes it via OnSetThreadTags
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-tag-remove-Renewals"]')!.click();
+      await flushMicrotasks();
+      expect(setTagsSpy).toHaveBeenLastCalledWith({
+        ThreadID: 'thread-1',
+        Tags: ['Renewals'],
+        Mode: 'remove',
+      });
+
+      // 4. Settings -> AI & Categories shows both Source Tag & Correlation Sync toggles and calls OnUpdateAccountSyncPolicy
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-source-sync-section"]')).not.toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-sync-tags-acct-1-off"]')!.click();
+      await flushMicrotasks();
+      expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-1', SyncTagsToSource: false });
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-write-corr-acct-1-off"]')!.click();
+      await flushMicrotasks();
+      expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-1', WriteCorrelationIdToSource: false });
+    } finally {
+      ctrl.Destroy();
+    }
+  });
 });

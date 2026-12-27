@@ -57,6 +57,8 @@ export interface InboxChannelCapabilitiesModel {
   CachePolicy: 'NoCache' | 'EncryptedBodyCache';
   ExternalAudienceAware: boolean;
   SupportsReactions?: boolean;
+  SupportsSourceTags?: boolean;
+  SupportsSourceCorrelationMetadata?: boolean;
 }
 
 /** Registered channel provider type (`MJ: Inbox Channel Types`). */
@@ -90,6 +92,10 @@ export interface InboxAccountModel {
   GroupLabel?: string | null;
   /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
   IncludedFolders?: string[];
+  /** Whether MJ tags/categories mirror back to the source channel (e.g. Outlook categories). */
+  SyncTagsToSource?: boolean;
+  /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
+  WriteCorrelationIdToSource?: boolean;
 }
 
 /** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
@@ -136,6 +142,8 @@ export interface InboxUpdateAccountSyncPolicyRequest {
   IncludedFolders?: string[];
   IsActive?: boolean;
   ResetCursor?: boolean;
+  SyncTagsToSource?: boolean;
+  WriteCorrelationIdToSource?: boolean;
 }
 
 /** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
@@ -144,6 +152,24 @@ export interface InboxUpdateAccountSyncPolicyResult {
   AccountID: string;
   IsActive?: boolean;
   IncludedFolders?: string[];
+  SyncTagsToSource?: boolean;
+  WriteCorrelationIdToSource?: boolean;
+  ErrorMessage?: string | null;
+}
+
+/** Request payload for `Inbox.SetThreadTags`. */
+export interface InboxSetThreadTagsRequest {
+  ThreadID: string;
+  Tags: string[];
+  Mode: 'add' | 'remove' | 'replace';
+}
+
+/** Result returned by host `OnSetThreadTags` callback (`Inbox.SetThreadTags`). */
+export interface InboxSetThreadTagsResult {
+  Success: boolean;
+  ThreadID: string;
+  Tags?: string[];
+  PropagatedToSource?: boolean;
   ErrorMessage?: string | null;
 }
 

@@ -38,6 +38,8 @@ import type {
   InboxParticipantModel,
   InboxRecordPreviewSaveRequest,
   InboxRecordPreviewSaveResult,
+  InboxSetThreadTagsRequest,
+  InboxSetThreadTagsResult,
   InboxThreadActionKind,
   InboxThreadModel,
   InboxThreadViewMode,
@@ -87,6 +89,8 @@ export interface InboxThreadDetailControllerOptions {
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  /** Optional native thread tag add/remove/replace callback (`Inbox.SetThreadTags`, mirroring to source when enabled). */
+  OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   /** Optional callback fetching attachment bytes on demand (`Inbox.GetAttachmentContent`). */
   OnGetAttachmentContent?: (
     messageID: string,
@@ -147,6 +151,9 @@ export class MJInboxThreadDetailController {
   private collapsedTriageSummaryThreads = new Set<string>();
   private readonly discardingMessageIds = new Set<string>();
   private participantsPopoverOpen = false;
+  private isAddingTag = false;
+  private tagInputDraft = '';
+  private isSavingTags = false;
   /** Optimistic local overrides for message reactions keyed by lowercase message ID. */
   private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
   private readonly pendingReactionKeys = new Set<string>();
@@ -218,6 +225,9 @@ export class MJInboxThreadDetailController {
     this.options = { ...this.options, ...next };
     if (!sameThread) {
       this.participantsPopoverOpen = false;
+      this.isAddingTag = false;
+      this.tagInputDraft = '';
+      this.isSavingTags = false;
       this.optimisticReactionsByMsgId.clear();
     }
     if (!sameThread || next.InspectorCollapsed) {
@@ -463,6 +473,11 @@ export class MJInboxThreadDetailController {
     }
     header.appendChild(this.buildMetadata(doc, thread));
 
+    const tagBar = this.buildTagBar(doc, thread);
+    if (tagBar) {
+      header.appendChild(tagBar);
+    }
+
     // Strictly 0px when untriaged — only render triage strip once AI triage metadata exists.
     if (thread.TriagePriority || thread.TriageCategoryName || thread.TriageSummary) {
       header.appendChild(this.buildTriageStrip(doc, thread));
@@ -676,6 +691,150 @@ export class MJInboxThreadDetailController {
       meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
     }
     return meta;
+  }
+
+  private buildTagBar(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const tags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
+    const canEdit = Boolean(this.options.OnSetThreadTags);
+    if (tags.length === 0 && !canEdit) {
+      return null;
+    }
+
+    const bar = CreateEl(doc, 'div', 'mj-inbox-tag-bar');
+    bar.dataset['testid'] = 'inbox-thread-tags-bar';
+
+    for (const tag of tags) {
+      const pill = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-tag');
+      pill.dataset['testid'] = 'inbox-thread-tag-pill';
+      pill.dataset['tag'] = tag;
+      const icon = CreateEl(doc, 'i', 'fa-solid fa-tag');
+      icon.setAttribute('aria-hidden', 'true');
+      pill.append(icon, CreateEl(doc, 'span', undefined, tag));
+      if (canEdit) {
+        const removeBtn = doc.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'mj-inbox-chip-tag-remove';
+        removeBtn.textContent = '×';
+        removeBtn.disabled = this.isSavingTags;
+        removeBtn.setAttribute('aria-label', `Remove tag ${tag}`);
+        removeBtn.dataset['testid'] = `inbox-thread-tag-remove-${tag}`;
+        this.listeners.Add(removeBtn, 'click', () => {
+          void this.handleSetThreadTags(thread.ID, [tag], 'remove');
+        });
+        pill.appendChild(removeBtn);
+      }
+      bar.appendChild(pill);
+    }
+
+    if (canEdit) {
+      if (this.isAddingTag) {
+        const form = CreateEl(doc, 'form', 'mj-inbox-tag-add-form');
+        const input = doc.createElement('input');
+        input.type = 'text';
+        input.className = 'mj-inbox-input mj-inbox-tag-add-input';
+        input.placeholder = 'Tag name...';
+        input.value = this.tagInputDraft;
+        input.disabled = this.isSavingTags;
+        input.dataset['testid'] = 'inbox-thread-add-tag-input';
+        input.setAttribute('aria-label', 'New tag name');
+        this.listeners.Add(input, 'input', () => {
+          this.tagInputDraft = input.value;
+        });
+        const submitNewTag = (): void => {
+          const trimmed = this.tagInputDraft.trim();
+          if (!trimmed) return;
+          void this.handleSetThreadTags(thread.ID, [trimmed], 'add');
+        };
+        this.listeners.Add(input, 'keydown', (evt) => {
+          const key = (evt as KeyboardEvent).key;
+          if (key === 'Escape') {
+            evt.preventDefault();
+            this.isAddingTag = false;
+            this.tagInputDraft = '';
+            this.Render();
+          } else if (key === 'Enter') {
+            evt.preventDefault();
+            submitNewTag();
+          }
+        });
+        const submitBtn = CreateBtn(
+          doc,
+          'mj-inbox-btn-subtle mj-inbox-tag-add-submit',
+          this.isSavingTags ? 'Adding…' : 'Add',
+          'inbox-thread-add-tag-submit',
+        );
+        submitBtn.disabled = this.isSavingTags;
+        this.listeners.Add(submitBtn, 'click', () => {
+          submitNewTag();
+        });
+        const cancelBtn = CreateBtn(
+          doc,
+          'mj-inbox-icon-btn mj-inbox-tag-add-cancel',
+          '×',
+          'inbox-thread-add-tag-cancel',
+        );
+        cancelBtn.setAttribute('aria-label', 'Cancel adding tag');
+        this.listeners.Add(cancelBtn, 'click', () => {
+          this.isAddingTag = false;
+          this.tagInputDraft = '';
+          this.Render();
+        });
+        this.listeners.Add(form, 'submit', (evt) => {
+          evt.preventDefault();
+          submitNewTag();
+        });
+        form.append(input, submitBtn, cancelBtn);
+        bar.appendChild(form);
+      } else {
+        const addBtn = CreateBtn(
+          doc,
+          'mj-inbox-tag-add-btn',
+          '+ Tag',
+          'inbox-thread-add-tag-btn',
+        );
+        addBtn.disabled = this.isSavingTags;
+        this.listeners.Add(addBtn, 'click', () => {
+          this.isAddingTag = true;
+          this.tagInputDraft = '';
+          this.Render();
+          const inputEl = this.contentHostEl?.querySelector<HTMLInputElement>(
+            '[data-testid="inbox-thread-add-tag-input"]',
+          );
+          inputEl?.focus();
+        });
+        bar.appendChild(addBtn);
+      }
+    }
+
+    return bar;
+  }
+
+  private async handleSetThreadTags(
+    threadID: string,
+    tags: string[],
+    mode: 'add' | 'remove' | 'replace',
+  ): Promise<void> {
+    if (!this.options.OnSetThreadTags || this.isSavingTags) return;
+    this.isSavingTags = true;
+    this.Render();
+    try {
+      const res = await this.options.OnSetThreadTags({ ThreadID: threadID, Tags: tags, Mode: mode });
+      if (res.Success) {
+        if (mode === 'add') {
+          this.isAddingTag = false;
+          this.tagInputDraft = '';
+        }
+      } else if (res.ErrorMessage) {
+        this.options.OnNotifyError?.(res.ErrorMessage);
+      }
+    } catch (err) {
+      this.options.OnNotifyError?.(err instanceof Error ? err.message : 'Unable to update tags.');
+    } finally {
+      this.isSavingTags = false;
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
   }
 
   private buildTriageStrip(doc: Document, thread: InboxThreadModel): HTMLElement {

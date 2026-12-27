@@ -85,6 +85,8 @@ import {
   type InboxSearchResultItem,
   type InboxSendDraftSubmission,
   type InboxSendResultModel,
+  type InboxSetThreadTagsRequest,
+  type InboxSetThreadTagsResult,
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
@@ -198,6 +200,7 @@ export interface InboxWorkspaceControllerCallbacks {
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
@@ -944,6 +947,9 @@ export class MJInboxWorkspaceController {
       OnTriageThread: this.callbacks.OnTriageThread
         ? (threadID) => this.runTriageForThread(threadID)
         : undefined,
+      OnSetThreadTags: this.callbacks.OnSetThreadTags
+        ? (request) => this.handleSetThreadTags(request)
+        : undefined,
       OnEditCancelledMessage: (thread, message) => this.handleEditCancelledMessage(thread, message),
       OnDiscardCancelledMessage: (thread, message) =>
         this.handleDiscardCancelledMessage(thread, message),
@@ -1147,6 +1153,7 @@ export class MJInboxWorkspaceController {
       DraftPromptOptions: this.data.DraftPromptOptions,
       Threads: this.data.Threads,
       ChannelTypes: this.data.ChannelTypes,
+      Accounts: this.data.Accounts,
       LayoutPrefs: this.layoutPrefs,
       Categories: this.data.Categories ?? [],
       TriageSteering: this.data.TriageSteering ?? '',
@@ -1155,6 +1162,9 @@ export class MJInboxWorkspaceController {
         void this.handleUndoDelayChange(seconds);
       },
       OnResetLayout: () => this.changeLayout(NormalizeInboxLayoutPrefs(null)),
+      OnUpdateAccountSyncPolicy: this.callbacks.OnUpdateAccountSyncPolicy
+        ? (req) => this.handleUpdateAccountSyncPolicy(req)
+        : undefined,
       OnSaveTriageSteering: this.callbacks.OnSaveTriageSteering
         ? async (steering) => {
             const ok = await this.callbacks.OnSaveTriageSteering!(steering);
@@ -1875,6 +1885,12 @@ export class MJInboxWorkspaceController {
               ...account,
               IsActive: res.IsActive ?? request.IsActive ?? account.IsActive,
               IncludedFolders: res.IncludedFolders ?? request.IncludedFolders ?? account.IncludedFolders,
+              SyncTagsToSource:
+                res.SyncTagsToSource ?? request.SyncTagsToSource ?? account.SyncTagsToSource,
+              WriteCorrelationIdToSource:
+                res.WriteCorrelationIdToSource ??
+                request.WriteCorrelationIdToSource ??
+                account.WriteCorrelationIdToSource,
             }
           : account,
       );
@@ -1891,9 +1907,56 @@ export class MJInboxWorkspaceController {
         this.pushToast(request.IsActive ? 'Account shown in Inbox.' : 'Account hidden from Inbox.', 'info');
       } else if (Array.isArray(request.IncludedFolders)) {
         this.pushToast(`Updated sync folders (${request.IncludedFolders.join(', ')}).`, 'success');
+      } else if (typeof request.SyncTagsToSource === 'boolean') {
+        this.pushToast(
+          request.SyncTagsToSource
+            ? 'Source tag write-back enabled.'
+            : 'Source tag write-back disabled.',
+          'info',
+        );
+      } else if (typeof request.WriteCorrelationIdToSource === 'boolean') {
+        this.pushToast(
+          request.WriteCorrelationIdToSource
+            ? 'Source correlation ID stamping enabled.'
+            : 'Source correlation ID stamping disabled.',
+          'info',
+        );
       }
     } else if (res.ErrorMessage) {
       this.pushToast(res.ErrorMessage, 'error');
+    }
+    return res;
+  }
+
+  private async handleSetThreadTags(
+    request: InboxSetThreadTagsRequest,
+  ): Promise<InboxSetThreadTagsResult> {
+    if (!this.callbacks.OnSetThreadTags) {
+      return {
+        Success: false,
+        ThreadID: request.ThreadID,
+        ErrorMessage: 'Thread tagging is unavailable.',
+      };
+    }
+    const res = await this.callbacks.OnSetThreadTags(request);
+    if (res.Success && !this.isDestroyed) {
+      this.data.Threads = this.data.Threads.map((t) => {
+        if (!InboxIdsEqual(t.ID, request.ThreadID)) return t;
+        const nextTags = Array.isArray(res.Tags)
+          ? res.Tags
+          : request.Mode === 'remove'
+            ? t.Tags.filter(
+                (existing) =>
+                  !request.Tags.some((rem) => rem.trim().toLowerCase() === existing.trim().toLowerCase()),
+              )
+            : request.Mode === 'replace'
+              ? [...request.Tags]
+              : [...new Set([...t.Tags, ...request.Tags])];
+        return { ...t, Tags: nextTags };
+      });
+      this.syncView(false);
+    } else if (!res.Success && res.ErrorMessage) {
+      this.pushToast(`Failed to update tags: ${res.ErrorMessage}`, 'error');
     }
     return res;
   }

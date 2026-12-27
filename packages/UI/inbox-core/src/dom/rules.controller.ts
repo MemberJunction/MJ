@@ -27,6 +27,7 @@ import {
 } from '../events/inbox-events.js';
 import {
   NormalizeInboxLayoutPrefs,
+  type InboxAccountModel,
   type InboxCategoryOptionModel,
   type InboxChannelTypeModel,
   type InboxEffectiveGovernanceState,
@@ -39,6 +40,8 @@ import {
   type InboxRuleSaveResult,
   type InboxSearchResultItem,
   type InboxThreadModel,
+  type InboxUpdateAccountSyncPolicyRequest,
+  type InboxUpdateAccountSyncPolicyResult,
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import {
@@ -76,6 +79,7 @@ export interface InboxRulesControllerOptions {
   DraftPromptOptions: InboxPromptOptionModel[];
   Threads: InboxThreadModel[];
   ChannelTypes: InboxChannelTypeModel[];
+  Accounts?: InboxAccountModel[];
   LayoutPrefs?: InboxWorkspaceLayoutPrefs;
   Categories?: InboxCategoryOptionModel[];
   TriageSteering?: string | null;
@@ -83,6 +87,9 @@ export interface InboxRulesControllerOptions {
   OnUndoDelayChange?: (seconds: number) => void;
   OnResetLayout?: () => void;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
+  OnUpdateAccountSyncPolicy?: (
+    request: InboxUpdateAccountSyncPolicyRequest,
+  ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnClose?: () => void;
   OnBeforeRuleSave?: (args: BeforeRuleSaveEventArgs) => void;
   OnAfterRuleSave?: (args: AfterRuleSaveEventArgs) => void;
@@ -125,6 +132,7 @@ export class MJInboxRulesController {
   private steeringDraft = '';
   private steeringStatus: string | null = null;
   private isSavingSteering = false;
+  private readonly savingSourceSyncAccountIds = new Set<string>();
 
   // Unified search state
   private searchQuery = '';
@@ -167,6 +175,7 @@ export class MJInboxRulesController {
         : this.options.DraftPromptOptions,
       Threads: next.Threads ? [...next.Threads] : this.options.Threads,
       ChannelTypes: next.ChannelTypes ? [...next.ChannelTypes] : this.options.ChannelTypes,
+      Accounts: next.Accounts ? [...next.Accounts] : this.options.Accounts,
     };
     const enteringGovernance =
       this.options.IsOpen &&
@@ -178,9 +187,11 @@ export class MJInboxRulesController {
     if (enteringGovernance || (next.Governance && (!wasOpen || this.options.Mode !== 'governance'))) {
       this.resetGovernanceDraft(this.options.Governance.EffectivePolicy);
     }
-    // Re-render live when Display & Layout prefs change while Display tab is open; otherwise avoid clobbering form inputs.
+    // Re-render live when Display & Layout prefs or Account source-sync flags change while the matching tab is open; otherwise avoid clobbering form inputs.
     if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && next.Mode === undefined) {
       if (this.options.Mode === 'display' && next.LayoutPrefs) {
+        this.Render();
+      } else if (this.options.Mode === 'ai' && next.Accounts) {
         this.Render();
       }
       return;
@@ -646,6 +657,11 @@ export class MJInboxRulesController {
     }
     body.appendChild(steeringSection);
 
+    const sourceSyncSection = this.buildSourceSyncSection(doc);
+    if (sourceSyncSection) {
+      body.appendChild(sourceSyncSection);
+    }
+
     const catSection = CreateEl(doc, 'div', 'mj-inbox-settings-section');
     catSection.append(
       CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Active Triage Categories'),
@@ -675,6 +691,171 @@ export class MJInboxRulesController {
       catSection.appendChild(catList);
     }
     body.appendChild(catSection);
+  }
+
+  private buildSourceSyncSection(doc: Document): HTMLElement | null {
+    const accounts = this.options.Accounts ?? [];
+    const capableAccounts = accounts.filter((acct) => {
+      const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
+      const supportsTags =
+        ch?.Capabilities.SupportsSourceTags ??
+        (acct.DriverClass === 'OutlookGraph' ||
+          acct.DriverClass === 'SharedMailbox' ||
+          acct.DriverClass === 'LocalJsonMultiSource');
+      const supportsCorr =
+        ch?.Capabilities.SupportsSourceCorrelationMetadata ??
+        (acct.DriverClass === 'OutlookGraph' ||
+          acct.DriverClass === 'SharedMailbox' ||
+          acct.DriverClass === 'LocalJsonMultiSource');
+      return supportsTags || supportsCorr;
+    });
+    if (capableAccounts.length === 0) {
+      return null;
+    }
+
+    const section = CreateEl(doc, 'div', 'mj-inbox-settings-section');
+    section.dataset['testid'] = 'inbox-source-sync-section';
+    section.append(
+      CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Source Tag & Correlation Sync'),
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Control whether MemberJunction mirrors tags back to your source mailbox (e.g. Outlook categories) and writes MJ correlation IDs to source message metadata.',
+      ),
+    );
+
+    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    for (const acct of capableAccounts) {
+      const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
+      const supportsTags =
+        ch?.Capabilities.SupportsSourceTags ??
+        (acct.DriverClass === 'OutlookGraph' ||
+          acct.DriverClass === 'SharedMailbox' ||
+          acct.DriverClass === 'LocalJsonMultiSource');
+      const supportsCorr =
+        ch?.Capabilities.SupportsSourceCorrelationMetadata ??
+        (acct.DriverClass === 'OutlookGraph' ||
+          acct.DriverClass === 'SharedMailbox' ||
+          acct.DriverClass === 'LocalJsonMultiSource');
+      const isSaving = this.savingSourceSyncAccountIds.has(acct.ID.toLowerCase());
+      const acctSuffix = capableAccounts.length > 1 ? ` (${acct.DisplayLabel})` : '';
+
+      if (supportsTags) {
+        const enabled = acct.SyncTagsToSource ?? true;
+        list.appendChild(
+          this.buildSourceSyncToggleRow(
+            doc,
+            `Sync MJ tags back to source${acctSuffix}`,
+            'Mirror AI triage tags, rules, and manual tags to source categories (e.g. Outlook categories).',
+            enabled,
+            isSaving || !this.options.OnUpdateAccountSyncPolicy,
+            `inbox-pref-sync-tags-${acct.ID}`,
+            (nextVal) => {
+              void this.handleUpdateSourceSyncFlag(acct.ID, { SyncTagsToSource: nextVal });
+            },
+          ),
+        );
+      }
+
+      if (supportsCorr) {
+        const enabled = acct.WriteCorrelationIdToSource ?? true;
+        list.appendChild(
+          this.buildSourceSyncToggleRow(
+            doc,
+            `Write MJ correlation ID to source metadata${acctSuffix}`,
+            'Stamp each synced source message once with its MJ Thread & Message ID for cross-system traceability.',
+            enabled,
+            isSaving || !this.options.OnUpdateAccountSyncPolicy,
+            `inbox-pref-write-corr-${acct.ID}`,
+            (nextVal) => {
+              void this.handleUpdateSourceSyncFlag(acct.ID, { WriteCorrelationIdToSource: nextVal });
+            },
+          ),
+        );
+      }
+    }
+
+    section.appendChild(list);
+    return section;
+  }
+
+  private buildSourceSyncToggleRow(
+    doc: Document,
+    title: string,
+    description: string,
+    enabled: boolean,
+    disabled: boolean,
+    testIdPrefix: string,
+    onChange: (nextValue: boolean) => void,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row');
+    row.dataset['testid'] = `${testIdPrefix}-row`;
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    info.append(
+      CreateEl(doc, 'strong', undefined, title),
+      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', description),
+    );
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', title);
+
+    const onBtn = CreateBtn(doc, 'mj-inbox-view-mode', 'On', `${testIdPrefix}-on`);
+    onBtn.setAttribute('aria-pressed', String(enabled));
+    onBtn.disabled = disabled;
+    this.listeners.Add(onBtn, 'click', () => {
+      if (!enabled && !disabled) onChange(true);
+    });
+
+    const offBtn = CreateBtn(doc, 'mj-inbox-view-mode', 'Off', `${testIdPrefix}-off`);
+    offBtn.setAttribute('aria-pressed', String(!enabled));
+    offBtn.disabled = disabled;
+    this.listeners.Add(offBtn, 'click', () => {
+      if (enabled && !disabled) onChange(false);
+    });
+
+    group.append(onBtn, offBtn);
+    row.append(info, group);
+    return row;
+  }
+
+  private async handleUpdateSourceSyncFlag(
+    accountID: string,
+    patch: { SyncTagsToSource?: boolean; WriteCorrelationIdToSource?: boolean },
+  ): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const key = accountID.toLowerCase();
+    if (this.savingSourceSyncAccountIds.has(key)) return;
+    this.savingSourceSyncAccountIds.add(key);
+    this.Render();
+    try {
+      const res = await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: accountID,
+        ...patch,
+      });
+      if (res.Success && this.options.Accounts) {
+        this.options.Accounts = this.options.Accounts.map((a) =>
+          InboxIdsEqual(a.ID, accountID)
+            ? {
+                ...a,
+                ...(typeof res.SyncTagsToSource === 'boolean'
+                  ? { SyncTagsToSource: res.SyncTagsToSource }
+                  : typeof patch.SyncTagsToSource === 'boolean'
+                    ? { SyncTagsToSource: patch.SyncTagsToSource }
+                    : {}),
+                ...(typeof res.WriteCorrelationIdToSource === 'boolean'
+                  ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
+                  : typeof patch.WriteCorrelationIdToSource === 'boolean'
+                    ? { WriteCorrelationIdToSource: patch.WriteCorrelationIdToSource }
+                    : {}),
+              }
+            : a,
+        );
+      }
+    } finally {
+      this.savingSourceSyncAccountIds.delete(key);
+      this.Render();
+    }
   }
 
   private async handleSaveTriageSteering(): Promise<void> {
