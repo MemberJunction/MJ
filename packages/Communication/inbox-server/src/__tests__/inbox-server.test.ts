@@ -970,6 +970,27 @@ function createStrictInMemoryProvider(opts: {
           const allowed = new Set(idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
           filtered = filtered.filter((r) => allowed.has(String(r.ID).toLowerCase()));
         }
+        const lowerInClauses = [...f.matchAll(/LOWER\((\w+)\)\s+IN\s*\(([^)]+)\)/gi)];
+        if (lowerInClauses.length > 0) {
+          recognized = true;
+          const isOrCombined = /\bOR\b/i.test(f);
+          const parseInValues = (rawList: string): Set<string> =>
+            new Set(
+              rawList
+                .split(',')
+                .map((s) => s.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase())
+                .filter(Boolean),
+            );
+          const matchers = lowerInClauses.map((m) => ({
+            field: m[1]!,
+            allowed: parseInValues(m[2]!),
+          }));
+          filtered = filtered.filter((r) =>
+            isOrCombined
+              ? matchers.some(({ field, allowed }) => allowed.has(String(r[field] ?? '').trim().toLowerCase()))
+              : matchers.every(({ field, allowed }) => allowed.has(String(r[field] ?? '').trim().toLowerCase())),
+          );
+        }
         if (!recognized) {
           throw new Error(`Strict test mock encountered unrecognized ExtraFilter on '${params.EntityName}': ${f}`);
         }

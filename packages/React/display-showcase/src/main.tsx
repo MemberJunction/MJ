@@ -1,3 +1,4 @@
+import '@memberjunction/connected-accounts-core/styles/styles.css';
 import '@fortawesome/fontawesome-free/css/all.min.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -5,6 +6,7 @@ import '@memberjunction/ui-primitives-core/styles/tokens.css';
 import '@memberjunction/display-core/display-tokens.css';
 import '@memberjunction/display-react/display-react.css';
 import '@memberjunction/forms-core/forms.css';
+import '@memberjunction/html-editor-core/styles.css';
 import '@memberjunction/inbox-core/inbox-tokens.css';
 import '@memberjunction/inbox-core/inbox-widgets.css';
 import '@memberjunction/record-preview-core/styles.css';

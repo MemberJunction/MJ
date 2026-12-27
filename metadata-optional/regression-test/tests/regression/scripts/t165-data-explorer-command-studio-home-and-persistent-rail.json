@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "fcf17b1d",
-  "RecordedAt": "2026-12-13T22:21:55.556Z",
+  "RecordedAt": "2026-12-26T23:51:10.407Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The Data Explorer Home and persistent left rail are loaded. I have verified the 4 KPI stat tiles, absence of an AI spotlight omnibox, Day-0 onboarding cards, and the left rail components. Now I will t",
+      "Instruction": "A Welcome to MemberJunction tour modal is blocking the view. I will click 'Not now' (index 65) to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and I can clearly see the Data Explorer Home canvas and expanded left rail. I have verified the left rail has the filter box, mode switcher (By App / Favs / A-Z), Worksp",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -40,7 +63,33 @@
       }
     },
     {
-      "Instruction": "The 'Favs' tab is now active, showing 'No favorite entities yet.' Next, I will click 'A–Z' (index 16) to verify the A–Z mode in the left rail.",
+      "Instruction": "Clicking 'Favs' worked: the left rail now shows 'ENTITIES 0' and 'No favorite entities yet.' A guided tour popup appeared at the bottom. I will click 'Not now' (index 32) to dismiss it, then click 'A–",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Favs' worked: the left rail now shows 'ENTITIES 0' and 'No favorite entities yet.' A guided tour popup appeared at the bottom. I will click 'Not now' (index 32) to dismiss it, then click 'A–",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -61,38 +110,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The A–Z mode is now active: the entity list is alphabetized (Access Control Rules, Accounting Company Profiles, ...) with a 746 count. Next, I'll switch back to By App to verify that mode, then type '",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "By App",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
-          "Scope": "group:Entity list grouping",
-          "BoundingBox": {
-            "XMin": 13,
-            "YMin": 155,
-            "XMax": 96,
-            "YMax": 175
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "By App mode is active. Next, I'll type 'AI Models' into the left rail filter box (index 13) to verify instant filtering.",
+      "Instruction": "The A–Z mode in the left rail works and displays the 832 entities alphabetically (Access Control Rules, Accounting Company Profil..., Action Authorizations, etc.). Now I will type 'AI Models' into the",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -100,7 +122,7 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter 746 entities or views...",
+          "Name": "Filter 832 entities or views...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 10,
@@ -117,57 +139,7 @@
       }
     },
     {
-      "Instruction": "The rail filter 'AI Models' is typed and instantly filtered the entity tree to 9 entities, showing AI Models under Admin (Deprecated) and AI groups. Next I clear the filter using the clear (X) button.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Clear filter",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 243,
-            "YMin": 108,
-            "XMax": 265,
-            "YMax": 130
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "The filter is cleared and all 746 entities are visible. Now I will type 'AI Models' into the left rail filter box (index 13) so I can click 'AI Models' under the AI group to open the ViewWorkspace gri",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "type",
-        "Text": "AI Models",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Filter 746 entities or views...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 10,
-            "YMin": 104,
-            "XMax": 269,
-            "YMax": 134
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "The rail filter 'AI Models' is applied and the tree shows the two AI Models entries (Admin (Deprecated) and AI). Next I'll click the 'AI Models' entity under the AI group to open the ViewWorkspace gri",
+      "Instruction": "Instant filtering worked: typing 'AI Models' filtered the list from 832 down to 9 entities including 'AI Models'. I will click 'AI Models' (index 29) in the left rail to transition into the live ViewW",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -176,12 +148,12 @@
         "Target": {
           "Role": "button",
           "Name": "Catalog of all AI Models configured in the system",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[2]/div[2]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[8]",
           "BoundingBox": {
-            "XMin": 36,
-            "YMin": 429,
+            "XMin": 8,
+            "YMin": 538,
             "XMax": 269,
-            "YMax": 457
+            "YMax": 566
           }
         }
       },
@@ -195,7 +167,7 @@
       }
     },
     {
-      "Instruction": "The ViewWorkspace grid for MJ: AI Models is loaded and the URL has updated with ?entity=MJ:%20AI%20Models. Now I will reload the page to verify the entity workspace restores cleanly.",
+      "Instruction": "The MJ: AI Models live ViewWorkspace grid has loaded (310 records) and the URL has updated to include ?entity=MJ:%20AI%20Models. Now I will reload the page to verify the entity workspace restores clea",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "refresh"

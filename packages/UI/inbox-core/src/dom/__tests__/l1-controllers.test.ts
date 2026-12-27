@@ -8,6 +8,7 @@ import {
 } from '../../index.js';
 import {
   MJInboxAttachModalController,
+  MJInboxAttachmentPreviewModal,
   MJInboxChannelRegistryController,
   MJInboxComposeModalController,
   MJInboxComposerController,
@@ -6826,6 +6827,372 @@ describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities',
       expect(host.querySelector('[data-testid="inbox-rollback-status"]')?.textContent).toContain(
         'Restored prior plan (2 rules restored, 1 deactivated)',
       );
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+});
+
+function buildStoredZipBase64(fileName: string, contentUtf8: string): string {
+  const enc = new TextEncoder();
+  const nameBytes = enc.encode(fileName);
+  const dataBytes = enc.encode(contentUtf8);
+  const localHeaderSize = 30 + nameBytes.byteLength;
+  const centralHeaderSize = 46 + nameBytes.byteLength;
+  const out = new Uint8Array(localHeaderSize + dataBytes.byteLength + centralHeaderSize + 22);
+  const view = new DataView(out.buffer);
+
+  view.setUint32(0, 0x04034b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint32(18, dataBytes.byteLength, true);
+  view.setUint32(22, dataBytes.byteLength, true);
+  view.setUint16(26, nameBytes.byteLength, true);
+  out.set(nameBytes, 30);
+  out.set(dataBytes, localHeaderSize);
+
+  const cdOffset = localHeaderSize + dataBytes.byteLength;
+  view.setUint32(cdOffset, 0x02014b50, true);
+  view.setUint16(cdOffset + 4, 20, true);
+  view.setUint16(cdOffset + 6, 20, true);
+  view.setUint32(cdOffset + 20, dataBytes.byteLength, true);
+  view.setUint32(cdOffset + 24, dataBytes.byteLength, true);
+  view.setUint16(cdOffset + 28, nameBytes.byteLength, true);
+  out.set(nameBytes, cdOffset + 46);
+
+  const eocdOffset = cdOffset + centralHeaderSize;
+  view.setUint32(eocdOffset, 0x06054b50, true);
+  view.setUint16(eocdOffset + 8, 1, true);
+  view.setUint16(eocdOffset + 10, 1, true);
+  view.setUint32(eocdOffset + 12, centralHeaderSize, true);
+  view.setUint32(eocdOffset + 16, cdOffset, true);
+
+  let binary = '';
+  for (let i = 0; i < out.byteLength; i++) {
+    binary += String.fromCharCode(out[i]!);
+  }
+  return btoa(binary);
+}
+
+describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto-Clear Hidden Channel Filter', () => {
+  it('renders Images (including XSS-safe SVG via <img>), PDF sandboxed iframe + Blob cleanup, Text/JSON/HTML-XSS via <pre>, DOCX extraction/fallback, Unsupported card, Download, Print, and Escape close', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => {
+      const url = `blob:mock-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const downloadSpy = vi.fn();
+    const modal = new MJInboxAttachmentPreviewModal({
+      IsOpen: false,
+      OnDownload: downloadSpy,
+    });
+    modal.Mount(host);
+
+    try {
+      // 1. PNG Image preview + zoom fit toggle
+      modal.OpenPreview({
+        FileName: 'chart.png',
+        ContentType: 'image/png',
+        SizeBytes: 2048,
+        ContentBase64: 'iVBORw0KGgo=',
+      });
+      await flushMicrotasks();
+      expect(modal.GetIsOpen()).toBe(true);
+      const img = host.querySelector<HTMLImageElement>('[data-testid="inbox-att-preview-image"]')!;
+      expect(img).not.toBeNull();
+      expect(img.src).toBe('data:image/png;base64,iVBORw0KGgo=');
+      expect(img.dataset['zoom']).toBe('fit');
+      expect(host.querySelector('[data-testid="inbox-att-preview-size"]')?.textContent).toBe('2 KB');
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-zoom"]')!.click();
+      expect(host.querySelector<HTMLImageElement>('[data-testid="inbox-att-preview-image"]')?.dataset['zoom']).toBe(
+        'actual',
+      );
+
+      // 2. SVG XSS safety: MUST render via <img src="data:image/svg+xml;base64,...">, NEVER inline <svg> or <script>!
+      const maliciousSvg = '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__xss=1</script></svg>';
+      modal.OpenPreview({
+        FileName: 'logo.svg',
+        ContentType: 'image/svg+xml',
+        SizeBytes: maliciousSvg.length,
+        ContentBase64: btoa(maliciousSvg),
+      });
+      await flushMicrotasks();
+      const svgImg = host.querySelector<HTMLImageElement>('[data-testid="inbox-att-preview-image"]')!;
+      expect(svgImg.src).toContain('data:image/svg+xml;base64,');
+      expect(host.querySelector('svg')).toBeNull();
+      expect(host.querySelector('script')).toBeNull();
+
+      // 3. PDF preview via Blob URL inside strict <iframe sandbox=""> + Download CTA + Blob cleanup on Close
+      modal.OpenPreview({
+        FileName: 'contract.pdf',
+        ContentType: 'application/pdf',
+        SizeBytes: 128000,
+        ContentBase64: btoa('%PDF-1.7 sample'),
+      });
+      await flushMicrotasks();
+      const pdfFrame = host.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-pdf"]')!;
+      expect(pdfFrame).not.toBeNull();
+      expect(pdfFrame.getAttribute('sandbox')).toBe('');
+      expect(pdfFrame.src).toBe('blob:mock-1');
+      expect(host.querySelector('[data-testid="inbox-att-preview-pdf-fallback-download"]')).not.toBeNull();
+
+      // Escape key closes modal AND revokes the PDF Blob URL
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(modal.GetIsOpen()).toBe(false);
+      expect(revokedUrls).toContain('blob:mock-1');
+
+      // 4. JSON & HTML-XSS payload decoded safely via TextDecoder into <pre><code>.textContent (zero XSS)
+      const jsonPayload = '{"title":"<script>alert(1)</script>","total":42}';
+      modal.OpenPreview({
+        FileName: 'summary.json',
+        ContentType: 'application/json',
+        SizeBytes: jsonPayload.length,
+        ContentBase64: btoa(jsonPayload),
+      });
+      await flushMicrotasks();
+      const pre = host.querySelector<HTMLPreElement>('[data-testid="inbox-att-preview-text"]')!;
+      expect(pre).not.toBeNull();
+      expect(pre.textContent).toContain('"title": "<script>alert(1)</script>"');
+      expect(pre.textContent).toContain('"total": 42');
+      expect(host.querySelector('script')).toBeNull();
+
+      // Header Download button invokes OnDownload with exact decoded bytes
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-download"]')!.click();
+      expect(downloadSpy).toHaveBeenCalledWith('summary.json', 'application/json', expect.any(Uint8Array));
+
+      // Header Print button creates hidden print iframe strictly using DOM textContent (zero <script> execution!)
+      const printSpy = vi.fn();
+      const origCreateElement = document.createElement.bind(document);
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === 'iframe') {
+          Object.defineProperty(el, 'contentWindow', {
+            value: {
+              focus: vi.fn(),
+              print: printSpy,
+              addEventListener: vi.fn(),
+            },
+            configurable: true,
+          });
+        }
+        return el;
+      }) as typeof document.createElement);
+      try {
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-print"]')!.click();
+        expect(printSpy).toHaveBeenCalledTimes(1);
+        const printFrame = document.body.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-print-frame"]');
+        expect(printFrame).not.toBeNull();
+        expect(printFrame?.contentDocument?.querySelector('script')).toBeNull();
+        expect(printFrame?.contentDocument?.querySelector('pre')?.textContent).toContain(
+          '"title": "<script>alert(1)</script>"',
+        );
+      } finally {
+        createSpy.mockRestore();
+      }
+
+      // 5. DOCX preview: extracts paragraphs safely when valid ZIP, falls back to Word card when binary unreadable
+      const docxXml =
+        '<w:document><w:body><w:p><w:r><w:t>Board Charter &lt;img onerror=alert(1)&gt;</w:t></w:r></w:p></w:body></w:document>';
+      modal.OpenPreview({
+        FileName: 'charter.docx',
+        ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        SizeBytes: 4096,
+        ContentBase64: buildStoredZipBase64('word/document.xml', docxXml),
+      });
+      await flushMicrotasks();
+      const docxEl = host.querySelector('[data-testid="inbox-att-preview-docx"]')!;
+      expect(docxEl).not.toBeNull();
+      expect(docxEl.textContent).toContain('Board Charter <img onerror=alert(1)>');
+      expect(docxEl.querySelector('img')).toBeNull();
+
+      modal.OpenPreview({
+        FileName: 'encrypted.docx',
+        ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        SizeBytes: 8192,
+        ContentBase64: btoa('NOT-A-ZIP'),
+      });
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="inbox-att-preview-docx-card"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-att-preview-print"]')).toBeNull();
+
+      // 6. Unsupported binary renders clean metadata card + Download button (no Print button)
+      modal.OpenPreview({
+        FileName: 'backup.zip',
+        ContentType: 'application/zip',
+        SizeBytes: 512000,
+        ContentBase64: btoa('PK'),
+      });
+      await flushMicrotasks();
+      const unsupported = host.querySelector('[data-testid="inbox-att-preview-unsupported"]')!;
+      expect(unsupported).not.toBeNull();
+      expect(unsupported.textContent).toContain('backup.zip');
+      expect(host.querySelector('[data-testid="inbox-att-preview-print"]')).toBeNull();
+
+      // 7. Async loading & error/retry via Inbox.GetAttachmentContent fetcher
+      let shouldFail = true;
+      const fetcher = vi.fn(async () => {
+        if (shouldFail) {
+          shouldFail = false;
+          return { Success: false, ErrorMessage: 'Provider timeout' };
+        }
+        return {
+          Success: true,
+          Name: 'readme.txt',
+          ContentType: 'text/plain',
+          Base64Content: btoa('Loaded after retry!'),
+          SizeBytes: 19,
+        };
+      });
+      modal.OpenPreview(
+        {
+          MessageID: 'm-1',
+          AttachmentID: 'a-1',
+          FileName: 'readme.txt',
+          ContentType: 'text/plain',
+          SizeBytes: 19,
+        },
+        fetcher,
+      );
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="inbox-att-preview-error"]')?.textContent).toContain('Provider timeout');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-retry"]')!.click();
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe('Loaded after retry!');
+    } finally {
+      modal.Destroy();
+      host.remove();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('Fix 4: auto-clears active channel filter back to All (Unified Inbox) when hiding the channel account via toggle OR UpdateData', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    data.ChannelTypes.push({
+      ...data.ChannelTypes[0]!,
+      ID: 'ch-icf',
+      Name: 'LocalJsonMultiSource',
+      DisplayName: 'ICF Demo',
+      DriverClass: 'LocalJsonMultiSource',
+      IsActive: true,
+    });
+    data.Accounts.push({
+      ...data.Accounts[0]!,
+      ID: 'acct-icf',
+      ChannelTypeID: 'ch-icf',
+      ChannelTypeName: 'LocalJsonMultiSource',
+      DriverClass: 'LocalJsonMultiSource',
+      DisplayLabel: 'ICF Demo Mailbox',
+      AddressOrHandle: 'demo@icf.org',
+      GroupLabel: 'ICF Demo',
+      IsActive: true,
+    });
+    data.Threads.push({
+      ...data.Threads[0]!,
+      ID: 'thr-icf-1',
+      AccountID: 'acct-icf',
+      ChannelTypeID: 'ch-icf',
+      ChannelDisplayName: 'ICF Demo',
+      Subject: 'ICF Demo Thread',
+    });
+
+    const viewChanges: Array<{ ChannelID: string | null }> = [];
+    const updatePolicySpy = vi.fn(async (req: { AccountID: string; IsActive?: boolean }) => ({
+      Success: true,
+      AccountID: req.AccountID,
+      IsActive: req.IsActive,
+    }));
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnUpdateAccountSyncPolicy: updatePolicySpy,
+        OnViewStateChanged: (args) => viewChanges.push({ ChannelID: args.ChannelID }),
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Filter to ICF Demo channel
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channel-ch-icf"]')!.click();
+      expect(ctrl.GetStreamState().ChannelTypeID).toBe('ch-icf');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-icf-1"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-1"]')).toBeNull();
+
+      // 2. Hide ICF Demo account via left-rail eye toggle -> MUST auto-clear ChannelTypeID to null!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-acct-icf"]')!.click();
+      await flushMicrotasks();
+      expect(ctrl.GetStreamState().ChannelTypeID).toBeNull();
+      expect(viewChanges[viewChanges.length - 1]?.ChannelID).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-1"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-icf-1"]')).toBeNull();
+
+      // 3. Re-enable ICF Demo, select it again, then deactivate via host UpdateData() -> MUST also auto-clear!
+      const reenabled: InboxWorkspaceData = {
+        ...data,
+        Accounts: data.Accounts.map((a) => (a.ID === 'acct-icf' ? { ...a, IsActive: true } : a)),
+      };
+      ctrl.UpdateData(reenabled);
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channel-ch-icf"]')!.click();
+      expect(ctrl.GetStreamState().ChannelTypeID).toBe('ch-icf');
+
+      const hiddenViaUpdateData: InboxWorkspaceData = {
+        ...reenabled,
+        Accounts: reenabled.Accounts.map((a) => (a.ID === 'acct-icf' ? { ...a, IsActive: false } : a)),
+      };
+      ctrl.UpdateData(hiddenViaUpdateData);
+      expect(ctrl.GetStreamState().ChannelTypeID).toBeNull();
+      expect(viewChanges[viewChanges.length - 1]?.ChannelID).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-1"]')).not.toBeNull();
+
+      // 4. Multi-account channel preserves filter when 1 account remains active, clears when last is hidden
+      const multiAcctData: InboxWorkspaceData = {
+        ...data,
+        Accounts: [
+          ...data.Accounts.map((a) => (a.ID === 'acct-icf' ? { ...a, IsActive: true } : a)),
+          {
+            ...data.Accounts[0]!,
+            ID: 'acct-icf-2',
+            ChannelTypeID: 'ch-icf',
+            DisplayLabel: 'ICF Secondary',
+            AddressOrHandle: 'second@icf.org',
+            IsActive: true,
+          },
+        ],
+      };
+      ctrl.UpdateData(multiAcctData);
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channel-ch-icf"]')!.click();
+      expect(ctrl.GetStreamState().ChannelTypeID).toBe('ch-icf');
+
+      // Hide only 1 of 2 -> filter stays on ch-icf
+      ctrl.UpdateData({
+        ...multiAcctData,
+        Accounts: multiAcctData.Accounts.map((a) => (a.ID === 'acct-icf-2' ? { ...a, IsActive: false } : a)),
+      });
+      expect(ctrl.GetStreamState().ChannelTypeID).toBe('ch-icf');
+
+      // Hide remaining active account -> filter auto-clears to null!
+      ctrl.UpdateData({
+        ...multiAcctData,
+        Accounts: multiAcctData.Accounts.map((a) =>
+          a.ChannelTypeID === 'ch-icf' ? { ...a, IsActive: false } : a,
+        ),
+      });
+      expect(ctrl.GetStreamState().ChannelTypeID).toBeNull();
     } finally {
       ctrl.Destroy();
       host.remove();

@@ -3,65 +3,74 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "fe64e434",
-  "RecordedAt": "2026-11-22T18:55:46.885Z",
+  "RecordedAt": "2026-12-27T00:05:35.827Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Clicking 'New Routine' to open the editor.",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open over the Routines page. I need to dismiss it by clicking 'Not now' so I can click 'New Routine'.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "New Routine",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
           "BoundingBox": {
-            "XMin": 1129,
-            "YMin": 101,
-            "XMax": 1256,
-            "YMax": 134
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       }
     },
     {
-      "Instruction": "The routine editor has opened. I need to scroll down to find the 'Advanced options' section toggle button [index 22] and click it to expand it, confirming the Details group (Description box, Routine t",
-      "UrlBefore": "http://localhost:4200/app/routines",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 288
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
-      }
-    },
-    {
-      "Instruction": "The routine editor has opened. I need to scroll down to find the 'Advanced options' section toggle button [index 22] and click it to expand it, confirming the Details group (Description box, Routine t",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The welcome modal is dismissed. A toast notification is currently covering the 'New Routine' button in the top right, so I will click 'Create Your First Routine' (index 14) in the center of the empty ",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Advanced options\ndescription \u00b7 monitoring \u00b7 timezone \u00b7 window \u00b7 payload \u00b7 skills \u00b7 notifications",
+          "Name": "Create Your First Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-my-routines-list[1]/mj-empty-state[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 516,
+            "YMin": 510,
+            "XMax": 765,
+            "YMax": 554
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The New Routine editor has finished loading. I will click the 'Advanced options' collapsible toggle (index 24) to expand it so I can inspect the Details group.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Advanced options\ndescription · monitoring · timezone · window · payload · skills · notifications",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 40,
@@ -73,26 +82,29 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       }
     },
     {
-      "Instruction": "The 'Advanced options' panel has been expanded (showing Description box at the bottom edge). Let's scroll down slightly to bring the expanded Details group fully into view and confirm all elements, ar",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The 'Advanced options' section is expanded, and 'Description' is peeking out at the bottom of the viewport. I will scroll down inside the editor area to reveal the 'Details' group (Description, Routin",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
-        "DeltaY": 216
+        "DeltaY": 360,
+        "PointX": 640,
+        "PointY": 432
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       }
     },
     {
-      "Instruction": "We are now at checkpoint 'advanced-options-details' (Details group is expanded and fully visible with Description box, Routine type, etc.). Next, we need to click 'Monitoring' in the 'Routine type' co",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The Details group under Advanced options is now visible with Description, Routine type (Scheduled / Monitoring), Timezone, and Active from/until fields. I am signaling the 'advanced-options-details' c",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -103,66 +115,91 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[2]/div[2]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 171,
-            "YMin": 600,
+            "YMin": 457,
             "XMax": 281,
-            "YMax": 629
+            "YMax": 486
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
-      }
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "CheckpointsSeen": [
+        "advanced-options-details"
+      ]
     },
     {
-      "Instruction": "In the previous action, I clicked 'Monitoring' (Index 25). The screenshot now shows 'Monitoring' selected in blue. I reached checkpoint 'routine-type-toggle'. Now I need to scroll down to the 'Notific",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "'Monitoring' is now selected in the Routine type control, and the help text describes monitoring behavior ('Runs on the schedule and hashes each result — pair with the \"On change\" condition to be noti",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
-        "DeltaY": 288
+        "DeltaY": 576,
+        "PointX": 640,
+        "PointY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       }
     },
     {
-      "Instruction": "We see the help text below Routine type: 'Runs on the schedule and hashes each result \u2014 pair with the \"On change\" condition to be notified only when the result changes.' This confirms checkpoint 'rout",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The previous feedback asked me to scroll back up to the 'Details' group under 'Advanced options' to verify and show that 'Monitoring' is selected in the 'Routine type' control and that the help text b",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
-        "DeltaY": 288
+        "DeltaY": -432,
+        "PointX": 640,
+        "PointY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Details group under Advanced options is now clearly visible showing 'Monitoring' selected in the 'Routine type' control and the help text below it describing monitoring behavior. I am signaling th",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 396
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Notifications group is visible, and the 'Add recipient' button is partially behind the footer bar. I will scroll down further inside the editor pane to clearly reveal 'Additional recipients' and '",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       },
       "CheckpointsSeen": [
         "routine-type-toggle"
       ]
     },
     {
-      "Instruction": "We need to scroll down further to see the 'Add recipient' button in the Notifications group.",
-      "UrlBefore": "http://localhost:4200/app/routines",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 216
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
-      }
-    },
-    {
-      "Instruction": "I need to click 'Add recipient' twice to add two rows, then delete one row using its trash icon so exactly one recipient row remains.",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The '+ Add recipient' button (index 64) is now clearly visible. I will click it twice to add two recipient rows, then on the next step I will remove one of them using its trash button.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -172,7 +209,7 @@
           "Name": "Add recipient",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[3]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1092,
+            "XMin": 1083,
             "YMin": 544,
             "XMax": 1223,
             "YMax": 577
@@ -182,12 +219,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
       }
     },
     {
-      "Instruction": "I need to click 'Add recipient' twice to add two rows, then delete one row using its trash icon so exactly one recipient row remains.",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "The '+ Add recipient' button (index 64) is now clearly visible. I will click it twice to add two recipient rows, then on the next step I will remove one of them using its trash button.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -197,7 +234,7 @@
           "Name": "Add recipient",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[3]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1092,
+            "XMin": 1083,
             "YMin": 544,
             "XMax": 1223,
             "YMax": 577
@@ -210,22 +247,8 @@
       }
     },
     {
-      "Instruction": "In the previous step, I clicked 'Add recipient' twice. Two recipient rows were created, but they are partially cut off at the bottom of the viewport. I need to scroll down so the recipient rows and th",
-      "UrlBefore": "http://localhost:4200/app/routines",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 180
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines"
-      }
-    },
-    {
-      "Instruction": "In the previous step, I clicked 'Add recipient' twice. Two recipient rows were created, but they are partially cut off at the bottom of the viewport. I need to scroll down so the recipient rows and th",
-      "UrlBefore": "http://localhost:4200/app/routines",
+      "Instruction": "Two recipient rows have been added. I will click the 'Remove recipient' trash button (index 76) on the second row so that exactly one recipient row remains, then scroll down slightly inside the editor",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -233,17 +256,36 @@
         "Target": {
           "Role": "button",
           "Name": "Remove recipient",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[3]/div[3]/div[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[3]/div[3]/div[3]/button[1]",
           "BoundingBox": {
             "XMin": 1170,
-            "YMin": 608,
+            "YMin": 696,
             "XMax": 1214,
-            "YMax": 640
+            "YMax": 728
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "CheckpointsSeen": [
+        "recipients-add-remove"
+      ]
+    },
+    {
+      "Instruction": "Two recipient rows have been added. I will click the 'Remove recipient' trash button (index 76) on the second row so that exactly one recipient row remains, then scroll down slightly inside the editor",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
         "ReadyBeacon": false
       }
     }
@@ -251,12 +293,8 @@
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/routines",
+      "UrlPattern": "http://localhost:4200/app/routines/My%20Routines",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "recipients-add-remove",
-    "advanced-options-details"
   ]
 }

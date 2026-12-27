@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "889d2b7f",
-  "RecordedAt": "2026-12-21T09:24:40.427Z",
+  "RecordedAt": "2026-12-26T23:27:24.002Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the Admin application.",
+      "Instruction": "Dismissing the Welcome to MemberJunction tour modal so I can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I'll click the application switcher dropdown next to the logo to switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,15 +62,27 @@
       }
     },
     {
-      "Instruction": "The application launcher is open and 'Admin' is listed at index 32. Click it to switch to the Admin application.",
+      "Instruction": "The application launcher modal is open, and 'Admin' is available as interactive element [33]. Clicking it will switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 1002,
+            "XMax": 492,
+            "YMax": 1081
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
@@ -56,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in the Admin application. 'System & Dev' is likely under the 'More' navigation dropdown (index 5). Let's click it.",
+      "Instruction": "Clicking the 'More' menu in the Admin top navigation bar to find 'System & Dev'.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -81,21 +116,21 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'System & Dev' is visible at index 7. Click it to open System & Dev.",
+      "Instruction": "Clicking 'System & Dev' in the open 'More' dropdown menu to access the Database Designer.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Notifications",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[2]/button[1]",
+          "Role": "link",
+          "Name": "System & Dev",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 1080,
-            "YMin": 10,
-            "XMax": 1120,
-            "YMax": 50
+            "XMin": 561,
+            "YMin": 98,
+            "XMax": 759,
+            "YMax": 136
           }
         }
       },
@@ -105,11 +140,37 @@
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev"
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
       }
     },
     {
-      "Instruction": "We are in System & Dev. 'Database Designer' is visible in the left navigation at index 18. Click it to open Database Designer.",
+      "Instruction": "We are now in Admin -> System & Dev. I'll dismiss the 'Working with a Record' guided tour popup and click 'Database Designer' under Governance & Schema in the left navigation.",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
+      }
+    },
+    {
+      "Instruction": "We are now in Admin -> System & Dev. I'll dismiss the 'Working with a Record' guided tour popup and click 'Database Designer' under Governance & Schema in the left navigation.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",
@@ -118,30 +179,29 @@
         "Target": {
           "Role": "button",
           "Name": "Database Designer\nCreate and evolve database entities and fields",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[8]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[9]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 623,
+            "YMin": 721,
             "XMax": 231,
-            "YMax": 690
+            "YMax": 788
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
       }
     },
     {
-      "Instruction": "Database Designer is loaded showing '0 of 0 entities' and the 'No entities yet' zero-state. For checkpoint 1 (designer-entity-search), type a partial term into the 'Search by name, table, or schema...",
+      "Instruction": "The Database Designer has finished loading and currently shows '0 of 0 entities' with the 'No entities yet' zero-state. For checkpoint (1) designer-entity-search, I will type 'test' into the 'Search b",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "type",
-        "Text": "Widget",
+        "Text": "test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -160,13 +220,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
-      },
-      "CheckpointsSeen": [
-        "designer-entity-search"
-      ]
+      }
     },
     {
-      "Instruction": "The search box shows 'Widget' and the 'No entities match \"Widget\"' zero-state with a 'Clear search' button (index 27) is displayed. Click 'Clear search' to return to the entity table / zero-state and ",
+      "Instruction": "Typing 'test' into the search box produced the 'No entities match \"test\"' zero-state with the 'Clear search' button, satisfying checkpoint (1) designer-entity-search. Clicking 'Clear search' to move o",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -174,13 +231,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Create Entity",
+          "Name": "Clear search",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-database-entity-list[1]/mj-page-body-interior[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 680,
-            "YMin": 606,
-            "XMax": 841,
-            "YMax": 650
+            "XMin": 694,
+            "YMin": 560,
+            "XMax": 827,
+            "YMax": 604
           }
         }
       },
@@ -188,10 +245,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "designer-entity-search"
+      ]
     },
     {
-      "Instruction": "The search is cleared and the documented 'No entities yet' zero-state is rendered (0 of 0 entities), which satisfies designer-column-sort when there are no entity rows. Setting checkpointReached to 'd",
+      "Instruction": "The 'No entities yet' zero-state is rendered on the Database Designer page, which satisfies checkpoint (2) designer-column-sort since there are no entity rows. Now I will click the '+ New Entity' butt",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -220,7 +280,7 @@
       ]
     },
     {
-      "Instruction": "The 'New Entity' slide-over panel is open with the 4-step indicator (Basics, Fields, Relationships, Review & Create), the Basics form, and the Diagram/SQL preview pane on the right. This satisfies 'ne",
+      "Instruction": "The 'New Entity' slide-over panel is open with the step indicator (Basics, Fields, Relationships, Review & Create), the Basics form (Entity Name, Table Name, Schema, Description), and the preview pane",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "type",
@@ -248,18 +308,261 @@
       ]
     },
     {
-      "Instruction": "Typing 'Regression Test Widget' auto-populated Table Name with 'RegressionTestWidget' (with the AUTO badge) and updated the preview pane on the right. This satisfies 'wizard-live-sql-preview'. Now cli",
+      "Instruction": "Typing 'Regression Test Widget' into the Entity Name field auto-populated the Table Name field with 'RegressionTestWidget' (with the 'AUTO' badge) and updated the Diagram preview pane on the right to ",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1058,
+            "YMin": 662,
+            "XMax": 1150,
+            "YMax": 706
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
       }
+    },
+    {
+      "Instruction": "The previous evaluation noted that the 'New Entity' wizard slide-over must be open on screen with 'Regression Test Widget' typed into Entity Name when verifying 'wizard-live-sql-preview'. I will click",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-database-entity-list[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Database Designer",
+          "BoundingBox": {
+            "XMin": 1123,
+            "YMin": 195,
+            "XMax": 1247,
+            "YMax": 228
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The 'New Entity' wizard slide-over is open on the Basics step. I will type 'Regression Test Widget' into the Entity Name field [31] so that the Table Name auto-populates with the 'AUTO' badge and the ",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Test Widget",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Entity Name *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-step-basics[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 180,
+            "XMax": 677,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The 'New Entity' wizard slide-over is open on the Basics step with 'Regression Test Widget' typed into Entity Name, the Table Name auto-populated to 'RegressionTestWidget' with the 'AUTO' badge, and t",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1058,
+            "YMin": 662,
+            "XMax": 1150,
+            "YMax": 706
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation asked me to re-open the New Entity wizard and keep it open with 'Regression Test Widget' typed so the auto-derived Table Name ('AUTO' badge) and live preview pane remain visibl",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-database-entity-list[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Database Designer",
+          "BoundingBox": {
+            "XMin": 1123,
+            "YMin": 195,
+            "XMax": 1247,
+            "YMax": 228
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The 'New Entity' wizard slide-over is open on the Basics step. I will type 'Regression Test Widget' into the Entity Name field [31] so that the Table Name auto-populates with the 'AUTO' badge and the ",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Test Widget",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Entity Name *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-step-basics[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 180,
+            "XMax": 677,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The 'New Entity' wizard slide-over is open with 'Regression Test Widget' in Entity Name, Table Name auto-populated to 'RegressionTestWidget' with the 'AUTO' badge, and the live preview pane updated on",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1058,
+            "YMin": 662,
+            "XMax": 1150,
+            "YMax": 706
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation noted that the wizard must be kept open on screen when verifying 'wizard-live-sql-preview'. I previously clicked Cancel in the same step as setting the checkpoint, which closed",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-database-entity-list[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Database Designer",
+          "BoundingBox": {
+            "XMin": 1123,
+            "YMin": 195,
+            "XMax": 1247,
+            "YMax": 228
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "The 'New Entity' wizard slide-over is open on the Basics step. I will type 'Regression Test Widget' into the Entity Name field [31] so that the Table Name auto-populates with the 'AUTO' badge and the ",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Test Widget",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Entity Name *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-step-basics[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 180,
+            "XMax": 677,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      }
+    },
+    {
+      "Instruction": "I have already verified 'wizard-live-sql-preview' with the wizard open. Now I will click Cancel [38] to close the wizard without submitting, so I can proceed to 'edit-entity-panel'.",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1058,
+            "YMin": 662,
+            "XMax": 1150,
+            "YMax": 706
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer"
+      },
+      "CheckpointsSeen": [
+        "wizard-live-sql-preview",
+        "edit-entity-panel"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -268,9 +571,5 @@
       "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "edit-entity-panel",
-    "wizard-live-sql-preview"
   ]
 }

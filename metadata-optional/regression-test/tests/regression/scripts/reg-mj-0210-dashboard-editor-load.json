@@ -1,0 +1,125 @@
+{
+  "TestId": "2C62DD6E-AA3B-4626-9E10-7B60E23385EF",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "45dd3f0c",
+  "RecordedAt": "2026-12-27T00:12:56.145Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is covering the Dashboards application. I will click 'Not now' to dismiss it so I can open a dashboard or create a new one.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on the Dashboards Library page. I will open the 'CU Editor Test' dashboard (owned by You) to launch the Dashboard Editor.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open CU Editor Test",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[3]/mj-card[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 952,
+            "YMin": 521,
+            "XMax": 1243,
+            "YMax": 539
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'CU Editor Test' dashboard is open, and a 'Working with a Record' guided tour prompt is shown at the bottom. I will click 'Not now' to dismiss the prompt, then click 'Edit' to launch the Dashboard",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'CU Editor Test' dashboard is open, and a 'Working with a Record' guided tour prompt is shown at the bottom. I will click 'Not now' to dismiss the prompt, then click 'Edit' to launch the Dashboard",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 1172,
+            "YMin": 79,
+            "XMax": 1248,
+            "YMax": 112
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

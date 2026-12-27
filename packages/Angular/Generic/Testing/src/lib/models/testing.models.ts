@@ -41,22 +41,14 @@ export interface TestTag {
  * Helper functions for working with Tags JSON
  */
 export class TagsHelper {
-  /**
-   * Parse tags from JSON string
-   * @param tagsJson JSON string containing tags array
-   * @returns Array of tag strings or TestTag objects
-   */
+  /** Accept JSON arrays (strings or TestTag objects) and comma-separated test metadata. */
   static ParseTags(tagsJson: string | null | undefined): string[] {
-    if (!tagsJson) return [];
-    try {
-      const parsed = JSON.parse(tagsJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map(tag => typeof tag === 'string' ? tag : tag.value || String(tag));
-      }
-      return [];
-    } catch {
-      return [];
+    const raw = tagsJson?.trim();
+    if (!raw) return [];
+    if (!raw.startsWith('[')) {
+      return raw.split(',').map(tag => tag.trim()).filter(Boolean);
     }
+    return this.ParseTagObjects(raw).map(tag => tag.value.trim()).filter(Boolean);
   }
 
   /** @deprecated Use {@link ParseTags}. */
@@ -72,16 +64,12 @@ export class TagsHelper {
   static ParseTagObjects(tagsJson: string | null | undefined): TestTag[] {
     if (!tagsJson) return [];
     try {
-      const parsed = JSON.parse(tagsJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map(tag => {
-          if (typeof tag === 'string') {
-            return { value: tag };
-          }
-          return tag as TestTag;
-        });
-      }
-      return [];
+      const parsed: (string | TestTag | null)[] = JSON.parse(tagsJson);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.flatMap(tag => {
+        if (typeof tag === 'string') return [{ value: tag }];
+        return typeof tag?.value === 'string' ? [tag] : [];
+      });
     } catch {
       return [];
     }

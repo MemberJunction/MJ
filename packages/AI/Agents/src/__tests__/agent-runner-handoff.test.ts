@@ -62,7 +62,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: {
         get Instance() {
-            return { Config: vi.fn(async () => undefined), AgentTypes: [], Agents: [] };
+            return {
+                Config: vi.fn(async () => undefined), AgentTypes: [], Agents: [],
+                GetConfigurationChain: () => [{ DefaultRedactionModeID: 'handoff-mode' }]
+            };
         },
     },
 }));
@@ -609,6 +612,7 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(targetParams.contextUser).toBe(USER);
             expect(targetParams.userId).toBe('u-1');
             expect(targetParams.companyId).toBe('c-1');
+            expect(targetParams.piiPolicy).toEqual({ RedactionModeID: 'handoff-mode' });
             expect(targetParams.PrimaryScopeEntityName).toBe('Projects');
             expect(targetParams.PrimaryScopeRecordID).toBe('proj-1');
             expect(targetParams.SecondaryScopes).toEqual([{ EntityName: 'Brands', RecordID: 'brand-1' }]);

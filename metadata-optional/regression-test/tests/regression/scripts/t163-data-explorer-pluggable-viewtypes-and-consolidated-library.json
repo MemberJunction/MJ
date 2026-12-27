@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "bedd4988",
-  "RecordedAt": "2026-12-13T23:17:11.959Z",
+  "RecordedAt": "2026-12-26T23:56:36.497Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The workspace and AI Agents data grid are loaded cleanly. First, I will open the View Type dropdown by clicking [48] 'Grid View' as the only action of this step.",
+      "Instruction": "The Welcome to MemberJunction tour modal is open and blocking the interface. I will click 'Not now' [109] to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The toast notification has disappeared, and the Grid View dropdown button [55] is now clearly visible. I will click [55] to open the View Type dropdown.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click [50] 'Cards' to switch from Grid to Cards view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Cards' [57] to switch from Grid view to Cards view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -64,7 +87,7 @@
       }
     },
     {
-      "Instruction": "Cards view has rendered cleanly. I will now open the View Type dropdown by clicking [49] 'Cards View' as the only action of this step, before selecting Kanban on the next step.",
+      "Instruction": "The Cards view has loaded cleanly and displays the AI Agents cards (e.g., Infographic Agent, Database Schema Builder). Next, I will click the 'Cards View' dropdown [55] as the only action of this step",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -89,7 +112,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click [55] 'Kanban' to switch from Cards to Kanban view.",
+      "Instruction": "The View Type dropdown is open showing the view options. I will click 'Kanban' [61] to switch from Cards view to Kanban view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -114,7 +137,7 @@
       }
     },
     {
-      "Instruction": "Kanban view has rendered cleanly. I will now open the View Type dropdown by clicking [49] 'Kanban View' as the only action of this step, before selecting Chart on the next step.",
+      "Instruction": "Kanban view has loaded cleanly showing Pending (1), Disabled (3), and Active (67) columns. Now I will click the Kanban View dropdown [55] as the only action of this step so I can switch to Chart view ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -139,7 +162,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click [56] 'Chart' to switch from Kanban to Chart view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Chart' [62] to switch from Kanban view to Chart view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -164,7 +187,7 @@
       }
     },
     {
-      "Instruction": "Chart view has rendered cleanly. I will now open the View Type dropdown by clicking [49] 'Chart View' as the only action of this step, before selecting Pivot on the next step.",
+      "Instruction": "Chart view has loaded cleanly showing the bar chart (Active: 67, Disabled: 3, Pending: 1). Next, I will click the Chart View dropdown [55] as the only action of this step so I can switch to Pivot view",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -189,7 +212,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click [57] 'Pivot' to switch from Chart to Pivot view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Pivot' [63] to switch from Chart view to Pivot view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -214,7 +237,7 @@
       }
     },
     {
-      "Instruction": "Pivot view has rendered cleanly. I will now open the View Type dropdown by clicking [49] 'Pivot View' as the only action of this step, before selecting Grid on the next step.",
+      "Instruction": "Pivot view has loaded cleanly showing 3 rows x 3 cols with Total 51.63. Now I will click the Pivot View dropdown [55] as the only action of this step so I can switch back to Grid view on the next step",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -239,7 +262,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click [50] 'Grid' to switch from Pivot back to Grid view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Grid' [56] to switch back from Pivot view to Grid view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -264,7 +287,7 @@
       }
     },
     {
-      "Instruction": "Grid view has rendered cleanly. Now I will open View Studio by clicking [45] 'Configure view settings (columns, filters, sorting)'.",
+      "Instruction": "Grid view has loaded cleanly showing all AI Agents records. Next, I will click the Configure view settings button [51] to open View Studio.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -272,7 +295,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Configure view settings (columns, filters, sorting)",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 440,
@@ -289,7 +312,7 @@
       }
     },
     {
-      "Instruction": "View Studio is open on Personal Default Layout. I will click [86] 'Save as New Named View' tab to see the Sharing and Properties/Categories options.",
+      "Instruction": "View Studio is open on the 'Personal Default Layout' tab. I will click the '+ Save as New Named View' tab [85] to verify that the Sharing and Properties/Categories options render without errors.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -314,7 +337,7 @@
       }
     },
     {
-      "Instruction": "Now that we are on the 'Save as New Named View' tab, the Sharing and Properties tabs are visible. I will click [98] 'Sharing' to confirm it renders without errors.",
+      "Instruction": "The '+ Save as New Named View' tab shows both 'Sharing' [98] and 'Properties' [99] options in the left sidebar. I will click 'Sharing' [98] to confirm it renders without errors.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -323,31 +346,6 @@
         "Target": {
           "Role": "tab",
           "Name": "Sharing",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[6]",
-          "BoundingBox": {
-            "XMin": 10,
-            "YMin": 390,
-            "XMax": 209,
-            "YMax": 427
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
-      }
-    },
-    {
-      "Instruction": "The Sharing tab rendered cleanly without errors. Next, I will click [99] 'Properties' to confirm the Properties/Categories options render without errors.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "tab",
-          "Name": "Properties",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[7]",
           "BoundingBox": {
             "XMin": 10,
@@ -364,7 +362,32 @@
       }
     },
     {
-      "Instruction": "The Properties tab rendered cleanly without errors. Now I will close View Studio without saving by clicking [102] 'Cancel'.",
+      "Instruction": "The Sharing tab rendered cleanly without errors showing 'PERMISSIONS & VISIBILITY', 'Private View', and 'Share with UI Role'. Now I will click the 'Properties' tab [99] to confirm the Properties/Categ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Properties",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[8]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 472,
+            "XMax": 209,
+            "YMax": 509
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The Properties tab rendered cleanly without errors showing 'View Properties 0' and 'No view properties configured'. Now I will close View Studio without saving by clicking the Cancel button [102].",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -389,7 +412,7 @@
       }
     },
     {
-      "Instruction": "View Studio is closed and we are back on the AI Agents grid. Next, I will open the application switcher next to the logo by clicking [2] 'Switch application — current: Data Explorer'.",
+      "Instruction": "View Studio has closed cleanly and we are back on the AI Agents Grid view. Next, I will click the application switcher button [3] next to the logo to switch to the Library application.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",
@@ -414,7 +437,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Library' is visible at index [8]. I will click [8] to switch to the Library application.",
+      "Instruction": "The application switcher modal is open and shows the 'Library' app link at index [9]. I will click it to switch to the Library application and verify that File Browser is available inside Library navi",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
       "Action": {
         "Method": "click",

@@ -486,8 +486,8 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   public NowTick = Date.now();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
-  private changedSub?: Subscription;
-  private mirrorSubs: Subscription[] = [];
+  private changedSub?: { unsubscribe(): void };
+  private mirrorSubs: Array<{ unsubscribe(): void }> = [];
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {

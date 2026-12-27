@@ -88,7 +88,7 @@
         "ClickCount": 2,
         "Target": {
           "Role": "row",
-          "Name": "2,019\nAged Cheddar & Territorials\nOld Alderwick\nSilver\nHenri Dubois\nFromagerie Saint-R\u00e9mille",
+          "Name": "2,019\nAged Cheddar & Territorials\nOld Alderwick\nSilver\nHenri Dubois\nFromagerie Saint-Rémille",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[3]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,

@@ -8,3 +8,4 @@ export * from './id-compare.js';
 export * from './scopes.js';
 export * from './recommendations.js';
 export * from './batcher.js';
+export * from './binding-request.js';

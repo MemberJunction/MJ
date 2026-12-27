@@ -51,8 +51,8 @@ import {
     HoverInteractiveElement,
     HoverLocator,
 } from './element-extraction.js';
-// ambiguous-selector narrowing, shared with SharedContextBrowserAdapter.
-import { ResolveActionLocator } from './selector-resolution.js';
+import { NetworkActivity } from './network-activity.js';
+import { PlaywrightSelector, ResolveActionLocator } from './selector-resolution.js';
 import { ClickCenter, ReadHitSelector, ResolveClickPosition } from './click-point.js';
 import { NavigationGuard } from './NavigationGuard.js';
 // warm-seed in-page storage helpers, shared with SharedContextBrowserAdapter.
@@ -254,6 +254,8 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     private browser: Browser | null = null;
     private context: BrowserContext | null = null;
     private page: Page | null = null;
+    private activity?: NetworkActivity;
+
 
     private config: BrowserConfig = new BrowserConfig();
 
@@ -358,6 +360,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         // Set default navigation timeout
         this.page.setDefaultNavigationTimeout(config.NavigationTimeoutMs);
         this.page.setDefaultTimeout(config.ActionTimeoutMs);
+        this.activity = new NetworkActivity(this.page);
     }
 
     /**
@@ -401,6 +404,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         if (this.page) {
             await this.page.close().catch(() => {});
             this.page = null;
+            this.activity = undefined;
         }
 
         if (this.context) {
@@ -429,7 +433,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         this.requirePage();
         this.assertNavigable(url);
         await this.pendingBlankNavigation;
-        const response = await this.page!.goto(url, { waitUntil: 'load' });
+        const response = await this.page!.goto(url, { waitUntil: 'load', timeout: this.config.NavigationTimeoutMs });
         await this.refuseBlockedLanding(response?.url());
     }
 
@@ -1005,16 +1009,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 if (action.Selector) {
                     // Selector path: wait for the element to appear, bounded by
                     // the configured action timeout; DurationMs is ignored.
-                    await page.waitForSelector(action.Selector, { timeout: this.config.ActionTimeoutMs });
+                    await page.waitForSelector(PlaywrightSelector(action.Selector), { timeout: this.config.ActionTimeoutMs });
                 } else {
                     await page.waitForTimeout(action.DurationMs);
                 }
                 break;
 
             case 'Navigate':
-                this.assertNavigable(action.Url);
-                await this.pendingBlankNavigation;
-                await this.refuseBlockedLanding((await page.goto(action.Url, { waitUntil: 'load' }))?.url());
+                await this.Navigate(action.Url);
                 break;
 
             case 'GoBack':
@@ -1347,6 +1349,10 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     public override get CurrentUrl(): string {
         return this.page?.url() ?? '';
+    }
+
+    public override get IsNetworkQuiet(): boolean | undefined {
+        return this.activity?.IsQuiet;
     }
 
     public override get IsOpen(): boolean {

@@ -57,6 +57,7 @@ import {
   type InboxApplyTriagePlanRequest,
   type InboxApplyTriagePlanResult,
   type InboxAttachmentContentResult,
+  type InboxAttachmentModel,
   type InboxNavMode,
   NormalizeInboxLayoutPrefs,
   type InboxAccountFoldersResult,
@@ -110,6 +111,7 @@ import {
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import { MJInboxAttachModalController } from './attach-modal.controller.js';
+import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { MJInboxChannelRegistryController } from './channel-registry.controller.js';
 import { MJInboxComposeModalController } from './compose-modal.controller.js';
 import { MJInboxComposerController } from './composer.controller.js';
@@ -302,6 +304,7 @@ export class MJInboxWorkspaceController {
   private composeModalCtrl: MJInboxComposeModalController | null = null;
   private channelRegistryCtrl: MJInboxChannelRegistryController | null = null;
   private attachModalCtrl: MJInboxAttachModalController | null = null;
+  private attachmentPreviewModalCtrl: MJInboxAttachmentPreviewModalController | null = null;
   private rulesCtrl: MJInboxRulesController | null = null;
 
   // Persistent DOM region references
@@ -343,6 +346,7 @@ export class MJInboxWorkspaceController {
       BusyChatCollapseThreshold:
         options.Data.Governance.EffectivePolicy.BusyChatCollapseThreshold,
     });
+    this.clearHiddenChannelFilterIfNeeded();
     this.ensureValidSelection();
   }
 
@@ -384,6 +388,7 @@ export class MJInboxWorkspaceController {
     }
 
     this.streamState = nextState;
+    this.clearHiddenChannelFilterIfNeeded();
 
     if (this.pendingSelectedThreadID) {
       const pending = this.data.Threads.find((t) =>
@@ -501,6 +506,7 @@ export class MJInboxWorkspaceController {
       ChannelTypeID: nextChannel,
       SelectedThreadID: nextThread,
     };
+    this.clearHiddenChannelFilterIfNeeded();
 
     if (state.SelectedThreadID === undefined || state.SelectedThreadID === null) {
       this.pendingSelectedThreadID = null;
@@ -549,6 +555,21 @@ export class MJInboxWorkspaceController {
 
   public OpenChannelRegistry(): void {
     this.channelRegistryCtrl?.Open('active');
+  }
+
+  public OpenAttachmentPreview(
+    message: Pick<InboxMessageModel, 'ID'>,
+    attachment: InboxAttachmentModel,
+  ): void {
+    this.attachmentPreviewModalCtrl?.OpenAttachment(
+      message,
+      attachment,
+      this.callbacks.OnGetAttachmentContent,
+    );
+  }
+
+  public CloseAttachmentPreview(): void {
+    this.attachmentPreviewModalCtrl?.Close();
   }
 
   /** Re-sync all DOM regions and persistent child controllers without destroying unsent drafts. */
@@ -614,6 +635,7 @@ export class MJInboxWorkspaceController {
     this.composeModalCtrl?.Destroy();
     this.channelRegistryCtrl?.Destroy();
     this.attachModalCtrl?.Destroy();
+    this.attachmentPreviewModalCtrl?.Destroy();
     this.rulesCtrl?.Destroy();
     this.threadListCtrl = null;
     this.threadDetailCtrl = null;
@@ -621,7 +643,32 @@ export class MJInboxWorkspaceController {
     this.composeModalCtrl = null;
     this.channelRegistryCtrl = null;
     this.attachModalCtrl = null;
+    this.attachmentPreviewModalCtrl = null;
     this.rulesCtrl = null;
+  }
+
+  /**
+   * Auto-clear the active channel filter back to `null` (All / Unified Inbox) whenever
+   * the user hides/deactivates all accounts under that channel (or the channel itself is inactive),
+   * preventing stranded empty `"Channel: <X> · All caught up"` views.
+   */
+  private clearHiddenChannelFilterIfNeeded(): boolean {
+    const activeChannelId = this.streamState.ChannelTypeID;
+    if (!activeChannelId || this.data.IsLoading) {
+      return false;
+    }
+    const accountsForChannel = this.data.Accounts.filter((a) =>
+      InboxIdsEqual(a.ChannelTypeID, activeChannelId),
+    );
+    const hasHiddenAccountsOnly =
+      accountsForChannel.length > 0 && !accountsForChannel.some((a) => a.IsActive);
+    const channelMeta = this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, activeChannelId));
+    const isChannelInactive = Boolean(channelMeta && !channelMeta.IsActive);
+    if (hasHiddenAccountsOnly || isChannelInactive) {
+      this.streamState = { ...this.streamState, ChannelTypeID: null };
+      return true;
+    }
+    return false;
   }
 
   private getActiveAccountThreads(): InboxThreadModel[] {
@@ -836,6 +883,13 @@ export class MJInboxWorkspaceController {
     this.attachModalCtrl.Mount(attachHost);
     root.appendChild(attachHost);
 
+    const attachmentPreviewHost = CreateEl(doc, 'div');
+    this.attachmentPreviewModalCtrl = new MJInboxAttachmentPreviewModalController({
+      IsOpen: false,
+    });
+    this.attachmentPreviewModalCtrl.Mount(attachmentPreviewHost);
+    root.appendChild(attachmentPreviewHost);
+
     const rulesHost = CreateEl(doc, 'div');
     this.rulesCtrl = new MJInboxRulesController({
       IsOpen: false,
@@ -960,6 +1014,9 @@ export class MJInboxWorkspaceController {
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
+      OnPreviewAttachment: (message, attachment) => {
+        this.OpenAttachmentPreview(message, attachment);
+      },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
       OnNotifyError: (msg) => this.pushToast(msg, 'error'),
@@ -1935,12 +1992,7 @@ export class MJInboxWorkspaceController {
           : account,
       );
       this.data = { ...this.data, Accounts: accounts };
-      if (
-        this.streamState.ChannelTypeID &&
-        !accounts.some((a) => a.IsActive && InboxIdsEqual(a.ChannelTypeID, this.streamState.ChannelTypeID))
-      ) {
-        this.streamState = { ...this.streamState, ChannelTypeID: null };
-      }
+      this.clearHiddenChannelFilterIfNeeded();
       this.ensureValidSelection();
       this.syncView(true);
       if (typeof request.IsActive === 'boolean') {
@@ -3163,6 +3215,7 @@ export class MJInboxWorkspaceController {
       this.composeModalCtrl?.GetIsOpen() ||
         this.channelRegistryCtrl?.GetIsOpen() ||
         this.attachModalCtrl?.GetIsOpen() ||
+        this.attachmentPreviewModalCtrl?.GetIsOpen() ||
         this.rulesCtrl?.GetIsOpen(),
     );
   }
@@ -3250,6 +3303,7 @@ export class MJInboxWorkspaceController {
         this.composeModalCtrl?.Close();
         this.channelRegistryCtrl?.Close();
         this.attachModalCtrl?.Close();
+        this.attachmentPreviewModalCtrl?.Close();
         this.rulesCtrl?.Close();
         this.threadDetailCtrl?.CloseHovercard();
         break;

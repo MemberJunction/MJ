@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4fae730c",
-  "RecordedAt": "2026-12-13T22:14:11.202Z",
+  "RecordedAt": "2026-12-26T23:25:40.398Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click 'Open Chat' on the Home page to open the Chat application.",
+      "Instruction": "A Welcome to MemberJunction tour modal is open. I'll click 'Not now' to dismiss it so I can open the Chat application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the 'Open Chat' card (index 12) to open the Chat application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -42,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The Chat workspace is loaded, but the left sidebar is collapsed. I will click 'Show conversations' (index 19) to open the sidebar.",
+      "Instruction": "The Chat workspace has loaded, and the left sidebar is currently collapsed. I will click the 'Show conversations' button (index 20) to reveal the conversation list.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -51,12 +74,12 @@
         "Target": {
           "Role": "button",
           "Name": "Show conversations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 20,
-            "YMin": 72,
+            "YMin": 73,
             "XMax": 52,
-            "YMax": 104
+            "YMax": 105
           }
         }
       },
@@ -67,7 +90,7 @@
       }
     },
     {
-      "Instruction": "The left sidebar is now open showing the conversation list. I will hover over 'Scratch conversation (safe to delete)' (index 32) to reveal its '...' more options menu.",
+      "Instruction": "The left sidebar conversation list is now visible. I will hover over 'Scratch conversation (safe to delete)' (index 36) to reveal its '...' (more options) menu.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "hover",
@@ -90,7 +113,7 @@
       }
     },
     {
-      "Instruction": "Hovering over 'Scratch conversation (safe to delete)' revealed the 'More options' (...) button at index 17. I will click it to open the options menu.",
+      "Instruction": "Hovering over 'Scratch conversation (safe to delete)' revealed the 'More options' (...) button at index 18. I will click it to open the menu and look for 'Rename'.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -115,7 +138,7 @@
       }
     },
     {
-      "Instruction": "The options menu for 'Scratch conversation (safe to delete)' is open. I will click 'Rename' (index 21).",
+      "Instruction": "The More options menu is now open and shows the 'Rename' button at index 22. I will click 'Rename' to rename the 'Scratch conversation (safe to delete)' conversation.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -140,11 +163,11 @@
       }
     },
     {
-      "Instruction": "The Edit Conversation modal is open with the Conversation Name field at index 28 and the Save button at index 30. I will enter a new distinctive name 'Renamed Test Conversation' and click Save.",
+      "Instruction": "The 'Edit Conversation' modal is now open with the Conversation Name field (index 32) focused and selected. I will enter a new distinctive name 'Renamed Chat Verification 2026' and click the 'Save' bu",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "type",
-        "Text": "Renamed Test Conversation",
+        "Text": "Renamed Chat Verification 2026",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -165,7 +188,7 @@
       }
     },
     {
-      "Instruction": "The Edit Conversation modal is open with the Conversation Name field at index 28 and the Save button at index 30. I will enter a new distinctive name 'Renamed Test Conversation' and click Save.",
+      "Instruction": "The 'Edit Conversation' modal is now open with the Conversation Name field (index 32) focused and selected. I will enter a new distinctive name 'Renamed Chat Verification 2026' and click the 'Save' bu",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",

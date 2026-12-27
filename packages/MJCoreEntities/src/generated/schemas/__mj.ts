@@ -6379,6 +6379,12 @@ if this limit is exceeded.`),
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits the agent to invoke in-flight memory search tools during a run; off by default.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic PII scrubbing across prompts and tool outputs executed by this AI Agent when not overridden on AIPromptParams or AIPrompt. NULL inherits from AIConfiguration.`),
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
@@ -6431,6 +6437,10 @@ if this limit is exceeded.`),
         * * Field Name: BaseAgent
         * * Display Name: Base Agent
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
         * * Display Name: Root Parent ID
@@ -6981,6 +6991,12 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
         * * Description: Optional reference to a parent configuration. When set, this configuration inherits prompt-model mappings and parameters from its parent. Child configurations can override specific settings while inheriting defaults from the parent chain. Supports N-level deep inheritance.`),
+    DefaultRedactionModeID: z.string().nullable().describe(`
+        * * Field Name: DefaultRedactionModeID
+        * * Display Name: Default Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional organization- or configuration-wide default foreign key to MJ: Redaction Modes applied to AI prompts and agents running under this AIConfiguration when no more specific RedactionModeID is set. NULL disables automatic egress redaction by default.`),
     DefaultPromptForContextCompression: z.string().nullable().describe(`
         * * Field Name: DefaultPromptForContextCompression
         * * Display Name: Default Prompt For Context Compression
@@ -6996,6 +7012,10 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
+        * * SQL Data Type: nvarchar(100)`),
+    DefaultRedactionMode: z.string().nullable().describe(`
+        * * Field Name: DefaultRedactionMode
+        * * Display Name: Default Redaction Mode
         * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -9509,6 +9529,12 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Timeout MS
         * * SQL Data Type: int
         * * Description: Wall-clock bound, in milliseconds, on each model call this prompt makes (each failover candidate, validation retry and parallel task gets its own budget). A call that runs longer is aborted and fails over like a network error. A timeoutMS passed by the caller takes precedence; the runner default applies when both are empty. NULL means this prompt sets no bound.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic pre-LLM egress PII scrubbing (and streaming re-hydration when reversible) for executions of this AI Prompt. NULL inherits from AIAgent or AIConfiguration.`),
     Template: z.string().nullable().describe(`
         * * Field Name: Template
         * * Display Name: Template Text
@@ -9529,6 +9555,10 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ResultSelectorPrompt
         * * Display Name: Result Selector Prompt Name
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -20959,6 +20989,12 @@ export const MJContentSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJContentSourceEntity_IContentSourceDiscoverState
         * * Description: Where an unfinished Discover or Sync walk of this source stopped, as JSON: the driver's ResumeToken, WalkStartedAt (when the walk's first part started), Mode and ItemsFound. The next walk carries on from it; cleared when a walk finishes. NULL when no walk is in progress.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes overriding ContentType.RedactionModeID when ContentPipeline ScrubPIIStage cleanses items ingested from this ContentSource. NULL inherits ContentType.RedactionModeID.`),
     ContentType: z.string().nullable().describe(`
         * * Field Name: ContentType
         * * Display Name: Content Type Name
@@ -20995,6 +21031,10 @@ export const MJContentSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -21119,6 +21159,12 @@ export const MJContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Extractor Key
         * * SQL Data Type: nvarchar(100)
         * * Description: The default content extractor for items of this content type, beside SegmenterKey and CleanerKey. A per-type default has no home in a source's Configuration, and reading it from a run's Options would make it per-run.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional default foreign key to MJ: Redaction Modes applied by ContentPipeline ScrubPIIStage for content sources of this ContentType unless overridden on ContentSource.RedactionModeID. NULL disables redaction by default.`),
     AIModel: z.string().nullable().describe(`
         * * Field Name: AIModel
         * * Display Name: AI Model Name
@@ -21131,6 +21177,10 @@ export const MJContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: VectorIndex
         * * Display Name: Vector Index Name
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -46763,6 +46813,12 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJRecordProcessEntity_IRecordProcessChallengerConfig
         * * Description: JSON IRecordProcessChallengerConfig: a shadow challenger (model or prompt) run on a sample of live invocations against the same feature snapshot. Its scores are written as Challenger feature values and never change the business record. NULL means no challenger.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes configuring automatic PII scrubbing for this Record Process (including Knowledge Hub Feature Pipelines). NULL leaves PII redaction off unless inherited from downstream AI prompt/agent policy.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -46791,10 +46847,87 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: ScopeList
         * * Display Name: Scope List Name
         * * SQL Data Type: nvarchar(100)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
 export type MJRecordProcessEntityType = z.infer<typeof MJRecordProcessSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Redaction Modes
+ */
+export const MJRedactionModeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for this redaction mode.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique human-readable name of the redaction mode (for example Redact, Mask, Hash, Replace, or Pseudonymize).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable explanation of what this redaction mode produces and when administrators or pipeline authors should choose it.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Registered ClassFactory key of the BasePIIRedactionMode subclass implementing this mode (resolved via @RegisterClass(BasePIIRedactionMode, DriverClass)).`),
+    IsReversible: z.boolean().describe(`
+        * * Field Name: IsReversible
+        * * Display Name: Is Reversible
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when this redaction mode stores reversible placeholders in a PIIVault (such as Pseudonymize); false for irreversible transformations (such as Redact, Mask, Hash, Replace).`),
+    DefaultConfig: z.string().nullable().describe(`
+        * * Field Name: DefaultConfig
+        * * Display Name: Default Config
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object holding default operator parameters passed to the mode driver (for example mask trailing visible character count, hash length, or replacement template).`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class used when displaying this redaction mode in Explorer pickers and badges.`),
+    DisplayOrder: z.number().describe(`
+        * * Field Name: DisplayOrder
+        * * Display Name: Display Order
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Sort order used when listing active redaction modes in configuration pickers. Lower values appear first.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Lifecycle status of this redaction mode. Only Active modes are offered in configuration pickers.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJRedactionModeEntityType = z.infer<typeof MJRedactionModeSchema>;
 
 /**
  * zod schema definition for the entity MJ: Remote Operation Categories

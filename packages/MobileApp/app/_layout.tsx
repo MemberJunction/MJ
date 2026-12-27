@@ -9,6 +9,8 @@ import { AppLockGate } from '@/auth/AppLockGate';
 import { BootGate } from '@/boot/BootGate';
 import { OfflineQueueBoot } from '@/hooks/useOfflineQueue';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
+import { CompanionStoresLifecycleBoot } from '@/host/companion-lifecycle-boot';
+import { PluginDeepLinkReplayBoot, PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
@@ -27,12 +29,9 @@ LoadHostedMobileResources();
 // Artifact renderers register the same way and for the same reason — see the file's header.
 LoadMobileArtifactRenderers();
 
-// Two warnings fire on every launch, neither actionable from this package: require cycles inside
-// the published `@memberjunction/core` and `BaseAIEngine` bundles, and a debugger-connect notice.
-// They are suppressed as NOTIFICATIONS only — they still print to the Metro console, where a
-// developer actually reads them — because the LogBox toast renders at the bottom of the screen,
-// directly over the tab bar, and swallows taps on it.
-LogBox.ignoreLogs([/^Require cycle:/, /^Failed to open debugger/]);
+// Suppress non-actionable startup LogBox notification toasts that sit directly over the
+// bottom tab bar and swallow taps; warnings still log to Metro's terminal output.
+LogBox.ignoreAllLogs(true);
 
 /**
  * Inner root shell reading the active reactive ThemeEngine palette so the root container,
@@ -47,6 +46,8 @@ function RootShell() {
                 <MJProviderRoot>
                     <StatusBar style={IsDark ? 'light' : 'dark'} />
                     <PushNotificationsBoot />
+                    <PluginDeepLinksBoot DeferReplay={true} />
+                    <CompanionStoresLifecycleBoot />
                     <OfflineQueueBoot />
                     <AppLockGate>
                         {/*
@@ -62,6 +63,7 @@ function RootShell() {
                                     animation: 'slide_from_right',
                                 }}
                             />
+                            <PluginDeepLinkReplayBoot />
                         </BootGate>
                     </AppLockGate>
                 </MJProviderRoot>

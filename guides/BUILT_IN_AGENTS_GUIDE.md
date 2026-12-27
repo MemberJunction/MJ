@@ -153,7 +153,7 @@ An Open App extends the core agent in two places, without core knowing about it:
 
 Open Apps extend the Chief of Staff strictly through **typed domain actions** bound to skills (zero raw SQL or generic CRUD, enforced by the `agent-skill-governance` repo standard) and optional `Briefing`-role actions (`AISkillAction.Role = 'Briefing'`, `ExposeToModel = 0`) that `Assemble My Briefing` runs in parallel in a single call. For example:
 - **BizApps Tasks** (`bizapps-tasks`) ships `Chief of Staff Tasks & To-dos`, `Work reports`, and `Chief of Staff Meetings & Transcripts`, plus offered rhythm templates (`tasks-daily-triage`, `tasks-weekly-review`, `daily-15five`).
-- **BizApps Planning** (`bizapps-planning`) ships `Strategic Plan & OKRs` (bundling `Align Strategic Planning Coach` as a sub-agent under the Chief of Staff's policy ceiling), `Huddles`, and `Planning Administration`, plus offered planning rhythm templates.
+- **BizApps Planning** (`bizapps-planning`) ships `Strategic Plan & OKRs` (bundling `Strategic Planning Coach` as a sub-agent under the Chief of Staff's policy ceiling), `Huddles`, and `Planning Administration`, plus offered planning rhythm templates.
 
 ### Personal Agent Instances & Prototype Inheritance
 

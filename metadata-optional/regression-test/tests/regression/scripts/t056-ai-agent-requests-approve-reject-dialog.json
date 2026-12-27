@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9a138530",
-  "RecordedAt": "2026-11-13T08:50:16.647Z",
+  "RecordedAt": "2026-12-26T23:06:00.763Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Clicking the application switcher dropdown next to the logo to select the AI application.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the page. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. Now I will click the application switcher dropdown button next to the logo to open the list of applications and find the AI app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -27,7 +50,7 @@
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher overlay is open. I will click on the 'AI' application item (index 4 or index 37).",
+      "Instruction": "The application switcher modal is open, and 'AI' is listed as element [34] in the interactive elements list. I will click it to open the AI application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
+            "XMin": 502,
+            "YMin": 1002,
+            "XMax": 778,
+            "YMax": 1081
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I am currently on the AI Administration overview page. Next step is to navigate to the 'Agent Requests' section. I can click either the 'Agent Requests' tab in the top navigation bar (index 5) or the ",
+      "Instruction": "We are now in the AI application on the Overview page. I will click the 'Agent Requests' tab in the top navigation bar (element [6]) to navigate to the Agent Requests section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -82,10 +102,10 @@
           "Name": "Agent Requests",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 434,
+            "XMin": 443,
             "YMin": 13,
-            "XMax": 597,
-            "YMax": 46
+            "XMax": 615,
+            "YMax": 47
           }
         }
       },

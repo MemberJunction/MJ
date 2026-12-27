@@ -8,7 +8,7 @@
 import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-engine';
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
 import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
-import type { LogprobHealProvider } from '../types/mj-params.js';
+import type { LogprobHealProvider, MJRunComputerUseParams } from '../types/mj-params.js';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -119,6 +119,47 @@ export function ReadReplayRunOverrides(env: Record<string, string | undefined>):
     const tier = REPLAY_TIERS.find(t => t === env.CU_FORCE_TIER?.trim().toLowerCase());
     if (tier) {
         overrides.ForceTier = tier;
+    }
+    return overrides;
+}
+
+type PromptModelOverrides = Pick<MJRunComputerUseParams,
+    'ControllerPromptModelOverride' | 'JudgePromptModelOverride' | 'HealPromptModelOverride' |
+    'ControllerGeneration' | 'JudgeGeneration'>;
+
+function readEffortLevel(raw?: string): number | string | undefined {
+    const value = raw?.trim();
+    if (!value) {
+        return undefined;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : value.toLowerCase();
+}
+
+/** Read per-run stored prompt overrides. Empty Compose defaults leave the test configuration intact. */
+export function ReadPromptModelOverrides(env: Record<string, string | undefined>): PromptModelOverrides {
+    const overrides: PromptModelOverrides = {};
+    const vendor = env.CU_MODEL_VENDOR?.trim();
+    const hint = vendor ? { Vendor: vendor } : {};
+    const controller = env.CU_CONTROLLER_MODEL?.trim();
+    const judge = env.CU_JUDGE_MODEL?.trim();
+    const heal = env.CU_HEAL_MODEL?.trim();
+    if (controller) {
+        overrides.ControllerPromptModelOverride = { Model: controller, ...hint };
+    }
+    if (judge) {
+        overrides.JudgePromptModelOverride = { Model: judge, ...hint };
+    }
+    if (heal) {
+        overrides.HealPromptModelOverride = { Model: heal, ...hint };
+    }
+    const controllerEffort = readEffortLevel(env.CU_CONTROLLER_EFFORT_LEVEL);
+    const judgeEffort = readEffortLevel(env.CU_JUDGE_EFFORT_LEVEL);
+    if (controllerEffort !== undefined) {
+        overrides.ControllerGeneration = { effortLevel: controllerEffort };
+    }
+    if (judgeEffort !== undefined) {
+        overrides.JudgeGeneration = { effortLevel: judgeEffort };
     }
     return overrides;
 }

@@ -77,6 +77,56 @@ export interface BrokenDelegatedConnectionInfo {
     readonly LastError: string | null;
     readonly FailureDetail?: string | null;
     readonly GrantedScopes?: readonly string[] | null;
+    /** Exact denial reason that prevented delegated access (e.g. `'not_bound_or_disabled'`, `'scope_denied'`, `'type_disabled'`). */
+    readonly DenialReason?: string | null;
+    /** Required scopes denied by the binding or missing from the token when `DenialReason === 'scope_denied'`. */
+    readonly MissingScopes?: readonly string[] | null;
+}
+
+/** Optional caller and denial context passed to {@link IUserDelegatedOAuthTokenResolver.InspectBrokenDelegatedConnection}. */
+export interface InspectBrokenDelegatedConnectionOptions {
+    readonly SkipMailboxScopeCheck?: boolean;
+    /** Exact denial reason already determined by {@link IUserDelegatedOAuthTokenResolver.ResolveTokenDecisionForCommunicationProvider}. */
+    readonly DenialReason?: string | null;
+    /** Specific connected account ID selected by the preceding denial decision (prevents inspecting the wrong row on multi-account types). */
+    readonly ConnectedAccountID?: string | null;
+    /** Server-stamped calling agent ID so binding/scope denials can be diagnosed truthfully. */
+    readonly AgentId?: string | null;
+    /** Display name of the calling agent (e.g. `'Pepper'`) for clear user-facing error messages. */
+    readonly AgentName?: string | null;
+    /** Server-stamped calling application ID for binding diagnostics. */
+    readonly ApplicationId?: string | null;
+    /** Required OAuth scopes for the denied operation (surfaced on `scope_denied`). */
+    readonly RequiredScopes?: readonly string[];
+    /** When `true`, evaluates explicit binding access if `DenialReason` was not precomputed. */
+    readonly RequireExplicitBinding?: boolean;
+}
+
+/** Shared truthful error copy when a calling agent lacks an enabled connected-account binding. */
+export function FormatAgentNotBoundMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    return `${subject} does not have access to your connected '${providerDisplayName}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding denies one or more required OAuth scopes. */
+export function FormatScopeDeniedMessage(
+    providerDisplayName: string,
+    deniedScopes: readonly string[],
+    agentName?: string | null,
+    fallbackContext: string = 'the requested permissions'
+): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    const scopeText = deniedScopes.length > 0 ? deniedScopes.join(', ') : fallbackContext;
+    return `${subject} is not permitted to use required '${providerDisplayName}' scope(s) (${scopeText}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding has malformed `AllowedScopesJSON`. */
+export function FormatInvalidBindingScopesMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const agentSuffix = cleanAgent ? ` for agent '${cleanAgent}'` : '';
+    return `The scope configuration on your '${providerDisplayName}' connected account binding${agentSuffix} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`;
 }
 
 /** Stored OAuth JSON envelope inside `MJ: User Connected Account Tokens.EncryptedTokenJSON`. */
@@ -167,7 +217,16 @@ export interface UserDelegatedOAuthToken {
 /** Discriminated resolution outcome preventing silent escalation to org credentials when a user account is denied or expired. */
 export type DelegatedOAuthResolutionDecision =
     | { readonly Status: 'resolved'; readonly Token: UserDelegatedOAuthToken }
-    | { readonly Status: 'denied'; readonly Reason: string }
+    | {
+          readonly Status: 'denied';
+          readonly Reason: string;
+          readonly ConnectedAccountID?: string;
+          readonly Provider?: string;
+          readonly AccountTypeCode?: string | null;
+          readonly GrantedScopes?: readonly string[] | null;
+          readonly RequiredScopes?: readonly string[];
+          readonly MissingScopes?: readonly string[];
+      }
     | { readonly Status: 'no_account' };
 
 /** Injectable resolver seam for looking up (and refreshing) a user's personal delegated OAuth token. */
@@ -188,7 +247,7 @@ export interface IUserDelegatedOAuthTokenResolver {
         communicationProviderName: string,
         contextUser: UserInfo,
         metadataProvider?: IMetadataProvider,
-        options?: { readonly SkipMailboxScopeCheck?: boolean }
+        options?: InspectBrokenDelegatedConnectionOptions
     ): Promise<BrokenDelegatedConnectionInfo | null>;
 }
 

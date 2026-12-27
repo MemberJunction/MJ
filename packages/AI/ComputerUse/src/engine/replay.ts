@@ -501,6 +501,34 @@ function hasOpposingOperatorSymbols(liveOps: readonly string[], targetOps: reado
     return !isOrderedSubsequence(liveOps, targetOps) && !isOrderedSubsequence(targetOps, liveOps);
 }
 
+// The per-run clock is incidental when the rest of a row still identifies it.
+// Keep time-only controls (e.g. calendar days) distinct and retain operators,
+// negations, counts and other text outside the timestamp.
+function stableTargetName(name: string): string {
+    return name
+        .replace(/\b\d{1,2}\/\d{1,2}\/\d{4}(?:,\s*\d{1,2}:\d{2}(?::\d{2})?\s*[ap]m)?\b/gi, '\0')
+        .replace(/\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?\b/gi, '\0')
+        .replace(/\b\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|days?|weeks?|months?|years?)\s+ago\b/gi, '\0');
+}
+
+/**
+ * Native selects without a separate label can be named by the selected option
+ * or by the (possibly truncated) list of option texts. Require evidence for BOTH
+ * names in this same select. A different field label must still fail identity.
+ */
+function matchesSelectOptions(recorded: string, live: InteractiveElement): boolean {
+    if (!live.Options?.length) return false;
+    const fold = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
+    const options = live.Options.map(fold).filter(Boolean);
+    if (!options.length) return false;
+    const isOptionList = (text: string) => text.startsWith(options[0])
+        && (options.join(' ').startsWith(text) || options.join('').startsWith(text));
+    const before = fold(recorded);
+    const now = fold(live.Name);
+    return (options.includes(before) || isOptionList(before))
+        && ((now === fold(live.Value ?? '') && options.includes(now)) || isOptionList(now));
+}
+
 /**
  * Compares the live element at the recorded selector with the recorded role and name.
  *  - confirmed: same role and name.
@@ -538,6 +566,13 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     }
     if (IDENTITY_NEGATION_TOKEN_RE.test(target.Name) !== IDENTITY_NEGATION_TOKEN_RE.test(live.Name ?? '')) {
         return 'different';
+    }
+    const stable = stableTargetName(fold(target.Name));
+    if (stable.includes('\0') && /\p{L}/u.test(stable) && stable === stableTargetName(fold(live.Name))) {
+        return 'confirmed';
+    }
+    if (fold(target.Role) === 'combobox' && matchesSelectOptions(target.Name, live)) {
+        return 'confirmed';
     }
     const sharedTokens = collectSharedIdentityTokens(live.Name ?? '', target.Name);
     const liveOps = extractIdentityOperatorSymbols(live.Name ?? '', sharedTokens);
