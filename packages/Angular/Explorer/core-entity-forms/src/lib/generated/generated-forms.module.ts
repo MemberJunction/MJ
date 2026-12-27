@@ -465,6 +465,7 @@ import { MJRecordMergeLogFormComponent } from "./Entities/MJRecordMergeLog/mjrec
 import { MJRecordProcessCategoryFormComponent } from "./Entities/MJRecordProcessCategory/mjrecordprocesscategory.form.component";
 import { MJRecordProcessFormComponent } from "./Entities/MJRecordProcess/mjrecordprocess.form.component";
 import { MJRecordProcessWatermarkFormComponent } from "./Entities/MJRecordProcessWatermark/mjrecordprocesswatermark.form.component";
+import { MJRedactionModeFormComponent } from "./Entities/MJRedactionMode/mjredactionmode.form.component";
 import { MJRemoteOperationCategoryFormComponent } from "./Entities/MJRemoteOperationCategory/mjremoteoperationcategory.form.component";
 import { MJRemoteOperationFormComponent } from "./Entities/MJRemoteOperation/mjremoteoperation.form.component";
 import { MJResourceLinkFormComponent } from "./Entities/MJResourceLink/mjresourcelink.form.component";
@@ -1369,6 +1370,7 @@ declarations: [
     MJQueueTaskFormComponent,
     MJRecommendationProviderFormComponent,
     MJRecordProcessCategoryFormComponent,
+    MJRedactionModeFormComponent,
     MJRubricCriterionLevelFormComponent,
     MJTemplateCategoryFormComponent,
     MJUserViewRunDetailFormComponent,

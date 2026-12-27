@@ -36,6 +36,11 @@ export interface PIIBatchExtractRequest {
     AllowList?: readonly string[];
     ContextWords?: readonly string[];
     ScoreThreshold: number;
+    /**
+     * Optional per-call timeout budget in milliseconds forwarded by `PIIProtectionEngine` so
+     * multi-call chunked models still enforce a bounded timeout on each individual LLM request.
+     */
+    PerCallTimeoutMs?: number;
 }
 
 /** Pluggable Stage-2 decision model interface (local LLM, cloud Flash-Lite/Haiku, GLiNER, Presidio, etc.). */
@@ -55,6 +60,17 @@ export interface IPIIDecisionModel {
         request: PIIBatchExtractRequest,
         signal?: AbortSignal
     ): Promise<PIISpan[][]>;
+
+    /**
+     * Optional hook allowing multi-call models (such as chunked document extractors or batched
+     * verifiers) to scale the outer batch timeout ceiling from `perCallTimeoutMs` based on the
+     * workload while enforcing `perCallTimeoutMs` on each individual model call.
+     */
+    EstimateBatchTimeoutMs?(
+        perCallTimeoutMs: number,
+        verifyCandidateCount: number,
+        extractTexts: readonly string[]
+    ): number;
 
     HealthCheck?(signal?: AbortSignal): Promise<boolean>;
 }

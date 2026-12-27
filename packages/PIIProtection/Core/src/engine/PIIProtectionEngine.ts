@@ -404,7 +404,7 @@ export class PIIProtectionEngine {
             data,
             (texts, perItemOptions) => this.DetectBatch(texts, perItemOptions),
             this.operatorRegistry,
-            options
+            { ...options, Profile: options?.Profile ?? this.defaultProfile }
         );
     }
 
@@ -979,9 +979,22 @@ export class PIIProtectionEngine {
             throw new Error('No Stage-2 decision model is configured');
         }
         const extractGroups = extractRequired ? this.buildExtractPolicyGroups(docs, extractDocIndices) : [];
+        const extractTexts = extractRequired ? extractDocIndices.map((idx) => docs[idx].OriginalText) : [];
+        const estimatedTimeoutMs =
+            typeof model.EstimateBatchTimeoutMs === 'function'
+                ? model.EstimateBatchTimeoutMs(
+                      effectiveTimeoutMs,
+                      verifyRequired ? verificationTickets.length : 0,
+                      extractTexts
+                  )
+                : effectiveTimeoutMs;
+        const batchTimeoutMs =
+            Number.isFinite(estimatedTimeoutMs) && estimatedTimeoutMs > effectiveTimeoutMs
+                ? estimatedTimeoutMs
+                : effectiveTimeoutMs;
 
         const { Verdicts, GroupBatchSpans } = await this.withTimeoutAndSignals(
-            effectiveTimeoutMs,
+            batchTimeoutMs,
             activeSignals,
             async (signal) => {
                 let verdicts: PIICandidateVerdict[] | undefined;
@@ -1011,6 +1024,7 @@ export class PIIProtectionEngine {
                                 AllowList: group.AllowList,
                                 ContextWords: group.ContextWords,
                                 ScoreThreshold: group.ScoreThreshold,
+                                PerCallTimeoutMs: effectiveTimeoutMs,
                             },
                             signal
                         ).then((result) => {

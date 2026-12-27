@@ -12,6 +12,7 @@
  */
 
 import { IsExactUUID } from '../normalizer/ImmunityMask.js';
+import { GetProfileDefinition } from '../profiles.js';
 import type {
     PIIDetectOptions,
     PIIDetectResult,
@@ -33,11 +34,16 @@ export const DEFAULT_MAX_STRUCTURED_DEPTH = 24; // Bounds recursive object trave
  */
 export const DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS = 2_000; // Bounds dense shared-object DAGs and wildcard-globbed cliques without truncating ordinary trees
 
-const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
-const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
+/** Unconditional numeric scan floor. Shorter identifiers need semantic context. */
+export const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Seven digits cover structured IDs including SSNs missing leading zeros.
+
+/** BigInt equivalent of the 7-digit minimum numeric PII ID threshold. */
+export const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
 const MIN_PADDED_NINE_DIGIT_LEN = 7; // Minimum digit width for 7-8 digit numeric SSN/ABA leaves that lost leading zeros
 const NINE_DIGIT_ID_LENGTH = 9; // Canonical digit width for US SSN, ITIN, and ABA routing numbers
 const FORCED_REDACTION_ENTITY_TYPE: PIIEntityType = 'CUSTOM:FORCED_REDACTION';
+// Plain lowercase/camelCase/snake_case ASCII schema identifiers skip Stage-2 NER extraction (Stage-1 still runs on every key)
+const PLAIN_SCHEMA_KEY_REGEX = /^[a-z_][a-zA-Z_]{0,31}$/;
 
 const PADDED_NINE_DIGIT_CONTEXT_WORDS: ReadonlySet<string> = new Set([
     'ssn',
@@ -65,22 +71,43 @@ const TELEPHONY_FK_PREFIX_WORDS: ReadonlySet<string> = new Set([
     'cell',
 ]);
 
+const NUMERIC_ID_HINTS: ReadonlyMap<PIIEntityType, ReadonlySet<string>> = new Map([
+    ['MRN', new Set(['mrn', 'medical', 'record', 'patient', 'chart', 'medicalrecordnumber', 'patientmrn'])],
+    ['HEALTH_PLAN_ID', new Set(['health', 'plan', 'member', 'policy', 'subscriber', 'beneficiary', 'claim', 'healthplanid'])],
+    ['FINANCIAL_ACCOUNT', new Set(['financial', 'fin', 'account', 'acct', 'iban', 'routing', 'accountnumber', 'financialaccount'])],
+]);
+const METRIC_WORDS = new Set(['age', 'count', 'page', 'limit', 'status', 'order', 'version', 'total']);
+
 /** Batched detection callback invoked once per `ScrubStructuredPayload` execution. */
 export type StructuredDetectBatchFn = (
     texts: readonly string[],
     options: readonly PIIDetectOptions[]
 ) => Promise<PIIDetectResult[]>;
 
+type NonStringScalarKind = 'date' | 'numeric';
+
 interface CollectedLeaf {
     /** Containing object/array (`null` for a root primitive leaf). */
     Owner: object | null;
     /** Collision-free key within `Owner` (`K:<prop>` for objects, `F:<len>:<field>|I:<idx>` for arrays). */
     LeafKey: string;
-    /** Human-readable dotted path used for `TouchedPaths` reporting. */
-    Path: string;
     FieldName: string;
     Value: string;
+    ScalarKind?: NonStringScalarKind;
     DerivedContextWords: string[];
+}
+
+interface CollectedKeyScan {
+    Key: string;
+    ParentFieldName: string;
+    DerivedContextWords: string[];
+    SuppressStage2: boolean;
+}
+
+interface CollectedObjectKey {
+    Owner: object;
+    Key: string;
+    ScanIndex: number;
 }
 
 interface ResolvedNodeBudgets {
@@ -303,7 +330,7 @@ export function MatchesPathGlob(path: string, pattern: string): boolean {
     return matchSegments(pathSegs, patSegs, 0, 0);
 }
 
-function matchesAnyGlob(path: string, patterns?: readonly string[]): boolean {
+function matchesAnyGlob(path: string, patterns?: readonly string[], pathSegments?: readonly string[]): boolean {
     if (!patterns || patterns.length === 0) {
         return false;
     }
@@ -311,29 +338,57 @@ function matchesAnyGlob(path: string, patterns?: readonly string[]): boolean {
         if (MatchesPathGlob(path, pattern)) {
             return true;
         }
+        if (pathSegments && pathSegments.length > 0 && pattern) {
+            const patSegs = normalizeArrayIndices(pattern).split('.');
+            if (matchSegments(pathSegments, patSegs, 0, 0)) {
+                return true;
+            }
+        }
     }
     return false;
 }
 
 /** Returns `true` if any strict descendant of `currentPath` could match any pattern in `patterns`. */
-function canSubtreeMatchAnyGlob(currentPath: string, patterns?: readonly string[]): boolean {
+function canSubtreeMatchAnyGlob(
+    currentPath: string,
+    patterns?: readonly string[],
+    pathSegments?: readonly string[]
+): boolean {
     if (!patterns || patterns.length === 0) {
         return false;
     }
     if (currentPath.length === 0) {
         return true;
     }
-    const pathSegs = normalizeArrayIndices(currentPath).split('.');
+    const splitPathSegs = normalizeArrayIndices(currentPath).split('.');
     for (const pattern of patterns) {
         if (!pattern) {
             continue;
         }
         const patSegs = normalizeArrayIndices(pattern).split('.');
-        if (canPrefixMatchSegments(pathSegs, patSegs, 0, 0)) {
+        if (canPrefixMatchSegments(splitPathSegs, patSegs, 0, 0)) {
+            return true;
+        }
+        if (pathSegments && pathSegments.length > 0 && canPrefixMatchSegments(pathSegments, patSegs, 0, 0)) {
             return true;
         }
     }
     return false;
+}
+
+/** Appends a single object property key segment (preserving dots inside keys like emails). */
+function appendObjectPathSegment(parentSegments: readonly string[], key: string): string[] {
+    return [...parentSegments, key];
+}
+
+/** Appends a normalized array bracket pair onto the last segment (matching `items[]` glob syntax). */
+function appendArrayPathSegment(parentSegments: readonly string[]): string[] {
+    if (parentSegments.length === 0) {
+        return ['[]'];
+    }
+    const next = parentSegments.slice();
+    next[next.length - 1] = `${next[next.length - 1]}[]`;
+    return next;
 }
 
 /**
@@ -615,22 +670,37 @@ function reserveTokensInStructuredValue(
             continue;
         }
         expanded++;
-        const children = Array.isArray(current.Node)
-            ? current.Node
-            : Object.values(current.Node as Record<string, unknown>);
-        for (let i = 0; i < children.length; i++) {
-            const child = children[i];
-            if (typeof child === 'string') {
-                vault.ReserveTokens(child);
-            } else if (
-                typeof child === 'object' &&
-                child !== null &&
-                !(child instanceof Date) &&
-                !(child instanceof RegExp) &&
-                !visited.has(child)
-            ) {
-                visited.add(child);
-                queue.push({ Node: child, Depth: current.Depth + 1 });
+        if (Array.isArray(current.Node)) {
+            for (let i = 0; i < current.Node.length; i++) {
+                const child = current.Node[i];
+                if (typeof child === 'string') {
+                    vault.ReserveTokens(child);
+                } else if (
+                    typeof child === 'object' &&
+                    child !== null &&
+                    !(child instanceof Date) &&
+                    !(child instanceof RegExp) &&
+                    !visited.has(child)
+                ) {
+                    visited.add(child);
+                    queue.push({ Node: child, Depth: current.Depth + 1 });
+                }
+            }
+        } else {
+            for (const [key, child] of Object.entries(current.Node as Record<string, unknown>)) {
+                vault.ReserveTokens(key);
+                if (typeof child === 'string') {
+                    vault.ReserveTokens(child);
+                } else if (
+                    typeof child === 'object' &&
+                    child !== null &&
+                    !(child instanceof Date) &&
+                    !(child instanceof RegExp) &&
+                    !visited.has(child)
+                ) {
+                    visited.add(child);
+                    queue.push({ Node: child, Depth: current.Depth + 1 });
+                }
             }
         }
     }
@@ -656,7 +726,9 @@ function recordTruncation(ctx: RebuildContext, currentPath: string): void {
  */
 function cloneUntouchedValue(
     value: unknown,
-    currentPath: string,
+    originalPath: string,
+    originalSegments: readonly string[],
+    scrubbedPath: string,
     depth: number,
     ancestors: WeakSet<object>,
     ctx: RebuildContext
@@ -664,9 +736,9 @@ function cloneUntouchedValue(
     if (value === null || value === undefined) {
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (currentPath.length > 0 && matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths)) {
+    if (originalPath.length > 0 && matchesAnyGlob(originalPath, ctx.Options.ForceRedactPaths, originalSegments)) {
         return {
-            Value: applyForcedRedaction(value, currentPath, ctx),
+            Value: applyForcedRedaction(value, scrubbedPath, ctx),
             HitMaxDepth: false,
             HitMaxNodes: false,
         };
@@ -675,7 +747,7 @@ function cloneUntouchedValue(
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
     if (value instanceof Date) {
-        return { Value: new Date(value.getTime()), HitMaxDepth: false, HitMaxNodes: false };
+        return { Value: ctx.ScanDates ? value : new Date(value.getTime()), HitMaxDepth: false, HitMaxNodes: false };
     }
     if (value instanceof RegExp) {
         return { Value: new RegExp(value.source, value.flags), HitMaxDepth: false, HitMaxNodes: false };
@@ -684,18 +756,18 @@ function cloneUntouchedValue(
         return { Value: '[Circular]', HitMaxDepth: false, HitMaxNodes: false };
     }
     if (depth >= ctx.MaxDepth) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
         return { Value: '[MaxDepthExceeded]', HitMaxDepth: true, HitMaxNodes: false };
     }
 
-    const canMemo = !canSubtreeMatchAnyGlob(currentPath, ctx.Options.ForceRedactPaths);
+    const canMemo = !canSubtreeMatchAnyGlob(originalPath, ctx.Options.ForceRedactPaths, originalSegments);
     let rewalkedOnce = false;
     if (canMemo) {
         const cached = ctx.UntouchedMemo.get(value);
         if (cached !== undefined) {
             if (!cached.HitMaxDepth || depth >= cached.Depth || cached.RewalkedOnce) {
                 if (cached.HitMaxDepth) {
-                    recordTruncation(ctx, currentPath);
+                    recordTruncation(ctx, scrubbedPath);
                 }
                 return { Value: cached.Value, HitMaxDepth: cached.HitMaxDepth, HitMaxNodes: false };
             }
@@ -703,7 +775,7 @@ function cloneUntouchedValue(
         }
     }
     if (!tryConsumeNodeBudget(ctx.UntouchedBudget, value).Allowed) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
@@ -713,8 +785,17 @@ function cloneUntouchedValue(
     let cloned: unknown;
     if (Array.isArray(value)) {
         const arr: unknown[] = new Array(value.length);
+        const childSegments = appendArrayPathSegment(originalSegments);
         for (let idx = 0; idx < value.length; idx++) {
-            const child = cloneUntouchedValue(value[idx], joinArrayPath(currentPath, idx), depth + 1, ancestors, ctx);
+            const child = cloneUntouchedValue(
+                value[idx],
+                joinArrayPath(originalPath, idx),
+                childSegments,
+                joinArrayPath(scrubbedPath, idx),
+                depth + 1,
+                ancestors,
+                ctx
+            );
             arr[idx] = child.Value;
             hitMaxDepth = hitMaxDepth || child.HitMaxDepth;
             hitMaxNodes = hitMaxNodes || child.HitMaxNodes;
@@ -723,7 +804,15 @@ function cloneUntouchedValue(
     } else {
         const outObj: Record<string, unknown> = {};
         for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-            const child = cloneUntouchedValue(propVal, joinObjectPath(currentPath, key), depth + 1, ancestors, ctx);
+            const child = cloneUntouchedValue(
+                propVal,
+                joinObjectPath(originalPath, key),
+                appendObjectPathSegment(originalSegments, key),
+                joinObjectPath(scrubbedPath, key),
+                depth + 1,
+                ancestors,
+                ctx
+            );
             defineSafeDataProperty(outObj, key, child.Value);
             hitMaxDepth = hitMaxDepth || child.HitMaxDepth;
             hitMaxNodes = hitMaxNodes || child.HitMaxNodes;
@@ -864,18 +953,45 @@ function deriveEffectiveFieldContextWords(fieldName: string, useHints: boolean):
     return expandIdentifierTokens(rawWords);
 }
 
-/** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */
-function extractRawNumericDigits(value: unknown, scanNumericLeaves: boolean): string | null {
-    if (!scanNumericLeaves) {
+/**
+ * Matches short integer identifiers by whole words. Before policy resolution (e.g. discovery
+ * and failure cleanup), callers can omit entity types to consider all supported identifiers.
+ */
+export function HasNumericIdentifierContext(
+    fieldName: string,
+    entityTypes?: readonly PIIEntityType[],
+    contextWords: readonly string[] = [],
+    useFieldHints = true
+): boolean {
+    const words = SplitIdentifierToContextWords(fieldName);
+    // A general patient/member hint must never promote fields like PatientAge or MemberCount.
+    if (words.some(word => METRIC_WORDS.has(word))) {
+        return false;
+    }
+    for (const [type, hints] of NUMERIC_ID_HINTS) {
+        if (entityTypes && !entityTypes.includes(type)) {
+            continue;
+        }
+        if ((useFieldHints && words.some(word => hints.has(word))) || contextWords.some(word => hints.has(word.toLowerCase()))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Keeps the seven-digit structured scan independent of optional semantic ID detection. */
+function extractRawNumericDigits(value: number | bigint, fieldName: string, ctx: CollectContext): string | null {
+    if (ctx.Options.ScanNumericLeaves === false || value < 0 || (typeof value === 'number' && !Number.isSafeInteger(value))) {
         return null;
     }
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_SCANNABLE_NUMERIC_LEAF) {
+    const structured = typeof value === 'number' ? value >= MIN_SCANNABLE_NUMERIC_LEAF : value >= MIN_SCANNABLE_BIGINT_LEAF;
+    if (structured) {
         return String(value);
     }
-    if (typeof value === 'bigint' && value >= MIN_SCANNABLE_BIGINT_LEAF) {
-        return value.toString();
-    }
-    return null;
+    const isIdentifier = ctx.ScanShortIDs && HasNumericIdentifierContext(
+        fieldName, ctx.EntityTypes, ctx.Options.ContextWords, ctx.Options.UseFieldNameContextHints
+    );
+    return isIdentifier ? String(value) : null;
 }
 
 /** Left-pads 7-8 digit numeric leaves to 9 digits when field-name words match SSN, ITIN, or ABA routing context. */
@@ -893,9 +1009,16 @@ function maybePadNineDigitNumericLeaf(digits: string, derivedWords: readonly str
 interface CollectContext {
     MaxDepth: number;
     Options: StructuredScrubOptions;
+    EntityTypes: readonly PIIEntityType[];
+    ScanShortIDs: boolean;
+    ScanDates: boolean;
     Budget: NodeVisitBudget;
     Leaves: CollectedLeaf[];
     CollectedKeysByOwner: WeakMap<object, Set<string>>;
+    KeyScans: CollectedKeyScan[];
+    KeyScanIndexByPair: Map<string, number>;
+    ObjectKeys: CollectedObjectKey[];
+    CollectedObjectKeysByOwner: WeakMap<object, Set<string>>;
     ScannedMemo: NodeMemoStore<ScannedMemoEntry>;
     TruncatedKeys: Set<string>;
 }
@@ -904,10 +1027,10 @@ interface CollectContext {
 function recordLeafIfNew(
     owner: object | null,
     leafKey: string,
-    currentPath: string,
     fieldName: string,
     leafValue: string,
     ctx: CollectContext,
+    scalarKind?: NonStringScalarKind,
     precomputedDerivedWords?: string[]
 ): void {
     if (owner !== null) {
@@ -927,20 +1050,62 @@ function recordLeafIfNew(
     ctx.Leaves.push({
         Owner: owner,
         LeafKey: leafKey,
-        Path: currentPath,
         FieldName: fieldName,
         Value: leafValue,
+        ScalarKind: scalarKind,
         DerivedContextWords: derivedWords,
     });
 }
 
-/** Pass 1: collects eligible string and integer numeric leaves with cycle, depth, memoization, and node-budget safety. */
+/**
+ * Records an object property name once per `(owner, key)` and deduplicates the underlying
+ * detection work across repeated `(parentFieldName, key)` pairs.
+ */
+function recordObjectKeyIfNew(
+    owner: object,
+    key: string,
+    parentFieldName: string,
+    ctx: CollectContext
+): void {
+    if (key.length === 0 || ((ctx.Options.SkipUUIDValues ?? true) && IsExactUUID(key))) {
+        return;
+    }
+    let seen = ctx.CollectedObjectKeysByOwner.get(owner);
+    if (!seen) {
+        seen = new Set<string>();
+        ctx.CollectedObjectKeysByOwner.set(owner, seen);
+    }
+    if (seen.has(key)) {
+        return;
+    }
+    seen.add(key);
+
+    const pairKey = `${parentFieldName.length}:${parentFieldName}|${key}`;
+    let scanIndex = ctx.KeyScanIndexByPair.get(pairKey);
+    if (scanIndex === undefined) {
+        scanIndex = ctx.KeyScans.length;
+        ctx.KeyScanIndexByPair.set(pairKey, scanIndex);
+        ctx.KeyScans.push({
+            Key: key,
+            ParentFieldName: parentFieldName,
+            DerivedContextWords: deriveEffectiveFieldContextWords(
+                parentFieldName,
+                ctx.Options.UseFieldNameContextHints ?? true
+            ),
+            SuppressStage2: PLAIN_SCHEMA_KEY_REGEX.test(key),
+        });
+    }
+    ctx.ObjectKeys.push({ Owner: owner, Key: key, ScanIndex: scanIndex });
+}
+
+/** Pass 1 collects eligible scalar leaves and keys with cycle, depth, memoization, and node-budget safety. */
 function collectLeaves(
     value: unknown,
     owner: object | null,
     leafKey: string,
     canonicalKey: string,
     currentPath: string,
+    currentSegments: readonly string[],
     fieldName: string,
     depth: number,
     ancestors: WeakSet<object>,
@@ -951,27 +1116,34 @@ function collectLeaves(
     }
     if (currentPath.length > 0) {
         // Evaluate unconditional ForceRedactPaths BEFORE AllowPaths
-        if (matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths)) {
+        if (matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths, currentSegments)) {
             return { HitMaxDepth: false, HitMaxNodes: false }; // Unconditionally redacted in Pass 2
         }
-        if (matchesAnyGlob(currentPath, ctx.Options.AllowPaths)) {
+        if (matchesAnyGlob(currentPath, ctx.Options.AllowPaths, currentSegments)) {
             return { HitMaxDepth: false, HitMaxNodes: false }; // Normal leaves skipped; forced descendants run in Pass 2
         }
     }
     if (typeof value === 'string') {
         if (value.length > 0 && !((ctx.Options.SkipUUIDValues ?? true) && IsExactUUID(value))) {
-            recordLeafIfNew(owner, leafKey, currentPath, fieldName, value, ctx);
+            recordLeafIfNew(owner, leafKey, fieldName, value, ctx);
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
-    const rawDigits = extractRawNumericDigits(value, ctx.Options.ScanNumericLeaves ?? true);
-    if (rawDigits !== null) {
-        const derivedWords = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
-        const scannableDigits = maybePadNineDigitNumericLeaf(rawDigits, derivedWords);
-        recordLeafIfNew(owner, leafKey, currentPath, fieldName, scannableDigits, ctx, derivedWords);
+    if (value instanceof Date) {
+        if (ctx.ScanDates && !Number.isNaN(value.getTime())) {
+            recordLeafIfNew(owner, leafKey, fieldName, value.toISOString(), ctx, 'date');
+        }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (typeof value !== 'object' || value instanceof Date || value instanceof RegExp) {
+    if (typeof value === 'number' || typeof value === 'bigint') {
+        const rawDigits = extractRawNumericDigits(value, fieldName, ctx);
+        if (rawDigits !== null) {
+            const words = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
+            recordLeafIfNew(owner, leafKey, fieldName, maybePadNineDigitNumericLeaf(rawDigits, words), ctx, 'numeric', words);
+        }
+        return { HitMaxDepth: false, HitMaxNodes: false };
+    }
+    if (typeof value !== 'object' || value instanceof RegExp) {
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
     if (ancestors.has(value)) {
@@ -984,8 +1156,8 @@ function collectLeaves(
     const effectiveFieldName =
         Array.isArray(value) && (ctx.Options.UseFieldNameContextHints ?? true) ? fieldName : '';
     const canMemo =
-        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.AllowPaths) &&
-        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.ForceRedactPaths);
+        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.AllowPaths, currentSegments) &&
+        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.ForceRedactPaths, currentSegments);
     let rewalkedOnce = false;
     if (canMemo) {
         const cached = getNodeMemo(ctx.ScannedMemo, value, effectiveFieldName);
@@ -1005,6 +1177,7 @@ function collectLeaves(
     let hitMaxDepth = false;
     let hitMaxNodes = false;
     if (Array.isArray(value)) {
+        const childSegments = appendArrayPathSegment(currentSegments);
         for (let i = 0; i < value.length; i++) {
             const child = collectLeaves(
                 value[i],
@@ -1012,6 +1185,7 @@ function collectLeaves(
                 makeArrayLeafKey(effectiveFieldName, i),
                 appendArrayCanonicalKey(canonicalKey, i),
                 joinArrayPath(currentPath, i),
+                childSegments,
                 fieldName,
                 depth + 1,
                 ancestors,
@@ -1022,12 +1196,20 @@ function collectLeaves(
         }
     } else {
         for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+            const childPath = joinObjectPath(currentPath, key);
+            const childSegments = appendObjectPathSegment(currentSegments, key);
+            const isForced = matchesAnyGlob(childPath, ctx.Options.ForceRedactPaths, childSegments);
+            const isAllowed = !isForced && matchesAnyGlob(childPath, ctx.Options.AllowPaths, childSegments);
+            if (!isAllowed) {
+                recordObjectKeyIfNew(value, key, fieldName, ctx);
+            }
             const child = collectLeaves(
                 propVal,
                 value,
                 makeObjectLeafKey(key),
                 appendObjectCanonicalKey(canonicalKey, key),
-                joinObjectPath(currentPath, key),
+                childPath,
+                childSegments,
                 key,
                 depth + 1,
                 ancestors,
@@ -1051,11 +1233,13 @@ function collectLeaves(
 
 interface RebuildContext {
     MaxDepth: number;
+    ScanDates: boolean;
     Options: StructuredScrubOptions;
     Registry: PIIRedactionOperatorRegistry;
     VaultState: StructuredVaultState;
     ScrubbedRootValue?: string;
     ScrubbedByOwner: WeakMap<object, Map<string, string>>;
+    ScrubbedKeysByOwner: WeakMap<object, Map<string, string>>;
     TruncatedKeys: ReadonlySet<string>;
     RebuildBudget: NodeVisitBudget;
     UntouchedBudget: NodeVisitBudget;
@@ -1069,8 +1253,73 @@ interface RebuildContext {
     RedactionCount: number;
 }
 
+interface ResolvedOutputEntry {
+    OriginalKey: string;
+    OutputKey: string;
+    Value: unknown;
+    WasRewritten: boolean;
+}
+
+/** Returns a collision-free output property name against both already-assigned rewritten keys and unchanged sibling keys. */
+function makeCollisionSafeOutputKey(
+    candidate: string,
+    usedKeys: ReadonlySet<string>,
+    reservedKeys: ReadonlySet<string>
+): string {
+    if (!usedKeys.has(candidate) && !reservedKeys.has(candidate)) {
+        return candidate;
+    }
+    let suffix = 2;
+    while (usedKeys.has(`${candidate}_${suffix}`) || reservedKeys.has(`${candidate}_${suffix}`)) {
+        suffix++;
+    }
+    return `${candidate}_${suffix}`;
+}
+
+/** Resolves final collision-safe output keys for an object while honoring `AllowPaths` on original paths. */
+function resolveObjectOutputEntries(
+    obj: Record<string, unknown>,
+    originalPath: string,
+    originalSegments: readonly string[],
+    ctx: RebuildContext
+): ResolvedOutputEntry[] {
+    const entries = Object.entries(obj);
+    const keyReplacements = ctx.ScrubbedKeysByOwner.get(obj);
+    const reservedKeys = new Set<string>();
+    const rawReplacements: Array<string | undefined> = new Array(entries.length);
+
+    for (let i = 0; i < entries.length; i++) {
+        const key = entries[i][0];
+        const childOriginalPath = joinObjectPath(originalPath, key);
+        const childSegments = appendObjectPathSegment(originalSegments, key);
+        const isForced = matchesAnyGlob(childOriginalPath, ctx.Options.ForceRedactPaths, childSegments);
+        const isAllowed = !isForced && matchesAnyGlob(childOriginalPath, ctx.Options.AllowPaths, childSegments);
+        const replacement = isAllowed ? undefined : keyReplacements?.get(key);
+        if (replacement === undefined || replacement === key) {
+            reservedKeys.add(key);
+        } else {
+            rawReplacements[i] = replacement;
+        }
+    }
+
+    const usedKeys = new Set<string>();
+    const resolved: ResolvedOutputEntry[] = new Array(entries.length);
+    for (let i = 0; i < entries.length; i++) {
+        const [origKey, propVal] = entries[i];
+        const replacement = rawReplacements[i];
+        if (replacement === undefined) {
+            resolved[i] = { OriginalKey: origKey, OutputKey: origKey, Value: propVal, WasRewritten: false };
+        } else {
+            const outputKey = makeCollisionSafeOutputKey(replacement, usedKeys, reservedKeys);
+            usedKeys.add(outputKey);
+            resolved[i] = { OriginalKey: origKey, OutputKey: outputKey, Value: propVal, WasRewritten: true };
+        }
+    }
+    return resolved;
+}
+
 /** Applies unconditional forced redaction to any non-null value (primitive, Date, RegExp, or subtree). */
-function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildContext): string {
+function applyForcedRedaction(value: unknown, scrubbedPath: string, ctx: RebuildContext): string {
     const { Operator, Config } = resolveOperatorAndVault(
         FORCED_REDACTION_ENTITY_TYPE,
         ctx.Options,
@@ -1092,7 +1341,7 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
         serializedOutcome.HitNodeBudget ||
         (Operator.IsReversible && serializedOutcome.HitCircular)
     ) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
     }
     const forcedSpan: PIISpan = {
         Start: 0,
@@ -1102,7 +1351,7 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
         Priority: 100,
     };
     ctx.RedactionCount++;
-    ctx.TouchedPaths.add(currentPath);
+    ctx.TouchedPaths.add(scrubbedPath);
     ctx.EntityCounts[FORCED_REDACTION_ENTITY_TYPE] =
         (ctx.EntityCounts[FORCED_REDACTION_ENTITY_TYPE] ?? 0) + 1;
     return Operator.Apply({
@@ -1128,7 +1377,9 @@ function rebuildClonedValue(
     owner: object | null,
     leafKey: string,
     canonicalKey: string,
-    currentPath: string,
+    originalPath: string,
+    originalSegments: readonly string[],
+    scrubbedPath: string,
     fieldName: string,
     depth: number,
     ancestors: WeakSet<object>,
@@ -1137,24 +1388,28 @@ function rebuildClonedValue(
     if (value === null || value === undefined) {
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (currentPath.length > 0) {
-        // Unconditional ForceRedactPaths MUST take precedence over AllowPaths
-        if (matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths)) {
+    if (originalPath.length > 0) {
+        // Unconditional ForceRedactPaths MUST take precedence over AllowPaths (always matched on originalPath)
+        if (matchesAnyGlob(originalPath, ctx.Options.ForceRedactPaths, originalSegments)) {
             return {
-                Value: applyForcedRedaction(value, currentPath, ctx),
+                Value: applyForcedRedaction(value, scrubbedPath, ctx),
                 HitMaxDepth: false,
                 HitMaxNodes: false,
             };
         }
-        if (matchesAnyGlob(currentPath, ctx.Options.AllowPaths)) {
-            return cloneUntouchedValue(value, currentPath, depth, ancestors, ctx);
+        if (matchesAnyGlob(originalPath, ctx.Options.AllowPaths, originalSegments)) {
+            return cloneUntouchedValue(value, originalPath, originalSegments, scrubbedPath, depth, ancestors, ctx);
         }
     }
     if (typeof value === 'boolean') {
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint' ||
+        (ctx.ScanDates && value instanceof Date)) {
         const replacement = lookupScrubbedLeaf(owner, leafKey, ctx);
+        if (replacement !== undefined) {
+            ctx.TouchedPaths.add(scrubbedPath);
+        }
         return {
             Value: replacement !== undefined ? replacement : value,
             HitMaxDepth: false,
@@ -1174,26 +1429,26 @@ function rebuildClonedValue(
         return { Value: '[Circular]', HitMaxDepth: false, HitMaxNodes: false };
     }
     if (depth >= ctx.MaxDepth) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
         return { Value: '[MaxDepthExceeded]', HitMaxDepth: true, HitMaxNodes: false };
     }
     if (ctx.TruncatedKeys.has(canonicalKey)) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
     const effectiveFieldName =
         Array.isArray(value) && (ctx.Options.UseFieldNameContextHints ?? true) ? fieldName : '';
     const canMemo =
-        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.AllowPaths) &&
-        !canSubtreeMatchAnyGlob(currentPath, ctx.Options.ForceRedactPaths);
+        !canSubtreeMatchAnyGlob(originalPath, ctx.Options.AllowPaths, originalSegments) &&
+        !canSubtreeMatchAnyGlob(originalPath, ctx.Options.ForceRedactPaths, originalSegments);
     let rewalkedOnce = false;
     if (canMemo) {
         const cached = getNodeMemo(ctx.RebuildMemo, value, effectiveFieldName);
         if (cached !== undefined) {
             if (!cached.HitMaxDepth || depth >= cached.Depth || cached.RewalkedOnce) {
                 if (cached.HitMaxDepth) {
-                    recordTruncation(ctx, currentPath);
+                    recordTruncation(ctx, scrubbedPath);
                 }
                 return { Value: cached.Value, HitMaxDepth: cached.HitMaxDepth, HitMaxNodes: false };
             }
@@ -1201,7 +1456,7 @@ function rebuildClonedValue(
         }
     }
     if (!tryConsumeNodeBudget(ctx.RebuildBudget, value).Allowed) {
-        recordTruncation(ctx, currentPath);
+        recordTruncation(ctx, scrubbedPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
@@ -1211,13 +1466,16 @@ function rebuildClonedValue(
     let cloned: unknown;
     if (Array.isArray(value)) {
         const arr: unknown[] = new Array(value.length);
+        const childSegments = appendArrayPathSegment(originalSegments);
         for (let idx = 0; idx < value.length; idx++) {
             const child = rebuildClonedValue(
                 value[idx],
                 value,
                 makeArrayLeafKey(effectiveFieldName, idx),
                 appendArrayCanonicalKey(canonicalKey, idx),
-                joinArrayPath(currentPath, idx),
+                joinArrayPath(originalPath, idx),
+                childSegments,
+                joinArrayPath(scrubbedPath, idx),
                 fieldName,
                 depth + 1,
                 ancestors,
@@ -1230,19 +1488,33 @@ function rebuildClonedValue(
         cloned = arr;
     } else {
         const outObj: Record<string, unknown> = {};
-        for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+        const resolvedEntries = resolveObjectOutputEntries(
+            value as Record<string, unknown>,
+            originalPath,
+            originalSegments,
+            ctx
+        );
+        for (const entry of resolvedEntries) {
+            const childOriginalPath = joinObjectPath(originalPath, entry.OriginalKey);
+            const childOriginalSegments = appendObjectPathSegment(originalSegments, entry.OriginalKey);
+            const childScrubbedPath = joinObjectPath(scrubbedPath, entry.OutputKey);
+            if (entry.WasRewritten) {
+                ctx.TouchedPaths.add(childScrubbedPath);
+            }
             const child = rebuildClonedValue(
-                propVal,
+                entry.Value,
                 value,
-                makeObjectLeafKey(key),
-                appendObjectCanonicalKey(canonicalKey, key),
-                joinObjectPath(currentPath, key),
-                key,
+                makeObjectLeafKey(entry.OriginalKey),
+                appendObjectCanonicalKey(canonicalKey, entry.OriginalKey),
+                childOriginalPath,
+                childOriginalSegments,
+                childScrubbedPath,
+                entry.OriginalKey,
                 depth + 1,
                 ancestors,
                 ctx
             );
-            defineSafeDataProperty(outObj, key, child.Value);
+            defineSafeDataProperty(outObj, entry.OutputKey, child.Value);
             hitMaxDepth = hitMaxDepth || child.HitMaxDepth;
             hitMaxNodes = hitMaxNodes || child.HitMaxNodes;
         }
@@ -1279,28 +1551,174 @@ function storeScrubbedLeaf(
     return undefined;
 }
 
+/** Stores a scrubbed object property name keyed by its owning object and original key. */
+function storeScrubbedObjectKey(
+    owner: object,
+    originalKey: string,
+    scrubbedKey: string,
+    scrubbedKeysByOwner: WeakMap<object, Map<string, string>>
+): void {
+    let ownerMap = scrubbedKeysByOwner.get(owner);
+    if (!ownerMap) {
+        ownerMap = new Map<string, string>();
+        scrubbedKeysByOwner.set(owner, ownerMap);
+    }
+    ownerMap.set(originalKey, scrubbedKey);
+}
+
 /**
- * Recursively scrubs PII from an arbitrary JSON/object graph in two passes using a single
- * batched `detectBatchFn` invocation and returns an immutable scrubbed clone.
+ * Pass-1 plan produced by {@link PrepareStructuredScrub} so callers (such as `ScrubPIIStage`)
+ * can merge leaf and nested-key texts from multiple records into a single `DetectBatch()` call
+ * before applying transformations via {@link ApplyPreparedStructuredScrub}.
  */
-export async function ScrubStructuredPayload<T>(
+export interface PreparedStructuredScrub<T> {
+    /** Origin of a collected non-string root scalar. Nested leaves do not change the root column type. */
+    readonly RootScalarKind?: NonStringScalarKind;
+    /** Batched leaf strings and nested object keys to pass to `DetectBatch()`. */
+    readonly BatchTexts: readonly string[];
+    /** Per-entry detection options with derived `FieldHint` and `ContextWords`. */
+    readonly BatchOptions: readonly PIIDetectOptions[];
+    /** `true` when Pass 1 encountered `MaxDepth` or node-budget truncation. */
+    readonly HasTruncation: boolean;
+    /** Phantom type marker tying the plan to the original input type `T`. */
+    readonly OriginalData: T;
+}
+
+interface PreparedStructuredScrubInternal {
+    readonly MaxDepth: number;
+    readonly ResolvedBudgets: ResolvedNodeBudgets;
+    readonly RootFieldName: string;
+    readonly BaseOptions: StructuredScrubOptions;
+    readonly CollectCtx: CollectContext;
+}
+
+const PREPARED_SCRUB_INTERNALS = new WeakMap<PreparedStructuredScrub<unknown>, PreparedStructuredScrubInternal>();
+
+/** Builds the Pass-1 batch text/options arrays from collected leaves and object keys. */
+function buildPreparedBatchInputs(
+    collectCtx: CollectContext,
+    options: StructuredScrubOptions
+): { BatchTexts: string[]; BatchOptions: PIIDetectOptions[] } {
+    const leafCount = collectCtx.Leaves.length;
+    const keyScanCount = collectCtx.KeyScans.length;
+    if (leafCount === 0 && keyScanCount === 0) {
+        return { BatchTexts: [], BatchOptions: [] };
+    }
+
+    const baseContextWords = options.ContextWords ?? [];
+    const batchTexts: string[] = new Array(leafCount + keyScanCount);
+    const batchOptions: PIIDetectOptions[] = new Array(leafCount + keyScanCount);
+
+    for (let i = 0; i < leafCount; i++) {
+        const leaf = collectCtx.Leaves[i];
+        batchTexts[i] = leaf.Value;
+        batchOptions[i] = {
+            ...options,
+            FieldHint: leaf.FieldName || undefined,
+            ContextWords:
+                leaf.DerivedContextWords.length > 0
+                    ? [...baseContextWords, ...leaf.DerivedContextWords]
+                    : baseContextWords,
+        };
+    }
+    for (let k = 0; k < keyScanCount; k++) {
+        const keyScan = collectCtx.KeyScans[k];
+        batchTexts[leafCount + k] = keyScan.Key;
+        batchOptions[leafCount + k] = {
+            ...options,
+            FieldHint: keyScan.ParentFieldName || undefined,
+            ContextWords:
+                keyScan.DerivedContextWords.length > 0
+                    ? [...baseContextWords, ...keyScan.DerivedContextWords]
+                    : baseContextWords,
+            ...(keyScan.SuppressStage2 ? { EnableStage2: 'Off' as const } : {}),
+        };
+    }
+
+    return { BatchTexts: batchTexts, BatchOptions: batchOptions };
+}
+
+/**
+ * Pass 1 of structured PII scrubbing: traverses `data` safely (with optional `rootFieldName`
+ * supplying column/field context for root primitives and root arrays), collects scannable
+ * string, numeric, bigint and date leaves and nested object keys, and returns the exact batch inputs
+ * to feed into `DetectBatch()`.
+ */
+export function PrepareStructuredScrub<T>(
     data: T,
-    detectBatchFn: StructuredDetectBatchFn,
-    registry: PIIRedactionOperatorRegistry,
-    options: StructuredScrubOptions = {}
-): Promise<StructuredScrubResult<T>> {
+    options: StructuredScrubOptions = {},
+    rootFieldName: string = ''
+): PreparedStructuredScrub<T> {
     const maxDepth = options.MaxDepth ?? DEFAULT_MAX_STRUCTURED_DEPTH;
     const resolvedBudgets = resolveNodeBudgets(options.MaxNodes);
+    const entityTypes = options.EntityTypes ?? GetProfileDefinition(options.Profile ?? 'StructuredPII').EntityTypes;
     const collectCtx: CollectContext = {
         MaxDepth: maxDepth,
         Options: options,
+        EntityTypes: entityTypes,
+        ScanShortIDs: entityTypes.some(type => NUMERIC_ID_HINTS.has(type)),
+        ScanDates: entityTypes.includes('DATE_TIME'),
         Budget: createNodeBudget(resolvedBudgets),
         Leaves: [],
         CollectedKeysByOwner: new WeakMap<object, Set<string>>(),
+        KeyScans: [],
+        KeyScanIndexByPair: new Map<string, number>(),
+        ObjectKeys: [],
+        CollectedObjectKeysByOwner: new WeakMap<object, Set<string>>(),
         ScannedMemo: createNodeMemoStore<ScannedMemoEntry>(),
         TruncatedKeys: new Set<string>(),
     };
-    collectLeaves(data, null, '', '', '', '', 0, new WeakSet<object>(), collectCtx);
+    // Keep the same array identity key in both passes when the caller supplies a root hint.
+    const effectiveRootField = rootFieldName || (collectCtx.ScanShortIDs || collectCtx.ScanDates ? options.FieldHint ?? '' : '');
+    const outcome = collectLeaves(
+        data,
+        null,
+        '',
+        '',
+        '',
+        [],
+        effectiveRootField,
+        0,
+        new WeakSet<object>(),
+        collectCtx
+    );
+    const { BatchTexts, BatchOptions } = buildPreparedBatchInputs(collectCtx, options);
+    const prepared: PreparedStructuredScrub<T> = {
+        RootScalarKind: collectCtx.Leaves[0]?.Owner === null ? collectCtx.Leaves[0].ScalarKind : undefined,
+        BatchTexts,
+        BatchOptions,
+        HasTruncation: outcome.HitMaxDepth || outcome.HitMaxNodes,
+        OriginalData: data,
+    };
+    PREPARED_SCRUB_INTERNALS.set(prepared as PreparedStructuredScrub<unknown>, {
+        MaxDepth: maxDepth,
+        ResolvedBudgets: resolvedBudgets,
+        RootFieldName: effectiveRootField,
+        BaseOptions: options,
+        CollectCtx: collectCtx,
+    });
+    return prepared;
+}
+
+/**
+ * Pass 2 of structured PII scrubbing: applies operator transformations from `detectResults`
+ * (aligned 1:1 with `prepared.BatchTexts`) and rebuilds an immutable scrubbed clone of `data`.
+ */
+export function ApplyPreparedStructuredScrub<T>(
+    prepared: PreparedStructuredScrub<T>,
+    detectResults: readonly PIIDetectResult[],
+    registry: PIIRedactionOperatorRegistry,
+    overrideOptions?: StructuredScrubOptions
+): StructuredScrubResult<T> {
+    const internal = PREPARED_SCRUB_INTERNALS.get(prepared as PreparedStructuredScrub<unknown>);
+    if (!internal) {
+        throw new Error('ApplyPreparedStructuredScrub received an invalid PreparedStructuredScrub handle.');
+    }
+    const { MaxDepth: maxDepth, ResolvedBudgets: resolvedBudgets, RootFieldName: rootFieldName, CollectCtx: collectCtx } = internal;
+    const options: StructuredScrubOptions = overrideOptions
+        ? { ...internal.BaseOptions, ...overrideOptions }
+        : internal.BaseOptions;
+    const data = prepared.OriginalData;
 
     const vaultState: StructuredVaultState = {
         Vault: options.Vault,
@@ -1312,29 +1730,21 @@ export async function ScrubStructuredPayload<T>(
     const entityCounts: Partial<Record<PIIEntityType, number>> = {};
     const touchedPaths = new Set<string>();
     const scrubbedByOwner = new WeakMap<object, Map<string, string>>();
+    const scrubbedKeysByOwner = new WeakMap<object, Map<string, string>>();
     let scrubbedRootValue: string | undefined;
     let redactionCount = 0;
     let stage2Used = false;
     let stage2Degraded = false;
 
-    if (collectCtx.Leaves.length > 0) {
-        const baseContextWords = options.ContextWords ?? [];
-        const batchOptions: PIIDetectOptions[] = collectCtx.Leaves.map((leaf) => ({
-            ...options,
-            FieldHint: leaf.FieldName || undefined,
-            ContextWords:
-                leaf.DerivedContextWords.length > 0
-                    ? [...baseContextWords, ...leaf.DerivedContextWords]
-                    : baseContextWords,
-        }));
-        const results = await detectBatchFn(
-            collectCtx.Leaves.map((l) => l.Value),
-            batchOptions
-        );
-
-        for (let i = 0; i < collectCtx.Leaves.length; i++) {
+    const leafCount = collectCtx.Leaves.length;
+    const keyScanCount = collectCtx.KeyScans.length;
+    if (leafCount > 0 || keyScanCount > 0) {
+        for (let i = 0; i < leafCount; i++) {
             const leaf = collectCtx.Leaves[i];
-            const res = results[i];
+            const res = detectResults[i];
+            if (!res) {
+                continue;
+            }
             if (res.Stage2Used) {
                 stage2Used = true;
             }
@@ -1342,24 +1752,52 @@ export async function ScrubStructuredPayload<T>(
                 stage2Degraded = true;
             }
             if (res.Spans.length > 0) {
-                const applied = applySpansToLeaf(leaf.Value, res.Spans, options, registry, vaultState, entityCounts);
+                // Dates are atomic. Even a calendar-only match must vault the full ISO timestamp
+                // and leave no time or timezone suffix outside the replacement token.
+                const spans = leaf.ScalarKind === 'date'
+                    ? [{ ...res.Spans[0], Start: 0, End: leaf.Value.length }]
+                    : res.Spans;
+                const applied = applySpansToLeaf(leaf.Value, spans, options, registry, vaultState, entityCounts);
                 const rootVal = storeScrubbedLeaf(leaf, applied.Scrubbed, scrubbedByOwner);
                 if (rootVal !== undefined) {
                     scrubbedRootValue = rootVal;
                 }
                 redactionCount += applied.Count;
-                touchedPaths.add(leaf.Path);
+            }
+        }
+
+        for (let k = 0; k < keyScanCount; k++) {
+            const res = detectResults[leafCount + k];
+            if (!res) {
+                continue;
+            }
+            if (res.Stage2Used) {
+                stage2Used = true;
+            }
+            if (res.Stage2Degraded) {
+                stage2Degraded = true;
+            }
+        }
+
+        for (const objKey of collectCtx.ObjectKeys) {
+            const res = detectResults[leafCount + objKey.ScanIndex];
+            if (res && res.Spans.length > 0) {
+                const applied = applySpansToLeaf(objKey.Key, res.Spans, options, registry, vaultState, entityCounts);
+                storeScrubbedObjectKey(objKey.Owner, objKey.Key, applied.Scrubbed, scrubbedKeysByOwner);
+                redactionCount += applied.Count;
             }
         }
     }
 
     const rebuildCtx: RebuildContext = {
         MaxDepth: maxDepth,
+        ScanDates: collectCtx.ScanDates,
         Options: options,
         Registry: registry,
         VaultState: vaultState,
         ScrubbedRootValue: scrubbedRootValue,
         ScrubbedByOwner: scrubbedByOwner,
+        ScrubbedKeysByOwner: scrubbedKeysByOwner,
         TruncatedKeys: collectCtx.TruncatedKeys,
         RebuildBudget: createNodeBudget(resolvedBudgets),
         UntouchedBudget: createNodeBudget(resolvedBudgets),
@@ -1372,7 +1810,19 @@ export async function ScrubStructuredPayload<T>(
         EntityCounts: entityCounts,
         RedactionCount: redactionCount,
     };
-    const rebuilt = rebuildClonedValue(data, null, '', '', '', '', 0, new WeakSet<object>(), rebuildCtx);
+    const rebuilt = rebuildClonedValue(
+        data,
+        null,
+        '',
+        '',
+        '',
+        [],
+        '',
+        rootFieldName,
+        0,
+        new WeakSet<object>(),
+        rebuildCtx
+    );
 
     return {
         ScrubbedData: rebuilt.Value as T,
@@ -1385,4 +1835,23 @@ export async function ScrubStructuredPayload<T>(
         Truncated: rebuildCtx.Truncated,
         TruncatedPaths: Array.from(rebuildCtx.TruncatedPaths),
     };
+}
+
+/**
+ * Recursively scrubs PII from an arbitrary JSON/object graph (both leaf values and object
+ * property names) in two passes using a single batched `detectBatchFn` invocation and returns
+ * an immutable scrubbed clone.
+ */
+export async function ScrubStructuredPayload<T>(
+    data: T,
+    detectBatchFn: StructuredDetectBatchFn,
+    registry: PIIRedactionOperatorRegistry,
+    options: StructuredScrubOptions = {}
+): Promise<StructuredScrubResult<T>> {
+    const prepared = PrepareStructuredScrub(data, options);
+    const results =
+        prepared.BatchTexts.length > 0
+            ? await detectBatchFn(prepared.BatchTexts, prepared.BatchOptions)
+            : [];
+    return ApplyPreparedStructuredScrub(prepared, results, registry, options);
 }

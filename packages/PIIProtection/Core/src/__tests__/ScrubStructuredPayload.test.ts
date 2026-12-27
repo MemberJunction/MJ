@@ -1,13 +1,99 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
     AnchorVerbatimSpans,
+    ApplyPreparedStructuredScrub,
     MatchesPathGlob,
+    PIIRedactionOperatorRegistry,
     PIIProtectionEngine,
+    PrepareStructuredScrub,
     SplitIdentifierToContextWords,
     type IPIIDecisionModel,
 } from '../index.js';
 
 describe('ScrubStructuredPayload', () => {
+    describe('semantic scalar leaves', () => {
+        const birthDate = new Date('1958-03-14');
+        const model: IPIIDecisionModel = {
+            Name: 'Clinical identifiers',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+                // A model may return just the calendar date from the ISO timestamp.
+                { EntityType: 'DATE_TIME', Value: '1958-03-14', Score: 0.99 },
+                { EntityType: 'MRN', Value: '482913', Score: 0.99 },
+                { EntityType: 'HEALTH_PLAN_ID', Value: '6205', Score: 0.99 },
+                { EntityType: 'FINANCIAL_ACCOUNT', Value: '8142', Score: 0.99 },
+            ], { RequireWordBoundaries: false })),
+        };
+        const record = { DateOfBirth: birthDate, MRN: 482913, HealthPlanID: 6205, FinancialAccount: 8142 };
+
+        it('redacts accepted dates and short identifiers, preserving rejected scalars by identity', async () => {
+            const engine = new PIIProtectionEngine({ Stage2Model: model });
+            const unmatched = new Date('2001-02-03');
+            const invalid = new Date(NaN);
+            const result = await engine.ScrubStructured({ ...record, dates: [unmatched, invalid], PatientMRN: 123 }, {
+                Profile: 'HIPAA_SafeHarbor',
+            });
+            expect(result.ScrubbedData).toMatchObject({
+                DateOfBirth: '[REDACTED_DATE_TIME]', MRN: '[REDACTED_MRN]',
+                HealthPlanID: '[REDACTED_HEALTH_PLAN_ID]', FinancialAccount: '[REDACTED_FINANCIAL_ACCOUNT]',
+                PatientMRN: 123,
+            });
+            expect(result.ScrubbedData.dates[0]).toBe(unmatched);
+            expect(result.ScrubbedData.dates[1]).toBe(invalid);
+            expect(result.RedactionCount).toBe(4);
+            expect(result.TouchedPaths).toEqual(Object.keys(record));
+            expect(record.DateOfBirth).toBe(birthDate);
+        });
+
+        it('rehydrates whole ISO timestamps and decimal identifiers from a shared vault', async () => {
+            const engine = new PIIProtectionEngine({ Stage2Model: model, DefaultProfile: 'HIPAA_SafeHarbor' });
+            const result = await engine.ScrubStructured(record, { Mode: 'pseudonymize' });
+            expect(Object.values(result.ScrubbedData)).toEqual([
+                '[[PII:DATE_TIME_1]]', '[[PII:MRN_1]]', '[[PII:HEALTH_PLAN_ID_1]]', '[[PII:FINANCIAL_ACCOUNT_1]]',
+            ]);
+            expect(engine.Rehydrate(Object.values(result.ScrubbedData).join(' '), result.Vault!).Text)
+                .toBe('1958-03-14T00:00:00.000Z 482913 6205 8142');
+        });
+
+        it('prepares only requested semantic types with field context, including root columns and arrays', () => {
+            const date = PrepareStructuredScrub(birthDate, { EntityTypes: ['DATE_TIME'] }, 'BirthDate');
+            expect(date.RootScalarKind).toBe('date');
+            expect(date.BatchTexts).toEqual([birthDate.toISOString()]);
+            expect(date.BatchOptions[0]).toMatchObject({ FieldHint: 'BirthDate', ContextWords: ['birth', 'date'] });
+            const mrn = PrepareStructuredScrub(482913, { Profile: 'HIPAA_SafeHarbor' }, 'PatientMRN');
+            expect(mrn.RootScalarKind).toBe('numeric');
+            expect(mrn.BatchTexts).toEqual(['482913']);
+            expect(mrn.BatchOptions[0]).toMatchObject({ FieldHint: 'PatientMRN', ContextWords: ['patient', 'mrn'] });
+            const ids = PrepareStructuredScrub([0, 482913n, -1, 2.5, Infinity], { EntityTypes: ['MRN'] }, 'MedicalRecordNumber');
+            expect(ids.BatchTexts).toEqual(['0', '482913']);
+            expect(ids.RootScalarKind).toBeUndefined();
+            expect(PrepareStructuredScrub(8142, { EntityTypes: ['FINANCIAL_ACCOUNT'] }, 'AccountNumber').BatchTexts).toEqual(['8142']);
+            expect(PrepareStructuredScrub(6205, { EntityTypes: ['HEALTH_PLAN_ID'], ContextWords: ['member'] }).BatchTexts).toEqual(['6205']);
+            expect(PrepareStructuredScrub(482913, { EntityTypes: ['MRN'], FieldHint: 'MRN' }).BatchTexts).toEqual(['482913']);
+        });
+
+        it('keeps StructuredPII, explicit exclusions, invalid dates, numeric opt-outs and metrics out of the model', async () => {
+            const engine = new PIIProtectionEngine();
+            const result = await engine.ScrubStructured(record, { Profile: 'StructuredPII' });
+            expect(result.ScrubbedData).toEqual(record);
+            expect(result.RedactionCount).toBe(0);
+            expect(PrepareStructuredScrub(birthDate).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, {}, 'MRN').BatchTexts).toEqual([]);
+            const hipaa = { Profile: 'HIPAA_SafeHarbor' } as const;
+            expect(PrepareStructuredScrub(new Date(NaN), hipaa).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(birthDate, { ...hipaa, EntityTypes: ['MRN'] }).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, EntityTypes: ['FINANCIAL_ACCOUNT'] }, 'MRN').BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, ScanNumericLeaves: false }, 'MRN').BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, UseFieldNameContextHints: false }, 'MRN').BatchTexts).toEqual([]);
+            for (const field of ['age', 'count', 'page', 'limit', 'status', 'displayOrder', 'sortOrder', 'version', 'total',
+                'memberCount', 'patientAge', 'accountTotal', 'recordLimit', 'claimStatus', 'planVersion']) {
+                expect(PrepareStructuredScrub(482913, { ...hipaa, ContextWords: ['patient'] }, field).BatchTexts, field).toEqual([]);
+            }
+        });
+    });
+
     it('splits camelCase and snake_case identifiers into context words and matches path globs', () => {
         expect(SplitIdentifierToContextWords('patientSocialSecurityNo')).toEqual([
             'patient',
@@ -1108,6 +1194,201 @@ describe('ScrubStructuredPayload', () => {
         });
         expect(JSON.parse((JSON.parse(level2Res.ScrubbedData.einW9) as { nested: string }).nested)).toEqual({
             note: '[REDACTED_US_EIN] W9\n',
+        });
+    });
+
+    it('scrubs PII-bearing object keys with collision-safe names, reversible vault tokens, scrubbed TouchedPaths, and original-path Allow/Force matching (Cycle 2 F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Multiple PII keys colliding under irreversible redact mode get collision-safe names
+        const contactsPayload = {
+            contacts: {
+                'alice@example.com': 'VIP',
+                'bob@example.org': 'Lead',
+            },
+        };
+        const contactsRes = await engine.ScrubStructured(contactsPayload, { Mode: 'redact' });
+        expect(contactsRes.RedactionCount).toBe(2);
+        expect(contactsRes.EntityCounts.EMAIL_ADDRESS).toBe(2);
+        expect(contactsRes.ScrubbedData).toEqual({
+            contacts: {
+                '[REDACTED_EMAIL_ADDRESS]': 'VIP',
+                '[REDACTED_EMAIL_ADDRESS]_2': 'Lead',
+            },
+        });
+        expect(contactsRes.TouchedPaths).toEqual([
+            'contacts.[REDACTED_EMAIL_ADDRESS]',
+            'contacts.[REDACTED_EMAIL_ADDRESS]_2',
+        ]);
+        expect(JSON.stringify(contactsRes.ScrubbedData)).not.toContain('alice@example.com');
+        expect(JSON.stringify(contactsRes.ScrubbedData)).not.toContain('bob@example.org');
+        expect(JSON.stringify(contactsRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(contactsRes.TouchedPaths)).not.toContain('bob@example.org');
+
+        // 2. Collision with an already-existing literal placeholder sibling key preserves both entries
+        const literalCollision = await engine.ScrubStructured(
+            {
+                'alice@example.com': 'VIP',
+                '[REDACTED_EMAIL_ADDRESS]': 'existing',
+            },
+            { Mode: 'redact' }
+        );
+        expect(literalCollision.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]_2': 'VIP',
+            '[REDACTED_EMAIL_ADDRESS]': 'existing',
+        });
+        expect(literalCollision.RedactionCount).toBe(1);
+
+        // 3. PII key containing nested PII value builds TouchedPaths purely from scrubbed keys
+        const nestedRes = await engine.ScrubStructured(
+            { 'alice@example.com': { ssn: '536-90-4399' } },
+            { Mode: 'redact' }
+        );
+        expect(nestedRes.RedactionCount).toBe(2);
+        expect(nestedRes.EntityCounts).toEqual({ EMAIL_ADDRESS: 1, US_SSN: 1 });
+        expect(nestedRes.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]': { ssn: '[REDACTED_US_SSN]' },
+        });
+        expect(nestedRes.TouchedPaths).toEqual([
+            '[REDACTED_EMAIL_ADDRESS]',
+            '[REDACTED_EMAIL_ADDRESS].ssn',
+        ]);
+        expect(JSON.stringify(nestedRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(nestedRes.TouchedPaths)).not.toContain('536-90-4399');
+
+        // 4. Reversible pseudonymize mode vaults keys, coreferences with values, and reserves existing token keys
+        const pseudoRes = await engine.ScrubStructured(
+            {
+                '[[PII:EMAIL_ADDRESS_1]]': 'already-token',
+                'alice@example.com': { primaryEmail: 'alice@example.com', ssn: '536-90-4399' },
+                'bob@example.org': 'Lead',
+            },
+            { Mode: 'pseudonymize' }
+        );
+        expect(pseudoRes.Vault).toBeDefined();
+        expect(pseudoRes.RedactionCount).toBe(4);
+        const scrubbedKeys = Object.keys(pseudoRes.ScrubbedData as Record<string, unknown>);
+        expect(scrubbedKeys).toEqual([
+            '[[PII:EMAIL_ADDRESS_1]]',
+            '[[PII:EMAIL_ADDRESS_2]]',
+            '[[PII:EMAIL_ADDRESS_3]]',
+        ]);
+        const aliceEntry = (pseudoRes.ScrubbedData as Record<string, Record<string, string>>)['[[PII:EMAIL_ADDRESS_2]]'];
+        expect(aliceEntry.primaryEmail).toBe('[[PII:EMAIL_ADDRESS_2]]');
+        expect(aliceEntry.ssn).toBe('[[PII:US_SSN_1]]');
+        expect(engine.Rehydrate('[[PII:EMAIL_ADDRESS_2]]', pseudoRes.Vault!).Text).toBe('alice@example.com');
+        expect(engine.Rehydrate('[[PII:EMAIL_ADDRESS_3]]', pseudoRes.Vault!).Text).toBe('bob@example.org');
+        expect(JSON.stringify(pseudoRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(pseudoRes.TouchedPaths)).not.toContain('bob@example.org');
+
+        // 5. AllowPaths and ForceRedactPaths still match on ORIGINAL paths while reporting scrubbed paths
+        const pathMatchRes = await engine.ScrubStructured(
+            {
+                'alice@example.com': {
+                    keep: 'bob@example.org',
+                    secret: 'raw-note',
+                },
+                allowedMap: {
+                    'keep@example.org': 'allowed-val',
+                },
+            },
+            {
+                AllowPaths: ['alice@example.com.keep', 'allowedMap.*'],
+                ForceRedactPaths: ['alice@example.com.secret'],
+            }
+        );
+        expect(pathMatchRes.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]': {
+                keep: 'bob@example.org',
+                secret: '[REDACTED_CUSTOM:FORCED_REDACTION]',
+            },
+            allowedMap: {
+                'keep@example.org': 'allowed-val',
+            },
+        });
+        expect(pathMatchRes.TouchedPaths).toEqual([
+            '[REDACTED_EMAIL_ADDRESS]',
+            '[REDACTED_EMAIL_ADDRESS].secret',
+        ]);
+
+        // 6. UUID object keys remain untouched when SkipUUIDValues is true
+        const uuidKey = '550e8400-e29b-41d4-a716-446655440000';
+        const uuidRes = await engine.ScrubStructured({ [uuidKey]: 'ok' }, { SkipUUIDValues: true });
+        expect(uuidRes.ScrubbedData).toEqual({ [uuidKey]: 'ok' });
+        expect(uuidRes.RedactionCount).toBe(0);
+
+        // 7. Stage-2 NER keys (person names) are scrubbed in the same batched pass
+        const stage2Model: IPIIDecisionModel = {
+            Name: 'KeyNerMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: async (req) =>
+                req.Texts.map((t) =>
+                    AnchorVerbatimSpans(t, [{ EntityType: 'PERSON', Value: 'Jane Doe', Score: 0.94 }])
+                ),
+        };
+        const nerEngine = new PIIProtectionEngine({ Stage2Model: stage2Model });
+        const nerRes = await nerEngine.ScrubStructured(
+            { contacts: { 'Jane Doe': 'VIP' } },
+            { Profile: 'EnterpriseNER', Mode: 'redact' }
+        );
+        expect(nerRes.ScrubbedData).toEqual({ contacts: { '[REDACTED_PERSON]': 'VIP' } });
+        expect(nerRes.TouchedPaths).toEqual(['contacts.[REDACTED_PERSON]']);
+        expect(nerRes.RedactionCount).toBe(1);
+    });
+
+    it('supports two-pass PrepareStructuredScrub + ApplyPreparedStructuredScrub with rootFieldName context for primitives, numeric IDs, arrays, and nested objects', async () => {
+        const engine = new PIIProtectionEngine();
+        const registry = PIIRedactionOperatorRegistry.CreateDefault();
+
+        const planSsnStr = PrepareStructuredScrub('123456789', { ContextWords: ['custom'] }, 'SSN');
+        const planPhone = PrepareStructuredScrub('4155552671', {}, 'MemberPhone');
+        const planTaxId = PrepareStructuredScrub('12-3456789', {}, 'TaxID');
+        const planNumSsn = PrepareStructuredScrub(1234567, {}, 'SSN');
+        const planBigIntSsn = PrepareStructuredScrub(123456789n, {}, 'SSN');
+        const planArrSsn = PrepareStructuredScrub(['123456789', 1234567], {}, 'SSN');
+        const planMeta = PrepareStructuredScrub(
+            { e: 'bob@acme.com', SSN: 123456789, 'jane@acme.com': 'val' },
+            {},
+            'Meta'
+        );
+
+        expect(planSsnStr.BatchOptions[0].FieldHint).toBe('SSN');
+        expect(planSsnStr.BatchOptions[0].ContextWords).toEqual(['custom', 'ssn']);
+        expect(planPhone.BatchOptions[0].FieldHint).toBe('MemberPhone');
+        expect(planPhone.BatchOptions[0].ContextWords).toEqual(['member', 'phone']);
+        expect(planTaxId.BatchOptions[0].FieldHint).toBe('TaxID');
+        expect(planTaxId.BatchOptions[0].ContextWords).toEqual(['tax', 'id']);
+        expect(planNumSsn.BatchTexts).toEqual(['001234567']);
+        expect(planBigIntSsn.BatchTexts).toEqual(['123456789']);
+        expect(planArrSsn.BatchTexts).toEqual(['123456789', '001234567']);
+
+        const plans = [planSsnStr, planPhone, planTaxId, planNumSsn, planBigIntSsn, planArrSsn, planMeta];
+        const allTexts = plans.flatMap((p) => p.BatchTexts);
+        const allOpts = plans.flatMap((p) => p.BatchOptions);
+        const batchResults = await engine.DetectBatch(allTexts, allOpts);
+
+        let offset = 0;
+        const sliceFor = <T>(p: { BatchTexts: readonly string[] } & T) => {
+            const slice = batchResults.slice(offset, offset + p.BatchTexts.length);
+            offset += p.BatchTexts.length;
+            return slice;
+        };
+
+        expect(ApplyPreparedStructuredScrub(planSsnStr, sliceFor(planSsnStr), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planPhone, sliceFor(planPhone), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(ApplyPreparedStructuredScrub(planTaxId, sliceFor(planTaxId), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_EIN]');
+        expect(ApplyPreparedStructuredScrub(planNumSsn, sliceFor(planNumSsn), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planBigIntSsn, sliceFor(planBigIntSsn), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planArrSsn, sliceFor(planArrSsn), registry, { Mode: 'redact' }).ScrubbedData).toEqual([
+            '[REDACTED_US_SSN]',
+            '[REDACTED_US_SSN]',
+        ]);
+        expect(ApplyPreparedStructuredScrub(planMeta, sliceFor(planMeta), registry, { Mode: 'redact' }).ScrubbedData).toEqual({
+            e: '[REDACTED_EMAIL_ADDRESS]',
+            SSN: '[REDACTED_US_SSN]',
+            '[REDACTED_EMAIL_ADDRESS]': 'val',
         });
     });
 });

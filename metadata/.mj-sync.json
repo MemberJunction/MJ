@@ -13,6 +13,7 @@
     "encryption-key-sources",
     "encryption-algorithms",
     "encryption-keys",
+    "redaction-modes",
     "api-scopes",
     "api-applications",
     "api-application-scopes",

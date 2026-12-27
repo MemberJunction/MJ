@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (669 classes)
+// @memberjunction/core-entities (670 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -606,6 +606,7 @@ import {
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -1837,6 +1838,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecordProcessCategoryEntity,
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
+    MJRedactionModeEntity,
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
@@ -1863,11 +1865,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
-    MJScopedPromptPartEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -2067,11 +2069,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     IdentityVerificationChannel,
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
-    RealtimeCameraChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    RealtimeCameraChannel,
     RealtimeCardsChannel,
     RealtimeMediaChannel,
     RealtimeScreenShareChannel,
@@ -2271,11 +2273,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
-    CredentialsDashboardComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CredentialsDashboardComponent,
     CredentialsListResourceComponent,
     CredentialsOverviewResourceComponent,
     CredentialsTypesResourceComponent,
@@ -2415,7 +2417,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1124;
+export const CLASS_REGISTRATIONS_COUNT = 1125;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
