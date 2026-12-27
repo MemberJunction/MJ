@@ -40,6 +40,7 @@ import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
 import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
+import { HtmlEditorSection } from './HtmlEditorSection.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -110,6 +111,22 @@ export function App(props: AppProps) {
   });
   const [showConnectionBar, setShowConnectionBar] = useState<boolean>(true);
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
+  const [showHtmlEditor, setShowHtmlEditor] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('section') === 'html-editor';
+  });
+
+  const skipAutoConnect = useMemo(() => {
+    if (props.AutoConnect !== undefined) {
+      return !props.AutoConnect;
+    }
+    if (typeof window === 'undefined') {
+      return false;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const autoConnectParam = params.get('autoconnect')?.toLowerCase();
+    return params.get('section') === 'html-editor' || autoConnectParam === '0' || autoConnectParam === 'false';
+  }, [props.AutoConnect]);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
   const [cancelBeforeEvents, setCancelBeforeEvents] = useState<boolean>(false);
   const [formStack, setFormStack] = useState<FormNavigationEntry[]>([]);
@@ -200,13 +217,11 @@ export function App(props: AppProps) {
   );
 
   useEffect(() => {
-    const parameter = new URLSearchParams(window.location.search).get('autoconnect')?.toLowerCase();
-    const autoConnect = props.AutoConnect ?? (parameter !== '0' && parameter !== 'false');
-    if (autoConnect && !autoConnectedRef.current) {
+    if (!skipAutoConnect && !autoConnectedRef.current) {
       autoConnectedRef.current = true;
       void handleConnect(initialSettings);
     }
-  }, [handleConnect, initialSettings, props.AutoConnect]);
+  }, [handleConnect, initialSettings, skipAutoConnect]);
 
   const handleDisconnect = () => {
     setProvider(null);
@@ -498,12 +513,14 @@ export function App(props: AppProps) {
         ShowPropertySheet={showPropertySheet}
         ShowBindingRequestDemo={showBindingRequestDemo}
         OnToggleBindingRequestDemo={() => setShowBindingRequestDemo((v) => !v)}
+        ShowHtmlEditor={showHtmlEditor}
         OnToggleConnectionBar={() => setShowConnectionBar((prev) => !prev)}
         OnToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         OnTogglePropertySheet={() => setShowPropertySheet((prev) => !prev)}
+        OnToggleHtmlEditor={() => setShowHtmlEditor((prev) => !prev)}
       />
 
-      {showConnectionBar ? (
+      {showConnectionBar && !showHtmlEditor ? (
         <ConnectionBar
           Settings={settings}
           IsConnecting={status === 'connecting'}
@@ -518,48 +535,59 @@ export function App(props: AppProps) {
       ) : (
         <>
           <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
+
           <div className="showcase-workspace">
-        <DataSourceSidebar
-          SourceKind={sourceKind}
-          Entities={entities}
-          Queries={queries}
-          SelectedEntityName={selectedEntityName}
-          SelectedQueryId={selectedQueryId}
-          MaxRows={maxRows}
-          ExtraFilter={extraFilter}
-          QueryParams={queryParams}
-          IsLoading={datasetLoading}
-          IsConnected={status === 'connected'}
-          OnSourceKindChange={setSourceKind}
-          OnSelectEntity={handleSelectEntity}
-          OnSelectQuery={handleSelectQuery}
-          OnMaxRowsChange={setMaxRows}
-          OnExtraFilterChange={setExtraFilter}
-          OnQueryParamChange={(name, value) =>
-            setQueryParams((prev) => ({ ...prev, [name]: value }))
-          }
-          OnReload={handleReload}
-        />
+            {!showHtmlEditor ? (
+              <DataSourceSidebar
+                SourceKind={sourceKind}
+                Entities={entities}
+                Queries={queries}
+                SelectedEntityName={selectedEntityName}
+                SelectedQueryId={selectedQueryId}
+                MaxRows={maxRows}
+                ExtraFilter={extraFilter}
+                QueryParams={queryParams}
+                IsLoading={datasetLoading}
+                IsConnected={status === 'connected'}
+                OnSourceKindChange={setSourceKind}
+                OnSelectEntity={handleSelectEntity}
+                OnSelectQuery={handleSelectQuery}
+                OnMaxRowsChange={setMaxRows}
+                OnExtraFilterChange={setExtraFilter}
+                OnQueryParamChange={(name, value) =>
+                  setQueryParams((prev) => ({ ...prev, [name]: value }))
+                }
+                OnReload={handleReload}
+              />
+            ) : null}
 
         <main id="showcase-main" className="showcase-main">
-          <ModalityTabs
-            ActiveViewType={activeViewType}
-            Availability={availability}
-            HierarchyMode={hierarchyMode}
-            OnSelectViewType={setActiveViewType}
-            OnHierarchyModeChange={setHierarchyMode}
-          />
-          <div
-            id="showcase-tabpanel"
-            role="tabpanel"
-            aria-labelledby={`tab-${activeViewType}`}
-            className="showcase-stage"
-          >
-            {renderMainStage()}
-          </div>
+          {showHtmlEditor ? (
+            <div className="showcase-stage">
+              <HtmlEditorSection />
+            </div>
+          ) : (
+            <>
+              <ModalityTabs
+                ActiveViewType={activeViewType}
+                Availability={availability}
+                HierarchyMode={hierarchyMode}
+                OnSelectViewType={setActiveViewType}
+                OnHierarchyModeChange={setHierarchyMode}
+              />
+              <div
+                id="showcase-tabpanel"
+                role="tabpanel"
+                aria-labelledby={`tab-${activeViewType}`}
+                className="showcase-stage"
+              >
+                {renderMainStage()}
+              </div>
+            </>
+          )}
         </main>
 
-        {showPropertySheet ? (
+        {showPropertySheet && !showHtmlEditor ? (
           <PropertySheet
             ActiveViewType={activeViewType}
             DisplayConfig={displayConfig}

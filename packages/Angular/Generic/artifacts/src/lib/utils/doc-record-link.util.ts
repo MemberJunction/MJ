@@ -1,34 +1,38 @@
 /**
- * @fileoverview Pure helpers for durable document record-mention links (`@{"_mode":"mention","type":"record",...}`).
+ * @fileoverview MJ host adapter for durable document record-mention links.
  *
- * Links are stored by record ID with a display label (never resolved by name on the server) using
- * {@link ConversationUtility.CreateRecordLink} and parsed with {@link ConversationUtility.ParseSpecialContent}.
- * Chips always render the stored label and never fetch the target's current title for a viewer who
- * cannot open it.
+ * Pure rendering, Markdown preview rewriting, and `[[` trigger utilities are lifted to
+ * `@memberjunction/artifacts-core` (L0). This module preserves 100% of the public API while
+ * keeping `@memberjunction/core` / `@memberjunction/ai-core-plus` / `ArtifactPermissionEngine`
+ * metadata & batched access resolution in the Angular/MJ host layer.
  */
 
 import { ConversationUtility, ExtractDocRecordLinks, type ParsedDocRecordLink } from '@memberjunction/ai-core-plus';
+import {
+  DOC_LINK_PREVIEW_HREF_READABLE as CoreDocLinkPreviewHrefReadable,
+  DOC_LINK_PREVIEW_HREF_UNREADABLE as CoreDocLinkPreviewHrefUnreadable,
+  FindActiveDocLinkTrigger as CoreFindActiveDocLinkTrigger,
+  RenderDocRecordLinkChipHtml as CoreRenderDocRecordLinkChipHtml,
+  ReplaceDocLinkTriggerWithToken as CoreReplaceDocLinkTriggerWithToken,
+  ReplaceDocRecordLinksWithChipHtml as CoreReplaceDocRecordLinksWithChipHtml,
+  ReplaceDocRecordLinksWithPreviewMarkdown as CoreReplaceDocRecordLinksWithPreviewMarkdown,
+  type ActiveDocLinkTrigger as CoreActiveDocLinkTrigger,
+  type DocRecordLinkAccessState as CoreDocRecordLinkAccessState,
+} from '@memberjunction/artifacts-core';
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, RunView, type RunViewParams, UserInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
-import { EscapeHtml } from '../components/previews/office-preview.logic';
 
 const ARTIFACTS_ENTITY = 'MJ: Artifacts';
 /** Max keys per single entity batch query to stay well below SQL IN / OR expression limits. */
-const MAX_KEYS_PER_BATCH_QUERY = 200;
-/** Safe fragment URL prefix emitted in Markdown Preview mode for readable doc-link chips (`[EnableHtml]="false"`). */
-export const DOC_LINK_PREVIEW_HREF_READABLE = '#mj-doc-link-readable/';
-/** Safe fragment URL prefix emitted in Markdown Preview mode for unreadable/checking doc-link chips (`[EnableHtml]="false"`). */
-export const DOC_LINK_PREVIEW_HREF_UNREADABLE = '#mj-doc-link-unreadable/';
+const MAX_KEYS_PER_BATCH_QUERY = 200; // Batch chunk ceiling to stay well below SQL Server / Postgres IN-clause limits
 
-/** Resolved viewer access state for a durable record link chip. */
-export type DocRecordLinkAccessState = 'readable' | 'unreadable' | 'checking';
-
-/** Active `[[...` trigger detected before the caret in edit/suggest mode. */
-export interface ActiveDocLinkTrigger {
-  TriggerStart: number;
-  Query: string;
-}
+export const DOC_LINK_PREVIEW_HREF_READABLE = CoreDocLinkPreviewHrefReadable;
+export const DOC_LINK_PREVIEW_HREF_UNREADABLE = CoreDocLinkPreviewHrefUnreadable;
+export type DocRecordLinkAccessState = CoreDocRecordLinkAccessState;
+export type ActiveDocLinkTrigger = CoreActiveDocLinkTrigger;
+export const FindActiveDocLinkTrigger = CoreFindActiveDocLinkTrigger;
+export const ReplaceDocLinkTriggerWithToken = CoreReplaceDocLinkTriggerWithToken;
 
 /**
  * Resolves a parsed record link to its `EntityInfo`, `CompositeKey`, and compact URL segment
@@ -107,14 +111,7 @@ function buildBatchEntityWhereClause(entity: EntityInfo, entries: ReadonlyArray<
 }
 
 /**
- * Checks whether `user` can open each target in `links` in a batched, DB-optimal pass:
- * - For `MJ: Artifacts`: resolves via {@link ArtifactPermissionEngine.ResolvePermissions} with a
- *   shared memo across the batch (never querying artifact names).
- * - For all other entities: checks entity `CanRead`, groups readable entities' links by entity,
- *   and executes **one `RunView` per entity** (all sent together in a single `RunViews` batch when
- *   multiple entities are present), projecting **only** primary-key columns (`Fields: pkNames`) so
- *   current record titles/fields can never leak.
- *
+ * Checks whether `user` can open each target in `links` in a batched, DB-optimal pass.
  * Fails closed (`'unreadable'`) on missing provider/user, unknown entity, incomplete PK, or error.
  */
 export async function CheckDocRecordLinksAccessBatch(
@@ -293,89 +290,26 @@ export async function CheckDocRecordLinkAccess(
 
 /**
  * Renders one durable record-mention token as an inline HTML chip using ONLY its stored label.
- *
- * - Readable: clickable (`role="link"`, `tabindex="0"`, `title="Open <label>"`).
- * - Unreadable / checking: greyed, non-clickable (`aria-disabled="true"`, `title="You don't have access"`).
  */
 export function RenderDocRecordLinkChipHtml(
   link: ParsedDocRecordLink,
   state: DocRecordLinkAccessState,
   options?: { Editable?: boolean },
 ): string {
-  const isReadable = state === 'readable';
-  const escapedLabel = EscapeHtml(link.Label);
-  const escapedEntity = EscapeHtml(link.EntityName);
-  const escapedKeys = EscapeHtml(JSON.stringify(link.Keys));
-  const escapedRaw = EscapeHtml(link.RawToken);
-  const isArtifact = link.EntityName.trim().toLowerCase() === ARTIFACTS_ENTITY.toLowerCase();
-  const iconClass = isArtifact ? 'fa-solid fa-file-lines' : 'fa-solid fa-up-right-from-square';
-  const editableAttr = options?.Editable ? ' contenteditable="false"' : '';
-
-  const stateClass = isReadable ? 'mj-doc-link-chip--readable' : 'mj-doc-link-chip--unreadable';
-  const interactionAttrs = isReadable
-    ? ` role="link" tabindex="0" title="${EscapeHtml(`Open ${link.Label}`)}" aria-label="${EscapeHtml(`Open ${link.Label}`)}"`
-    : ` aria-disabled="true" title="You don&#39;t have access" aria-label="${EscapeHtml(`${link.Label} — You don't have access`)}"`;
-
-  return (
-    `<span class="mj-doc-link-chip ${stateClass}" data-doc-record-link="true" data-doc-link-access="${state}"` +
-    ` data-doc-link-raw="${escapedRaw}" data-record-entity="${escapedEntity}" data-record-keys="${escapedKeys}"` +
-    `${editableAttr}${interactionAttrs}>` +
-    `<i class="${iconClass}" aria-hidden="true"></i>` +
-    `<span class="mj-doc-link-chip__label">${escapedLabel}</span>` +
-    `</span>`
-  );
-}
-
-/** Escapes Markdown inline formatting characters inside a link label so stored titles render literally. */
-function escapeMarkdownLinkLabel(label: string): string {
-  return label
-    .replace(/\\/g, '\\\\')
-    .replace(/([[\]*_`~<>])/g, '\\$1')
-    .replace(/\r?\n/g, ' ');
-}
-
-/** Escapes double quotes and backslashes inside a Markdown link title attribute (`"..."`). */
-function escapeMarkdownLinkTitle(title: string): string {
-  return title
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\r?\n/g, ' ');
+  return CoreRenderDocRecordLinkChipHtml(link, state, options);
 }
 
 /**
  * Replaces every durable record-mention token outside Markdown code spans/fences with a safe
- * Markdown fragment link (`#mj-doc-link-readable/...` or `#mj-doc-link-unreadable/...`) using
- * ONLY the stored label. Keeps `<mj-markdown [EnableHtml]="false">` strictly sanitized so raw HTML
- * injection (`<style>`, `<form>`, `<script>`, tracking `<img>`) can never bypass Angular's sanitizer.
+ * Markdown fragment link using ONLY the stored label.
  */
 export function ReplaceDocRecordLinksWithPreviewMarkdown(
   markdown: string,
   getState: (link: ParsedDocRecordLink) => DocRecordLinkAccessState,
 ): string {
-  if (!markdown || !markdown.includes('@{')) {
-    return markdown ?? '';
-  }
-  const links = ExtractDocRecordLinks(markdown, { SkipCode: true });
-  if (links.length === 0) {
-    return markdown;
-  }
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const link of links) {
-    if (link.Token.startIndex > cursor) {
-      parts.push(markdown.slice(cursor, link.Token.startIndex));
-    }
-    const isReadable = getState(link) === 'readable';
-    const prefix = isReadable ? DOC_LINK_PREVIEW_HREF_READABLE : DOC_LINK_PREVIEW_HREF_UNREADABLE;
-    const href = `${prefix}${encodeURIComponent(link.KeySignature)}`;
-    const title = isReadable ? `Open ${link.Label}` : "You don't have access";
-    parts.push(`[${escapeMarkdownLinkLabel(link.Label)}](${href} "${escapeMarkdownLinkTitle(title)}")`);
-    cursor = link.Token.endIndex;
-  }
-  if (cursor < markdown.length) {
-    parts.push(markdown.slice(cursor));
-  }
-  return parts.join('');
+  return CoreReplaceDocRecordLinksWithPreviewMarkdown(markdown, getState, (text) =>
+    ExtractDocRecordLinks(text, { SkipCode: true }),
+  );
 }
 
 /**
@@ -386,60 +320,7 @@ export function ReplaceDocRecordLinksWithChipHtml(
   getState: (link: ParsedDocRecordLink) => DocRecordLinkAccessState,
   options?: { Editable?: boolean },
 ): string {
-  if (!markdown || !markdown.includes('@{')) {
-    return markdown ?? '';
-  }
-  const links = ExtractDocRecordLinks(markdown, { SkipCode: true });
-  if (links.length === 0) {
-    return markdown;
-  }
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const link of links) {
-    if (link.Token.startIndex > cursor) {
-      parts.push(markdown.slice(cursor, link.Token.startIndex));
-    }
-    parts.push(RenderDocRecordLinkChipHtml(link, getState(link), options));
-    cursor = link.Token.endIndex;
-  }
-  if (cursor < markdown.length) {
-    parts.push(markdown.slice(cursor));
-  }
-  return parts.join('');
-}
-
-/**
- * Detects an unclosed `[[query` trigger on the current line before the caret.
- * Returns `null` if no open `[[` exists, if it was closed with `]]`, or if a newline separates it.
- */
-export function FindActiveDocLinkTrigger(textBeforeCaret: string): ActiveDocLinkTrigger | null {
-  if (!textBeforeCaret) {
-    return null;
-  }
-  const lastOpen = textBeforeCaret.lastIndexOf('[[');
-  if (lastOpen === -1) {
-    return null;
-  }
-  const afterOpen = textBeforeCaret.slice(lastOpen + 2);
-  if (afterOpen.includes(']]') || afterOpen.includes('\n') || afterOpen.includes('[')) {
-    return null;
-  }
-  return {
-    TriggerStart: lastOpen,
-    Query: afterOpen,
-  };
-}
-
-/**
- * Replaces the last unclosed `[[<query>` sequence in `markdown` with `token`.
- */
-export function ReplaceDocLinkTriggerWithToken(markdown: string, query: string, token: string): string {
-  const needle = `[[${query}`;
-  const idx = markdown.lastIndexOf(needle);
-  if (idx === -1) {
-    return markdown ? `${markdown} ${token}` : token;
-  }
-  const before = markdown.slice(0, idx);
-  const after = markdown.slice(idx + needle.length);
-  return `${before}${token}${after}`;
+  return CoreReplaceDocRecordLinksWithChipHtml(markdown, getState, options, (text) =>
+    ExtractDocRecordLinks(text, { SkipCode: true }),
+  );
 }
