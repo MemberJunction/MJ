@@ -114,6 +114,7 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     'TABLE_SCHEMA', 'TABLE_NAME', 'TABLE_CATALOG', 'COLUMN_NAME', 'DATA_TYPE',
     'IS_NULLABLE', 'COLUMN_DEFAULT', 'CHARACTER_MAXIMUM_LENGTH', 'NUMERIC_PRECISION',
     'NUMERIC_SCALE', 'ORDINAL_POSITION', 'COLUMN_COMMENT',
+    'ROUTINE_SCHEMA', 'ROUTINE_NAME', 'ROUTINE_TYPE',
     // MJ SQL constructs
     'INFORMATION_SCHEMA', 'COLUMNS', 'TABLES', 'ROUTINES',
     // PostgreSQL reserved words the shipped baseline emits that were absent from this set.

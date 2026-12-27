@@ -218,6 +218,39 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             }
         });
 
+        it('leaves INFORMATION_SCHEMA.ROUTINES columns bare while preserving alias and identifier quoting (#6947)', () => {
+            // Exact query from ManageMetadataBase.seedLegacyHierarchyConfiguration
+            const routinesQuery =
+                'SELECT ROUTINE_SCHEMA AS "RoutineSchema", ROUTINE_NAME AS "RoutineName"\n' +
+                'FROM INFORMATION_SCHEMA.ROUTINES\n' +
+                "WHERE ROUTINE_TYPE = 'FUNCTION' AND LOWER(ROUTINE_NAME) LIKE '%root%id'";
+            expect(AutoQuotePostgreSQLIdentifiers(routinesQuery)).toBe(routinesQuery);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(routinesQuery))).toBe(routinesQuery);
+
+            // Unquoted PascalCase aliases and user identifiers in the same query still get quoted.
+            expect(
+                AutoQuotePostgreSQLIdentifiers(
+                    'SELECT ROUTINE_SCHEMA AS RoutineSchema, ROUTINE_NAME AS RoutineName ' +
+                    "FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND RoutineName = 'x'"
+                )
+            ).toBe(
+                'SELECT ROUTINE_SCHEMA AS "RoutineSchema", ROUTINE_NAME AS "RoutineName" ' +
+                "FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND \"RoutineName\" = 'x'"
+            );
+
+            // Dot-qualified ALL-CAPS catalog columns stay bare while mixed-case user columns quote.
+            expect(
+                AutoQuotePostgreSQLIdentifiers('SELECT r.ROUTINE_SCHEMA, r.RoutineSchema FROM INFORMATION_SCHEMA.ROUTINES r')
+            ).toBe(
+                'SELECT r.ROUTINE_SCHEMA, r."RoutineSchema" FROM INFORMATION_SCHEMA.ROUTINES r'
+            );
+
+            // Mixed-case column names matching the INFORMATION_SCHEMA.ROUTINES words still quote.
+            for (const col of ['Routine_Schema', 'Routine_Name', 'Routine_Type']) {
+                expect(AutoQuotePostgreSQLIdentifiers(`SELECT ${col} FROM t`)).toBe(`SELECT "${col}" FROM t`);
+            }
+        });
+
         it('leaves the deliberately-excluded ambiguous words quoted', () => {
             // These are NON-reserved in PostgreSQL, so they are legal bare column names and a
             // customer schema may well have one. They stay quotable on purpose — see the comment
