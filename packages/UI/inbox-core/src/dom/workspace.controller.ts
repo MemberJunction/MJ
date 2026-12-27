@@ -72,15 +72,19 @@ import {
   type InboxDraftResultModel,
   type InboxEffectiveGovernanceState,
   type InboxEntityLinkModel,
+  type InboxExecuteMessageActionRequest,
+  type InboxExecuteMessageActionResult,
   type InboxExecuteProviderActionRequest,
   type InboxExecuteProviderActionResult,
   type InboxExplainThreadTriageResult,
   type InboxGovernancePolicyModel,
   type InboxGovernanceSaveResult,
   type InboxHovercardModel,
+  type InboxListMessageActionsResult,
   type InboxRecordPreviewSaveRequest,
   type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
+  type InboxMessageActionOfferModel,
   type InboxMessageModel,
   type InboxOutboxTicketModel,
   type InboxPromotionTargetModel,
@@ -214,6 +218,15 @@ export interface InboxWorkspaceControllerCallbacks {
   OnExecuteProviderAction?: (
     request: InboxExecuteProviderActionRequest,
   ) => Promise<InboxExecuteProviderActionResult>;
+  /** Discover eligible Axis 5 contextual message action offers (`Inbox.ListMessageActions`). */
+  OnListMessageActions?: (
+    threadID: string,
+    messageID?: string | null,
+  ) => Promise<InboxListMessageActionsResult>;
+  /** Execute an eligible Axis 5 contextual message action offer (`Inbox.ExecuteMessageAction`). */
+  OnExecuteMessageAction?: (
+    request: InboxExecuteMessageActionRequest,
+  ) => Promise<InboxExecuteMessageActionResult>;
   OnSimulateTriagePlan?: (
     request: InboxSimulateTriagePlanRequest,
   ) => Promise<InboxSimulateTriagePlanResult>;
@@ -273,6 +286,12 @@ export class MJInboxWorkspaceController {
   private lastTopbarFingerprint: string | null = null;
   private lastLeftRailFingerprint: string | null = null;
   private lastCollapsedListStripFingerprint: string | null = null;
+  private messageActionOffers: InboxMessageActionOfferModel[] = [];
+  private messageActionThreadKey: string | null = null;
+  private messageActionLinksSignature = '';
+  private isLoadingMessageActions = false;
+  private executingMessageActionOfferID: string | null = null;
+  private messageActionRequestSeq = 0;
 
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly railListeners = new InboxDomListenerBag();
@@ -611,6 +630,12 @@ export class MJInboxWorkspaceController {
     this.lastTopbarFingerprint = null;
     this.lastLeftRailFingerprint = null;
     this.lastCollapsedListStripFingerprint = null;
+    this.messageActionOffers = [];
+    this.messageActionThreadKey = null;
+    this.messageActionLinksSignature = '';
+    this.isLoadingMessageActions = false;
+    this.executingMessageActionOfferID = null;
+    this.messageActionRequestSeq++;
     this.rootEl = null;
     if (this.container) {
       ClearEl(this.container);
@@ -1013,11 +1038,25 @@ export class MJInboxWorkspaceController {
           ?.AddressOrHandle ?? null)
       : null;
 
+    this.ensureMessageActionsCurrent(selectedThread);
+    const activeMessageActionOffers =
+      selectedThread &&
+      this.messageActionThreadKey !== null &&
+      InboxIdsEqual(this.messageActionThreadKey, selectedThread.ID)
+        ? this.messageActionOffers
+        : [];
+
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
       AccountAddress: selectedAccountAddress,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
+      MessageActionOffers: activeMessageActionOffers,
+      IsLoadingMessageActions: this.isLoadingMessageActions,
+      ExecutingMessageActionOfferID: this.executingMessageActionOfferID,
+      OnExecuteMessageAction: this.callbacks.OnExecuteMessageAction
+        ? (offer, messageID, inputs) => this.handleExecuteMessageAction(offer, messageID ?? null, inputs)
+        : undefined,
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
@@ -2173,6 +2212,128 @@ export class MJInboxWorkspaceController {
       }
     }
     return res;
+  }
+
+  private computeThreadLinksSignature(thread: InboxThreadModel): string {
+    const activeLinks = (thread.EntityLinks ?? [])
+      .filter((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')
+      .map((l) => `${l.EntityName.toLowerCase()}:${l.RecordID.toLowerCase()}:${l.State}`)
+      .sort();
+    return `${thread.IsHydrated ? '1' : '0'}|${activeLinks.join(',')}`;
+  }
+
+  private ensureMessageActionsCurrent(selectedThread: InboxThreadModel | null): void {
+    if (!selectedThread || !this.callbacks.OnListMessageActions) {
+      if (this.messageActionOffers.length > 0 || this.messageActionThreadKey !== null) {
+        this.messageActionOffers = [];
+        this.messageActionThreadKey = null;
+        this.messageActionLinksSignature = '';
+        this.isLoadingMessageActions = false;
+      }
+      return;
+    }
+
+    const nextSig = this.computeThreadLinksSignature(selectedThread);
+    const sameThread =
+      this.messageActionThreadKey !== null &&
+      InboxIdsEqual(this.messageActionThreadKey, selectedThread.ID);
+    if (sameThread && this.messageActionLinksSignature === nextSig) {
+      return;
+    }
+
+    if (!sameThread) {
+      this.messageActionOffers = [];
+    }
+    this.messageActionThreadKey = selectedThread.ID;
+    this.messageActionLinksSignature = nextSig;
+    void this.refreshMessageActions(selectedThread.ID);
+  }
+
+  private async refreshMessageActions(threadID: string): Promise<void> {
+    if (!this.callbacks.OnListMessageActions || this.isDestroyed) {
+      return;
+    }
+    const seq = ++this.messageActionRequestSeq;
+    this.isLoadingMessageActions = true;
+    try {
+      const res = await this.callbacks.OnListMessageActions(threadID);
+      if (this.isDestroyed || seq !== this.messageActionRequestSeq) {
+        return;
+      }
+      if (!InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) {
+        return;
+      }
+      this.messageActionOffers = res.Success && Array.isArray(res.Offers) ? [...res.Offers] : [];
+      this.isLoadingMessageActions = false;
+      this.syncView(false);
+    } catch {
+      if (this.isDestroyed || seq !== this.messageActionRequestSeq) {
+        return;
+      }
+      this.isLoadingMessageActions = false;
+      this.syncView(false);
+    }
+  }
+
+  private async handleExecuteMessageAction(
+    offer: InboxMessageActionOfferModel,
+    messageID: string | null,
+    inputs?: Record<string, unknown>,
+  ): Promise<InboxExecuteMessageActionResult> {
+    const threadID = this.streamState.SelectedThreadID;
+    if (!threadID || !this.callbacks.OnExecuteMessageAction) {
+      return {
+        Success: false,
+        ActionKey: offer.ActionKey,
+        OfferID: offer.OfferID,
+        ErrorMessage: 'Message action execution is unavailable.',
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
+
+    this.executingMessageActionOfferID = offer.OfferID;
+    this.syncView(false);
+
+    try {
+      const res = await this.callbacks.OnExecuteMessageAction({
+        ActionKey: offer.ActionKey,
+        OfferID: offer.OfferID,
+        ThreadID: threadID,
+        MessageID: messageID,
+        Inputs: inputs,
+      });
+      if (this.isDestroyed) {
+        return res;
+      }
+      this.executingMessageActionOfferID = null;
+      if (res.Success) {
+        this.pushToast(res.Message?.trim() || `${offer.Label} completed.`, 'success');
+        if (res.RefreshConnectedRecords) {
+          this.messageActionLinksSignature = '';
+        }
+        await this.refreshMessageActions(threadID);
+      } else {
+        this.pushToast(res.ErrorMessage?.trim() || `Unable to complete "${offer.Label}".`, 'error');
+        this.syncView(false);
+      }
+      return res;
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      if (!this.isDestroyed) {
+        this.executingMessageActionOfferID = null;
+        this.pushToast(errorMessage, 'error');
+        this.syncView(false);
+      }
+      return {
+        Success: false,
+        ActionKey: offer.ActionKey,
+        OfferID: offer.OfferID,
+        ErrorMessage: errorMessage,
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
   }
 
   private async runTriageForThread(threadID: string): Promise<InboxTriageThreadResult> {
