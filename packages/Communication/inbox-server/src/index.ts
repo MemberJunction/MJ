@@ -14,17 +14,28 @@ export * from './registries/base-channel-provider.js';
 export * from './registries/gmail-channel-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
+export * from './entities/inbox-agent-binding-entity-guard.js';
+export * from './entities/MJInboxAccountEntityServer.server.js';
+export * from './entities/MJInboxRuleEntityServer.server.js';
 export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
 export * from './entities/MJInboxThreadEntityServer.server.js';
 export * from './ai/inbox-ai-service.js';
+export * from './engine/inbox-agent-binding-gate.js';
 export * from './engine/inbox-triage-workflow-helpers.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 
+import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+
+// Register Entity-Layer Agent Inbox Binding Guard hooks at module load so RunView/RunViews,
+// GraphQL single-record resolvers, and BaseEntity Load/Save/Delete enforce per-user bindings
+// unconditionally on every server runtime that loads @memberjunction/inbox-server.
+RegisterInboxAgentBindingEntityGuard();
+
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
-  // Importing this module executes all @RegisterClass decorators across registries, ops, and actions.
+  RegisterInboxAgentBindingEntityGuard();
 }

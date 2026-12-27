@@ -12,6 +12,7 @@ import {
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
   IsChatChannelThread,
+  IsExternalSendConfirmationError,
   IsUuidIdentifier,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -1768,13 +1769,13 @@ export class MJInboxComposerController {
       return;
     }
 
-    if (result.AudienceHash) {
+    if (IsExternalSendConfirmationError(result)) {
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
       const updatedDraft: InboxComposerDraftState = {
         ...baseDraft,
-        ServerAudienceHash: result.AudienceHash,
+        ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
       };
       this.draftsByThread.set(targetKey, updatedDraft);

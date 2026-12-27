@@ -1,10 +1,12 @@
 import {
   BaseEntity,
   BaseEntityResult,
+  CompositeKey,
   RunView,
   ValidationErrorInfo,
   ValidationErrorType,
   WellKnownUserSource,
+  type EntityDeleteOptions,
   type EntitySaveOptions,
   type IEntityDataProvider,
   type IMetadataProvider,
@@ -13,6 +15,10 @@ import {
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJInboxThreadEntity, type MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
+import {
+  EnforceAgentInboxDirectLoad,
+  EnforceAgentInboxDirectWrite,
+} from './inbox-agent-binding-entity-guard.js';
 
 /**
  * Identity and routing fields on `MJ: Inbox Threads` that direct client or agent CRUD
@@ -35,6 +41,23 @@ const IMMUTABLE_IDENTITY_FIELDS: ReadonlyArray<'ProviderThreadID' | 'AccountID' 
  */
 @RegisterClass(BaseEntity, 'MJ: Inbox Threads')
 export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
+  public override async Load(
+    ID: string,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Inbox Threads' has single primary key ID
+    return this.InnerLoad(key, EntityRelationshipsToLoad);
+  }
+
+  public override async InnerLoad(
+    compositeKey: CompositeKey,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Threads', () =>
+      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+    );
+  }
+
   public override Validate(): ValidationResult {
     const result = super.Validate();
     const violation = this.checkThreadIntegrity();
@@ -46,6 +69,7 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
   }
 
   public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Threads');
     const violation = this.checkThreadIntegrity();
     if (violation) {
       this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
@@ -60,6 +84,11 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
       }
     }
     return super.Save(options);
+  }
+
+  public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Threads');
+    return super.Delete(options);
   }
 
   private checkThreadIntegrity(): ValidationErrorInfo | null {

@@ -81,6 +81,33 @@
           "primaryKey": {
             "ID": "A1100001-0001-4000-8000-000000000005"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "09B0530B-2484-4BCD-B76E-839B8A4FE611"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user MJ: User Connected Account Bindings grant for the user's connected Inbox account(s); surface the inline binding request card."
+          },
+          "primaryKey": {
+            "ID": "3DC70E5A-CEE9-48B4-A90A-3BF29CE298A5"
+          }
         }
       ]
     },
@@ -126,6 +153,33 @@
           },
           "primaryKey": {
             "ID": "A1100002-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "319C9D72-B8AA-4950-BC36-9B4A7052598A"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "26D11F98-071F-4C41-9102-9ED21ED040D5"
           }
         }
       ]
@@ -215,6 +269,33 @@
           },
           "primaryKey": {
             "ID": "A1100003-0001-4000-8000-000000000005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5736D9D9-CC03-46CD-B2CD-F384850D0BE3"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "6CF259BC-1A26-42A8-9251-1FD5E6323AB0"
           }
         }
       ]
@@ -379,6 +460,33 @@
           "primaryKey": {
             "ID": "A1100004-0001-4000-8000-000000000010"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FAC864A4-6C63-47E8-8F6B-CAB40ABB7433"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target connected Inbox account is not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "9911950B-BF1B-408D-9FF1-1752411505B0"
+          }
         }
       ]
     },
@@ -466,6 +574,33 @@
           },
           "primaryKey": {
             "ID": "A1100005-0001-4000-8000-000000000005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2D41CFE6-86C2-41A8-9E44-281B44A20D7E"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "A145E54A-0552-4E86-A600-E003C13CED9A"
           }
         }
       ]
@@ -621,6 +756,33 @@
           "primaryKey": {
             "ID": "A1100006-0001-4000-8000-000000000006"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C23AFE40-6C9F-40DF-B869-DE78155E1C54"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "6D37C272-9EB5-4CF2-8336-A1E0485EC924"
+          }
         }
       ]
     },
@@ -680,6 +842,33 @@
           },
           "primaryKey": {
             "ID": "A1100007-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B0152FD-5C16-43A6-A44F-E1D3ADC29217"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "9F73B366-A33B-4249-83BF-FE66021A8A95"
           }
         }
       ]
@@ -770,6 +959,33 @@
           },
           "primaryKey": {
             "ID": "6F08F327-8825-4CF6-8419-9D27C7983F69"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E097E31-1D29-47AF-BE74-4037B084D4F9"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user binding to any of the user's connected Inbox accounts."
+          },
+          "primaryKey": {
+            "ID": "5F2A4332-B416-4F6E-98A6-2454D6DE40CE"
           }
         }
       ]
@@ -937,6 +1153,33 @@
           "primaryKey": {
             "ID": "4BDEC054-5BBC-4CCD-911F-E60CBC5594D9"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B501F249-D265-46E0-8C18-6BE5536B90C8"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "90208F48-EC74-4285-87A1-8ADB80503ADC"
+          }
         }
       ]
     },
@@ -1024,6 +1267,33 @@
           },
           "primaryKey": {
             "ID": "3B05D99B-4E83-4C9A-87B4-DBED23ED7BA7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FDA99049-CE78-4864-AEBB-540022D663AF"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "79C7FCB8-1A39-45D9-A1C6-F328D6969CC9"
           }
         }
       ]

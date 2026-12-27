@@ -59,16 +59,20 @@ vi.mock('@memberjunction/templates', () => ({
     TemplateEngineServer: { Instance: { Config: vi.fn(async () => {}), FindTemplate: mockFindTemplate, RenderTemplate: mockRenderTemplate } }
 }));
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: mockLogError,
-    LogStatus: vi.fn(),
-    LogStatusEx: mockLogStatusEx,
-    IsVerboseLoggingEnabled: () => false,
-    RunView: class {
-        async RunView() { return { Success: true, Results: [] }; }
-    },
-    UserInfo: class {}
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: mockLogError,
+        LogStatus: vi.fn(),
+        LogStatusEx: mockLogStatusEx,
+        IsVerboseLoggingEnabled: () => false,
+        RunView: class {
+            async RunView() { return { Success: true, Results: [] }; }
+        },
+        UserInfo: class {}
+    };
+});
 
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGParams } from '../agent-pre-execution-rag';
 import { SearchEngineBase } from '@memberjunction/core-entities';

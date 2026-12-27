@@ -412,3 +412,49 @@ With variables:
 | **Source Tags (Gmail Labels)** | Imports Gmail user labels (`type === 'user'`) into `SourceTags`. `SetSourceTags` (`add`/`remove`/`replace`) auto-creates missing user labels via `POST /labels` while strictly preserving all system labels (`INBOX`, `UNREAD`, `STARRED`, `SENT`, etc.). |
 | **Outbound Correlation** | `SupportsSourceCorrelationMetadata` is `false` (Gmail messages are immutable post-delivery), while outbound `DispatchMessage` composes standards-compliant RFC 2822 MIME including `In-Reply-To`, `References`, `threadId`, attachments, and `X-MJ-Thread-ID` / `X-MJ-Message-ID` headers (respecting `SyncPolicyJSON.writeCorrelationIdToSource`). |
 | **Bidirectional Actions** | `ApplyAction` supports `MarkRead`, `MarkUnread`, `Archive`, `Reopen`, `Star`, and `Unstar`; `GetDeclaredActions` exposes `gmail.applyLabels`, `gmail.archive`, and `gmail.star`. |
+
+---
+
+## 9. Agent Inbox Binding Gate (Action Layer + Unbypassable Entity Layer)
+
+Unified Inbox enforces a strict **multi-layer Agent Binding Gate** so AI agents can **never** silently read, search, draft, triage, or act on a user's connected Outlook, Teams, Gmail, or Slack accounts without explicit per-user consent — neither through Inbox actions nor through generic `Scoped Search`, `Get Record`, `Get Records`, saved `User Views`, `MJ: Record Changes`, or direct `RunView` / `BaseEntity.Load` calls.
+
+### Layer 1 — Skill & Action Assignment (`metadata/`)
+
+- **Dedicated Personal Executive Agents (`Chief of Staff` / derived personal instances such as `Pepper`):** `Chief of Staff` (`AcceptsSkills: "Limited"`, `SkillActivationMode: "Auto"`) holds an explicit `MJ: AI Agent Skills` grant to the `Inbox Management` skill (`metadata/ai-agent-skills/.chief-of-staff-inbox-management.json`), which bundles `Search Inbox Messages`, `Get Inbox Thread`, `Draft Inbox Reply`, `Send Inbox Message`, `Categorize & Tag Inbox Thread`, `Attach Inbox Message to Record`, and `Snooze or Archive Inbox Thread`. Derived personal agents inherit the skill via `BaseAgentID`, while still requiring their **own** per-agent connected-account binding at Layer 2 & Layer 3.
+- **General Ambient Agents (`Sage`):** `Sage` holds zero direct `MJ: AI Agent Actions` rows for Inbox. Because `Sage` uses `AcceptsSkills: "All"` and `SkillActivationMode: "Auto"`, it can discover `Inbox Management` on demand when a user explicitly asks about email/chat — **and Layer 2 & Layer 3 immediately enforce per-user `MJ: User Connected Account Bindings` consent fail-closed**, surfacing a 1-click inline **Binding Request Card** in Chat rather than leaking any message content.
+
+### Layer 2 — Per-User Connected Account Binding Gate (`InboxService` + `inbox-actions.ts`)
+
+Every Inbox action extracts the server-stamped `TrustedAgentID` from `params.Context` (never from LLM-supplied arguments) and passes it through `InboxService` (`ListThreads`, `Search`, `GetThread`, `DraftReply`, `SendOrReply`, `SendDraft`, `TriageThread`, `SimulateTriagePlan`, `ExplainThreadTriage`, `ExecuteProviderAction`, `UpdateAccessibleThread`, `AttachToRecord`, and `SetThreadTags`):
+
+1. **Human UI Callers (`TrustedAgentID == null`):** `ResolveAgentAccessibleInboxAccounts(provider, user, null)` returns all active user-accessible `MJ: Inbox Accounts` unchanged with zero binding lookups (zero regression for Explorer, Mobile, and Browser Extension users).
+2. **AI Agent Callers (`TrustedAgentID != null`):**
+   - Queries `MJ: User Connected Account Bindings` for `UserID = user.ID`, matching polymorphic `(TargetEntityID / TargetEntity = 'MJ: AI Agents', TargetRecordID = agentId)` with `IsEnabled === true` and valid `AllowedScopesJSON` (`ParseBindingAllowedScopesStrict`, rejecting disabled rows, non-agent targets, malformed JSON, wildcards, and explicit empty `[]` allowlists).
+   - Connected Inbox accounts (`UserConnectedAccountID != null`) are **strictly filtered** to the agent's active bound set (and narrowed channel-driver scope allowlist when `AllowedScopesJSON` is non-null).
+   - Native virtual accounts without `UserConnectedAccountID` (such as `MJCollaboration`) remain accessible unless restricted by governance.
+   - **Fail-Closed `AGENT_NOT_BOUND`:**
+     - When `Search`, `ListThreads`, or `SimulateTriagePlan` runs without an explicit `AccountID` and the user has `>= 1` active connected Inbox account while the agent has `0` bound connected accounts, the call fails closed with `ErrorCode: 'AGENT_NOT_BOUND'` and zero threads/snippets.
+     - When a partially bound agent (bound to Account A, not Account B) runs `Search` or `SimulateTriagePlan`, queries are constrained strictly to Account A + native accounts; targeting Account B's `AccountID` or any Account B `ThreadID` (`GetThread`, `DraftReply`, `SendOrReply`, `TriageThread`, `ExplainThreadTriage`, `ExecuteProviderAction`, `UpdateAccessibleThread`, `AttachToRecord`, `SetThreadTags`) fails closed with `ErrorCode: 'AGENT_NOT_BOUND'`.
+     - Cross-user foreign `ThreadID`s still fail first in `LoadAccessibleThread` with plain `NOT_FOUND`, never leaking the existence of another user's connected accounts.
+3. **Inline Binding Request Card Wire Contract (`#8302` / `#8305`):**
+   - On `AGENT_NOT_BOUND`, Inbox actions return `ResultCode: 'AGENT_NOT_BOUND'` with **zero** message/thread output parameters and emit:
+     - `BindingRequestJSON`: `{ ErrorCode: 'AGENT_NOT_BOUND', AgentID, Message, AccountTypeCode, ConnectedAccountID, RequiredScopes, UnboundAccounts: [{ AccountID, ConnectedAccountID, ProviderName, AccountTypeCode, DisplayLabel, DriverClass }] }`
+     - `StructuredErrorJSON`: `#8305` `ParsedStructuredErrorShape` (`Code: 'AGENT_NOT_BOUND'`, `PolicyField: 'ConnectedAccountBinding'`, `AccountTypeCode`, `ProviderSlug`, `ConnectedAccountID`, `RequiredScopes`) so `RecordDeterministicBindingRequestFromAction` automatically renders a 1-click inline `request:binding` card in Chat.
+     - `ActionableCommandJSON`: `#8302` `open:resource` fallback CTA navigating directly to `My Agents -> Agents` (`tab: 'connected-accounts'`).
+
+### Layer 3 — Unbypassable Entity & `RunView` Guard (`AgentExecutionContext` + `MJInbox*EntityServer`)
+
+- **Ambient `AgentExecutionContext` (`@memberjunction/core` + `NodeAsyncAgentExecutionContextTracker` in `@memberjunction/generic-database-provider`):** `BaseAgent.Execute`, `ExecuteSingleAction`, `StartBridgeRealtimeSession`, and `AgentPreExecutionRAG.Execute` run inside an `AsyncLocalStorage`-isolated agent frame (nested sub-agents bind their own `AgentID` and restore the parent frame on exit). `ProviderBase.ComputeRunViewDedupContextScope` partitions dedup/linger slots by `AgentID` so human results never replay to an unbound agent.
+- **Entity & `RunView` Interception (`@memberjunction/inbox-server`):** Guards all 5 personal Inbox entities (`MJ: Inbox Threads`, `MJ: Inbox Messages`, `MJ: Inbox Entity Links`, `MJ: Inbox Accounts`, `MJ: Inbox Rules`) across `BaseEntity.Load`/`InnerLoad`/`Save`/`Delete`, `PreRunView`/`PostRunView`, `RegisterEntitySingleRecordReadChecker`, and `RegisterPostRunViewProtectedEntity`. Unbound agents throw `AgentInboxBindingError` (`AGENT_NOT_BOUND`) with zero rows leaked; partially bound agents receive unforgeable server security predicates restricting rows strictly to their bound accounts; human UI callers and System background sync pass with zero overhead.
+
+```mermaid
+flowchart TD
+    A["Any Inbox Read/Write\n(Inbox Action, Scoped Search, Get Record, RunView, BaseEntity.Load)"] --> B{"Active AgentExecutionContext?"}
+    B -- "No (Human UI / Background Sync)" --> D["Allow all user-accessible Inbox records (RLS/FLS)"]
+    B -- "Yes (AI Agent)" --> E["Evaluate Active AgentID against MJ: User Connected Account Bindings\n(UserID, TargetEntity='MJ: AI Agents', TargetRecordID=agentId, IsEnabled=1)"]
+    E --> F{"Connected Account Bound & Scope-Valid?"}
+    F -- "Yes (all bound)" --> H["Allow read/write"]
+    F -- "Partial (bound to subset)" --> P["Restrict via AttachServerSecurityPredicate + PostRunView + InnerLoad account check"]
+    F -- "No (0 bound connected accounts or target account unbound)" --> I["FAIL CLOSED: throw AgentInboxBindingError (AGENT_NOT_BOUND)\nInbox Actions catch & emit #8305 Binding Request Card\nZERO thread/message content returned"]
+```

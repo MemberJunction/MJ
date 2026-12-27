@@ -2798,6 +2798,18 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
       ],
+      'MJ: User Connected Account Bindings': [
+        {
+          ID: 'bind-f1-1',
+          UserConnectedAccountID: 'uca-1',
+          UserID: USER_ALICE_ID,
+          TargetEntity: 'MJ: AI Agents',
+          TargetRecordID: '90000000-0000-4000-8000-000000000099',
+          IsEnabled: true,
+          AllowedScopesJSON: null,
+          Save: async () => true,
+        },
+      ],
       'MJ: AI Agents': [
         { ID: '90000000-0000-4000-8000-000000000099', Name: 'Test Agent', Save: async () => true },
       ],

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
   GetLatestRealInboxMessage,
+  IsExternalSendConfirmationError,
   IsRealInboxMessage,
   type InboxAttachSubmission,
   type InboxWorkspaceData,
@@ -7197,5 +7198,132 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       ctrl.Destroy();
       host.remove();
     }
+  });
+
+  it('IsExternalSendConfirmationError and composers NEVER append external-confirmation suffix on ChatMessage.Send or other permission errors', async () => {
+    const teamsPermError =
+      'Microsoft Teams reply requires the ChatMessage.Send permission — enable it on your Microsoft 365 app registration and reconnect in My Connected Accounts.';
+
+    // 1. Pure L0 predicate checks
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'Failed',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: teamsPermError,
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: teamsPermError,
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'Channel type is not permitted by active governance policy.',
+      }),
+    ).toBe(false);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+      }),
+    ).toBe(true);
+    expect(
+      IsExternalSendConfirmationError({
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: 'hmac-server-hash',
+        ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
+      }),
+    ).toBe(true);
+
+    // 2. MJInboxComposerController surfaces permission error cleanly without stray external-send suffix
+    const data = createFixtureData();
+    const host = document.createElement('div');
+    const sendSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'Failed' as const,
+        AudienceHash: 'hmac-teams-hash',
+        ErrorMessage: teamsPermError,
+      })
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-external-hash',
+        ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+      });
+
+    const composer = new MJInboxComposerController({
+      Thread: data.Threads[0]!,
+      Governance: data.Governance,
+      CurrentUserAddress: 'amith@acme.internal',
+      OnSendReply: sendSpy,
+    });
+    composer.Mount(host);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    textarea.value = 'Testing Teams reply';
+    textarea.dispatchEvent(new Event('input'));
+
+    const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('change'));
+
+    // First send: Teams ChatMessage.Send failure with AudienceHash -> NO stray "Confirm external send" suffix!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    const noticeAfterPermErr = host.querySelector('[data-testid="inbox-composer-status"]')?.textContent ?? '';
+    expect(noticeAfterPermErr).toContain('ChatMessage.Send');
+    expect(noticeAfterPermErr).not.toContain('Confirm external send');
+
+    // Second send: Genuine external-recipient confirmation error -> DOES include "Confirm external send" suffix!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    const noticeAfterExtErr = host.querySelector('[data-testid="inbox-composer-status"]')?.textContent ?? '';
+    expect(noticeAfterExtErr).toContain('Confirm external send');
+    composer.Destroy();
+
+    // 3. MJInboxComposeModalController also omits stray external-audience suffix on permission errors
+    const modalHost = document.createElement('div');
+    const modalSendSpy = vi.fn().mockResolvedValueOnce({
+      Success: false,
+      OutboxState: 'Failed' as const,
+      AudienceHash: 'hmac-teams-modal-hash',
+      ErrorMessage: teamsPermError,
+    });
+    const modal = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: data.Accounts,
+      RecipientCandidates: data.RecipientCandidates,
+      Governance: data.Governance,
+      OnSendMessage: modalSendSpy,
+    });
+    modal.Mount(modalHost);
+    const toInput = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toInput.value = 'colleague@acme.internal';
+    toInput.dispatchEvent(new Event('input'));
+    const subj = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+    subj.value = 'Teams Check';
+    subj.dispatchEvent(new Event('input'));
+    const body = modalHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+    body.value = 'Hello Teams';
+    body.dispatchEvent(new Event('input'));
+    modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    const modalErrText = modalHost.querySelector('[data-testid="inbox-compose-error"]')?.textContent ?? '';
+    expect(modalErrText).toContain('ChatMessage.Send');
+    expect(modalErrText).not.toContain('Acknowledge external audience');
+    modal.Destroy();
   });
 });
