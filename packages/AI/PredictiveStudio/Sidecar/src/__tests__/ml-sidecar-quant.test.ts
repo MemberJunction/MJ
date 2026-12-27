@@ -1,8 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import type * as NodeHttp from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   QuantOptimizeRequest,
   QuantOptimizeResponse,
+  QuantReverseStressRequest,
+  QuantReverseStressResponse,
   QuantSobolRequest,
   QuantSobolResponse,
 } from '../quant-types.js';
@@ -44,14 +48,19 @@ class MockClientRequest extends EventEmitter {
   }
 }
 
-vi.mock('node:http', () => ({
-  default: {
-    request: (
-      options: { method?: string; path?: string },
-      cb: (res: EventEmitter & { statusCode: number }) => void
-    ) => new MockClientRequest(options, cb),
-  },
-}));
+vi.mock('node:http', async (importOriginal) => {
+  const http = await importOriginal<typeof NodeHttp>();
+  return {
+    default: {
+      request: (
+        options: { hostname?: string; method?: string; path?: string },
+        cb: (res: EventEmitter & { statusCode?: number }) => void
+      ) => options.hostname === '127.0.0.1'
+        ? http.request(options, cb) // Managed sidecar on its ephemeral port.
+        : new MockClientRequest(options, cb),
+    },
+  };
+});
 
 import { MLSidecar, QuantRequestValidationError, SidecarError } from '../ml-sidecar.js';
 
@@ -130,6 +139,61 @@ describe('MLSidecar quant endpoints', () => {
 
     queue(400, { detail: 'correlation_matrix must be positive definite' });
     await expect(sidecar.SampleSobolQmc(req)).rejects.toThrow(SidecarError);
+  });
+
+  describe('QuantReverseStress', () => {
+    const driver = { name: 'collections', mean: 1, std: 2, min_delta: -5, max_delta: 5, weekly_cash_impact: [1, 3] };
+    const req: QuantReverseStressRequest = {
+      base_weekly_cash: [24, 30],
+      cash_floor: 20,
+      floor_by_week: [20, 22],
+      drivers: [driver],
+      correlation_matrix: [[1]],
+      target_breach_amount: 1,
+    };
+
+    const pythonAvailable = !!process.env.PREDICTIVE_STUDIO_PYTHON?.trim()
+      || existsSync(new URL('../../.venv/bin/python', import.meta.url));
+    it.runIf(pythonAvailable)('finds the easiest breach and reports refusals through the managed Python sidecar', async () => {
+      const sidecar = new MLSidecar();
+      try {
+        await sidecar.Start();
+        expect(sidecar.IsRemote).toBe(false);
+        const result: QuantReverseStressResponse = await sidecar.QuantReverseStress(req);
+        expect(result).toMatchObject({
+          status: 'optimal', feasible: true, breach_week_index: 1, breach_shortfall: 1,
+          shock_by_name: { collections: -2 }, mahalanobis_sigma: 1.5, weekly_cash_at_shock: [21, 21],
+        });
+        expect(result.single_driver_break_points[0].break_delta).toBe(-2);
+        await expect(sidecar.QuantReverseStress({ ...req, correlation_matrix: [[0]] }))
+          .rejects.toMatchObject({ Status: 400 });
+      } finally {
+        await sidecar.Stop();
+      }
+    });
+
+    it('rejects every non-finite field before serialization and identifies its exact location', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      const invalid: Array<[Partial<QuantReverseStressRequest>, string]> = [
+        [{ base_weekly_cash: [NaN, 1] }, 'base_weekly_cash[0]'],
+        [{ cash_floor: Infinity }, 'cash_floor'],
+        [{ floor_by_week: [1, -Infinity] }, 'floor_by_week[1]'],
+        [{ target_breach_amount: NaN }, 'target_breach_amount'],
+        [{ correlation_matrix: [[NaN]] }, 'correlation_matrix[0][0]'],
+        [{ drivers: [{ ...driver, mean: NaN }] }, 'drivers[0].mean'],
+        [{ drivers: [{ ...driver, std: Infinity }] }, 'drivers[0].std'],
+        [{ drivers: [{ ...driver, min_delta: -Infinity }] }, 'drivers[0].min_delta'],
+        [{ drivers: [{ ...driver, max_delta: Infinity }] }, 'drivers[0].max_delta'],
+        [{ drivers: [{ ...driver, weekly_cash_impact: [1, NaN] }] }, 'drivers[0].weekly_cash_impact[1]'],
+        [{ drivers: [{ ...driver, quadratic_cash_impact: [NaN, 0] }] }, 'drivers[0].quadratic_cash_impact[0]'],
+      ];
+      for (const [changes, field] of invalid) {
+        await expect(sidecar.QuantReverseStress({ ...req, ...changes })).rejects.toMatchObject({
+          name: 'QuantRequestValidationError', Field: field,
+        });
+      }
+      expect(requestLog).toHaveLength(0);
+    });
   });
 
   describe('non-finite input validation before JSON serialization (F-1)', () => {

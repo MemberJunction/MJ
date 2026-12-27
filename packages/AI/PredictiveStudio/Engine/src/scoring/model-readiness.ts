@@ -83,7 +83,10 @@ export class ModelReadiness {
    * The driver keys whose artifact is a series forecaster: the sidecar's series algorithms (`SERIES_ALGOS`) and series
    * baseline kinds (`BaselineKind`) in `app/temporal.py`. A test compares the two lists.
    */
-  public static readonly SeriesForecasterDrivers: readonly string[] = ['ar1_const', 'trend_season_ols', 'trend_season_ar1', 'naive', 'seasonal-naive', 'mean'];
+  public static readonly SeriesForecasterDrivers: readonly string[] = [
+    'ar1_const', 'trend_season_ols', 'trend_season_ar1', 'damped_holt_winters_ets', 'fourier_ridge_ar1',
+    'naive', 'seasonal-naive', 'mean',
+  ];
 
   /**
    * True unless the model's Lineage names a series forecaster as the driver of its shipped artifact. A model whose

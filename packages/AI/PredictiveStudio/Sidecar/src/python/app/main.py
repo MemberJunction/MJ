@@ -25,13 +25,14 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
-from . import algorithms, artifacts, monitor, preprocessing
+from . import algorithms, artifacts, monitor, preprocessing, scores
 from .array_types import FArr, IntArr
 from .artifacts_v2 import PredictorEnvelope
 from .failures import RequestRefused
 from .profile import ProfileRefused, ProfileRequest, run_profile
 from .quant_optimize import OptimizeRequest, OptimizeResponse, optimize_portfolio
 from .quant_qmc import SobolRequest, SobolResponse, sample_sobol_qmc
+from .quant_reverse_stress import ReverseStressRequest, ReverseStressResponse, reverse_stress
 from .run import run_trainer
 from .trainer import DriverBaseline, TrainedPredictor, single_coef_row, top_signed_drivers
 from .trainer_schemas import TrainerRequest
@@ -120,6 +121,15 @@ def quant_optimize(req: OptimizeRequest) -> OptimizeResponse:
     """Constrained linear or mixed-integer linear optimization via SciPy HiGHS."""
     try:
         return optimize_portfolio(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/quant/reverse-stress", response_model=ReverseStressResponse)
+def quant_reverse_stress(req: ReverseStressRequest) -> ReverseStressResponse:
+    """Find the least Mahalanobis shock that breaches a weekly cash floor."""
+    try:
+        return reverse_stress(req)
     except RequestRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -243,6 +253,17 @@ def _predict_v2(predictor: TrainedPredictor, envelope: PredictorEnvelope, req: P
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     contribs = [None if d is None else [PredictionContribution(feature=f, value=v) for f, v in d] for d in drivers]
     order = envelope.classOrder
+    if envelope.taskKind == "quantile":
+        grid = envelope.quantiles
+        if grid is None or out.shape != (len(frame), len(grid)) or not np.all(np.isfinite(out)):
+            raise HTTPException(status_code=400, detail="invalid quantile predictions for the artifact grid")
+        # Preserve exact probabilities even when two grid entries round to the same six significant digits.
+        keys = [f"{tau:g}" if float(f"{tau:g}") == tau else str(tau) for tau in grid]
+        median = scores.quantile_at(out, grid, 0.5)
+        return PredictResponse(predictions=[
+            Prediction(score=float(m), quantiles={key: float(v) for key, v in zip(keys, row)})
+            for row, m in zip(out, median)
+        ])
     if order is None:
         return PredictResponse(predictions=[Prediction(score=float(v), contributions=c) for v, c in zip(out, contribs)],
                                classOrder=None)

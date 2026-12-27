@@ -23,6 +23,8 @@ import {
 import type {
   QuantOptimizeRequest,
   QuantOptimizeResponse,
+  QuantReverseStressRequest,
+  QuantReverseStressResponse,
   QuantSobolMarginal,
   QuantSobolRequest,
   QuantSobolResponse,
@@ -154,6 +156,25 @@ function validateQuantOptimizeRequest(req: QuantOptimizeRequest): void {
   if (req.b_eq !== undefined) assertFiniteQuantVector(req.b_eq, 'b_eq');
   assertFiniteOptionalQuantNumber(req.mip_rel_gap, 'mip_rel_gap');
   assertFiniteOptionalQuantNumber(req.time_limit, 'time_limit');
+}
+
+function validateQuantReverseStressRequest(req: QuantReverseStressRequest): void {
+  assertFiniteQuantVector(req.base_weekly_cash, 'base_weekly_cash');
+  assertFiniteQuantNumber(req.cash_floor, 'cash_floor');
+  if (req.floor_by_week != null) assertFiniteQuantVector(req.floor_by_week, 'floor_by_week');
+  if (req.correlation_matrix != null) assertFiniteQuantMatrix(req.correlation_matrix, 'correlation_matrix');
+  assertFiniteOptionalQuantNumber(req.target_breach_amount, 'target_breach_amount');
+  req.drivers.forEach((driver, index) => {
+    const prefix = `drivers[${index}]`;
+    assertFiniteOptionalQuantNumber(driver.mean, `${prefix}.mean`);
+    assertFiniteQuantNumber(driver.std, `${prefix}.std`);
+    assertFiniteQuantNumber(driver.min_delta, `${prefix}.min_delta`);
+    assertFiniteQuantNumber(driver.max_delta, `${prefix}.max_delta`);
+    assertFiniteQuantVector(driver.weekly_cash_impact, `${prefix}.weekly_cash_impact`);
+    if (driver.quadratic_cash_impact != null) {
+      assertFiniteQuantVector(driver.quadratic_cash_impact, `${prefix}.quadratic_cash_impact`);
+    }
+  });
 }
 
 function validateQuantSobolMarginal(marginal: QuantSobolMarginal, index: number): void {
@@ -670,6 +691,17 @@ export class MLSidecar {
     this.assertRunning();
     validateQuantOptimizeRequest(req);
     return this.httpPost<QuantOptimizeRequest, QuantOptimizeResponse>('/quant/optimize', req, undefined, signal);
+  }
+
+  /**
+   * Find the minimum Mahalanobis shock that breaches a weekly cash floor.
+   * @throws {QuantRequestValidationError} for a non-finite numeric field before JSON serialization
+   * @throws {SidecarError} when the sidecar refuses the request or fails
+   */
+  public async QuantReverseStress(req: QuantReverseStressRequest, signal?: AbortSignal): Promise<QuantReverseStressResponse> {
+    this.assertRunning();
+    validateQuantReverseStressRequest(req);
+    return this.httpPost<QuantReverseStressRequest, QuantReverseStressResponse>('/quant/reverse-stress', req, undefined, signal);
   }
 
   /**
