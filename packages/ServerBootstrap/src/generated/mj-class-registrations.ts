@@ -2424,7 +2424,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (52 classes)
+// @memberjunction/inbox-server (53 classes)
 import {
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -4644,7 +4644,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1995;
+export const CLASS_REGISTRATIONS_COUNT = 1996;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
