@@ -10,6 +10,8 @@ export interface HeaderBarProps {
   Theme: ShowcaseTheme;
   ShowConnectionBar: boolean;
   ShowPropertySheet: boolean;
+  ShowBindingRequestDemo?: boolean;
+  OnToggleBindingRequestDemo?: () => void;
   ShowHtmlEditor: boolean;
   OnToggleConnectionBar: () => void;
   OnToggleTheme: () => void;
@@ -50,6 +52,8 @@ export function HeaderBar(props: HeaderBarProps) {
     Theme,
     ShowConnectionBar,
     ShowPropertySheet,
+    ShowBindingRequestDemo,
+    OnToggleBindingRequestDemo,
     ShowHtmlEditor,
     OnToggleConnectionBar,
     OnToggleTheme,
@@ -85,6 +89,18 @@ export function HeaderBar(props: HeaderBarProps) {
           <span className="showcase-status-dot" aria-hidden="true" />
           {statusLabel}
         </span>
+
+        {OnToggleBindingRequestDemo ? (
+          <button
+            type="button"
+            className="showcase-btn"
+            aria-pressed={Boolean(ShowBindingRequestDemo)}
+            onClick={OnToggleBindingRequestDemo}
+            data-testid="toggle-brc-demo-btn"
+          >
+            {ShowBindingRequestDemo ? 'Display Modalities' : 'Binding Request Card'}
+          </button>
+        ) : null}
 
         <button
           type="button"

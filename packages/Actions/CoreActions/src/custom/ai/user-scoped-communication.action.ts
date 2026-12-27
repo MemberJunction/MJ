@@ -787,6 +787,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 if (delegatedDecision.Status === 'denied') {
                     const deniedTypeCode = MapCommunicationProviderToAccountTypeCode(providerEntity.Name) || undefined;
                     const isTokenIssue = /expired|revoked|token_unavailable/i.test(delegatedDecision.Reason);
+                    const isBindingDenial = /not_bound|binding_disabled|binding_scope/i.test(delegatedDecision.Reason);
                     const deniedMessage = `Personal delegated OAuth connection for '${providerEntity.Name}' was denied (${delegatedDecision.Reason}); enterprise credential fallback is blocked.`;
                     return {
                         Allowed: false,
@@ -810,10 +811,20 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                                   AccountTypeCode: deniedTypeCode,
                                   RemediationKind: 'reauthenticate_account',
                               }
-                            : BuildPolicyBlockedStructuredError({
-                                  Message: deniedMessage,
-                                  PolicyField: 'ConnectedAccountAccess',
-                              }),
+                            : isBindingDenial
+                              ? {
+                                    ...BuildPolicyBlockedStructuredError({
+                                        Message: deniedMessage,
+                                        PolicyField: 'ConnectedAccountBinding',
+                                        UserActionMessage: `Grant this agent access to your ${ResolveProviderDisplayLabel(providerEntity.Name)} account to continue.`,
+                                    }),
+                                    ProviderSlug: deniedTypeCode,
+                                    AccountTypeCode: deniedTypeCode,
+                                }
+                              : BuildPolicyBlockedStructuredError({
+                                    Message: deniedMessage,
+                                    PolicyField: 'ConnectedAccountAccess',
+                                }),
                     };
                 }
             } else {

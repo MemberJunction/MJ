@@ -4846,6 +4846,9 @@ importers:
       '@memberjunction/ng-clustering':
         specifier: 6.3.0-edge.7
         version: link:../Generic/clustering
+      '@memberjunction/ng-connected-accounts':
+        specifier: 6.3.0-edge.7
+        version: link:../Generic/connected-accounts
       '@memberjunction/ng-conversations':
         specifier: 6.3.0-edge.7
         version: link:../Generic/conversations
@@ -5433,6 +5436,9 @@ importers:
       '@memberjunction/ng-composer':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/composer
+      '@memberjunction/ng-connected-accounts':
+        specifier: 6.3.0-edge.7
+        version: link:../../Generic/connected-accounts
       '@memberjunction/ng-container-directives':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/container-directives
@@ -7920,6 +7926,58 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/Angular/Generic/connected-accounts:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.7
+        version: link:../../../AI/CorePlus
+      '@memberjunction/connected-accounts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/connected-accounts-core
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJGlobal
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.7
+        version: link:../../../GraphQLDataProvider
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.7
+        version: link:../base-types
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.7
+        version: link:../ui-components
+      rxjs:
+        specifier: ~7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.7
+        version: link:../test-utils
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/Angular/Generic/container-directives:
     dependencies:
       '@angular/common':
@@ -8032,6 +8090,9 @@ importers:
       '@memberjunction/ai-vectors-memory':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/Vectors/Memory
+      '@memberjunction/connected-accounts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/connected-accounts-core
       '@memberjunction/conversations-runtime':
         specifier: 6.3.0-edge.7
         version: link:../../../ConversationsRuntime
@@ -8071,6 +8132,9 @@ importers:
       '@memberjunction/ng-composer':
         specifier: 6.3.0-edge.7
         version: link:../composer
+      '@memberjunction/ng-connected-accounts':
+        specifier: 6.3.0-edge.7
+        version: link:../connected-accounts
       '@memberjunction/ng-container-directives':
         specifier: 6.3.0-edge.7
         version: link:../container-directives
@@ -17037,6 +17101,12 @@ importers:
       '@fortawesome/fontawesome-free':
         specifier: 6.7.2
         version: 6.7.2
+      '@memberjunction/connected-accounts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/connected-accounts-core
+      '@memberjunction/connected-accounts-react':
+        specifier: 6.3.0-edge.7
+        version: link:../connected-accounts-react
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore

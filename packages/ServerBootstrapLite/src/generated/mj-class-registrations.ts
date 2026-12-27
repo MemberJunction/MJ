@@ -1359,7 +1359,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1422,6 +1422,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3200,6 +3201,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3290,11 +3292,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
-    MJAIAgentRelationshipEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
@@ -3494,11 +3496,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
-    DataMapperAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
@@ -3698,11 +3700,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
-    PlaywrightTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -3805,7 +3807,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1683;
+export const CLASS_REGISTRATIONS_COUNT = 1684;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

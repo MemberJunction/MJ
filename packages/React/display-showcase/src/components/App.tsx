@@ -34,6 +34,7 @@ import {
   ResolveInitialConnectionSettings,
   type MJAPIConnectionSettings,
 } from '../lib/mjapi-config.js';
+import { BindingRequestShowcasePanel } from './BindingRequestShowcasePanel.js';
 import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
@@ -95,7 +96,19 @@ export function App(props: AppProps) {
     CreateDefaultDisplayConfiguration(),
   );
 
-  const [theme, setTheme] = useState<ShowcaseTheme>('light');
+  const [theme, setTheme] = useState<ShowcaseTheme>(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('theme');
+      if (t === 'dark' || t === 'light') return t;
+    }
+    return 'light';
+  });
+  const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
+    }
+    return false;
+  });
   const [showConnectionBar, setShowConnectionBar] = useState<boolean>(true);
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
   const [showHtmlEditor, setShowHtmlEditor] = useState<boolean>(() => {
@@ -498,6 +511,8 @@ export function App(props: AppProps) {
         Theme={theme}
         ShowConnectionBar={showConnectionBar}
         ShowPropertySheet={showPropertySheet}
+        ShowBindingRequestDemo={showBindingRequestDemo}
+        OnToggleBindingRequestDemo={() => setShowBindingRequestDemo((v) => !v)}
         ShowHtmlEditor={showHtmlEditor}
         OnToggleConnectionBar={() => setShowConnectionBar((prev) => !prev)}
         OnToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
@@ -515,32 +530,36 @@ export function App(props: AppProps) {
         />
       ) : null}
 
-      <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
+      {showBindingRequestDemo ? (
+        <BindingRequestShowcasePanel />
+      ) : (
+        <>
+          <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
 
-      <div className="showcase-workspace">
-        {!showHtmlEditor ? (
-          <DataSourceSidebar
-            SourceKind={sourceKind}
-            Entities={entities}
-            Queries={queries}
-            SelectedEntityName={selectedEntityName}
-            SelectedQueryId={selectedQueryId}
-            MaxRows={maxRows}
-            ExtraFilter={extraFilter}
-            QueryParams={queryParams}
-            IsLoading={datasetLoading}
-            IsConnected={status === 'connected'}
-            OnSourceKindChange={setSourceKind}
-            OnSelectEntity={handleSelectEntity}
-            OnSelectQuery={handleSelectQuery}
-            OnMaxRowsChange={setMaxRows}
-            OnExtraFilterChange={setExtraFilter}
-            OnQueryParamChange={(name, value) =>
-              setQueryParams((prev) => ({ ...prev, [name]: value }))
-            }
-            OnReload={handleReload}
-          />
-        ) : null}
+          <div className="showcase-workspace">
+            {!showHtmlEditor ? (
+              <DataSourceSidebar
+                SourceKind={sourceKind}
+                Entities={entities}
+                Queries={queries}
+                SelectedEntityName={selectedEntityName}
+                SelectedQueryId={selectedQueryId}
+                MaxRows={maxRows}
+                ExtraFilter={extraFilter}
+                QueryParams={queryParams}
+                IsLoading={datasetLoading}
+                IsConnected={status === 'connected'}
+                OnSourceKindChange={setSourceKind}
+                OnSelectEntity={handleSelectEntity}
+                OnSelectQuery={handleSelectQuery}
+                OnMaxRowsChange={setMaxRows}
+                OnExtraFilterChange={setExtraFilter}
+                OnQueryParamChange={(name, value) =>
+                  setQueryParams((prev) => ({ ...prev, [name]: value }))
+                }
+                OnReload={handleReload}
+              />
+            ) : null}
 
         <main id="showcase-main" className="showcase-main">
           {showHtmlEditor ? (
@@ -590,7 +609,9 @@ export function App(props: AppProps) {
             OnClearEvents={() => setEvents([])}
           />
         ) : null}
-      </div>
+          </div>
+        </>
+      )}
 
       {provider && formStack.length > 0 ? (
         <EntityFormDrawer

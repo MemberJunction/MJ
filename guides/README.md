@@ -238,6 +238,10 @@ When adding a guide, also:
      file. If you add a guide and forget the index entry, CI will tell you. -->
 
 
+## AI Agents & Pluggable Chat Commands
+
+- **[Pluggable Actionable Commands & Universal Binding Request Protocol Guide](ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md)** — How AI agents emit built-in (`request:binding`) and custom OpenApp/BizApp (`<domain>:<action>`) interactive `ActionableCommand` cards, how to register server sanitizers/headless handlers (`BaseServerActionableCommandHandler`) and inline UI renderers (`BaseActionableCommandRenderer`) via `@RegisterClass`, Loop Agent `enableBindingRequests` opt-in gating, GraphQL/headless consumption, and anti-spoofing security guardrails.
+
 ## Agent Computer Governance
 
 - **[Agent Computer Egress Governance & Swarm-Collusion Guard](AGENT_COMPUTER_EGRESS_GOVERNANCE.md)** — Architecture and threat model for 5-tier hierarchical agent computer egress policies (`Org Ceiling → Org Default → Agent → User → User×Agent`), immutable SSRF/IMDS/private-network/direct-mesh invariants, category presets & DNS-boundary wildcards, asymmetric upload quotas & non-destructive `quarantine_egress` circuit breakers, fleet-wide cross-actor dead-drop collusion detection, and the out-of-band fail-closed small decision-model auditor.
