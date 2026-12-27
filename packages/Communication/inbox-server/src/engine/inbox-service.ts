@@ -6716,9 +6716,14 @@ export class InboxService {
       user,
     );
 
-    const activeExisting = existingRes.Success
-      ? existingRes.Results.find((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')
-      : undefined;
+    if (!existingRes.Success) {
+      throw new Error(
+        existingRes.ErrorMessage || 'Failed to check existing Inbox Entity Links before creating link.',
+      );
+    }
+    const activeExisting = existingRes.Results.find(
+      (l) => l.State !== 'Dismissed' && l.State !== 'Retracted',
+    );
     // Use ONLY the live caller-verified name from ResolveEntityHovercard (never fall back to
     // caller-unverified params.DisplayName or stored TargetDisplayName, which may reflect another
     // principal's FLS or stale data).

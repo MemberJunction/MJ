@@ -311,14 +311,7 @@ export class MJInboxThreadDetailController {
     if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
       this.clearPerMessageOffersCache();
       this.messageOffersCacheSignature = nextOffersCacheSig;
-      if (this.openMessageActionsMenuId && this.options.Thread) {
-        const openMsg = this.options.Thread.Messages.find((m) =>
-          InboxIdsEqual(m.ID, this.openMessageActionsMenuId),
-        );
-        if (openMsg) {
-          this.ensurePerMessageOffersLoaded(this.options.Thread, openMsg);
-        }
-      }
+      this.reloadOpenMessageMenu();
     }
     const nextFingerprint = this.computeDetailRenderFingerprint();
     const nextInspectorHost = this.options.InspectorHost ?? null;
@@ -885,6 +878,16 @@ export class MJInboxThreadDetailController {
     void this.invokeMessageAction(threadID, offer, messageID, undefined);
   }
 
+  private reloadOpenMessageMenu(): void {
+    if (!this.openMessageActionsMenuId || !this.options.Thread) return;
+    const openMsg = this.options.Thread.Messages.find((m) =>
+      InboxIdsEqual(m.ID, this.openMessageActionsMenuId),
+    );
+    if (openMsg) {
+      this.ensurePerMessageOffersLoaded(this.options.Thread, openMsg);
+    }
+  }
+
   private async invokeMessageAction(
     threadID: string,
     offer: InboxMessageActionOfferModel,
@@ -901,7 +904,13 @@ export class MJInboxThreadDetailController {
         CreatedLinks: [],
       };
     }
-    return this.options.OnExecuteMessageAction(threadID, offer, messageID, inputs);
+    const res = await this.options.OnExecuteMessageAction(threadID, offer, messageID, inputs);
+    if (!this.isDestroyed && InboxIdsEqual(this.options.Thread?.ID, threadID)) {
+      this.clearPerMessageOffersCache();
+      this.reloadOpenMessageMenu();
+      this.Render();
+    }
+    return res;
   }
 
   private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {

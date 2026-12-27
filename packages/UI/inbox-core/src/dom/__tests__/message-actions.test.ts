@@ -535,8 +535,19 @@ describe('Axis 5 Inbox UI: Suggested Actions Rail, Message Dropdown & Generic In
     await flushMicrotasks();
 
     expect(listSpy).toHaveBeenCalledWith('thr-henri-1', 'msg-marie-0');
-    const marieItem = host.querySelector('[data-testid="inbox-msg-action-msg-marie-0-link-person:marie"]');
+    const marieItem = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-action-msg-marie-0-link-person:marie"]');
     expect(marieItem?.textContent).toContain('Link to Person: Marie Laurent');
+
+    // Execute a non-link action (RefreshConnectedRecords: false) from Marie's menu, then reopen -> MUST invalidate cache & re-fetch!
+    const callsBeforeExec = listSpy.mock.calls.filter((c) => c[1] === 'msg-marie-0').length;
+    marieItem!.click();
+    await flushMicrotasks();
+
+    const marieTriggerAgain = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-actions-trigger-msg-marie-0"]');
+    marieTriggerAgain!.click();
+    await flushMicrotasks();
+    const callsAfterReopen = listSpy.mock.calls.filter((c) => c[1] === 'msg-marie-0').length;
+    expect(callsAfterReopen).toBe(callsBeforeExec + 1);
   });
 
   it('blocks Inbox single-key shortcuts while action popover is open and forces close on thread switch (M3/M4/M5)', async () => {
