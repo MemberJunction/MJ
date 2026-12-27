@@ -27,7 +27,7 @@ import {
 import type { MJAIPromptEntityExtended, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
-import { BindOwnedPrompt, CheckPromptConfiguration, LoadOwnedPromptText, ReadOwnedPrompt } from './step-owned-prompts';
+import { BindOwnedPrompt, CheckPromptConfiguration, LoadOwnedPromptText, ReadOwnedPrompt, StepConfigurationForSpec } from './step-owned-prompts';
 
 /**
  * Represents a single database mutation performed by AgentSpecSync
@@ -816,7 +816,7 @@ export class AgentSpecSync {
             // a flow agent that contains a decision or loop and writing it back would silently strip
             // the step's logic or bounds.
             LoopBodyType: step.LoopBodyType || undefined,
-            Configuration: step.Configuration || undefined,
+            Configuration: StepConfigurationForSpec(step.Configuration),
             ActionInputMapping: this.parseJsonField<Record<string, unknown>>(step.ActionInputMapping),
             ActionOutputMapping: this.parseJsonField<Record<string, unknown>>(step.ActionOutputMapping),
             TimeoutSeconds: step.TimeoutSeconds ?? undefined,

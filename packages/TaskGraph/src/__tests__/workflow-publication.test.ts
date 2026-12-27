@@ -80,7 +80,9 @@ function harness() {
         },
         RunView: {
             value: async (p: RunViewParams, actor: UserInfo) => {
-                expect(actor).toBe(user);
+                if (p.EntityName === 'MJ: Scheduled Jobs' || p.EntityName === 'MJ: Entity Action Params')
+                    expect(actor).toBe(systemWriter);
+                else expect(actor).toBe(user);
                 const Results = p.EntityName === 'MJ: Scheduled Job Types' ? [{ ID: action }] : [];
                 return { Success: true, Results };
             },
@@ -105,7 +107,8 @@ function harness() {
         ContentHash: WorkflowContentHash(JSON.stringify(draft)),
     };
     const store = WorkflowDraftStore.prototype;
-    vi.spyOn(store, 'SystemWriter').mockResolvedValue({ ID: agent } as UserInfo);
+    const systemWriter = { ID: agent } as UserInfo;
+    vi.spyOn(store, 'SystemWriter').mockResolvedValue(systemWriter);
     vi.spyOn(store, 'Catalog').mockResolvedValue(catalog);
     vi.spyOn(store, 'Read').mockResolvedValue(candidate);
     const link = vi.spyOn(store, 'Link').mockResolvedValue(undefined);
@@ -251,9 +254,9 @@ describe('workflow publication through the registered server paths', () => {
         vi.spyOn(AIEngine.Instance, 'GetEffectiveModelConfiguration').mockReturnValue(null);
         tariff.mockReturnValue({ InputPricePerUnit: 10, OutputPricePerUnit: 0, Currency: 'USD' } as MJAIModelCostEntity);
         const decide = vi.spyOn(AIDecisionRunner.prototype, 'ExecuteDecision').mockResolvedValue({
-            success: true, promptRun: { Cost: 0.0004 },
+            success: true, promptRun: { Cost: 0.0004 } as AIDecisionRunResult['promptRun'],
             Answers: { approved: { Kind: 'Likelihood', Probability: 0.99 } },
-        } as AIDecisionRunResult);
+        });
         const input = { ArtifactID: artifact, Payload: { approved: true }, AllowAIExecution: true };
         const denied = await preview.Invoke({ ...input, MaxBudgetUSD: 0.00001 }, provider);
         expect(denied.Status, denied.Message).toBe('BudgetExceeded');

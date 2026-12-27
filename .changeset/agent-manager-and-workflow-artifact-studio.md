@@ -3,6 +3,7 @@
 "@memberjunction/ai-agents": minor
 "@memberjunction/ai-core-plus": minor
 "@memberjunction/ai-gemini": minor
+"@memberjunction/ai-prompts": minor
 "@memberjunction/artifacts-core": minor
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
@@ -27,3 +28,5 @@
 Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
 
 Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+Allow workflow editors to repair unavailable bindings and publish authorized schedules and event triggers. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.

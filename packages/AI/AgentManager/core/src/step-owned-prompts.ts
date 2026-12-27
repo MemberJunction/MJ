@@ -13,15 +13,25 @@ interface OwnedPrompt {
 
 type StoredConfiguration = { workflowOwnedPrompt?: OwnedPrompt };
 
-/** Get the binding before projecting the step into a draft or overwriting its configuration on save. */
+/** A clone or a form edit can leave an obsolete marker. Only the original binding grants ownership. */
 export function ReadOwnedPrompt(step: MJAIAgentStepEntity): OwnedPrompt | undefined {
     const binding = SafeJSONParse<StoredConfiguration>(step.Configuration ?? '')?.workflowOwnedPrompt;
     if (!binding) return undefined;
+    const ids = [binding.AgentID, binding.StepID, binding.PromptID, binding.TemplateID];
+    if (!ids.every(id => typeof id === 'string' && IsValidUUID(id))) return undefined;
     if (!UUIDsEqual(binding.AgentID, step.AgentID) || !UUIDsEqual(binding.StepID, step.ID) ||
-        !UUIDsEqual(binding.PromptID, step.PromptID) || !IsValidUUID(binding.PromptID) || !IsValidUUID(binding.TemplateID)) {
-        throw new Error('The stored inline prompt does not belong to this step.');
+        !UUIDsEqual(binding.PromptID, step.PromptID)) {
+        return undefined;
     }
     return binding;
+}
+
+/** Strip even stale markers on projection. Only a verified inline prompt gets a fresh marker on save. */
+export function StepConfigurationForSpec(configuration: string | null): string | undefined {
+    const config = SafeJSONParse<StoredConfiguration>(configuration ?? '');
+    if (!config || !Object.hasOwn(config, 'workflowOwnedPrompt')) return configuration || undefined;
+    delete config.workflowOwnedPrompt;
+    return Object.keys(config).length ? JSON.stringify(config) : undefined;
 }
 
 /** Only the publisher writes ownership, from the identities the provider actually assigned. */
@@ -78,9 +88,6 @@ export async function LoadOwnedPromptText(
         const text = texts[NormalizeUUID(templateID)];
         if (!UUIDsEqual(templateID, binding.TemplateID) || !text?.trim()) throw new Error('Missing or inaccessible inline workflow instructions.');
         const step = byStep[NormalizeUUID(binding.StepID)];
-        const config: StoredConfiguration = JSON.parse(String(step.Configuration));
-        delete config.workflowOwnedPrompt;
-        step.Configuration = Object.keys(config).length ? JSON.stringify(config) : undefined;
         step.OwnedPromptID = binding.PromptID;
         step.PromptText = text;
         delete step.PromptID;

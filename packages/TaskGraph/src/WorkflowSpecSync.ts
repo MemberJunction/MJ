@@ -159,6 +159,9 @@ export type WorkflowSyncResult = {
     ErrorMessage?: string;
 };
 
+/** Only server-resolved trigger rows use Writer. ContextUser remains the workflow author. */
+type TriggerSyncContext = WorkflowSyncContext & { Writer: UserInfo };
+
 export class WorkflowSpecSync {
     constructor(private readonly agentWriter: WorkflowAgentWriter | null = null) {}
 
@@ -170,7 +173,12 @@ export class WorkflowSpecSync {
      * mode where everything looks configured and nothing ever runs.
      */
     public async Persist(
-        spec: WorkflowSpec, context: WorkflowSyncContext, options: { ThrowOnReconcileError?: boolean } = {},
+        spec: WorkflowSpec, context: WorkflowSyncContext,
+        options: {
+            ThrowOnReconcileError?: boolean;
+            /** Supplied only by Workflow.Publish after authorizing the agent, bindings and event scopes. */
+            TriggerWriter?: UserInfo;
+        } = {},
     ): Promise<WorkflowSyncResult> {
         const strict = options.ThrowOnReconcileError ?? context.ThrowOnReconcileError ?? false;
         const losses: SaveAsWorkflowLoss[] = [];
@@ -179,6 +187,9 @@ export class WorkflowSpecSync {
             const validation = ValidateWorkflowSpec(spec);
             if (!validation.Valid) throw new Error(`Workflow "${spec?.name}" is invalid:\n${FormatWorkflowValidationErrors(validation.Errors)}`);
             if (!context.ContextUser) throw new Error('Workflow save requires a context user.');
+            if (options.TriggerWriter && (!strict || !options.TriggerWriter.ID || !context.ContextUser.ID)) {
+                throw new Error('Workflow trigger writes require an authorized transactional publication.');
+            }
             const writer = this.agentWriter;
             if (!writer) throw new Error('No workflow agent writer is registered on this host.');
             const provider: IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> = context.Provider;
@@ -191,7 +202,9 @@ export class WorkflowSpecSync {
                 losses.push(...result.Losses);
                 if (!result.AgentID || result.ErrorMessage) throw new Error(result.ErrorMessage ?? 'The agent writer returned no ID.');
                 if (strict && losses.length) throw new Error(losses.map(loss => loss.Detail).join('\n'));
-                const triggers = await this.reconcileTriggers(spec, result.AgentID, { ...context, ThrowOnReconcileError: strict });
+                const triggers = await this.reconcileTriggers(spec, result.AgentID, {
+                    ...context, ThrowOnReconcileError: strict, Writer: options.TriggerWriter ?? context.ContextUser,
+                });
                 unreconciled.push(...triggers.Unreconciled);
                 if (strict && unreconciled.length) throw new Error(unreconciled.join('\n'));
                 return { Success: true, AgentID: result.AgentID, ...triggers, Losses: losses };
@@ -215,7 +228,7 @@ export class WorkflowSpecSync {
     private async reconcileTriggers(
         spec: WorkflowSpec,
         agentID: string,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<{ ScheduledJobIDs: string[]; Unreconciled: string[] }> {
         const triggers = NormalizeTriggers(spec);
         const schedules = triggers.filter((t): t is WorkflowScheduleTrigger => t.type === 'Schedule');
@@ -243,6 +256,7 @@ export class WorkflowSpecSync {
             const config = SafeJSONParse<{ Removed?: boolean }>(job.Configuration ?? '');
             if (job.Status === 'Disabled' && (!context.ThrowOnReconcileError || config?.Removed)) continue;
             if (context.ThrowOnReconcileError) job.Configuration = JSON.stringify({ ...config, Removed: true });
+            job.OwnerUserID = context.ContextUser.ID;
             job.Status = 'Disabled';
             if (await job.Save()) {
                 jobIDs.push(job.ID);
@@ -288,7 +302,7 @@ export class WorkflowSpecSync {
         group: EntityEventBindingGroup,
         agentID: string,
         bindingStatus: BindingStatus,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<string> {
         const trigger = group.Triggers[0];
         const rv = RunView.FromMetadataProvider(context.Provider);
@@ -350,7 +364,7 @@ export class WorkflowSpecSync {
         spec: WorkflowSpec,
         events: WorkflowEntityEventTrigger[],
         agentID: string,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<string[]> {
         const bindingStatus: BindingStatus = spec.status === 'Active' ? 'Active' : 'Disabled';
         const unreconciled: string[] = [];
@@ -407,7 +421,7 @@ export class WorkflowSpecSync {
     private async disableInvocationsExcept(
         entityActionID: string,
         keepInvocationTypeIDs: readonly string[],
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<void> {
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJEntityActionInvocationEntity>(
             {
@@ -416,7 +430,7 @@ export class WorkflowSpecSync {
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!result.Success) throw new Error(`could not read the binding's invocations: ${result.ErrorMessage}`);
         const keep = new UUIDSet(keepInvocationTypeIDs);
@@ -438,18 +452,18 @@ export class WorkflowSpecSync {
     private async disableUnwantedBindings(
         agentID: string,
         keepBindingIDs: readonly string[],
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<void> {
         const rv = RunView.FromMetadataProvider(context.Provider);
         const params = await rv.RunView<MJEntityActionParamEntity>(
             {
                 EntityName: 'MJ: Entity Action Params',
-                ExtraFilter: `ActionParam='AgentID' AND LOWER(Value)='${EscapeSQLString(agentID.toLowerCase())}'`,
+                ExtraFilter: `ActionParam='AgentID' AND ValueType='Static' AND LOWER(Value)='${EscapeSQLString(agentID.toLowerCase())}'`,
                 ResultType: 'simple',
                 Fields: ['ID', 'EntityActionID', 'Value'],
                 BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!params.Success) throw new Error(`could not read the workflow's bindings: ${params.ErrorMessage}`);
         const ownedIDs = ExcludeByUUIDs(
@@ -466,7 +480,7 @@ export class WorkflowSpecSync {
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!bindings.Success) throw new Error(`could not read the workflow's bindings: ${bindings.ErrorMessage}`);
         for (const binding of bindings.Results ?? []) {
@@ -500,7 +514,7 @@ export class WorkflowSpecSync {
     private async reconcileTriggerFilter(
         entityActionID: string,
         filter: string | null,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<void> {
         const rv = RunView.FromMetadataProvider(context.Provider);
         const bindingResult = await rv.RunView<MJEntityActionFilterEntity>(
@@ -509,8 +523,9 @@ export class WorkflowSpecSync {
                 ExtraFilter: `EntityActionID='${entityActionID}'`,
                 OrderBy: 'Sequence ASC',
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!bindingResult.Success) throw new Error(`Could not read trigger filters: ${bindingResult.ErrorMessage}`);
         const binding = bindingResult.Results?.[0] ?? null;
@@ -528,10 +543,11 @@ export class WorkflowSpecSync {
             return;
         }
 
-        const filterRow = await this.upsertActionFilter(binding?.ActionFilterID ?? null, expression, context);
+        const ownedID = binding ? await this.ownedFilterID(binding, context) : null;
+        const filterRow = await this.upsertActionFilter(ownedID, expression, context);
 
         const row = binding
-            ?? await context.Provider.GetEntityObject<MJEntityActionFilterEntity>('MJ: Entity Action Filters', context.ContextUser);
+            ?? await context.Provider.GetEntityObject<MJEntityActionFilterEntity>('MJ: Entity Action Filters', context.Writer);
         if (!binding) row.NewRecord();
         row.EntityActionID = entityActionID;
         row.ActionFilterID = filterRow.ID;
@@ -540,6 +556,21 @@ export class WorkflowSpecSync {
         if (!(await row.Save())) {
             throw new Error(`could not bind the trigger's filter: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
+    }
+
+    /** A link belongs to the workflow, but its predicate can be shared. In that case
+     * make a private copy and change only this workflow's link. Include disabled links. */
+    private async ownedFilterID(binding: MJEntityActionFilterEntity, context: TriggerSyncContext): Promise<string | null> {
+        const links = await RunView.FromMetadataProvider(context.Provider).RunView<Pick<MJEntityActionFilterEntity, 'ID'>>({
+            EntityName: 'MJ: Entity Action Filters',
+            ExtraFilter: 'ActionFilterID=@filterID',
+            Parameters: { filterID: binding.ActionFilterID },
+            Fields: ['ID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        }, context.Writer);
+        if (!links.Success) throw new Error('Cannot verify ownership of the workflow trigger filter.');
+        return links.Results.length === 1 && UUIDsEqual(links.Results[0].ID, binding.ID) ? binding.ActionFilterID : null;
     }
 
     /**
@@ -553,9 +584,9 @@ export class WorkflowSpecSync {
     private async upsertActionFilter(
         existingID: string | null,
         expression: string,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<MJActionFilterEntity> {
-        const row = await context.Provider.GetEntityObject<MJActionFilterEntity>('MJ: Action Filters', context.ContextUser);
+        const row = await context.Provider.GetEntityObject<MJActionFilterEntity>('MJ: Action Filters', context.Writer);
         if (existingID) {
             if (!(await row.Load(existingID))) {
                 // The binding pointed at a row that is gone. Falling back to a fresh row is right:
@@ -618,7 +649,7 @@ export class WorkflowSpecSync {
         agentID: string,
         scope: TriggerScope,
         status: BindingStatus,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<MJEntityActionEntity> {
         const existing = await this.findOwnedEntityAction(entityID, actionID, agentID, scope, context);
         if (existing) {
@@ -631,7 +662,7 @@ export class WorkflowSpecSync {
             return existing;
         }
 
-        const row = await context.Provider.GetEntityObject<MJEntityActionEntity>('MJ: Entity Actions', context.ContextUser);
+        const row = await context.Provider.GetEntityObject<MJEntityActionEntity>('MJ: Entity Actions', context.Writer);
         row.NewRecord();
         row.EntityID = entityID;
         row.ActionID = actionID;
@@ -657,7 +688,7 @@ export class WorkflowSpecSync {
         actionID: string,
         agentID: string,
         scope: TriggerScope,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<MJEntityActionEntity | null> {
         const rv = RunView.FromMetadataProvider(context.Provider);
         const scopeFilter =
@@ -669,8 +700,9 @@ export class WorkflowSpecSync {
                 EntityName: 'MJ: Entity Actions',
                 ExtraFilter: `EntityID='${entityID}' AND ActionID='${actionID}' ${scopeFilter}`,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!result.Success) throw new Error(`Could not read entity actions: ${result.ErrorMessage}`);
         const candidates = result.Results ?? [];
@@ -680,10 +712,11 @@ export class WorkflowSpecSync {
             {
                 EntityName: 'MJ: Entity Action Params',
                 ExtraFilter:
-                    `ActionParam='AgentID' AND EntityActionID IN (${candidates.map((c) => `'${c.ID}'`).join(',')})`,
+                    `ActionParam='AgentID' AND ValueType='Static' AND EntityActionID IN (${candidates.map((c) => `'${c.ID}'`).join(',')})`,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!params.Success) throw new Error(`Could not read entity action parameters: ${params.ErrorMessage}`);
         const mine = (params.Results ?? []).find((p) => p.Value != null && UUIDsEqual(p.Value, agentID));
@@ -699,15 +732,16 @@ export class WorkflowSpecSync {
     private async upsertInvocation(
         entityActionID: string,
         invocationTypeID: string,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<void> {
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJEntityActionInvocationEntity>(
             {
                 EntityName: 'MJ: Entity Action Invocations',
                 ExtraFilter: `EntityActionID='${entityActionID}' AND InvocationTypeID='${invocationTypeID}'`,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!result.Success) throw new Error(`Could not read invocations: ${result.ErrorMessage}`);
         const existing = result.Results?.[0];
@@ -718,7 +752,7 @@ export class WorkflowSpecSync {
             return;
         }
 
-        const row = await context.Provider.GetEntityObject<MJEntityActionInvocationEntity>('MJ: Entity Action Invocations', context.ContextUser);
+        const row = await context.Provider.GetEntityObject<MJEntityActionInvocationEntity>('MJ: Entity Action Invocations', context.Writer);
         row.NewRecord();
         row.EntityActionID = entityActionID;
         row.InvocationTypeID = invocationTypeID;
@@ -740,7 +774,7 @@ export class WorkflowSpecSync {
         paramName: string,
         valueType: MJEntityActionParamEntity['ValueType'],
         value: string | null,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<void> {
         const rv = RunView.FromMetadataProvider(context.Provider);
         const paramResult = await rv.RunView<MJActionParamEntity>(
@@ -763,12 +797,13 @@ export class WorkflowSpecSync {
                 EntityName: 'MJ: Entity Action Params',
                 ExtraFilter: `EntityActionID='${entityActionID}' AND ActionParamID='${actionParam.ID}'`,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
-            context.ContextUser,
+            context.Writer,
         );
         if (!existingResult.Success) throw new Error(`Could not read existing action parameters: ${existingResult.ErrorMessage}`);
         const row = existingResult.Results?.[0]
-            ?? await context.Provider.GetEntityObject<MJEntityActionParamEntity>('MJ: Entity Action Params', context.ContextUser);
+            ?? await context.Provider.GetEntityObject<MJEntityActionParamEntity>('MJ: Entity Action Params', context.Writer);
         if (!existingResult.Results?.[0]) row.NewRecord();
 
         row.EntityActionID = entityActionID;
@@ -807,11 +842,11 @@ export class WorkflowSpecSync {
     private async findOwnedJobs(
         typeID: string,
         agentID: string,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<MJScheduledJobEntity[]> {
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJScheduledJobEntity>(
-            { EntityName: 'MJ: Scheduled Jobs', ExtraFilter: `JobTypeID='${typeID}'`, ResultType: 'entity_object' },
-            context.ContextUser,
+            { EntityName: 'MJ: Scheduled Jobs', ExtraFilter: `JobTypeID='${typeID}'`, ResultType: 'entity_object', BypassCache: true },
+            context.Writer,
         );
         if (!result.Success) throw new Error(`Could not read scheduled jobs: ${result.ErrorMessage}`);
 
@@ -843,13 +878,11 @@ export class WorkflowSpecSync {
         typeID: string,
         trigger: WorkflowScheduleTrigger,
         existing: MJScheduledJobEntity | null,
-        context: WorkflowSyncContext,
+        context: TriggerSyncContext,
     ): Promise<string> {
-        const job = existing ?? await context.Provider.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', context.ContextUser);
-        if (!existing) {
-            job.NewRecord();
-            if (context.ContextUser?.ID) job.OwnerUserID = context.ContextUser.ID;
-        }
+        const job = existing ?? await context.Provider.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', context.Writer);
+        if (!existing) job.NewRecord();
+        job.OwnerUserID = context.ContextUser.ID;
 
         job.JobTypeID = typeID;
         job.Name = `Workflow: ${spec.name}`;

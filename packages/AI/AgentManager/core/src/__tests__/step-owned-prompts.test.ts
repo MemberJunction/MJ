@@ -111,6 +111,41 @@ describe('Workflow step-owned prompts', () => {
         expect(db.rollback).not.toHaveBeenCalled();
     });
 
+    it.each(['cloned workflow', 'copied step', 'different agent', 'form-edited PromptID'])(
+        'loads a %s as a shared reference and discards stale ownership on save', async change => {
+            const db = database();
+            const spec = flow({ StepType: 'ForEach', LoopBodyType: 'Prompt', Configuration: { collectionPath: 'payload.claims' } });
+            await new AgentSpecSync(spec, caller, db.provider).SaveToDatabaseOrThrow(publication);
+            const sourcePrompt = structuredClone(db.rows['MJ: AI Prompts'][0]);
+            const agent = db.rows['MJ: AI Agents'][0];
+            const row = db.rows['MJ: AI Agent Steps'][0];
+            // A deep clone copies the JSON marker verbatim while assigning new row identities.
+            if (change === 'cloned workflow' || change === 'different agent') {
+                agent.ID = foreignID;
+                row.AgentID = agent.ID;
+            }
+            if (change === 'cloned workflow' || change === 'copied step') row.ID = '20000000-0000-4000-8000-000000000005';
+            if (change === 'form-edited PromptID') row.PromptID = foreignID;
+            const expectedPrompt = row.PromptID;
+            const loaded = await AgentSpecSync.LoadFromDatabase(agent.ID, caller, false, db.provider);
+            const step = loaded.Spec.Steps![0];
+            expect(step.PromptID).toBe(expectedPrompt);
+            expect(step.PromptText).toBeUndefined();
+            expect(step.OwnedPromptID).toBeUndefined();
+            expect(JSON.parse(String(step.Configuration))).toEqual({ collectionPath: 'payload.claims' });
+            expect(row.Configuration).toContain('workflowOwnedPrompt');
+            const live = AgentSpecToWorkflowDraft(loaded.Spec);
+            const { Spec } = WorkflowDraftToAgentSpec(live, { ServerBaseline: live, StrictForPublish: true });
+            const edit = new AgentSpecSync(Spec, caller, db.provider);
+            edit.MarkLoaded();
+            const result = await edit.SaveToDatabaseOrThrow(publication);
+            expect(result.mutations.some(mutation => mutation.Entity === 'MJ: AI Prompts')).toBe(false);
+            expect(db.rows['MJ: AI Prompts']).toEqual([sourcePrompt]);
+            expect(row.PromptID).toBe(expectedPrompt);
+            expect(JSON.parse(String(row.Configuration))).toEqual({ collectionPath: 'payload.claims' });
+        }
+    );
+
     it('never grants a draft write access to a referenced shared prompt or accepts a fabricated ownership marker', async () => {
         const db = database();
         const sync = new AgentSpecSync(flow({ PromptID: foreignID, PromptText: undefined }), caller, db.provider);

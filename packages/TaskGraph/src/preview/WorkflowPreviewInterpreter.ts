@@ -27,7 +27,14 @@ import {
 } from '../TaskLoopExecutor';
 import { BuildConditionContext, DecideGate, EvaluateCondition } from '../condition-gate';
 import { DispatcherConditionEvaluator } from '../DispatcherConditionEvaluator';
-import { CheckPreviewBudget, PreviewBudgetCeilingUSD, PreviewBudgetError, UNKNOWN_PREVIEW_PRICE } from './WorkflowPreviewPricing';
+import {
+    CheckPreviewBudget,
+    IsPreviewTemplateSafe,
+    PreviewBudgetCeilingUSD,
+    PreviewBudgetError,
+    PreviewPriceUnavailableError,
+    UNKNOWN_PREVIEW_PRICE,
+} from './WorkflowPreviewPricing';
 import { ApplyStepOutputMapping, DeepMergePayload, MergedPayload } from './preview-dispatcher-helpers';
 
 export const WORKFLOW_PREVIEW_DISCLAIMER =
@@ -142,6 +149,7 @@ class PreviewRun {
                 this.result.Payload = await this.run(frame, this.options.Payload ?? {});
             }
         } catch (error) {
+            if (error instanceof PreviewPriceUnavailableError) this.result.EstimatedCostUSD = null;
             if (error instanceof PreviewBudgetError) this.result.Status = 'BudgetExceeded';
             else if (this.result.Status === 'Completed') this.result.Status = 'Failed';
             this.result.Message = error instanceof Error ? error.message : 'Preview failed.';
@@ -223,6 +231,7 @@ class PreviewRun {
     }
 
     private async estimate(node: TaskGraphSpecNode, input: WorkflowObject, step: AgentStep): Promise<number | null> {
+        if (step.PromptText && !IsPreviewTemplateSafe(step.PromptText)) return null;
         const estimate = await this.runtime.EstimateUSD?.(node, input, step);
         if (estimate == null) return null;
         if (!Number.isFinite(estimate) || estimate < 0) throw new Error('Invalid preview price estimate.');
@@ -467,8 +476,10 @@ class PreviewRun {
         if (remaining <= 0) throw new PreviewBudgetError('Preview budget exhausted.');
         if (!this.runtime.CanLimitOutput) {
             const estimate = await this.estimate(node, input, step);
-            if (estimate == null || remaining < estimate) throw new PreviewBudgetError('Preview budget exhausted.');
+            if (estimate == null) throw new PreviewPriceUnavailableError();
+            if (remaining < estimate) throw new PreviewBudgetError('Preview budget exhausted.');
         }
+        if (step.PromptText && !IsPreviewTemplateSafe(step.PromptText)) throw new PreviewPriceUnavailableError();
         const output = await this.runtime.RunAI(node, input, remaining, step);
         if (output.CostUSD == null || !Number.isFinite(output.CostUSD) || output.CostUSD < 0) throw new Error('Missing AI cost.');
         this.result.ActualCostUSD += output.CostUSD;

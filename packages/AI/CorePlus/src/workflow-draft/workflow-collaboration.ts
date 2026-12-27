@@ -14,6 +14,13 @@ export function ParseWorkflowDraftContent(content: string): (WorkflowDraftDocume
     }
 }
 
+/** Y.Map and an imported publication receipt can enumerate the same draft fields in different orders. */
+export function AreWorkflowDraftContentsEqual(left: string, right: string): boolean {
+    const first = ParseWorkflowDraftContent(left);
+    const second = ParseWorkflowDraftContent(right);
+    return first !== null && second !== null && CanonicalWorkflowJSON(first) === CanonicalWorkflowJSON(second);
+}
+
 /** Minimal Y.Map surface. Both hosts supply their own Yjs constructor to preserve type identity. */
 interface SharedMap {
     readonly size: number;

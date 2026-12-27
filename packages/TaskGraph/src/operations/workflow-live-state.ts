@@ -10,7 +10,10 @@ import {
     type FlowCompilerOptions,
     type FlowStepSettings,
 } from '@memberjunction/ai-core-plus';
-import { AuthorizationEvaluator, RemoteOperationError, RunView, type IMetadataProvider, type UserInfo, type RunViewParams } from '@memberjunction/core';
+import {
+    AuthorizationEvaluator, BuildValidatedHostRecordWhereClause, RemoteOperationError, RunView,
+    type IMetadataProvider, type UserInfo, type RunViewParams,
+} from '@memberjunction/core';
 import type {
     MJAIAgentEntity,
     MJAIAgentPermissionEntity,
@@ -24,7 +27,7 @@ import type {
     MJScheduledJobEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual, UUIDSet, NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
-import { CanonicalWorkflowJSON, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { CanonicalWorkflowJSON, type WorkflowDraftDocument, type WorkflowValidationIssue } from '@memberjunction/workflow-studio-core';
 import { EXECUTE_AGENT_ACTION, RUN_WORKFLOW_JOB_TYPE, WORKFLOW_OWNER_KEY } from '../WorkflowSpecSync';
 
 export interface WorkflowState {
@@ -127,7 +130,7 @@ export class WorkflowReader {
                 },
                 {
                     EntityName: 'MJ: Entity Action Params',
-                    ExtraFilter: "ActionParam='AgentID' AND LOWER(Value)=@agent",
+                    ExtraFilter: "ActionParam='AgentID' AND ValueType='Static' AND LOWER(Value)=@agent",
                     Parameters: { agent: spec.ID.toLowerCase() },
                     Fields: ['EntityActionID'],
                     ResultType: 'simple',
@@ -304,10 +307,59 @@ export class WorkflowCatalog {
         }
     }
 
+    private bindingChecks(spec: AgentSpec) {
+        return [
+            { Code: 'BaseAgent', Check: () => { if (spec.BaseAgentID) this.Base(spec.BaseAgentID); } },
+            { Code: 'SubAgent', Check: () => this.AuthorizeSubAgents(spec) },
+            { Code: 'Action', Check: () => this.AuthorizeActions(spec) },
+        ];
+    }
+
+    /** Opening a live workflow for repair gives no authority to publish its bindings. */
+    public async LiveBindingDiagnostics(spec: AgentSpec): Promise<{ Diagnostics?: WorkflowValidationIssue[] }> {
+        const Diagnostics: WorkflowValidationIssue[] = [];
+        for (const { Code, Check } of this.bindingChecks(spec)) {
+            try {
+                await Check();
+            } catch (error) {
+                const Message = error instanceof Error ? error.message : 'Unable to resolve the live workflow binding.';
+                Diagnostics.push({ Code, Message, Severity: 'warning' });
+            }
+        }
+        return Diagnostics.length ? { Diagnostics } : {};
+    }
+
+    /** Publication always checks the materialized candidate and fails on the first refusal. */
     public async AuthorizeBindings(spec: AgentSpec): Promise<void> {
-        if (spec.BaseAgentID) this.Base(spec.BaseAgentID);
-        this.AuthorizeSubAgents(spec);
-        await this.AuthorizeActions(spec);
+        for (const { Check } of this.bindingChecks(spec)) await Check();
+    }
+
+    /** Check both the watched entity and each scope under the caller, even for paused workflows.
+     * Use the entity's actual key columns and recheck row visibility inside the publish lock. */
+    public async AuthorizeTriggers(triggers: readonly WorkflowTrigger[]): Promise<void> {
+        const { Provider, User } = this.reader;
+        const scopes: RunViewParams[] = [];
+        for (const trigger of triggers) {
+            if (trigger.type !== 'EntityEvent') continue;
+            const watched = Provider.EntityByName(trigger.entityName);
+            if (!watched?.GetUserPermisions(User).CanRead)
+                throw new RemoteOperationError('FORBIDDEN', 'Not authorized to read watched entity ' + trigger.entityName + '.');
+            if (!trigger.scopeEntityName && !trigger.scopeRecordID) continue;
+            const scope = trigger.scopeEntityName?.trim() && Provider.EntityByName(trigger.scopeEntityName);
+            const record = trigger.scopeRecordID?.trim();
+            if (!scope || !record || !scope.GetUserPermisions(User).CanRead)
+                throw new RemoteOperationError('FORBIDDEN', 'A readable event scope record is required.');
+            const filter = BuildValidatedHostRecordWhereClause(scope, record);
+            if (!filter) throw new Error('Invalid event scope record key.');
+            scopes.push({
+                EntityName: scope.Name, ExtraFilter: filter, Fields: scope.PrimaryKeys.map(key => key.Name),
+                ResultType: 'simple', BypassCache: true,
+            });
+        }
+        if (!scopes.length) return;
+        const results = await RunView.FromMetadataProvider(Provider).RunViews<Record<string, string | number>>(scopes, User);
+        if (results.length !== scopes.length || results.some(result => !result.Success || result.Results?.length !== 1))
+            throw new RemoteOperationError('FORBIDDEN', 'Not authorized to read the event scope record or it does not exist.');
     }
 
     public async AuthorizeActions(spec: AgentSpec): Promise<void> {

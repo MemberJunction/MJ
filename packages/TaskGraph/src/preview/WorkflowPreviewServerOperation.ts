@@ -30,11 +30,10 @@ import { WorkflowPreviewInterpreter } from './WorkflowPreviewInterpreter';
 import {
     ConfigurePreviewPrompt,
     CheckPreviewBudget,
-    PreviewBudgetError,
     PreviewDecisionRunner,
     PreviewPromptRunner,
     PricePreviewRequest,
-    UNKNOWN_PREVIEW_PRICE,
+    PreviewPriceUnavailableError,
     type PreviewAIRequest,
 } from './WorkflowPreviewPricing';
 
@@ -54,7 +53,7 @@ class PreviewAI {
 
     public async Run(node: TaskGraphSpecNode, payload: WorkflowObject, remaining: number, step: AgentStep) {
         const request = await this.prepare(node, payload, step);
-        if (await PricePreviewRequest(request, remaining) == null) throw new PreviewBudgetError(UNKNOWN_PREVIEW_PRICE);
+        if (await PricePreviewRequest(request, remaining) == null) throw new PreviewPriceUnavailableError();
         if (request.Kind === 'Decision') {
             const result = await request.Runner.ExecuteDecision(request.Params);
             await request.Runner.FlushPendingSaves();

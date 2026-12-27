@@ -12,6 +12,8 @@ export interface WorkflowOpenDraftInput {
     CategoryID?: string;
 }
 export interface WorkflowOpenDraftOutput {
+    /** Live bindings the editor may need to repair before publication. */
+    Diagnostics?: WorkflowValidationIssue[];
     VersionNumber?: number;
     ArtifactID: string;
     ArtifactVersionID: string;
@@ -32,6 +34,8 @@ export interface WorkflowRebaseDraftInput extends WorkflowPublishInput {
     Resolution?: 'keep-draft' | 'take-live';
 }
 export interface WorkflowRebaseDraftOutput {
+    /** Warnings about the live source, including on a dry run. */
+    Diagnostics?: WorkflowValidationIssue[];
     Conflicts: string[];
     Rebased?: WorkflowOpenDraftOutput & { VersionNumber: number };
 }

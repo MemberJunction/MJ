@@ -38,6 +38,16 @@ function setup() {
 }
 
 describe('Workflow Studio', () => {
+    it('shows a neutral entity example when editing event triggers', async () => {
+        const { fixture, component, root, click } = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        await fixture.whenStable();
+        click('Triggers');
+        fixture.detectChanges();
+        const entityLabel = Array.from(root.querySelectorAll('label')).find(label => label.textContent.trim() === 'Entity');
+        expect(entityLabel?.querySelector('input')?.placeholder).toBe('Grant Proposals');
+    });
+
     it('mounts both DOM widgets, updates a step and switches modes', async () => {
         const {fixture,component,root,click} = setup();
         await vi.waitFor(() => expect(component.Busy).toBe(""));

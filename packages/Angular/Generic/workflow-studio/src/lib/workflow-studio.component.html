@@ -43,7 +43,7 @@
           <div class="ws-row">
             <label>Schedule (cron) <input #cron placeholder="0 8 * * 1-5" /></label>
             <button mjButton variant="outline" size="sm" (click)="AddTrigger(cron.value)">Add schedule</button>
-            <label>Entity <input #entity placeholder="ICF Grant Proposals" /></label>
+            <label>Entity <input #entity placeholder="Grant Proposals" /></label>
             <select #invocation aria-label="Event">@for (event of InvocationTypes; track event) { <option>{{ event }}</option> }</select>
             <button mjButton variant="outline" size="sm" (click)="AddTrigger('',entity.value,invocation.value)">Add event</button>
           </div>

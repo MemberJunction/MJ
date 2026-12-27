@@ -64,7 +64,7 @@ import {
     type ArtifactLiveRoomSnapshot,
 } from '@memberjunction/ai-agents';
 import {
-    ParseWorkflowDraftContent, ReadWorkflowDraftMap, WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap,
+    AreWorkflowDraftContentsEqual, ParseWorkflowDraftContent, ReadWorkflowDraftMap, WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap,
     type ArtifactJsonValue, type ArtifactToolArgs, type WorkflowMapValue
 } from '@memberjunction/ai-core-plus';
 
@@ -74,6 +74,11 @@ function readWorkflow(doc: Y.Doc): string | null {
 
 function writeWorkflow(doc: Y.Doc, content: string): boolean {
     return WriteWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), content, () => new Y.Map<WorkflowMapValue>());
+}
+
+/** Compare workflow values for version decisions. Relay and snapshot hashes still verify the original bytes. */
+function sameRoomContent(room: CollaborationRoom, left: string | null | undefined, right: string): boolean {
+    return left === right || (room.IsWorkflow === true && typeof left === 'string' && AreWorkflowDraftContentsEqual(left, right));
 }
 
 /** Check the trusted room type even when a client deletes the entire shared map or inserts legacy Y.Text. */
@@ -951,7 +956,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         const hasPersistedVersionRow = Boolean(baseVersionId) || effectiveVersionNumber > 0;
         const baseText = room.BaseVersionText ?? '';
         const currentDocText = room.Doc ? this.extractRoomSerializedContent(room.Doc) : baseText;
-        const hasUncompactedEdits = currentDocText !== baseText;
+        const hasUncompactedEdits = !sameRoomContent(room, currentDocText, baseText);
         // 3-way merge on room re-hydration only needs `BaseVersionText` when the persisted working
         // state diverges from the base version (`Working !== Base`) or on base-0 rooms with no DB
         // version row. Once a room compacts (`Working === Base`), `Merge(Base, Base, Incoming) === Incoming`,
@@ -2051,7 +2056,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 latest &&
                 suggestionsUnchanged &&
                 !room.PreserveLiveConfiguration &&
-                (latest.ContentHash === contentHash || latest.Content === currentContent)
+                (latest.ContentHash === contentHash || sameRoomContent(room, latest.Content, currentContent))
             ) {
                 room.DirtyVersion = false;
                 room.CompactionRetryCount = 0;
@@ -2535,20 +2540,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 !isRestore &&
                 !saveVersion &&
                 typeof previousContent === 'string' &&
-                previousContent !== newContent &&
-                room.BaseVersionText === newContent &&
-                room.LastReconciledBaselineText === previousContent;
+                !sameRoomContent(room, previousContent, newContent) &&
+                sameRoomContent(room, room.BaseVersionText, newContent) &&
+                sameRoomContent(room, room.LastReconciledBaselineText, previousContent);
 
             if (alreadyReconciledFromSameBaseline) {
                 if (options?.persistedVersionId && UUIDsEqual(room.LastReconciledOobVersionID, options.persistedVersionId)) {
                     mutationMergeResult = room.LastReconciledOobMergeResult;
                 }
-            } else if (isRestore || authoritativeExisting !== newContent) {
+            } else if (isRestore || !sameRoomContent(room, authoritativeExisting, newContent)) {
                 room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
                 const nextEpoch = `epoch-${isRestore ? 'restore-' : ''}${Date.now()}-${randomBytes(4).toString('hex')}`;
                 room.RoomEpoch = nextEpoch;
                 if (isRestore) {
-                    const isMatchingBase = typeof room.BaseVersionText === 'string' && room.BaseVersionText === newContent;
+                    const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
                     const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
                     const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
                     room.Doc.transact(() => {
@@ -2731,7 +2736,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (typeof previousContent === 'string') {
                 room.LastReconciledBaselineText = previousContent;
             }
-            room.DirtyVersion = mergedContent !== targetPersistedContent;
+            room.DirtyVersion = !sameRoomContent(room, mergedContent, targetPersistedContent);
             room.Doc.transact(() => {
                 const meta = room.Doc.getMap('meta');
                 meta.set('versionId', options.persistedVersionId!);
@@ -3823,15 +3828,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 currentTargetRoom &&
                                 persisted?.versionId &&
                                 UUIDsEqual(currentTargetRoom.LastReconciledOobVersionID, persisted.versionId) &&
-                                currentTargetRoom.LastReconciledOobContent === targetPersistedContent
+                                sameRoomContent(currentTargetRoom, currentTargetRoom.LastReconciledOobContent, targetPersistedContent)
                             );
                             if (
                                 currentTargetRoom &&
                                 persisted?.versionId &&
                                 UUIDsEqual(currentTargetRoom.BaseVersionID, persisted.versionId) &&
-                                currentTargetRoom.BaseVersionText === targetPersistedContent &&
+                                sameRoomContent(currentTargetRoom, currentTargetRoom.BaseVersionText, targetPersistedContent) &&
                                 (reconciledThisVersionViaOob ||
-                                    this.extractRoomSerializedContent(currentTargetRoom.Doc) === targetPersistedContent)
+                                    sameRoomContent(currentTargetRoom, this.extractRoomSerializedContent(currentTargetRoom.Doc), targetPersistedContent))
                             ) {
                                 applyLiveSuggestionsToRoom(currentTargetRoom);
                                 const actualRoomContent = this.extractRoomSerializedContent(currentTargetRoom.Doc);
@@ -3956,7 +3961,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             currentRoom.BaseVersionText = restoredBaseText;
                             currentRoom.BaseConfiguration = preDeferBaseConfiguration;
                             const postRollbackText = this.extractRoomSerializedContent(currentRoom.Doc);
-                            currentRoom.DirtyVersion = postRollbackText !== restoredBaseText;
+                            currentRoom.DirtyVersion = !sameRoomContent(currentRoom, postRollbackText, restoredBaseText);
                             currentRoom.PreOutOfBandDocState = null;
                             currentRoom.LastReconciledOobVersionID = null;
                             currentRoom.LastReconciledOobContent = null;
@@ -4717,13 +4722,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             });
                         } else if (UUIDsEqual(room.BaseVersionID, eventVersionId)) {
                             const eventContent = payload.Content || payload.Configuration || '';
-                            if (eventContent !== room.BaseVersionText) {
+                            if (!sameRoomContent(room, eventContent, room.BaseVersionText)) {
                                 room.BaseVersionText = eventContent;
                                 room.LastReconciledOobVersionID = null;
                                 room.LastReconciledOobContent = null;
                                 room.LastReconciledOobMergeResult = null;
                                 const currentRoomText = this.extractRoomSerializedContent(room.Doc);
-                                room.DirtyVersion = currentRoomText !== eventContent;
+                                room.DirtyVersion = !sameRoomContent(room, currentRoomText, eventContent);
                                 room.LastCompactedStateVector = room.DirtyVersion
                                     ? null
                                     : Y.encodeStateVector(room.Doc);
@@ -5095,7 +5100,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 room.LastAppliedRestoreVersionNumber = version.VersionNumber;
                 this.recordServerWatermark(room);
                 const currentText = this.extractRoomSerializedContent(room.Doc);
-                room.DirtyVersion = currentText !== targetText;
+                room.DirtyVersion = !sameRoomContent(room, currentText, targetText);
                 room.LastCompactedStateVector = room.DirtyVersion ? null : Y.encodeStateVector(room.Doc);
                 room.DirtyWorkingState = true;
                 this.scheduleWorkingStateFlush(room);
@@ -5231,20 +5236,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             room.Doc.transact(() => {
                 setBaseMeta(recordedSvB64, effectiveSnapshotB64);
             }, 'server-oob-version');
-            room.DirtyVersion = liveText !== targetText;
+            room.DirtyVersion = !sameRoomContent(room, liveText, targetText);
             if (!room.DirtyVersion) {
                 room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
             } else if (effectiveVectorB64) {
                 const decodedSv = this.decodeStrictBase64Bytes(effectiveVectorB64);
                 room.LastCompactedStateVector = decodedSv && decodedSv.byteLength > 0 ? decodedSv : null;
             }
-        } else if (liveText === targetText) {
+        } else if (sameRoomContent(room, liveText, targetText)) {
             room.Doc.transact(() => {
                 setBaseMeta();
             }, 'server-oob-version');
             room.DirtyVersion = false;
             room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
-        } else if (liveText === baselineText) {
+        } else if (sameRoomContent(room, liveText, baselineText)) {
             room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
                 this.applyMinimalTextDiff(yText, yText.toString(), targetText);
@@ -5262,7 +5267,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }, 'server-oob-version');
             room.DirtyVersion = false;
             room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
-        } else if (baselineText !== targetText) {
+        } else if (!sameRoomContent(room, baselineText, targetText)) {
             room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
                 oobMergeResult = this.applyMinimalTextDiff(
@@ -5302,7 +5307,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 setBaseMeta();
             }, 'server-oob-version');
             const mergedText = this.extractRoomSerializedContent(room.Doc);
-            room.DirtyVersion = mergedText !== targetText;
+            room.DirtyVersion = !sameRoomContent(room, mergedText, targetText);
             room.LastCompactedStateVector = room.DirtyVersion ? null : Y.encodeStateVector(room.Doc);
         } else {
             // liveText !== baselineText && baselineText === targetText: preserve live edits untouched
@@ -6467,7 +6472,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }, 'hydrate');
                 } else {
                     const initialHydrateSerialized = this.extractRoomSerializedContent(room.Doc);
-                    const needsHydrateSheetSync = !alreadyContainsVersionOps && initialHydrateSerialized !== versionTargetText;
+                    const needsHydrateSheetSync = !alreadyContainsVersionOps && !sameRoomContent(room, initialHydrateSerialized, versionTargetText);
                     const preparedHydrateMergeWb = needsHydrateSheetSync
                         ? await this.preparePreparsedWorkbookIfXlsxIsolated(
                               versionRow.Content ?? '',
@@ -6484,7 +6489,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     room.Doc.transact(() => {
                         const meta = room.Doc.getMap('meta');
                         meta.set('roomEpoch', nextEpoch);
-                        if (!alreadyContainsVersionOps && freshHydrateSerialized !== versionTargetText) {
+                        if (!alreadyContainsVersionOps && !sameRoomContent(room, freshHydrateSerialized, versionTargetText)) {
                             hydrateMergeResult = this.applyMinimalTextDiff(
                                 yText,
                                 yText.toString(),
@@ -6559,11 +6564,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         };
                     }
                 }
-                if (!isHydrateRestore && this.extractRoomSerializedContent(room.Doc) !== versionTargetText) {
-                    room.DirtyVersion = true;
-                } else {
-                    room.DirtyVersion = false;
-                }
+                room.DirtyVersion = !isHydrateRestore && !sameRoomContent(room, this.extractRoomSerializedContent(room.Doc), versionTargetText);
                 seededOrUpdatedWorkingState = true;
             } else if (versionRow) {
                 const meta = room.Doc.getMap('meta');
@@ -6637,7 +6638,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
                 const postHydrateText = this.extractRoomSerializedContent(room.Doc);
                 room.LastCompactedStateVector =
-                    postHydrateText === versionTargetText ? Y.encodeStateVector(room.Doc) : null;
+                    sameRoomContent(room, postHydrateText, versionTargetText) ? Y.encodeStateVector(room.Doc) : null;
                 room.HasActiveLocks = this.computeContentHasActiveLocks(postHydrateText);
                 this.recordServerWatermark(room);
             } else {
@@ -6779,7 +6780,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             preDoc.destroy();
 
             const currentRoomText = readWorkflow(room.Doc) ?? room.Doc.getText('content').toString();
-            if (clientIntendedText !== preText && clientIntendedText === currentRoomText) {
+            if (!sameRoomContent(room, clientIntendedText, preText) && sameRoomContent(room, clientIntendedText, currentRoomText)) {
                 const fullStateB64 = BytesToBase64(Y.encodeStateAsUpdate(room.Doc));
                 this.sendControlFrame(conn.Socket, {
                     action: 'room-reset',
@@ -7387,7 +7388,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (payload.restoredBaseConfiguration !== undefined) {
                 room.BaseConfiguration = payload.restoredBaseConfiguration;
             }
-            room.DirtyVersion = this.extractRoomSerializedContent(room.Doc) !== room.BaseVersionText;
+            room.DirtyVersion = !sameRoomContent(room, this.extractRoomSerializedContent(room.Doc), room.BaseVersionText);
             room.LastReconciledOobVersionID = null;
             room.LastReconciledOobContent = null;
             room.LastReconciledOobMergeResult = null;

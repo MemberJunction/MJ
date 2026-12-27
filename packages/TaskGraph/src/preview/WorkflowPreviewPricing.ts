@@ -1,10 +1,33 @@
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIDecisionParams, AIDecisionRunner, AIPromptRunner, type ModelVendorCandidate } from '@memberjunction/ai-prompts';
+import {
+    AIDecisionParams,
+    AIDecisionRunner,
+    AIPromptRunner,
+    AIPromptTemplateBlockedError,
+    type ModelVendorCandidate,
+} from '@memberjunction/ai-prompts';
+import type { MJTemplateContentEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import { ChildPromptParam, type AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual } from '@memberjunction/global';
 
 export const UNKNOWN_PREVIEW_PRICE = 'Unknown price — cannot auto-estimate';
+
+// AIPrompt invokes a model. The template extension and built-in loaders can pull in arbitrary
+// additional templates, so reject those references outright, including dynamic ones.
+const safePreviewTags = new Set([
+    'if', 'elif', 'else', 'endif', 'for', 'endfor', 'set', 'endset', 'block', 'endblock',
+    'raw', 'endraw', 'macro', 'endmacro', 'filter', 'endfilter', 'verbatim', 'endverbatim',
+]);
+
+/** Check every block opener, including whitespace-trimmed tags and tags in nested control flow.
+ * The optional capture lets us reject malformed or unrecognizable names instead of skipping them. */
+export function IsPreviewTemplateSafe(text: string): boolean {
+    for (const [, tag] of text.matchAll(/{%-?\s*([a-zA-Z_]\w*(?=\s|\(|-?%}))?/g)) {
+        if (!tag || !safePreviewTags.has(tag)) return false;
+    }
+    return true;
+}
 
 /** A one-dollar, per-request default bounds a single interactive test, including all loops and children. */
 const DEFAULT_MAX_PREVIEW_AI_BUDGET_USD = 1;
@@ -12,6 +35,13 @@ const DEFAULT_MAX_PREVIEW_AI_BUDGET_USD = 1;
 const DEFAULT_PREVIEW_OUTPUT_TOKENS = 2048;
 
 export class PreviewBudgetError extends Error {}
+
+/** The paid recheck could no longer price the request. Discard the previous estimate. */
+export class PreviewPriceUnavailableError extends PreviewBudgetError {
+    public constructor() {
+        super(UNKNOWN_PREVIEW_PRICE);
+    }
+}
 
 /** The environment can lower this to zero to disable paid previews entirely. Invalid settings fail closed. */
 export function PreviewBudgetCeilingUSD(): number {
@@ -40,6 +70,13 @@ export class PreviewPromptRunner extends AIPromptRunner {
             this.HasCredentialsAvailable(c.driverClass, params.prompt.ID, c.model.ID, c.vendorId, params));
         this.target = Candidate ?? undefined;
         return Candidate;
+    }
+
+    /** The prompt's virtual TemplateText can be older than the renderer's highest-priority row.
+     * Recheck the resolved contents at the final render boundary, including child templates. */
+    protected override CanRenderTemplate(template: MJTemplateEntityExtended, selected: MJTemplateContentEntity): boolean {
+        return !!selected.TemplateText && IsPreviewTemplateSafe(selected.TemplateText) &&
+            template.Content.every(row => row === selected || IsPreviewTemplateSafe(row.TemplateText ?? ''));
     }
 
     protected override BuildModelVendorCandidates(): ModelVendorCandidate[] {
@@ -136,10 +173,16 @@ export function ConfigurePreviewPrompt(prompt: MJAIPromptEntityExtended): void {
 }
 
 /** Render once and supply the exact priced text to the execution phase. */
-async function render(runner: PreviewPromptRunner, params: AIPromptParams): Promise<string> {
-    const { renderedTemplates } = await runner.RenderChildPromptTemplates([new ChildPromptParam(params, 'preview')], params);
-    const content = renderedTemplates.preview;
-    if (!content) throw new Error('Cannot price an empty preview prompt.');
+async function render(runner: PreviewPromptRunner, params: AIPromptParams): Promise<string | null> {
+    let content: string;
+    try {
+        const { renderedTemplates } = await runner.RenderChildPromptTemplates([new ChildPromptParam(params, 'preview')], params);
+        content = renderedTemplates.preview;
+    } catch (error) {
+        if (error instanceof AIPromptTemplateBlockedError) return null;
+        throw error;
+    }
+    if (!content) return null;
     params.systemPromptOverride = content;
     params.conversationMessages = [{ role: 'user', content: 'Please proceed with the above instructions.' }];
     return JSON.stringify({
@@ -156,6 +199,9 @@ export type PreviewAIRequest =
 /** Resolve and render without making a model call. A paid run repeats this against the current input. */
 export async function PricePreviewRequest(request: PreviewAIRequest, remaining?: number): Promise<number | null> {
     const { Kind, Runner, Params } = request;
+    if (!IsPreviewTemplateSafe(Params.prompt.TemplateText ?? '')) return null;
+    // A decision without explicit state would fall back to its own unpriced template renderer.
+    if (Kind === 'Decision' && Params.State == null) return null;
     await AIEngine.Instance.Config(false, Params.contextUser, Params.provider);
     Runner.Provider = Params.provider;
     const candidate = Runner.Select(Params);
@@ -163,6 +209,7 @@ export async function PricePreviewRequest(request: PreviewAIRequest, remaining?:
     const input = Kind === 'Prompt'
         ? await render(Runner, Params)
         : JSON.stringify({ State: Params.State, Questions: Params.Questions });
+    if (input == null) return null;
     const price = quote(candidate, input, Kind === 'Decision' ? Params : undefined);
     if (!price) return null;
     if (remaining != null) {

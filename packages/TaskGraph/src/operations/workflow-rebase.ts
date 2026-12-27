@@ -58,6 +58,11 @@ export function RebaseWorkflowDraft(
     resolution?: WorkflowRebaseDraftInput['Resolution'],
 ): { Draft: WorkflowDraftDocument; Conflicts: string[] } {
     const stale = baseline.Base.LiveFingerprint !== draft.Base?.LiveFingerprint;
+    // Shared definitions are read-only in the studio. Exclude them from both conflict
+    // resolution and the stale keep-draft snapshot. Only step bindings can be edited here.
+    const shared = { SubAgentsByID: live.SubAgentsByID, PromptsByID: live.PromptsByID };
+    baseline = { ...baseline, ...shared };
+    draft = { ...draft, ...shared };
     // Fixture references live only in the artifact. A database import cannot express
     // removal of a sample, only removal of the step it belongs to.
     const liveForMerge = {

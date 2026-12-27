@@ -69,12 +69,13 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
             const current = await store.Catalog();
             const agent = current.Agent(input.AgentID, 'Edit');
             const link = await store.Link('RecordID', agent.ID);
-            if (link) return store.Read(link.ArtifactID, 'Edit');
+            const existing = link && await store.Read(link.ArtifactID, 'Edit');
             const live = await store.Live(agent.ID);
-            await current.AuthorizeBindings(live.Spec);
+            const warnings = await current.LiveBindingDiagnostics(live.Spec);
+            if (existing) return { ...existing, ...warnings };
             const version = await store.Create(live.Draft);
             await store.Pin(agent.ID, version);
-            return version;
+            return { ...version, ...warnings };
         });
     }
 }
@@ -179,6 +180,7 @@ async function validate(reviewed: Review, live?: WorkflowState): Promise<void> {
         if (live) approval.AgentDiff = ComputeAgentSpecDiff(live.Spec, result.Spec);
         reviewed.materialized = result;
         await catalog.AuthorizeBindings(result.Spec);
+        await catalog.AuthorizeTriggers(result.Triggers);
         reviewed.workflow = compile(result, catalog);
         approval.CanPublish = !approval.Diagnostics.some((i) => i.Severity === 'error');
     } catch (error) {
@@ -253,9 +255,9 @@ export class WorkflowRebaseDraftServerOperation extends BaseRemotableOperation<W
                 throw new Error('The draft or live workflow changed. Review again before rebasing.');
             }
             const { Draft, Conflicts } = RebaseWorkflowDraft(baseline.Draft, candidate.Draft, live.Draft, Resolution);
-            if (input.Confirm !== true || (Conflicts.length && !Resolution)) return { Conflicts };
+            const warnings = await catalog.LiveBindingDiagnostics(live.Spec);
+            if (input.Confirm !== true || (Conflicts.length && !Resolution)) return { Conflicts, ...warnings };
 
-            await catalog.AuthorizeBindings(live.Spec);
             const head = await store.Version(ArtifactID);
             if (!UUIDsEqual(head.ArtifactVersionID, candidate.ArtifactVersionID) || head.ContentHash !== candidate.ContentHash)
                 throw new Error('Draft changed during rebase. Review again.');
@@ -263,7 +265,7 @@ export class WorkflowRebaseDraftServerOperation extends BaseRemotableOperation<W
             await store.Pin(link.RecordID, snapshot, link);
             Draft.Base.ArtifactVersionID = snapshot.ArtifactVersionID;
             const Rebased = await store.Append(ArtifactID, Draft, snapshot.VersionNumber + 1);
-            return { Conflicts, Rebased };
+            return { Conflicts, Rebased, ...warnings };
         });
     }
 }
@@ -285,6 +287,7 @@ export class WorkflowPublishServerOperation extends BaseRemotableOperation<Workf
             const reviewed = await review(store, input.ArtifactID);
             CheckWorkflowApproval(input, reviewed.approval);
             if (!reviewed.materialized || !reviewed.workflow) throw new Error('No validated workflow.');
+            const systemWriter = await store.SystemWriter();
             const sync = new AgentSpecSync(reviewed.materialized.Spec, user, provider);
             if (reviewed.link) sync.MarkLoaded();
             const writer = new WorkflowSpecSync({
@@ -292,7 +295,7 @@ export class WorkflowPublishServerOperation extends BaseRemotableOperation<Workf
                     const saved = await sync.SaveToDatabaseOrThrow({
                         RequireTransaction: true,
                         PreserveReferencedDefinitions: true,
-                        WorkflowChildWriter: await store.SystemWriter(),
+                        WorkflowChildWriter: systemWriter,
                     });
                     if (!saved.success || !saved.agentId) throw new Error(saved.errorMessage || 'Could not persist workflow.');
                     return saved.agentId;
@@ -301,7 +304,7 @@ export class WorkflowPublishServerOperation extends BaseRemotableOperation<Workf
             const result = await writer.Persist(
                 reviewed.workflow,
                 { Provider: provider, ContextUser: user },
-                { ThrowOnReconcileError: true }
+                { ThrowOnReconcileError: true, TriggerWriter: systemWriter }
             );
             if (!result.Success || !result.AgentID) throw new Error(result.ErrorMessage || 'Could not persist workflow triggers.');
             return this.receipt(store, reviewed, result.AgentID, sync);

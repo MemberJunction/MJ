@@ -120,6 +120,35 @@ describe('Workflow room reconciliation and checkpoints', () => {
         expect(room.Doc.getText('content').length).toBe(0);
     });
 
+    it.each([false, true])('reuses the published receipt when only Y.Map key order differs (reconciled=%s)', async reconciled => {
+        const { room, versions, save } = await open();
+        const reordered = {
+            ...base,
+            StepsByID: {
+                right: base.StepsByID.right,
+                left: { StartingStep: true, StepType: 'Action', Name: 'Start' }
+            }
+        };
+        const receipt = JSON.stringify(Object.fromEntries(Object.entries(reordered).reverse()));
+        expect(receipt).not.toBe(await server.GetRoomContent(artifactID, editor));
+        versions.push({ ID: 'published', VersionNumber: 2, Content: receipt });
+        if (reconciled) {
+            const result = await server.ApplyServerContentMutation(artifactID, receipt, editor, false, JSON.stringify(base), {
+                persistedVersionId: 'published', persistedVersionNumber: 2, persistedContent: receipt
+            });
+            expect(result.Success).toBe(true);
+            expect(room.DirtyVersion).toBe(false);
+        }
+        // Last disconnect can compact immediately, before the working-state flush.
+        expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toEqual({
+            Saved: true, VersionID: 'published', VersionNumber: 2
+        });
+        expect(save).not.toHaveBeenCalledWith('MJ: Artifact Versions');
+        expect(versions).toHaveLength(2);
+        expect(room.DirtyVersion).toBe(false);
+        expect(room.BaseVersionID).toBe('published');
+    });
+
     it('preserves genuine field conflicts while reconciling Revision by maximum, regardless of editor order', () => {
         const human = { ...base, Revision: 6, Agent: { Name: 'Human' } };
         const agent = { ...base, Revision: 9, Agent: { Name: 'Agent' } };

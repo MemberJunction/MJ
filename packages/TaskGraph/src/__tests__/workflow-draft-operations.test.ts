@@ -5,6 +5,8 @@ import { CollectWorkflowActionIDs } from '../operations/workflow-live-state';
 import { CheckWorkflowApproval } from '../operations/WorkflowDraftOperations';
 import { WorkflowContentHash, WorkflowDraftStore } from '../operations/workflow-draft-store';
 import { UUIDSet } from '@memberjunction/global';
+import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { RebaseWorkflowDraft } from '../operations/workflow-rebase';
 
 const id = 'df286018-0db9-4dc7-97b3-17b2eee541c1';
 const other = '428af543-8be9-4cb0-8fb6-0411f2fc2181';
@@ -21,6 +23,23 @@ const approval: WorkflowPreparePublishOutput = {
 };
 
 describe('workflow publication boundaries', () => {
+    it('keeps draft edits but refreshes read-only references on a stale rebase', () => {
+        const baseline = CreateWorkflowDraft({ Name: 'Baseline' });
+        baseline.Base.LiveFingerprint = 'pinned';
+        const draft = CreateWorkflowDraft({ Name: 'Local edit' });
+        draft.Base.LiveFingerprint = 'old';
+        draft.SubAgentsByID.old = { Type: 'child', SubAgent: { ID: other } };
+        draft.PromptsByID.old = { PromptID: id };
+        const live = CreateWorkflowDraft({ Name: 'Live edit' });
+        live.Base.LiveFingerprint = 'current';
+        live.SubAgentsByID.current = { Type: 'related', SubAgent: { ID: id } };
+        live.PromptsByID.current = { PromptID: other };
+        const { Draft } = RebaseWorkflowDraft(baseline, draft, live, 'keep-draft');
+        expect(Draft.Agent.Name).toBe('Local edit');
+        expect(Draft.SubAgentsByID).toEqual(live.SubAgentsByID);
+        expect(Draft.PromptsByID).toEqual(live.PromptsByID);
+        expect(Draft.Base).toEqual(live.Base);
+    });
     it('compares every part of the approval with the authoritative version', () => {
         expect(() => CheckWorkflowApproval(approval, approval)).not.toThrow();
         for (const change of [
