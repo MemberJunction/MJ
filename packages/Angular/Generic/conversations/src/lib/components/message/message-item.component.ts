@@ -16,7 +16,9 @@ import {
 } from '@angular/core';
 import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, MJAISkillEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserInfo, RunView, CompositeKey, KeyValuePair } from '@memberjunction/core';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { BaseAngularComponent, HasActionableCommandRenderer } from '@memberjunction/ng-base-types';
+import type { BindingRequestCardModel } from '@memberjunction/connected-accounts-core';
+import type { ActionableCommandContinueEvent, ActionableCommandManageDrawerEvent } from './actionable-command-host.component';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, IsApprovalResponseForm, MJAIAgentRunEntityExtended, GetCachedMessageCitations, type FormResponseContent, type MessageCitation, type MentionContent } from '@memberjunction/ai-core-plus';
 import type { AgentApprovalCardResult } from './agent-approval-card.component';
@@ -4218,6 +4220,48 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** @deprecated Use {@link ActionableCommands}. */
   public get actionableCommands(): ActionableCommand[] {
     return this.ActionableCommands;
+  }
+
+  /**
+   * Actionable commands that have a registered `@RegisterClass(BaseActionableCommandRenderer, type)`
+   * inline card plugin (such as `request:binding` or OpenApp custom cards).
+   */
+  public get PluginCardCommands(): ActionableCommand[] {
+    return this.ActionableCommands.filter((cmd) => HasActionableCommandRenderer(cmd.type));
+  }
+
+  /**
+   * Actionable commands without a registered inline card plugin, rendered as standard buttons
+   * inside `<mj-actionable-commands>`.
+   */
+  public get StandardActionableCommands(): ActionableCommand[] {
+    return this.ActionableCommands.filter((cmd) => !HasActionableCommandRenderer(cmd.type));
+  }
+
+  /** Slide-in Access & Bindings drawer state opened from an inline binding request card. */
+  public BindingDrawerVisible = false;
+  public BindingDrawerAccountId: string | null = null;
+  public BindingDrawerRequestModel: BindingRequestCardModel | null = null;
+
+  /** Handles the 1-click "Continue with <Agent>" CTA from an inline actionable command plugin card. */
+  public OnPluginCardContinue(event: ActionableCommandContinueEvent): void {
+    if (event.Prompt && event.Prompt.trim().length > 0) {
+      this.SuggestedResponseSelected.emit({ text: event.Prompt.trim() });
+    }
+  }
+
+  /** Opens the L2 `<mj-binding-request-drawer>` when the user clicks "Manage all scopes & agents". */
+  public OnPluginCardManageDrawer(event: ActionableCommandManageDrawerEvent): void {
+    this.BindingDrawerAccountId = event.AccountId;
+    this.BindingDrawerRequestModel = (event.Model as BindingRequestCardModel | null) ?? null;
+    this.BindingDrawerVisible = true;
+    this.cdRef.markForCheck();
+  }
+
+  /** Closes the slide-in binding management drawer. */
+  public OnBindingDrawerClosed(): void {
+    this.BindingDrawerVisible = false;
+    this.cdRef.markForCheck();
   }
 
   /**

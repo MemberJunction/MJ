@@ -1,19 +1,46 @@
+/**
+ * Thin `@Injectable()` Angular service for MJ Docs bidirectional import/export.
+ * Pure preflight validation, DOCX import fidelity post-processing, printable PDF CSS,
+ * Markdown inline/table/list parsing, and tracked-change word diffing are lifted to
+ * `@memberjunction/artifacts-core` (L0). This adapter retains dynamic `docx`/`mammoth`/`turndown`
+ * loading, `@memberjunction/export-engine` rasterization, sandboxed iframe printing, and
+ * browser `Blob` downloads.
+ */
+
 import { Injectable } from '@angular/core';
 import type * as DocxModule from 'docx';
 import type TurndownService from 'turndown';
 import {
-  ApplyDocumentDesignConfigToMarkdown,
-  ComputeDocumentStats,
+  BuildDocumentPrintablePdfCss,
+  BuildDocxImportFidelityResult,
+  BuildWordTrackedDiffSpans,
+  IsHorizontalRuleLine,
+  IsMarkdownHeadingLine,
+  IsMarkdownTableSeparatorLine,
+  NormalizeMarkdownForMatch,
+  ParseBulletListLine,
+  ParseMarkdownTableLines,
+  ParseOrderedListPrefix,
+  RunDocumentExportPreflight,
+  TokenizeInlineMarkdownRuns,
+  type DocExportMode as CoreDocExportMode,
+  type DocumentExportPreflightOptions as CoreDocumentExportPreflightOptions,
+  type DocumentExportPreflightReport as CoreDocumentExportPreflightReport,
+  type DocxExportOptions as CoreDocxExportOptions,
+  type DocxImportFidelityReport as CoreDocxImportFidelityReport,
+  type DocxImportFidelityWarning as CoreDocxImportFidelityWarning,
+  type DocxImportWithFidelityResult as CoreDocxImportWithFidelityResult,
+  type ExportPreflightIssue as CoreExportPreflightIssue,
+  type PrintablePdfExportOptions as CorePrintablePdfExportOptions,
+} from '@memberjunction/artifacts-core';
+import {
   DocumentLiveBlockEngine,
   ExtractDocumentDesignConfig,
   GetDocumentDesignPreset,
   ParseDocumentFrontmatter,
   ValidateFrozenBlockSnapshot,
-  type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
   type DocumentDesignConfig,
-  type DocumentPageOrientation,
-  type DocumentStats,
 } from '@memberjunction/core-entities';
 import { ConvertDocxToHtml, type MammothModuleShim } from '../components/previews/office-preview.logic';
 import type { DocumentAnchoredThread, DocumentSuggestionItem } from './document-collaboration.service';
@@ -24,96 +51,18 @@ import {
   MJ_DOCX_BLOCK_MARKER_PREFIX,
   MJ_DOCX_CUSTOM_PROP_BLOCKS,
   MJ_DOCX_CUSTOM_PROP_DESIGN,
-  RehydrateMjBlocksInMarkdown,
 } from '../utils/docx-ooxml.util';
 import { PrintHtmlInSandboxedIframe, SanitizeHtmlForSandboxedFrame } from '../utils/html-sandbox.util';
-import { ComputeBoundedSequenceDiff } from '../utils/line-diff';
 
-export type DocExportMode = 'clean' | 'markup';
-
-export interface ExportPreflightIssue {
-  Severity: 'error' | 'warning' | 'info';
-  Code: string;
-  Message: string;
-  Line?: number;
-  BlockID?: string;
-}
-
-export interface DocumentExportPreflightOptions {
-  LiveBlockResults?: ReadonlyMap<string, DocumentBlockExecutionResult>;
-  VerifyFrozenSnapshot?: (block: DocumentBlockSpec) => boolean;
-  Suggestions?: readonly DocumentSuggestionItem[];
-  AnchoredThreads?: readonly DocumentAnchoredThread[];
-  Orientation?: DocumentPageOrientation;
-  Strict?: boolean;
-}
-
-export interface DocumentExportPreflightReport {
-  Passed: boolean;
-  StrictFailed: boolean;
-  ErrorCount: number;
-  WarningCount: number;
-  InfoCount: number;
-  PendingSuggestionsCount: number;
-  OpenCommentsCount: number;
-  RecommendedOrientation: DocumentPageOrientation;
-  Stats: DocumentStats;
-  Issues: ExportPreflightIssue[];
-}
-
-export interface DocxImportFidelityWarning {
-  Code: string;
-  Count: number;
-  Message: string;
-}
-
-export interface DocxImportFidelityReport {
-  FileName: string;
-  HeadingsCount: number;
-  TablesCount: number;
-  RestoredMjBlocksCount: number;
-  ImportedTrackedChangesCount: number;
-  ImportedCommentsCount: number;
-  RestoredDesignPresetID: string | null;
-  Warnings: DocxImportFidelityWarning[];
-  SummaryText: string;
-}
-
-export interface DocxImportWithFidelityResult {
-  Markdown: string;
-  Report: DocxImportFidelityReport;
-  ImportedSuggestions: DocumentSuggestionItem[];
-  ImportedComments: DocumentAnchoredThread[];
-  RestoredDesignConfig: Partial<DocumentDesignConfig> | null;
-}
-
-/** Options controlling `.docx` visual rasterization, live block rows, markup export, design presets, and strict preflight. */
-export interface DocxExportOptions {
-  /** Optional caller override supplying custom PNG bytes for an embedded chart or Whiteboard block. */
-  RasterizeBlockToPng?: (block: DocumentBlockSpec) => Promise<Uint8Array | null>;
-  /** Optional live execution results keyed by `BlockID` so Live blocks include current tabular data in DOCX exports. */
-  LiveBlockResults?: ReadonlyMap<string, DocumentBlockExecutionResult>;
-  /** Optional verifier callback returning whether a frozen block's snapshot signature/hash is verified. */
-  VerifyFrozenSnapshot?: (block: DocumentBlockSpec) => boolean;
-  /** `'clean'` (default) exports clean accepted prose; `'markup'` emits native Word Track Changes (`w:ins`/`w:del`) and margin Comments. */
-  ExportMode?: DocExportMode;
-  /** Pending MJ Docs suggestions exported as native Word revisions when `ExportMode === 'markup'`. */
-  Suggestions?: readonly DocumentSuggestionItem[];
-  /** Open anchored comment threads exported as native Word margin comments when `ExportMode === 'markup'`. */
-  AnchoredThreads?: readonly DocumentAnchoredThread[];
-  /** Optional design preset / page setup overrides merged over document YAML frontmatter. */
-  DesignConfig?: Partial<DocumentDesignConfig>;
-  /** When true (default), embeds `MJBlocks` + `MJDesignPreset` custom properties so `.docx` re-import recovers live blocks. */
-  EmbedLiveBlockMetadata?: boolean;
-  /** When true, aborts export with a descriptive error if preflight finds any `error`-severity issue. */
-  Strict?: boolean;
-}
-
-export interface PrintablePdfExportOptions {
-  DesignConfig?: Partial<DocumentDesignConfig>;
-  ExportMode?: DocExportMode;
-  MarkdownSource?: string;
-}
+export type DocExportMode = CoreDocExportMode;
+export type ExportPreflightIssue = CoreExportPreflightIssue;
+export type DocumentExportPreflightOptions = CoreDocumentExportPreflightOptions;
+export type DocumentExportPreflightReport = CoreDocumentExportPreflightReport;
+export type DocxImportFidelityWarning = CoreDocxImportFidelityWarning;
+export type DocxImportFidelityReport = CoreDocxImportFidelityReport;
+export type DocxImportWithFidelityResult = CoreDocxImportWithFidelityResult;
+export type DocxExportOptions = CoreDocxExportOptions;
+export type PrintablePdfExportOptions = CorePrintablePdfExportOptions;
 
 // dynamic-import: docx (~250KB OOXML archive builder) is deferred until .docx export is invoked to avoid eager bundle cost (Rule 8 #3)
 let docxModulePromise: Promise<typeof DocxModule> | null = null;
@@ -171,298 +120,24 @@ function loadMammothModule(): Promise<MammothModuleShim> {
   return mammothModulePromise;
 }
 
-/**
- * Sanitizes a printable HTML fragment using the shared DOMPurify sandbox sanitizer and additionally
- * removes `<link>` and `<form>` tags before printing inside a sandboxed iframe.
- */
 function sanitizePrintableHtmlFragment(rawHtml: string): string {
   return SanitizeHtmlForSandboxedFrame(rawHtml ?? '', {
     AdditionalForbidTags: ['link', 'form'],
   });
 }
 
-function tokenizeWordsForDiff(text: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let inSpace = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const isSpace = ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
-    if (i === 0) {
-      inSpace = isSpace;
-      current = ch;
-    } else if (isSpace === inSpace) {
-      current += ch;
-    } else {
-      tokens.push(current);
-      current = ch;
-      inSpace = isSpace;
-    }
-  }
-  if (current) {
-    tokens.push(current);
-  }
-  return tokens;
-}
-
-function normalizeForMatch(text: string): string {
-  return StripDocRecordLinksToPlainText(text ?? '')
-    .replace(/\*\*|__|\*|_|~~|`/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function isMarkdownHeadingLine(line: string): boolean {
-  let hashes = 0;
-  while (hashes < line.length && hashes < 6 && line[hashes] === '#') {
-    hashes++;
-  }
-  return hashes >= 1 && hashes < line.length && line[hashes] === ' ';
-}
-
-function parseOrderedListPrefix(trimmed: string): { prefix: string; body: string } | null {
-  let i = 0;
-  while (i < trimmed.length && trimmed[i] >= '0' && trimmed[i] <= '9') {
-    i++;
-  }
-  if (i === 0 || i + 1 >= trimmed.length || trimmed[i] !== '.') {
-    return null;
-  }
-  let spaceEnd = i + 1;
-  while (spaceEnd < trimmed.length && (trimmed[spaceEnd] === ' ' || trimmed[spaceEnd] === '\t')) {
-    spaceEnd++;
-  }
-  if (spaceEnd === i + 1 || spaceEnd >= trimmed.length) {
-    return null;
-  }
-  return { prefix: trimmed.slice(0, i), body: trimmed.slice(spaceEnd) };
-}
-
-function parseBulletListLine(trimmed: string): { checkbox: string; body: string } | null {
-  if (trimmed.length < 3 || (trimmed[0] !== '-' && trimmed[0] !== '*' && trimmed[0] !== '+')) {
-    return null;
-  }
-  if (trimmed[1] !== ' ' && trimmed[1] !== '\t') {
-    return null;
-  }
-  const rest = trimmed.slice(2).trimStart();
-  if (!rest) {
-    return null;
-  }
-  if (
-    rest.length >= 4 &&
-    rest[0] === '[' &&
-    (rest[1] === ' ' || rest[1] === 'x' || rest[1] === 'X') &&
-    rest[2] === ']' &&
-    (rest[3] === ' ' || rest[3] === '\t')
-  ) {
-    const checkbox = rest[1].toLowerCase() === 'x' ? '☑ ' : '☐ ';
-    return { checkbox, body: rest.slice(4).trimStart() };
-  }
-  return { checkbox: '', body: rest };
-}
-
-function isHorizontalRuleLine(trimmed: string): boolean {
-  let marker = '';
-  let count = 0;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === ' ' || ch === '\t') continue;
-    if (ch === '-' || ch === '*' || ch === '_') {
-      if (!marker) {
-        marker = ch;
-      } else if (marker !== ch) {
-        return false;
-      }
-      count++;
-    } else {
-      return false;
-    }
-  }
-  return count >= 3;
-}
-
-/**
- * Service handling bidirectional document import and export for MJ Docs (§ 4.4):
- * - `.md` (Markdown with lossless `:::mj-block` directives)
- * - `.docx` (Microsoft Word with design presets, Track Changes, Margin Comments, recoverable `:::mj-block` metadata, and import fidelity reports)
- * - `.pdf` (Themed printable Letter/A4 layout with clean or redline markup CSS)
- */
 @Injectable({
   providedIn: 'root',
 })
 export class DocumentImportExportService {
   /**
-   * Runs a non-mutating preflight check before `.docx` or PDF export to surface broken media,
-   * unresolved live blocks, unverified frozen snapshots, wide portrait tables, and pending markup.
+   * Runs a non-mutating preflight check before `.docx` or PDF export.
    */
   public RunExportPreflight(
     markdown: string,
     options?: DocumentExportPreflightOptions,
   ): DocumentExportPreflightReport {
-    const normalized = (markdown ?? '').replace(/\r\n?/g, '\n');
-    const design = ExtractDocumentDesignConfig(normalized);
-    const orientation: DocumentPageOrientation = options?.Orientation ?? design.Orientation;
-    const stats = ComputeDocumentStats(normalized);
-    const issues: ExportPreflightIssue[] = [];
-
-    const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalized);
-    const seenBlockIds = new Set<string>();
-    let hasWideTable = false;
-
-    for (const seg of segments) {
-      if (seg.Type !== 'mj-block') {
-        continue;
-      }
-      const spec = seg.BlockSpec;
-      if (!spec) {
-        issues.push({
-          Severity: 'error',
-          Code: 'malformed_mj_block',
-          Message: `Malformed :::mj-block directive at line ${seg.StartLine} could not be parsed.`,
-          Line: seg.StartLine,
-        });
-        continue;
-      }
-      if (spec.BlockID) {
-        if (seenBlockIds.has(spec.BlockID)) {
-          issues.push({
-            Severity: 'warning',
-            Code: 'duplicate_block_id',
-            Message: `Duplicate block ID "${spec.BlockID}" at line ${seg.StartLine} may affect .docx round-trip recovery.`,
-            Line: seg.StartLine,
-            BlockID: spec.BlockID,
-          });
-        }
-        seenBlockIds.add(spec.BlockID);
-      }
-
-      if (spec.Mode === 'Frozen') {
-        const verified = options?.VerifyFrozenSnapshot
-          ? options.VerifyFrozenSnapshot(spec)
-          : ValidateFrozenBlockSnapshot(spec.FrozenSnapshot).Valid &&
-            Boolean(spec.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'));
-        if (!verified) {
-          issues.push({
-            Severity: 'warning',
-            Code: 'unverified_frozen_snapshot',
-            Message: `Frozen block "${spec.Title || spec.BlockID}" has an unverified or missing snapshot signature.`,
-            Line: seg.StartLine,
-            BlockID: spec.BlockID,
-          });
-        }
-      } else if (options?.LiveBlockResults) {
-        const exec = options.LiveBlockResults.get(spec.BlockID);
-        if (exec && !exec.Success) {
-          issues.push({
-            Severity: 'error',
-            Code: 'failed_live_block',
-            Message: `Live block "${spec.Title || spec.BlockID}" failed to load (${exec.ErrorMessage || 'execution error'}).`,
-            Line: seg.StartLine,
-            BlockID: spec.BlockID,
-          });
-        }
-      }
-    }
-
-    const { Body, EndLine } = ParseDocumentFrontmatter(normalized);
-    const lines = Body.split('\n');
-    let inFence = false;
-    for (let i = 0; i < lines.length; i++) {
-      const trimmed = lines[i].trim();
-      const docLine = EndLine + i + 1;
-      if (trimmed.startsWith('```') || trimmed.startsWith(':::mj-block')) {
-        inFence = !inFence;
-        continue;
-      }
-      if (inFence && trimmed === ':::') {
-        inFence = false;
-        continue;
-      }
-      if (inFence) {
-        continue;
-      }
-
-      // Linear image link scan: ![alt](url)
-      let searchFrom = 0;
-      while (searchFrom < trimmed.length) {
-        const bang = trimmed.indexOf('![', searchFrom);
-        if (bang < 0) break;
-        const closeBracket = trimmed.indexOf('](', bang + 2);
-        if (closeBracket < 0) break;
-        const closeParen = trimmed.indexOf(')', closeBracket + 2);
-        if (closeParen < 0) break;
-        const rawUrl = trimmed.slice(closeBracket + 2, closeParen).trim();
-        const lowerUrl = rawUrl.toLowerCase();
-        if (!rawUrl) {
-          issues.push({
-            Severity: 'error',
-            Code: 'empty_image_url',
-            Message: `Image at line ${docLine} has an empty URL and will be omitted on export.`,
-            Line: docLine,
-          });
-        } else if (
-          !lowerUrl.startsWith('https://') &&
-          !lowerUrl.startsWith('http://') &&
-          !lowerUrl.startsWith('data:image/')
-        ) {
-          issues.push({
-            Severity: 'error',
-            Code: 'untrusted_or_relative_image_url',
-            Message: `Image URL "${rawUrl.slice(0, 72)}" at line ${docLine} is relative or non-http(s) and may not render in exported files.`,
-            Line: docLine,
-          });
-        }
-        searchFrom = closeParen + 1;
-      }
-
-      // Wide table check (> 6 columns in portrait)
-      if (
-        trimmed.startsWith('|') &&
-        trimmed.includes('|', 1) &&
-        i + 1 < lines.length &&
-        this.isMarkdownTableSeparatorLine(lines[i + 1].trim())
-      ) {
-        const colCount = this.splitEscapedPipeRow(trimmed).filter((c) => c.length > 0).length;
-        if (colCount > 6 && orientation === 'portrait') {
-          hasWideTable = true;
-          issues.push({
-            Severity: 'warning',
-            Code: 'wide_table_portrait',
-            Message: `Table at line ${docLine} has ${colCount} columns; portrait pages may wrap tightly (landscape recommended).`,
-            Line: docLine,
-          });
-        }
-      }
-    }
-
-    const pendingSuggestions = (options?.Suggestions ?? []).filter((s) => s.Status === 'Pending');
-    const openComments = (options?.AnchoredThreads ?? []).filter((t) => t.Status === 'Open');
-
-    if (pendingSuggestions.length > 0 || openComments.length > 0) {
-      issues.push({
-        Severity: 'info',
-        Code: 'pending_review_markup',
-        Message: `${pendingSuggestions.length} pending suggestion${pendingSuggestions.length === 1 ? '' : 's'} and ${openComments.length} open comment thread${openComments.length === 1 ? '' : 's'} — choose "With Markup" to preserve redlines & comments in Word/PDF, or "Clean Final" to omit them.`,
-      });
-    }
-
-    const errorCount = issues.filter((i) => i.Severity === 'error').length;
-    const warningCount = issues.filter((i) => i.Severity === 'warning').length;
-    const infoCount = issues.filter((i) => i.Severity === 'info').length;
-
-    return {
-      Passed: errorCount === 0,
-      StrictFailed: Boolean(options?.Strict && errorCount > 0),
-      ErrorCount: errorCount,
-      WarningCount: warningCount,
-      InfoCount: infoCount,
-      PendingSuggestionsCount: pendingSuggestions.length,
-      OpenCommentsCount: openComments.length,
-      RecommendedOrientation: hasWideTable ? 'landscape' : orientation,
-      Stats: stats,
-      Issues: issues,
-    };
+    return RunDocumentExportPreflight(markdown, options);
   }
 
   /**
@@ -488,7 +163,7 @@ export class DocumentImportExportService {
   /**
    * Converts `.docx` binary bytes to Markdown AND returns a rich fidelity report,
    * restored `:::mj-block` directives, restored design preset config, and ingested
-   * Word tracked changes (`DocumentSuggestionItem[]`) & comments (`DocumentAnchoredThread[]`).
+   * Word tracked changes & comments.
    */
   public async ConvertDocxBytesToMarkdownWithReport(
     arrayBuffer: ArrayBuffer,
@@ -512,156 +187,7 @@ export class DocumentImportExportService {
     const mammothModule = mammothOverride ?? (await loadMammothModule());
     const html = await ConvertDocxToHtml(arrayBuffer, mammothModule);
     const baseMarkdown = await this.ConvertHtmlToMarkdown(html);
-
-    const rehydrated = RehydrateMjBlocksInMarkdown(baseMarkdown, inspection.MJBlocks);
-    let finalMarkdown = rehydrated.Markdown;
-
-    // Strip any exported watermark banner line if design preset carried a watermark
-    if (inspection.DesignConfig?.Watermark) {
-      const wmMarker = `[${inspection.DesignConfig.Watermark.toUpperCase()}]`;
-      const mdLines = finalMarkdown.split('\n');
-      if (mdLines.length > 0) {
-        const normalizedFirstLine = mdLines[0]
-          .trim()
-          .replace(/\\([[\]])/g, '$1')
-          .replace(/\*/g, '')
-          .trim();
-        if (normalizedFirstLine === wmMarker) {
-          finalMarkdown = mdLines.slice(1).join('\n').trimStart();
-        }
-      }
-    }
-
-    if (inspection.DesignConfig) {
-      finalMarkdown = ApplyDocumentDesignConfigToMarkdown(finalMarkdown, inspection.DesignConfig);
-    }
-
-    // Map Word tracked revisions into MJ Docs pending suggestions
-    const importedSuggestions: DocumentSuggestionItem[] = inspection.TrackedChanges.map((tc, index) => ({
-      SuggestionID: `docx-import-sug-${Date.now()}-${index + 1}`,
-      BlockID: `docx-para-${index + 1}`,
-      Quote: tc.ParagraphOriginalText.slice(0, 120),
-      AuthorName: tc.Author,
-      CreatedAt: tc.Date,
-      OriginalMarkdown: tc.ParagraphOriginalText,
-      ProposedMarkdown: tc.ParagraphProposedText,
-      Rationale: 'Imported from Word Track Changes',
-      Status: 'Pending',
-    }));
-
-    // Map Word margin comments into MJ Docs anchored comment threads
-    const importedComments: DocumentAnchoredThread[] = inspection.Comments.map((c, index) => ({
-      ConversationID: `docx-import-comment-${Date.now()}-${index + 1}`,
-      AnchorKey: 'doc-root',
-      AnchorLabel: c.QuotedText ? `Word Comment: "${c.QuotedText.slice(0, 48)}"` : 'Imported Word Comment',
-      QuotedText: c.QuotedText,
-      Status: 'Open',
-      AgentMode: 'comment',
-      CreatedAt: c.Date,
-      Messages: [
-        {
-          DetailID: `docx-import-msg-${index + 1}`,
-          UserName: c.Author,
-          Role: 'User',
-          Message: c.BodyText,
-          CreatedAt: c.Date,
-          Mentions: [],
-        },
-      ],
-    }));
-
-    const warnings: DocxImportFidelityWarning[] = [];
-    if (inspection.FootnotesCount > 0) {
-      warnings.push({
-        Code: 'footnotes_flattened',
-        Count: inspection.FootnotesCount,
-        Message: `${inspection.FootnotesCount} footnote${inspection.FootnotesCount === 1 ? '' : 's'} flattened inline`,
-      });
-    }
-    if (inspection.EndnotesCount > 0) {
-      warnings.push({
-        Code: 'endnotes_flattened',
-        Count: inspection.EndnotesCount,
-        Message: `${inspection.EndnotesCount} endnote${inspection.EndnotesCount === 1 ? '' : 's'} flattened inline`,
-      });
-    }
-    if (inspection.ChartsCount > 0) {
-      warnings.push({
-        Code: 'charts_omitted',
-        Count: inspection.ChartsCount,
-        Message: `${inspection.ChartsCount} native Word chart${inspection.ChartsCount === 1 ? '' : 's'} omitted`,
-      });
-    }
-    if (inspection.SmartArtCount > 0) {
-      warnings.push({
-        Code: 'smartart_omitted',
-        Count: inspection.SmartArtCount,
-        Message: `${inspection.SmartArtCount} SmartArt diagram${inspection.SmartArtCount === 1 ? '' : 's'} omitted`,
-      });
-    }
-    if (inspection.TextBoxesCount > 0) {
-      warnings.push({
-        Code: 'textboxes_flattened',
-        Count: inspection.TextBoxesCount,
-        Message: `${inspection.TextBoxesCount} text box${inspection.TextBoxesCount === 1 ? '' : 'es'} flattened`,
-      });
-    }
-    if (inspection.FloatingDrawingsCount > 0) {
-      warnings.push({
-        Code: 'floating_layout_simplified',
-        Count: inspection.FloatingDrawingsCount,
-        Message: `${inspection.FloatingDrawingsCount} floating graphic${inspection.FloatingDrawingsCount === 1 ? '' : 's'} placed inline`,
-      });
-    }
-
-    const mdStats = ComputeDocumentStats(finalMarkdown);
-    const tableLinesCount = finalMarkdown
-      .split('\n')
-      .filter((l, idx, arr) => l.trim().startsWith('|') && idx + 1 < arr.length && this.isMarkdownTableSeparatorLine(arr[idx + 1].trim())).length;
-
-    const summaryParts: string[] = [];
-    summaryParts.push(`${mdStats.HeadingCount} heading${mdStats.HeadingCount === 1 ? '' : 's'}`);
-    if (tableLinesCount > 0) {
-      summaryParts.push(`${tableLinesCount} table${tableLinesCount === 1 ? '' : 's'}`);
-    }
-    if (rehydrated.RestoredCount > 0) {
-      summaryParts.push(
-        `${rehydrated.RestoredCount} live MJ block${rehydrated.RestoredCount === 1 ? '' : 's'} restored`,
-      );
-    }
-    if (importedSuggestions.length > 0) {
-      summaryParts.push(
-        `${importedSuggestions.length} Word tracked change${importedSuggestions.length === 1 ? '' : 's'} → Suggestions`,
-      );
-    }
-    if (importedComments.length > 0) {
-      summaryParts.push(
-        `${importedComments.length} Word comment${importedComments.length === 1 ? '' : 's'} imported`,
-      );
-    }
-    if (inspection.DesignConfig?.PresetID) {
-      summaryParts.push(`preset "${GetDocumentDesignPreset(inspection.DesignConfig.PresetID).Name}" restored`);
-    }
-    const warningClause = warnings.length > 0 ? ` · Note: ${warnings.map((w) => w.Message).join(', ')}` : '';
-    const summaryText = `Imported "${fileName}": ${summaryParts.join(', ')}${warningClause}.`;
-
-    return {
-      Markdown: finalMarkdown,
-      Report: {
-        FileName: fileName,
-        HeadingsCount: mdStats.HeadingCount,
-        TablesCount: tableLinesCount,
-        RestoredMjBlocksCount: rehydrated.RestoredCount,
-        ImportedTrackedChangesCount: importedSuggestions.length,
-        ImportedCommentsCount: importedComments.length,
-        RestoredDesignPresetID: inspection.DesignConfig?.PresetID ?? null,
-        Warnings: warnings,
-        SummaryText: summaryText,
-      },
-      ImportedSuggestions: importedSuggestions,
-      ImportedComments: importedComments,
-      RestoredDesignConfig: inspection.DesignConfig,
-    };
+    return BuildDocxImportFidelityResult(baseMarkdown, inspection, fileName);
   }
 
   /**
@@ -792,7 +318,6 @@ export class DocumentImportExportService {
     );
     const exportedBlocks: DocumentBlockSpec[] = [];
 
-    // Prepare pending suggestions and open comments when exporting in 'markup' mode
     const pendingSuggestions =
       exportMode === 'markup'
         ? (options?.Suggestions ?? []).filter((s) => s.Status === 'Pending')
@@ -826,62 +351,42 @@ export class DocumentImportExportService {
       rawLine: string,
       sug: DocumentSuggestionItem,
     ): Array<DocxModule.ParagraphChild> => {
-      const origNorm = normalizeForMatch(sug.OriginalMarkdown);
-      const propNorm = normalizeForMatch(sug.ProposedMarkdown);
-      const origTokens = tokenizeWordsForDiff(origNorm);
-      const propTokens = tokenizeWordsForDiff(propNorm);
-      const diffOps = ComputeBoundedSequenceDiff(
-        origTokens,
-        propTokens,
-        (a, b) => a === b,
-        (s) => s,
+      const spans = BuildWordTrackedDiffSpans(
+        sug.OriginalMarkdown,
+        sug.ProposedMarkdown,
+        StripDocRecordLinksToPlainText,
       );
-      const runs: Array<DocxModule.ParagraphChild> = [];
-      const dateStr = sug.CreatedAt || new Date().toISOString();
-      const author = sug.AuthorName || 'MJ Reviewer';
-
-      if (diffOps.length === 0) {
+      if (spans.length === 0) {
         return this.parseInlineTextRuns(docx, rawLine, preset.BodyFont, preset.BodyFontSizePt);
       }
-
-      // Coalesce adjacent equal/delete/insert spans for clean Word Track Changes output
-      const coalesced: Array<{ kind: 'equal' | 'delete' | 'insert'; text: string }> = [];
-      for (const op of diffOps) {
-        const text = op.Kind === 'insert' ? (propTokens[op.NewIndex] ?? '') : (origTokens[op.OldIndex] ?? '');
-        if (!text) continue;
-        const prev = coalesced[coalesced.length - 1];
-        if (prev && prev.kind === op.Kind) {
-          prev.text += text;
-        } else {
-          coalesced.push({ kind: op.Kind, text });
-        }
-      }
-
-      for (const span of coalesced) {
-        if (span.kind === 'equal') {
+      const dateStr = sug.CreatedAt || new Date().toISOString();
+      const author = sug.AuthorName || 'MJ Reviewer';
+      const runs: Array<DocxModule.ParagraphChild> = [];
+      for (const span of spans) {
+        if (span.Kind === 'equal') {
           runs.push(
             new TextRun({
-              text: span.text,
+              text: span.Text,
               font: preset.BodyFont,
               size: Math.round(preset.BodyFontSizePt * 2),
             }),
           );
-        } else if (span.kind === 'delete') {
+        } else if (span.Kind === 'delete') {
           runs.push(
             new DeletedTextRun({
               id: revisionSeq++,
-              text: span.text,
+              text: span.Text,
               author,
               date: dateStr,
               font: preset.BodyFont,
               size: Math.round(preset.BodyFontSizePt * 2),
             }),
           );
-        } else if (span.kind === 'insert') {
+        } else {
           runs.push(
             new InsertedTextRun({
               id: revisionSeq++,
-              text: span.text,
+              text: span.Text,
               author,
               date: dateStr,
               font: preset.BodyFont,
@@ -900,15 +405,15 @@ export class DocumentImportExportService {
       if (commentDefs.length === 0) {
         return runs;
       }
-      const normLine = normalizeForMatch(plainLine).toLowerCase();
+      const normLine = NormalizeMarkdownForMatch(plainLine, StripDocRecordLinksToPlainText).toLowerCase();
       if (!normLine) {
         return runs;
       }
       const matchedIds: number[] = [];
       for (const c of commentDefs) {
         if (c.matched) continue;
-        const quote = normalizeForMatch(c.thread.QuotedText).toLowerCase();
-        const label = normalizeForMatch(c.thread.AnchorLabel).toLowerCase();
+        const quote = NormalizeMarkdownForMatch(c.thread.QuotedText, StripDocRecordLinksToPlainText).toLowerCase();
+        const label = NormalizeMarkdownForMatch(c.thread.AnchorLabel, StripDocRecordLinksToPlainText).toLowerCase();
         if (
           (quote.length >= 4 && (normLine.includes(quote) || quote.includes(normLine))) ||
           (label.length >= 4 && normLine.includes(label))
@@ -929,7 +434,7 @@ export class DocumentImportExportService {
       if (pendingSuggestions.length === 0) {
         return null;
       }
-      const normLine = normalizeForMatch(lineText);
+      const normLine = NormalizeMarkdownForMatch(lineText, StripDocRecordLinksToPlainText);
       if (!normLine) {
         return null;
       }
@@ -937,7 +442,7 @@ export class DocumentImportExportService {
         if (matchedSuggestionIds.has(sug.SuggestionID)) {
           continue;
         }
-        const origNorm = normalizeForMatch(sug.OriginalMarkdown);
+        const origNorm = NormalizeMarkdownForMatch(sug.OriginalMarkdown, StripDocRecordLinksToPlainText);
         if (origNorm && (origNorm === normLine || origNorm.includes(normLine) || normLine.includes(origNorm))) {
           matchedSuggestionIds.add(sug.SuggestionID);
           return sug;
@@ -948,7 +453,6 @@ export class DocumentImportExportService {
 
     const children: Array<DocxModule.Paragraph | DocxModule.Table> = [];
 
-    // Optional watermark banner at top of document body when specified
     if (designConfig.Watermark) {
       children.push(
         new Paragraph({
@@ -1054,8 +558,7 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Horizontal rule
-      if (isHorizontalRuleLine(trimmed)) {
+      if (IsHorizontalRuleLine(trimmed)) {
         children.push(
           new Paragraph({
             border: {
@@ -1069,8 +572,7 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Heading
-      if (isMarkdownHeadingLine(trimmed)) {
+      if (IsMarkdownHeadingLine(trimmed)) {
         let level = 0;
         while (level < trimmed.length && level < 6 && trimmed[level] === '#') {
           level++;
@@ -1096,27 +598,25 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Markdown table
       if (
         trimmed.startsWith('|') &&
         trimmed.includes('|', 1) &&
         (trimmed.endsWith('|') ||
           (lineIdx + 1 < lines.length &&
-            this.isMarkdownTableSeparatorLine(lines[lineIdx + 1].trim())))
+            IsMarkdownTableSeparatorLine(lines[lineIdx + 1].trim())))
       ) {
         const tableLines: string[] = [];
         while (lineIdx < lines.length && lines[lineIdx].trim().startsWith('|')) {
           tableLines.push(lines[lineIdx].trim());
           lineIdx++;
         }
-        const parsedTable = this.parseMarkdownTableLines(tableLines);
+        const parsedTable = ParseMarkdownTableLines(tableLines);
         if (parsedTable.headers.length > 0) {
           children.push(this.buildDocxTableFromCells(docx, parsedTable.headers, parsedTable.rows, preset));
         }
         continue;
       }
 
-      // Fenced code block
       if (trimmed.startsWith('```')) {
         const codeLines: string[] = [];
         lineIdx++;
@@ -1147,8 +647,7 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Bullet / task list
-      const bulletParsed = parseBulletListLine(trimmed);
+      const bulletParsed = ParseBulletListLine(trimmed);
       if (bulletParsed) {
         const plain = StripDocRecordLinksToPlainText(`${bulletParsed.checkbox}${bulletParsed.body}`);
         const matchedSug = findMatchingSuggestion(trimmed);
@@ -1165,8 +664,7 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Ordered list
-      const orderedParsed = parseOrderedListPrefix(trimmed);
+      const orderedParsed = ParseOrderedListPrefix(trimmed);
       if (orderedParsed) {
         const plainBody = StripDocRecordLinksToPlainText(orderedParsed.body);
         const matchedSug = findMatchingSuggestion(trimmed);
@@ -1192,7 +690,6 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Blockquote / callout
       if (trimmed.startsWith('>')) {
         const quoteText = StripDocRecordLinksToPlainText(trimmed.slice(1).trimStart());
         children.push(
@@ -1217,7 +714,6 @@ export class DocumentImportExportService {
         continue;
       }
 
-      // Standard paragraph
       const plainPara = StripDocRecordLinksToPlainText(trimmed);
       const matchedSug = findMatchingSuggestion(trimmed);
       const baseRuns = matchedSug
@@ -1232,7 +728,6 @@ export class DocumentImportExportService {
       lineIdx++;
     }
 
-    // Append any unmatched pending suggestions in markup mode so none are silently dropped
     const unmatchedSuggestions = pendingSuggestions.filter((s) => !matchedSuggestionIds.has(s.SuggestionID));
     if (unmatchedSuggestions.length > 0) {
       children.push(
@@ -1259,7 +754,6 @@ export class DocumentImportExportService {
       }
     }
 
-    // Attach any unmatched document-level comments onto the first paragraph so Word displays them in the margin
     const unmatchedComments = commentDefs.filter((c) => !c.matched);
     if (unmatchedComments.length > 0) {
       const anchorRuns: Array<DocxModule.ParagraphChild> = [
@@ -1456,57 +950,17 @@ export class DocumentImportExportService {
   }
 
   /**
-   * Builds trusted print stylesheet CSS synchronized with the document's active design preset,
-   * page size, orientation, watermark, and clean-vs-markup redline styling.
+   * Builds trusted print stylesheet CSS synchronized with the document's active design preset.
    */
   public BuildPrintablePdfCss(
     designConfig: DocumentDesignConfig,
     exportMode: DocExportMode = 'clean',
   ): string {
-    const preset = GetDocumentDesignPreset(designConfig.PresetID);
-    const safeOrientation: 'landscape' | 'portrait' =
-      designConfig.Orientation === 'landscape' ? 'landscape' : 'portrait';
-    const safePageSize = designConfig.PageSize === 'a4' ? 'A4' : 'letter';
-    const headingBorder = preset.HeadingUnderline
-      ? `border-bottom: 1.5px solid #${preset.AccentHex}; padding-bottom: 4px;`
-      : '';
-
-    const rules: string[] = [
-      `@page { size: ${safePageSize} ${safeOrientation}; margin: ${preset.MarginMm}mm; }`,
-      `body { font-family: ${preset.BodyFont}; line-height: ${preset.LineHeight}; font-size: ${preset.BodyFontSizePt}pt; color: #111827; margin: 0; }`,
-      `h1, h2, h3, h4 { font-family: ${preset.HeadingFont}; color: #${preset.PrimaryHex}; margin-top: 1.35em; margin-bottom: 0.45em; font-weight: 700; page-break-after: avoid; }`,
-      `h1 { font-size: 1.8em; ${headingBorder} }`,
-      `h2 { font-size: 1.35em; ${headingBorder} }`,
-      'table { border-collapse: collapse; width: 100%; margin: 12px 0; page-break-inside: auto; }',
-      'tr { page-break-inside: avoid; }',
-      `th, td { border: 1px solid rgba(15, 23, 42, 0.2); padding: 6px 10px; text-align: left; }`,
-      `th { background: #${preset.TableHeaderBgHex}; color: #${preset.PrimaryHex}; font-weight: 600; }`,
-      `tbody tr:nth-child(even) td { background: #${preset.TableStripeBgHex}; }`,
-      `pre, code { font-family: ${preset.MonoFont}; background: #${preset.TableStripeBgHex}; border-radius: 4px; }`,
-      'pre { padding: 10px 12px; overflow-x: auto; border: 1px solid rgba(15, 23, 42, 0.12); }',
-      `blockquote { border-left: 3.5px solid #${preset.AccentHex}; margin: 12px 0; padding: 8px 14px; background: #${preset.CalloutBgHex}; }`,
-      `.mj-print-header { display: flex; justify-content: space-between; align-items: center; font-size: 9pt; color: #${preset.MutedHex}; border-bottom: 1px solid rgba(15, 23, 42, 0.14); padding-bottom: 6px; margin-bottom: 14px; }`,
-      `.mj-print-watermark { display: inline-block; font-size: 8.5pt; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #${preset.AccentHex}; border: 1px solid #${preset.AccentHex}; border-radius: 4px; padding: 1px 6px; }`,
-      `.mj-print-footer { margin-top: 24px; padding-top: 8px; border-top: 1px solid rgba(15, 23, 42, 0.14); font-size: 8.5pt; color: #${preset.MutedHex}; display: flex; justify-content: space-between; }`,
-      '.mj-print-block { border: 1px solid rgba(15, 23, 42, 0.16); border-radius: 6px; padding: 10px 14px; margin: 12px 0; page-break-inside: avoid; }',
-    ];
-
-    if (exportMode === 'markup') {
-      rules.push(
-        'ins.mj-print-ins { background: #dcfce7; color: #166534; text-decoration: underline; padding: 0 2px; border-radius: 2px; }',
-        'del.mj-print-del { background: #fee2e2; color: #991b1b; text-decoration: line-through; padding: 0 2px; border-radius: 2px; }',
-        `.mj-print-markup-meta { font-size: 8.5pt; color: #${preset.MutedHex}; margin: 2px 0 8px; }`,
-        `.mj-print-comments-section { margin-top: 24px; padding-top: 12px; border-top: 1.5px solid #${preset.AccentHex}; }`,
-        `.mj-print-comment-card { background: #${preset.CalloutBgHex}; border-left: 3px solid #${preset.AccentHex}; padding: 8px 12px; margin: 8px 0; border-radius: 4px; page-break-inside: avoid; }`,
-      );
-    }
-
-    return rules.join('\n');
+    return BuildDocumentPrintablePdfCss(designConfig, exportMode);
   }
 
   /**
-   * Prints a sanitized HTML document inside an isolated `<iframe sandbox="allow-modals">`
-   * with strict CSP metadata, preset-aligned print CSS, and escaped title (P0-19).
+   * Prints a sanitized HTML document inside an isolated `<iframe sandbox="allow-modals">`.
    */
   public ExportPrintablePdf(
     renderedHtml: string,
@@ -1565,87 +1019,35 @@ export class DocumentImportExportService {
     colorHex?: string,
   ): Array<DocxModule.TextRun | DocxModule.ExternalHyperlink> {
     const { TextRun, ExternalHyperlink } = docx;
-    const runs: Array<DocxModule.TextRun | DocxModule.ExternalHyperlink> = [];
     const sizeHalfPt = Math.round(fontSizePt * 2);
     const baseRunOpts = {
       ...(fontFamily ? { font: fontFamily } : {}),
       size: sizeHalfPt,
       ...(colorHex ? { color: colorHex } : {}),
     };
-    const tokenRegex = /(\*\*([^*]+)\*\*|\*([^*]+)\*|~~([^~]+)~~|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = tokenRegex.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        runs.push(new TextRun({ text: text.slice(lastIndex, match.index), ...baseRunOpts }));
+    const tokens = TokenizeInlineMarkdownRuns(text);
+    return tokens.map((tok) => {
+      switch (tok.Kind) {
+        case 'bold':
+          return new TextRun({ text: tok.Text, bold: true, ...baseRunOpts });
+        case 'italic':
+          return new TextRun({ text: tok.Text, italics: true, ...baseRunOpts });
+        case 'strike':
+          return new TextRun({ text: tok.Text, strike: true, ...baseRunOpts });
+        case 'code':
+          return new TextRun({ text: tok.Text, font: 'Courier New', size: Math.max(18, sizeHalfPt - 2) });
+        case 'link':
+          if (ExternalHyperlink) {
+            return new ExternalHyperlink({
+              link: tok.Url,
+              children: [new TextRun({ text: tok.Text, style: 'Hyperlink', ...baseRunOpts })],
+            });
+          }
+          return new TextRun({ text: tok.Text, ...baseRunOpts });
+        default:
+          return new TextRun({ text: tok.Text, ...baseRunOpts });
       }
-      if (match[2] !== undefined) {
-        runs.push(new TextRun({ text: match[2], bold: true, ...baseRunOpts }));
-      } else if (match[3] !== undefined) {
-        runs.push(new TextRun({ text: match[3], italics: true, ...baseRunOpts }));
-      } else if (match[4] !== undefined) {
-        runs.push(new TextRun({ text: match[4], strike: true, ...baseRunOpts }));
-      } else if (match[5] !== undefined) {
-        runs.push(new TextRun({ text: match[5], font: 'Courier New', size: Math.max(18, sizeHalfPt - 2) }));
-      } else if (match[6] !== undefined && match[7] !== undefined && ExternalHyperlink) {
-        runs.push(
-          new ExternalHyperlink({
-            link: match[7],
-            children: [new TextRun({ text: match[6], style: 'Hyperlink', ...baseRunOpts })],
-          }),
-        );
-      } else if (match[6] !== undefined) {
-        runs.push(new TextRun({ text: match[6], ...baseRunOpts }));
-      }
-      lastIndex = tokenRegex.lastIndex;
-    }
-    if (lastIndex < text.length) {
-      runs.push(new TextRun({ text: text.slice(lastIndex), ...baseRunOpts }));
-    }
-    return runs.length > 0 ? runs : [new TextRun({ text, ...baseRunOpts })];
-  }
-
-  private isMarkdownTableSeparatorLine(line: string): boolean {
-    const cells = this.splitEscapedPipeRow(line);
-    return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
-  }
-
-  private splitEscapedPipeRow(line: string): string[] {
-    let trimmed = line.trim();
-    if (trimmed.startsWith('|')) {
-      trimmed = trimmed.slice(1);
-    }
-    if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
-      trimmed = trimmed.slice(0, -1);
-    }
-    const cells: string[] = [];
-    let current = '';
-    for (let i = 0; i < trimmed.length; i++) {
-      const ch = trimmed[i];
-      if (ch === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === '|') {
-        current += '|';
-        i++;
-        continue;
-      }
-      if (ch === '|') {
-        cells.push(current.trim());
-        current = '';
-        continue;
-      }
-      current += ch;
-    }
-    cells.push(current.trim());
-    return cells;
-  }
-
-  private parseMarkdownTableLines(lines: string[]): { headers: string[]; rows: string[][] } {
-    if (lines.length === 0) {
-      return { headers: [], rows: [] };
-    }
-    const headers = this.splitEscapedPipeRow(lines[0]);
-    const bodyStart = lines.length > 1 && this.isMarkdownTableSeparatorLine(lines[1]) ? 2 : 1;
-    const rows = lines.slice(bodyStart).map((line) => this.splitEscapedPipeRow(line));
-    return { headers, rows };
+    });
   }
 
   private buildDocxTable(
@@ -1753,7 +1155,6 @@ export class DocumentImportExportService {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = fileName;
-    // Append inside an active modal <dialog> when one is open so browser inertness never blocks the download click
     const hostContainer = document.querySelector('dialog:modal') ?? document.body;
     hostContainer.appendChild(anchor);
     anchor.click();

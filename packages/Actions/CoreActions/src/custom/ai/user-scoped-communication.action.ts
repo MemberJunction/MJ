@@ -893,11 +893,15 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             ...base,
             ReasonCode: 'AGENT_NOT_BOUND',
             Message: message,
-            StructuredError: BuildPolicyBlockedStructuredError({
-                Message: message,
-                PolicyField: 'ConnectedAccountBinding',
-                UserActionMessage: message,
-            }),
+            StructuredError: {
+                ...BuildPolicyBlockedStructuredError({
+                    Message: message,
+                    PolicyField: 'ConnectedAccountBinding',
+                    UserActionMessage: message,
+                }),
+                ProviderSlug: AccountTypeCode ?? undefined,
+                AccountTypeCode: AccountTypeCode ?? undefined,
+            },
             ActionableCommand: BuildOpenConnectedAccountsCommand({
                 AgentId: TargetAgentId,
                 AgentName,
@@ -1054,6 +1058,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     }): MailboxGateDecision {
         const deniedTypeCode = MapCommunicationProviderToAccountTypeCode(params.ProviderName) || undefined;
         const isTokenIssue = /expired|revoked|token_unavailable/i.test(params.Reason);
+        const isBindingDenial = /not_bound|binding_disabled|binding_scope/i.test(params.Reason);
         const deniedMessage = `Personal delegated OAuth connection for '${params.ProviderName}' was denied (${params.Reason}); enterprise credential fallback is blocked.`;
         return {
             Allowed: false,
@@ -1077,11 +1082,21 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                       AccountTypeCode: deniedTypeCode,
                       RemediationKind: 'reauthenticate_account',
                   }
-                : BuildPolicyBlockedStructuredError({
-                      Message: deniedMessage,
-                      PolicyField: 'ConnectedAccountAccess',
-                      UserActionMessage: deniedMessage,
-                  }),
+                : isBindingDenial
+                  ? {
+                        ...BuildPolicyBlockedStructuredError({
+                            Message: deniedMessage,
+                            PolicyField: 'ConnectedAccountBinding',
+                            UserActionMessage: `Grant this agent access to your ${ResolveProviderDisplayLabel(params.ProviderName)} account to continue.`,
+                        }),
+                        ProviderSlug: deniedTypeCode,
+                        AccountTypeCode: deniedTypeCode,
+                    }
+                  : BuildPolicyBlockedStructuredError({
+                        Message: deniedMessage,
+                        PolicyField: 'ConnectedAccountAccess',
+                        UserActionMessage: deniedMessage,
+                    }),
         };
     }
 

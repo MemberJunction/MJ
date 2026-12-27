@@ -57,6 +57,7 @@ export interface MyConnectedAccountItem {
     IsActive: boolean;
     NeedsAttention: boolean;
     IsOrgDisabled: boolean;
+    IsPolicyBlocked: boolean;
     BindingCount: number;
     BindingsSummaryLabel: string;
     CanReconnect: boolean;
@@ -77,7 +78,7 @@ export interface MyConnectedAccountsResult {
 export interface AdminConnectorCardViewModel {
     Type: ConnectedAccountTypeCatalogItem;
     ReadinessStatus: 'ready' | 'needs-setup' | 'disabled';
-    StatusLabel: 'Ready' | 'Missing OAuth Credentials' | 'Disabled for Org';
+    StatusLabel: 'Ready' | 'Missing OAuth Credentials' | 'Blocked by Org Policy' | 'Disabled for Org';
     PersonalConnectionCount: number;
     ActivePersonalConnectionCount: number;
 }
@@ -180,8 +181,10 @@ export function BuildMyConnectedAccountItems(
             'Personal account';
         const isConnectedStatus = acct.Status === 'Connected';
         const isOrgDisabled = Boolean(type && !type.EnabledForOrg);
-        const isActive = isConnectedStatus && !isOrgDisabled;
-        const statusTone = isConnectedStatus ? (isOrgDisabled ? 'warn' : 'success') : accountStatusTone(acct.Status);
+        const isPolicyBlocked = Boolean(type && type.EnabledForOrg && type.PolicyAllowed === false);
+        const isBlockedByOrg = isOrgDisabled || isPolicyBlocked;
+        const isActive = isConnectedStatus && !isBlockedByOrg;
+        const statusTone = isConnectedStatus ? (isBlockedByOrg ? 'warn' : 'success') : accountStatusTone(acct.Status);
         const workSurfaces = BuildAccountWorkSurfaceItems(
             acct,
             type,
@@ -205,6 +208,7 @@ export function BuildMyConnectedAccountItems(
             IsActive: isActive,
             NeedsAttention: !isActive,
             IsOrgDisabled: isOrgDisabled,
+            IsPolicyBlocked: isPolicyBlocked,
             BindingCount: bindingCount,
             BindingsSummaryLabel: bindingCount === 0 ? 'No agent bindings' : `${bindingCount} bound`,
             CanReconnect: canReconnectAccountType(type),
@@ -249,6 +253,7 @@ export function BuildMyConnectedAccountItems(
                 item.IdentityText,
                 item.Status,
                 item.IsOrgDisabled ? 'disabled for org' : '',
+                item.IsPolicyBlocked ? 'blocked by org policy' : '',
                 ...item.WorkSurfaces.map((s) => `${s.Name} ${s.Category}`),
             ]
                 .join(' ')
@@ -287,11 +292,12 @@ export function GroupAdminAccountTypeCards(
         if (type.Status !== 'Active') {
             continue;
         }
+        const isPolicyBlocked = type.PolicyAllowed === false;
         const readinessStatus: AdminConnectorCardViewModel['ReadinessStatus'] = !type.EnabledForOrg
             ? 'disabled'
-            : type.Configured
-              ? 'ready'
-              : 'needs-setup';
+            : isPolicyBlocked || !type.Configured
+              ? 'needs-setup'
+              : 'ready';
         if (categoryFilter && categoryFilter !== 'all' && type.Category.toLowerCase() !== categoryFilter) {
             continue;
         }
@@ -319,9 +325,11 @@ export function GroupAdminAccountTypeCards(
         const statusLabel: AdminConnectorCardViewModel['StatusLabel'] =
             readinessStatus === 'ready'
                 ? 'Ready'
-                : readinessStatus === 'needs-setup'
-                  ? 'Missing OAuth Credentials'
-                  : 'Disabled for Org';
+                : readinessStatus === 'disabled'
+                  ? 'Disabled for Org'
+                  : isPolicyBlocked
+                    ? 'Blocked by Org Policy'
+                    : 'Missing OAuth Credentials';
 
         const bucket = cardsByCategory.get(type.Category) ?? [];
         bucket.push({
@@ -424,7 +432,7 @@ export function BuildAdminConnectorsFilterFields(
             chipOptions: [
                 { text: 'All', value: 'all' },
                 { text: 'Ready', value: 'ready' },
-                { text: 'Missing OAuth Credentials', value: 'needs-setup' },
+                { text: 'Needs Setup', value: 'needs-setup' },
                 { text: 'Disabled for Org', value: 'disabled' },
             ],
         },
