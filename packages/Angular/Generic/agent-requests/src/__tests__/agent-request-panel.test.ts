@@ -46,9 +46,13 @@ vi.mock('@memberjunction/core-entities', () => ({
     UserInfoEngine: { Instance: { GetSetting: vi.fn().mockReturnValue(null), SetSettingDebounced: vi.fn() } },
 }));
 
-vi.mock('@memberjunction/global', () => ({
-    UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
-}));
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
+    };
+});
 
 vi.mock('@memberjunction/ng-notifications', () => ({
     MJNotificationService: class { CreateSimpleNotification = vi.fn(); },

@@ -103,6 +103,10 @@ export interface DesktopControlHostManagerOptions {
     readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
     readonly StateStore?: DesktopStateStore;
     readonly AuditSink?: DesktopControlAuditSink;
+    /** Decision D1: must be explicitly `true` to enable desktop OS control; defaults to `false`. */
+    readonly DesktopControlEnabled?: boolean;
+    /** Active brand display name used to title overlay windows and exclude them from relocation. */
+    readonly AppName?: string;
     readonly ManagedPolicy?: EnterpriseManagedPolicy | null;
     readonly PreloadScriptPath?: string;
     readonly BorderOverlayUrl?: string;
@@ -128,6 +132,9 @@ export class DesktopControlHostManager {
     private readonly shortcutHost: ElectronGlobalShortcutHost;
     private readonly stateStore?: DesktopStateStore;
     private readonly auditSink?: DesktopControlAuditSink;
+    private readonly desktopControlEnabled: boolean;
+    private readonly appName: string;
+    private readonly ownOverlayWindowTitles: ReadonlySet<string>;
     private readonly preloadScriptPath?: string;
     private readonly borderOverlayUrl: string;
     private readonly controlHudUrl: string;
@@ -174,6 +181,9 @@ export class DesktopControlHostManager {
         this.shortcutHost = options.GlobalShortcutHost;
         this.stateStore = options.StateStore;
         this.auditSink = options.AuditSink;
+        this.desktopControlEnabled = options.DesktopControlEnabled === true;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
+        this.ownOverlayWindowTitles = buildOwnOverlayWindowTitleSet(this.appName);
         this.preloadScriptPath = options.PreloadScriptPath;
         this.borderOverlayUrl = options.BorderOverlayUrl ?? DEFAULT_CONTROL_BORDER_URL;
         this.controlHudUrl = options.ControlHudUrl ?? DEFAULT_CONTROL_HUD_URL;
@@ -186,11 +196,28 @@ export class DesktopControlHostManager {
         this.onConsentRequested = options.OnConsentRequested;
         this.onAuditEntry = options.OnAuditEntry;
 
+        const effectivePolicy = this.enforceDesktopControlGatePolicy(options.ManagedPolicy ?? null);
         this.leaseManager = new ControlLeaseManager({
-            ManagedPolicy: options.ManagedPolicy ?? null,
+            ManagedPolicy: effectivePolicy,
             Clock: this.clock,
         });
-        this.sensitiveGuard = buildSensitiveGuardFromPolicy(options.ManagedPolicy ?? null);
+        this.sensitiveGuard = buildSensitiveGuardFromPolicy(effectivePolicy);
+    }
+
+    /** Returns `true` only when Decision D1 opt-in desktop control is explicitly enabled. */
+    public get DesktopControlEnabled(): boolean {
+        return this.desktopControlEnabled;
+    }
+
+    private enforceDesktopControlGatePolicy(policy: EnterpriseManagedPolicy | null): EnterpriseManagedPolicy | null {
+        if (this.desktopControlEnabled) {
+            return policy;
+        }
+        return {
+            ...(policy ?? {}),
+            AllowDesktopControl: false,
+            LockedSupportPermissionCeiling: 'Disabled',
+        };
     }
 
     /** Returns the full-monitor border overlay window handle if currently created and alive. */
@@ -249,8 +276,9 @@ export class DesktopControlHostManager {
 
     /** Updates the MDM managed policy at runtime and refreshes Sensitive-App Guard + active lease. */
     public async UpdateManagedPolicy(policy: EnterpriseManagedPolicy | null): Promise<DesktopControlStateSnapshot> {
-        this.leaseManager.SetManagedPolicy(policy);
-        this.sensitiveGuard = buildSensitiveGuardFromPolicy(policy);
+        const effectivePolicy = this.enforceDesktopControlGatePolicy(policy);
+        this.leaseManager.SetManagedPolicy(effectivePolicy);
+        this.sensitiveGuard = buildSensitiveGuardFromPolicy(effectivePolicy);
         if (!this.leaseManager.GetActiveLease()) {
             this.stopActiveSafetyGuards();
             await this.syncOverlayWindows();
@@ -1171,7 +1199,7 @@ export class DesktopControlHostManager {
                 return {};
             case 'moveActiveWindowToDisplay': {
                 const bounds = this.sharedDisplayBounds;
-                if (!bounds || isOwnDesktopOverlayWindow(activeWindow, this.ownProcessId)) {
+                if (!bounds || isOwnDesktopOverlayWindow(activeWindow, this.ownProcessId, this.ownOverlayWindowTitles)) {
                     return {
                         ActiveWindow: activeWindow,
                         WindowMoved: false,
@@ -1392,7 +1420,7 @@ export class DesktopControlHostManager {
         }
         const bounds = targetDisplay.Bounds;
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Desktop Control Indicator',
+            Title: `${this.appName} Desktop Control Indicator`,
             Width: bounds.Width,
             Height: bounds.Height,
             X: bounds.X,
@@ -1434,7 +1462,7 @@ export class DesktopControlHostManager {
         }
         const bounds = this.computeHudBounds(targetDisplay);
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Desktop Control HUD',
+            Title: `${this.appName} Desktop Control HUD`,
             Width: bounds.Width,
             Height: bounds.Height,
             X: bounds.X,
@@ -1790,17 +1818,26 @@ function describeSafeAction(request: DesktopControlActionRequest): string {
     }
 }
 
-const OWN_OVERLAY_WINDOW_TITLES = new Set([
-    'memberjunction desktop control indicator',
-    'memberjunction desktop control hud',
-]);
+function buildOwnOverlayWindowTitleSet(appName: string): ReadonlySet<string> {
+    const normalized = appName.trim().toLowerCase();
+    return new Set([
+        'memberjunction desktop control indicator',
+        'memberjunction desktop control hud',
+        `${normalized} desktop control indicator`,
+        `${normalized} desktop control hud`,
+    ]);
+}
 
-function isOwnDesktopOverlayWindow(target: DesktopActiveWindowInfo, ownProcessId: number): boolean {
+function isOwnDesktopOverlayWindow(
+    target: DesktopActiveWindowInfo,
+    ownProcessId: number,
+    ownOverlayTitles: ReadonlySet<string>
+): boolean {
     if (typeof target.ProcessId === 'number' && ownProcessId > 0 && target.ProcessId === ownProcessId) {
         return true;
     }
     const title = (target.WindowTitle ?? '').trim().toLowerCase();
-    return OWN_OVERLAY_WINDOW_TITLES.has(title);
+    return ownOverlayTitles.has(title);
 }
 
 const UNGROUNDED_SURFACE_APPS = new Set(['windowserver', 'dock', 'com.apple.dock', 'explorer.exe', 'desktop']);

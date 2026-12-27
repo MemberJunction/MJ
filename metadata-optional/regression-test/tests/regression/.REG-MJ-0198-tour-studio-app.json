@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0198-tour-studio-dashboard-load.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,tour-studio",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "D9E4D498-252C-466C-B005-08F7B3EE154A"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.384Z",
+    "checksum": "04273bcef1b1a1cce4fa559f5fb86bf65fd160caf5c0ddad9f8ee0b79e2c2abc"
   }
 }

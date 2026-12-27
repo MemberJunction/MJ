@@ -1,4 +1,5 @@
 ---
+"@memberjunction/artifacts-core": patch
 "@memberjunction/financial-math": patch
 "@memberjunction/core-entities": patch
 "@memberjunction/predictive-studio-sidecar": patch

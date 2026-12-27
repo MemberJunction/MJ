@@ -45,6 +45,18 @@ export interface LogprobHealTarget {
     Options?: LogprobElementSelectorOptions;
 }
 
+/** Select an active model by name or API name and optionally a vendor by name, ignoring case. */
+export interface PromptModelOverride {
+    Model: string;
+    Vendor?: string;
+}
+
+// Generation keys match the existing serialized test configuration and prompt runner settings.
+export interface PromptGeneration {
+    temperature?: number; // case-violation-ok-legacy-back-compat: stored generation.temperature
+    effortLevel?: number | string; // case-violation-ok-legacy-back-compat: stored generation.effortLevel
+}
+
 // ─── Prompt Entity Reference ──────────────────────────────────────
 /**
  * Lightweight reference to an MJ AI Prompt entity.
@@ -161,13 +173,18 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      */
     public OmitMediaInOutput?: boolean;
 
-    /**
-     * Per-test controller generation overrides threaded into the
-     * controller `AIPromptParams` — `temperature` (rides `additionalParameters`)
-     * and `effortLevel` (1–100). The determinism knobs for pinned regression
-     * runs (e.g. `temperature: 0`). Judge generation is unaffected.
-     */
-    public ControllerGeneration?: { temperature?: number; effortLevel?: number };
+    /** Controller temperature and effort level (1–100 or a provider level such as "minimal"). */
+    public ControllerGeneration?: PromptGeneration;
+
+    /** Generation settings for the judge, including the replay verdict. */
+    public JudgeGeneration?: PromptGeneration;
+
+    /** Override model selection while retaining the stored controller prompt. */
+    public ControllerPromptModelOverride?: PromptModelOverride;
+    /** Override model selection for the stored judge prompt. */
+    public JudgePromptModelOverride?: PromptModelOverride;
+    /** Override model selection for the stored replay self-heal prompt. */
+    public HealPromptModelOverride?: PromptModelOverride;
 
     /**
      * Which credentials this run's controller, judge and heal prompts may spend — the calling agent
@@ -176,8 +193,6 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      * is not a candidate. Absent means `'Any'`.
      */
     public CredentialScope?: AICredentialScope;
-    /** Generation overrides of the judge prompt: `temperature` and `effortLevel` (1–100). */
-    public JudgeGeneration?: { temperature?: number; effortLevel?: number };
 
     /**
      * Declarative target resolved into `LogprobHeal` by {@link MJComputerUseEngine}

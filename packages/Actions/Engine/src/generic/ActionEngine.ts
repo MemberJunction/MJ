@@ -613,6 +613,18 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          // Under 'FailuresOnly' the row is built but the 'started' INSERT is withheld: if the run
          // succeeds nothing is ever written, and if it fails EndActionLog's force-persist inserts it.
          logEntry = await this.StartActionLog(params, loggingMode === 'All', inputSnapshot);
+         if (loggingMode === 'All') {
+            params.ActionExecutionLogID = logEntry.ID;
+            const queuedLogEntry = logEntry;
+            params.AwaitActionExecutionLog = async (): Promise<string | null> => {
+               await this._logQueue.Settled(queuedLogEntry);
+               return queuedLogEntry.IsSaved && queuedLogEntry.LatestResult?.Success !== false
+                  ? queuedLogEntry.ID
+                  : null;
+            };
+         } else {
+            params.AwaitActionExecutionLog = async (): Promise<string | null> => null;
+         }
       }
 
       try {

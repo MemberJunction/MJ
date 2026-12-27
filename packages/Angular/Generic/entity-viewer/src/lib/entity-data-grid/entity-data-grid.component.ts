@@ -6152,7 +6152,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.AddToListRequested.emit({
           entityInfo: entity,
           records: rows,
-          recordIds: rows.map(row => BuildPkString(row, entity))
+          recordIds: rows.map(row => CompositeKey.FromEntityRecord(entity, row).ToCompactURLSegment()).filter(Boolean)
         });
       }
     }

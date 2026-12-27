@@ -104,6 +104,10 @@
     "./web-studio-dashboards.module": {
       "types": "./dist/web-studio-dashboards.module.d.ts",
       "default": "./dist/web-studio-dashboards.module.js"
+    },
+    "./inbox-dashboards.module": {
+      "types": "./dist/inbox-dashboards.module.d.ts",
+      "default": "./dist/inbox-dashboards.module.js"
     }
   },
   "files": [
@@ -156,6 +160,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graph": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/inbox-core": "6.3.0-edge.7",
     "@memberjunction/integration-engine-base": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/lists-base": "6.3.0-edge.7",
@@ -174,6 +179,7 @@
     "@memberjunction/ng-clustering": "6.3.0-edge.7",
     "@memberjunction/ng-code-editor": "6.3.0-edge.7",
     "@memberjunction/ng-composer": "6.3.0-edge.7",
+    "@memberjunction/ng-connected-accounts": "6.3.0-edge.7",
     "@memberjunction/ng-container-directives": "6.3.0-edge.7",
     "@memberjunction/ng-conversations": "6.3.0-edge.7",
     "@memberjunction/ng-core-entity-forms": "6.3.0-edge.7",
@@ -186,6 +192,7 @@
     "@memberjunction/ng-filter-builder": "6.3.0-edge.7",
     "@memberjunction/ng-flow-editor": "6.3.0-edge.7",
     "@memberjunction/ng-graph-view": "6.3.0-edge.7",
+    "@memberjunction/ng-inbox-workspace": "6.3.0-edge.7",
     "@memberjunction/ng-integration-analytics": "6.3.0-edge.7",
     "@memberjunction/ng-list-management": "6.3.0-edge.7",
     "@memberjunction/ng-map-view": "6.3.0-edge.7",

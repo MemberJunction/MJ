@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8fee5b29",
-  "RecordedAt": "2026-12-09T17:44:30.798Z",
+  "RecordedAt": "2026-12-26T23:38:15.519Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Knowledge Hub is loaded. 'Configuration' is not visible in the top bar tabs, so it is likely under the 'More 5' navigation menu (index 6). Let's click it to find Configuration.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Instruction": "A Welcome to MemberJunction modal is blocking the view. I will click 'Not now' to dismiss it, then look for the Configuration section in the navigation.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I need to navigate to Configuration in Knowledge Hub, which is under the 'More' menu (index 7) in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,12 +58,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
       }
     },
     {
-      "Instruction": "The 'More' menu is open and 'Configuration' is visible at index 11. I will click it to open the Configuration section.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Instruction": "The More navigation menu is open and Configuration is listed at index 12. I will click it to open Knowledge Hub Configuration.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -50,9 +73,9 @@
           "Name": "Configuration",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[5]",
           "BoundingBox": {
-            "XMin": 581,
+            "XMin": 573,
             "YMin": 212,
-            "XMax": 779,
+            "XMax": 771,
             "YMax": 250
           }
         }
@@ -60,14 +83,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
       }
     },
     {
-      "Instruction": "We are on Knowledge Hub Configuration with the default Pipeline section rendered and all inner settings sections visible in the rail. I will signal kh-config-nav and click 'Vector Database' (index 13)",
+      "Instruction": "I am on Knowledge Hub Configuration with the default Pipeline section rendered and the inner settings rail visible (Pipeline, Vector Database, Full-Text Indexes, Embedding Models, Thresholds, Search S",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -89,11 +112,17 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
-      }
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=vectordb"
+      },
+      "CheckpointsSeen": [
+        "kh-config-nav"
+      ]
     },
     {
-      "Instruction": "Vector Database is loaded and shows 'Setup Progress 3 of 3 complete' with Vector Database Providers. I will signal kh-config-nav and click 'Pipeline' (index 12) to confirm the inner content swaps whil",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "Vector Database is open showing the Setup Progress (3 of 3 complete) and Vector Database Providers. Checkpoint kh-config-nav is reached. Now I will click 'Pipeline' (index 13) to confirm the inner con",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=vectordb",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -113,14 +142,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=vectordb"
       },
-      "CheckpointsSeen": [
-        "kh-config-nav"
-      ]
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+      }
     },
     {
-      "Instruction": "Pipeline is shown again after clicking Pipeline; the inner content swapped from Vector Database back to Pipeline while the outer header 'Knowledge Hub Configuration' stayed. Checkpoint kh-config-nav i",
+      "Instruction": "Clicking 'Pipeline' swapped the inner content to Pipeline settings while the outer Knowledge Hub Configuration header remained. Checkpoint kh-config-nav is complete. Now I will click 'Thresholds' (ind",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -142,11 +171,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds"
       }
     },
     {
-      "Instruction": "Thresholds section is open, showing Duplicate Absolute Match (95%), Duplicate Potential Match (70%), Search Relevance (30%), and Autotag Confidence (70%). I will signal kh-thresholds-edit and type '0.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "I am on the Thresholds section showing the four sliders (Duplicate Absolute Match at 95%, Duplicate Potential Match at 70%, Search Relevance at 30%, Autotag Confidence at 70%). I will type '0.85' into",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds",
       "Action": {
         "Method": "type",
         "Text": "0.85",
@@ -165,12 +197,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds"
       }
     },
     {
-      "Instruction": "Duplicate Absolute Match updated to 85%, and the 'Unsaved changes' indicator plus Save Changes / Reset bar appeared. I will click 'Reset' (index 28) to clear the unsaved-changes state.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "Typing 0.85 into the Duplicate Absolute Match slider updated its percentage label from 95% to 85%, and the 'Unsaved changes' indicator plus the 'You have unsaved changes' bar with Save Changes and Res",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -180,22 +212,22 @@
           "Name": "Reset",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[2]/button[2]",
           "BoundingBox": {
-            "XMin": 1169,
+            "XMin": 1164,
             "YMin": 579,
             "XMax": 1231,
-            "YMax": 612
+            "YMax": 623
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds"
       }
     },
     {
-      "Instruction": "Clicking Reset cleared the unsaved-changes state and restored Duplicate Absolute Match to 95%. Now I will click 'Search Scopes' (index 17) in the left rail to open the Search Scopes section.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "The Thresholds section has reloaded after clicking Reset: Duplicate Absolute Match is back to 95% (0.95) and the 'Unsaved changes' indicator plus Save/Reset bar have cleared. Checkpoint kh-thresholds-",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -215,12 +247,18 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
-      }
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=thresholds"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes"
+      },
+      "CheckpointsSeen": [
+        "kh-thresholds-edit"
+      ]
     },
     {
-      "Instruction": "Search Scopes is open, showing the scope list on the left with '+ New' and 'Global' selected, and the detail area on the right with the tab strip (Definition, Providers, External Indexes, Entities, St",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "We are on the Search Scopes section showing the scope list (Global, Collaboration Space Scope) with the '+ New' button, and the Global scope's detail area with the tab strip (Definition / Providers / ",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -240,24 +278,27 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?scopeTab=providers&section=search-scopes"
       }
     },
     {
-      "Instruction": "The Providers tab is now active and shows the providers table. I will click the 'Entities' tab (index 26) to confirm the detail content changes across a second tab.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "Instruction": "The Providers tab has finished loading, showing the provider table and '+ Add provider' button. Now I will click 'Definition' (index 25) to confirm the Name, Icon, Description, Status form renders aga",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?scopeTab=providers&section=search-scopes",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Entities",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/section[1]/div[1]/button[4]",
+          "Name": "Definition",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/section[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 871,
+            "XMin": 565,
             "YMin": 275,
-            "XMax": 941,
+            "XMax": 647,
             "YMax": 303
           }
         }
@@ -265,19 +306,49 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?scopeTab=providers&section=search-scopes"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes"
+      }
+    },
+    {
+      "Instruction": "The Definition tab has loaded showing the Name, Icon, Description, Status form. Now I will click 'External Indexes' (index 27) to confirm the detail content changes across another tab.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "External Indexes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/section[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 739,
+            "YMin": 275,
+            "XMax": 867,
+            "YMax": 303
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?section=search-scopes"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?scopeTab=indexes&section=search-scopes"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration?scopeTab=indexes&section=search-scopes",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "kh-thresholds-edit",
     "kh-search-scopes"
   ]
 }

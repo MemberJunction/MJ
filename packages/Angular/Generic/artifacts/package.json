@@ -39,6 +39,7 @@
     "@memberjunction/actions-base": "6.3.0-edge.7",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
     "@memberjunction/ai-diagrams": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/excel-addin": "6.3.0-edge.7",

@@ -1,0 +1,1539 @@
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  OnInit,
+  Output,
+  ViewChild,
+  inject,
+} from '@angular/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+  ApplyLayoutPrefsToInboxUserSettings,
+  CreateFailClosedGovernancePolicy,
+  DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_USER_SETTINGS_KEY,
+  InboxRecordKeysEqual,
+  InboxUserSettingsToLayoutPrefs,
+  InboxViewStateChangedEventArgs,
+  LEGACY_INBOX_LAYOUT_SETTING_KEY,
+  LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY,
+  NormalizeInboxLayoutPrefs,
+  OpenConnectedAccountsRequestedEventArgs,
+  ParseInboxUserSettings,
+  RecordOpenRequestedEventArgs,
+  SelectVisibleThreads,
+  SerializeInboxUserSettings,
+  CreateInitialStreamState,
+  type InboxEntityLinkModel,
+  type InboxLinkFeedbackKind,
+  type InboxRuleModel,
+  type InboxThreadActionKind,
+  type InboxThreadModel,
+  type InboxUserSettings,
+  type InboxViewKey,
+  type InboxWorkspaceData,
+  type InboxWorkspaceLayoutPrefs,
+} from '@memberjunction/inbox-core';
+
+/** Notification event emitted upward by {@link MJInboxConnectedWorkspaceComponent} for host shell toasts. */
+export interface InboxWorkspaceNotificationEvent {
+  Message: string;
+  Style: 'success' | 'error' | 'info' | 'warning';
+}
+
+/** `MJ: User Settings` key storing Triage Plan rollback snapshots. */
+const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
+import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
+import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
+import {
+  DEFAULT_INBOX_PAGE_SIZE,
+  InboxRemoteDataAdapter,
+  RuleModelToServerJson,
+} from './inbox-remote-adapter';
+
+/**
+ * L3A MJ-bound Unified Inbox workspace (`<mj-inbox-connected-workspace>`).
+ * Wired directly to all RO-3 Inbox remote operations through `this.ProviderToUse`.
+ * Strictly Router-free and Explorer-free: emits `RecordOpenRequested`,
+ * `OpenConnectedAccountsRequested`, and `ViewStateChanged` intents upward to any host.
+ */
+@Component({
+  standalone: true,
+  selector: 'mj-inbox-connected-workspace',
+  imports: [MJInboxWorkspaceComponent],
+  host: {
+    'data-mj-ui-layer': 'L3A',
+    'data-mj-ui-name': 'mj-inbox-connected-workspace',
+    style: 'display:block;width:100%;height:100%;min-height:0;',
+  },
+  template: `
+    <mj-inbox-workspace
+      #workspace
+      [Data]="WorkspaceData"
+      [Callbacks]="WorkspaceCallbacks"
+      [CurrentUserAddress]="CurrentUserEmail"
+      [LayoutPrefs]="LayoutPrefs"
+      [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
+      (RecordOpenRequested)="RecordOpenRequested.emit($event)"
+      (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
+      (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+    />
+  `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class MJInboxConnectedWorkspaceComponent
+  extends BaseAngularComponent
+  implements OnInit, OnDestroy
+{
+  private readonly cdr = inject(ChangeDetectorRef);
+
+  @ViewChild('workspace') private workspaceComp?: MJInboxWorkspaceComponent;
+
+  private initialView: InboxViewKey = 'inbox';
+  private initialChannelID: string | null = null;
+  private initialThreadID: string | null = null;
+  private activeView: InboxViewKey = 'inbox';
+  private activeChannelID: string | null = null;
+  private activeSelectedThreadID: string | null = null;
+  private isLoaded = false;
+  private isDestroyed = false;
+  private isSyncingAll = false;
+  private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private autoSyncTimerIntervalSec = -1;
+
+  // Per-thread hydration sequence & in-flight map prevent cross-thread discards while dropping stale same-thread responses.
+  private readonly hydrateSeqByThread = new UUIDMap<number>();
+  private readonly activeHydrations = new UUIDMap<Promise<void>>();
+  private slotSeq = 0;
+  /** Thread ID that `WorkspaceData.SlotContributions` belong to (`undefined` = none loaded; `null` = no thread selected). */
+  private slotContributionsThreadID: string | null | undefined = undefined;
+  private viewQuerySeq = 0;
+  private currentPageOffset = 0;
+  private readonly outboxThreadByMessageId = new UUIDMap<string>();
+  private readonly discardedThreadIds = new UUIDSet();
+
+  public WorkspaceData: InboxWorkspaceData = {
+    Threads: [],
+    TotalThreadCount: 0,
+    ChannelTypes: [],
+    Accounts: [],
+    Rules: [],
+    Governance: {
+      EffectivePolicy: CreateFailClosedGovernancePolicy(),
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+      UserPolicyID: null,
+    },
+    PromotionSinks: [],
+    PromotionTargets: [],
+    RecipientCandidates: [],
+    TriagePromptOptions: [],
+    DraftPromptOptions: [],
+    SlotContributions: [],
+    IsLoading: true,
+    LoadError: null,
+  };
+
+  public WorkspaceCallbacks: InboxWorkspaceControllerCallbacks = {};
+  public LayoutPrefs: InboxWorkspaceLayoutPrefs = NormalizeInboxLayoutPrefs(null);
+  private userSettings: InboxUserSettings = ParseInboxUserSettings(
+    JSON.stringify(DEFAULT_INBOX_USER_SETTINGS),
+  );
+  public LoadError: string | null = null;
+  @Input() public OutboxSettlementRetryDelayMs?: number;
+
+  public get CurrentUserEmail(): string | null {
+    try {
+      return this.ProviderToUse?.CurrentUser?.Email ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  @Input()
+  public set InitialView(value: InboxViewKey) {
+    if (value === this.initialView) return;
+    this.initialView = value;
+    this.activeView = value;
+    if (this.isLoaded) {
+      this.ApplyNavigationState({ View: value });
+    }
+  }
+  public get InitialView(): InboxViewKey {
+    return this.initialView;
+  }
+
+  @Input()
+  public set InitialChannelID(value: string | null) {
+    if (value === this.initialChannelID) return;
+    this.initialChannelID = value;
+    this.activeChannelID = value;
+    if (this.isLoaded) {
+      this.ApplyNavigationState({ ChannelTypeID: value });
+    }
+  }
+  public get InitialChannelID(): string | null {
+    return this.initialChannelID;
+  }
+
+  @Input()
+  public set InitialThreadID(value: string | null) {
+    if (value === this.initialThreadID) return;
+    this.initialThreadID = value;
+    if (this.isLoaded) {
+      this.ApplyNavigationState({ SelectedThreadID: value });
+    }
+  }
+  public get InitialThreadID(): string | null {
+    return this.initialThreadID;
+  }
+
+  @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
+  @Output() public readonly OpenConnectedAccountsRequested =
+    new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
+  @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
+  @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
+  @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
+
+  public async ngOnInit(): Promise<void> {
+    this.WorkspaceCallbacks = this.buildCallbacks();
+    void this.loadLayoutPrefsFromUserSettings();
+    void this.loadCategoriesForSettings();
+    await this.Refresh();
+    this.configureAutoSyncTimer();
+  }
+
+  private resolveUserInfoEngine(): UserInfoEngine | null {
+    const provider = this.resolveProvider();
+    try {
+      return provider
+        ? (UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine)
+        : UserInfoEngine.Instance;
+    } catch {
+      // Never fall back to a different provider's user settings on failure.
+      return null;
+    }
+  }
+
+  private async loadCategoriesForSettings(): Promise<void> {
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const categories = await adapter.LoadActiveCategories();
+      if (this.isDestroyed || categories.length === 0) return;
+      this.WorkspaceData = { ...this.WorkspaceData, Categories: categories };
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal; default categories remain active server-side.
+    }
+  }
+
+  private async loadLayoutPrefsFromUserSettings(): Promise<void> {
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return;
+    try {
+      const initial = this.LayoutPrefs;
+      if (!engine.Loaded && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
+        await engine.Config(false, provider.CurrentUser, provider);
+      }
+      // An interaction while settings loaded wins over a stale response.
+      if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
+      const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+      const rawLegacyLayout = rawUnified?.trim()
+        ? undefined
+        : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
+      const rawLegacySteering = rawUnified?.trim()
+        ? undefined
+        : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
+      const hasPersistedSettings = Boolean(
+        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim(),
+      );
+      if (hasPersistedSettings) {
+        const parsedSettings = ParseInboxUserSettings(rawUnified, rawLegacyLayout, rawLegacySteering);
+        this.userSettings = parsedSettings;
+        const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
+        this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
+        this.configureAutoSyncTimer();
+      }
+      const nextSteering = this.userSettings.Triage.SteeringInstructions.trim();
+      const rawSnapshots = engine.GetSetting(
+        INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY,
+        provider?.CurrentUser,
+      );
+      let lastPlanRevisionID: string | null = this.WorkspaceData.LastPlanRevisionID ?? null;
+      if (typeof rawSnapshots === 'string' && rawSnapshots.trim()) {
+        try {
+          const snaps = JSON.parse(rawSnapshots) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
+          const first = Array.isArray(snaps) && snaps.length > 0 ? snaps[0] : null;
+          if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+            lastPlanRevisionID = first.PlanRevisionID.trim();
+          } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+            lastPlanRevisionID = first.RevisionID.trim();
+          }
+        } catch {
+          // Ignore malformed snapshot JSON.
+        }
+      }
+      if (
+        (nextSteering && nextSteering !== this.WorkspaceData.TriageSteering) ||
+        lastPlanRevisionID !== (this.WorkspaceData.LastPlanRevisionID ?? null)
+      ) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          ...(nextSteering ? { TriageSteering: nextSteering } : {}),
+          LastPlanRevisionID: lastPlanRevisionID,
+        };
+      }
+      this.cdr.markForCheck();
+    } catch {
+      // Fall back silently to default layout bounds if user settings are unavailable.
+    }
+  }
+
+  private async saveTriageSteeringToUserSettings(steering: string): Promise<boolean> {
+    const cleaned = steering.trim().slice(0, 1500);
+    this.userSettings = {
+      ...this.userSettings,
+      Triage: {
+        ...this.userSettings.Triage,
+        SteeringInstructions: cleaned,
+      },
+    };
+    this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: cleaned };
+    this.cdr.markForCheck();
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return true;
+    try {
+      await engine.SetSetting(
+        INBOX_USER_SETTINGS_KEY,
+        SerializeInboxUserSettings(this.userSettings),
+        provider?.CurrentUser,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
+    const normalized = NormalizeInboxLayoutPrefs(prefs);
+    this.LayoutPrefs = normalized;
+    this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
+    this.configureAutoSyncTimer();
+    this.cdr.markForCheck();
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return;
+    try {
+      engine.SetSettingDebounced(
+        INBOX_USER_SETTINGS_KEY,
+        SerializeInboxUserSettings(this.userSettings),
+        provider?.CurrentUser,
+      );
+    } catch {
+      // Non-fatal; layout remains active in memory.
+    }
+  }
+
+  public ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.clearAutoSyncTimer();
+  }
+
+  private clearAutoSyncTimer(): void {
+    if (this.autoSyncTimer !== null) {
+      clearInterval(this.autoSyncTimer);
+      this.autoSyncTimer = null;
+    }
+    this.autoSyncTimerIntervalSec = -1;
+  }
+
+  private configureAutoSyncTimer(): void {
+    if (this.isDestroyed) {
+      this.clearAutoSyncTimer();
+      return;
+    }
+    const intervalSec = this.LayoutPrefs.AutoSyncIntervalSeconds ?? 90;
+    if (intervalSec === this.autoSyncTimerIntervalSec && (intervalSec === 0 || this.autoSyncTimer !== null)) {
+      return;
+    }
+    this.clearAutoSyncTimer();
+    this.autoSyncTimerIntervalSec = intervalSec;
+    if (intervalSec <= 0) {
+      return;
+    }
+    this.autoSyncTimer = setInterval(() => {
+      this.onAutoSyncTick();
+    }, intervalSec * 1000);
+  }
+
+  private onAutoSyncTick(): void {
+    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (this.workspaceComp?.IsDraggingSplitter()) return;
+    if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
+    void this.SyncAllActiveAccounts({ Silent: true });
+  }
+
+  /**
+   * Sync all active accounts sequentially, then refresh workspace data ONCE in place
+   * (zero `IsLoading` flashing, zero scroll jumps, zero success toasts).
+   */
+  public async SyncAllActiveAccounts(options?: { Silent?: boolean }): Promise<void> {
+    if (this.isDestroyed || this.isSyncingAll) return;
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    if (activeAccounts.length === 0) return;
+
+    this.isSyncingAll = true;
+    const errors: string[] = [];
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      for (const acct of activeAccounts) {
+        if (this.isDestroyed) break;
+        try {
+          const res = await adapter.SyncAccount(acct.ID);
+          if (!res.Success) {
+            const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
+            errors.push(res.ErrorMessage || `Failed to sync ${label}.`);
+          }
+        } catch (err) {
+          const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
+          errors.push(err instanceof Error ? err.message : `Failed to sync ${label}.`);
+        }
+      }
+      if (!this.isDestroyed) {
+        await this.refreshWorkspaceInPlace();
+        if (!options?.Silent && errors.length > 0) {
+          this.Notification.emit({
+            Message: errors[0]!,
+            Style: 'error',
+          });
+        }
+      }
+    } finally {
+      this.isSyncingAll = false;
+    }
+  }
+
+  /**
+   * Refresh the active view's threads and (if updated) the selected thread cleanly in place
+   * without setting `IsLoading: true` or clearing slot contributions.
+   */
+  private async refreshWorkspaceInPlace(): Promise<void> {
+    if (this.isDestroyed) return;
+    await this.loadThreadsForActiveView(false, true);
+    if (this.isDestroyed) return;
+    const selectedId = this.getCurrentSelectedThreadID();
+    if (selectedId) {
+      await this.hydrateOrFetchThreadByID(selectedId, false);
+    }
+  }
+
+  /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
+  public async Refresh(): Promise<void> {
+    this.LoadError = null;
+    const provider = this.resolveProvider();
+    if (!provider) {
+      this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: null };
+      this.cdr.markForCheck();
+      return;
+    }
+
+    this.slotContributionsThreadID = undefined;
+    this.discardedThreadIds.Clear();
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      SlotContributions: [],
+      SlotContributionsThreadID: undefined,
+      IsLoading: true,
+      LoadError: null,
+    };
+    this.cdr.markForCheck();
+
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      this.activeView = this.initialView;
+      this.activeChannelID = this.initialChannelID;
+      this.currentPageOffset = 0;
+
+      const loaded = await adapter.LoadWorkspaceData({
+        View: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+        Limit: DEFAULT_INBOX_PAGE_SIZE,
+      });
+
+      // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
+      const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
+      this.activeSelectedThreadID = effectiveSelectedId;
+      const keepInitialGlobalSlots = effectiveSelectedId === null;
+      this.slotContributionsThreadID = keepInitialGlobalSlots ? null : undefined;
+
+      this.WorkspaceData = {
+        ...loaded,
+        SlotContributions: keepInitialGlobalSlots ? loaded.SlotContributions : [],
+        SlotContributionsThreadID: this.slotContributionsThreadID,
+        InitialView: this.activeView,
+        InitialChannelID: this.activeChannelID,
+        InitialThreadID: this.initialThreadID,
+        IsLoading: false,
+        LoadError: null,
+      };
+      this.isLoaded = true;
+      this.cdr.markForCheck();
+
+      if (effectiveSelectedId) {
+        await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
+      }
+
+      if (!this.isDestroyed) {
+        this.WorkspaceLoaded.emit(this.WorkspaceData);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.LoadError = message;
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        IsLoading: false,
+        LoadError: message,
+      };
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Apply navigation changes (deep links, popstate) and ensure the target view/thread is loaded & hydrated. */
+  public ApplyNavigationState(state: {
+    View?: InboxViewKey;
+    ChannelTypeID?: string | null;
+    SelectedThreadID?: string | null;
+  }): void {
+    const nextView = state.View ?? this.activeView;
+    const nextChannel =
+      state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.activeChannelID;
+    const viewOrChannelChanged =
+      nextView !== this.activeView || !UUIDsEqual(nextChannel, this.activeChannelID);
+
+    this.activeView = nextView;
+    this.activeChannelID = nextChannel;
+    if (state.SelectedThreadID !== undefined) {
+      this.initialThreadID = state.SelectedThreadID;
+      if (state.SelectedThreadID !== null) {
+        this.activeSelectedThreadID = state.SelectedThreadID;
+      }
+    }
+
+    if (!this.isLoaded) {
+      this.initialView = nextView;
+      this.initialChannelID = nextChannel;
+      return;
+    }
+
+    this.workspaceComp?.ApplyNavigationState(state);
+
+    if (viewOrChannelChanged) {
+      void this.loadThreadsForActiveView(false);
+    }
+
+    const effectiveSelectedId =
+      state.SelectedThreadID !== undefined && state.SelectedThreadID !== null
+        ? state.SelectedThreadID
+        : this.getCurrentSelectedThreadID();
+    this.activeSelectedThreadID = effectiveSelectedId;
+    if (!this.slotBelongsToThread(effectiveSelectedId)) {
+      this.clearSlotContributions();
+    }
+    if (effectiveSelectedId) {
+      void this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
+    } else {
+      void this.reloadSlotContributions(null);
+    }
+  }
+
+  public OpenComposeModal(): void {
+    this.workspaceComp?.OpenComposeModal();
+  }
+
+  public OpenSearchModal(): void {
+    this.workspaceComp?.OpenSearchModal();
+  }
+
+  public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+    const viewOrChannelChanged =
+      args.View !== this.activeView || !UUIDsEqual(args.ChannelID, this.activeChannelID);
+    this.activeView = args.View;
+    this.activeChannelID = args.ChannelID;
+    this.activeSelectedThreadID = args.SelectedThreadID;
+
+    if (!this.slotBelongsToThread(args.SelectedThreadID)) {
+      this.clearSlotContributions();
+    }
+
+    this.ViewStateChanged.emit(args);
+
+    if (viewOrChannelChanged && this.isLoaded) {
+      void this.loadThreadsForActiveView(false);
+    }
+    if (args.SelectedThreadID) {
+      void this.ensureThreadHydratedAndSlotsLoaded(args.SelectedThreadID, false);
+    } else {
+      void this.reloadSlotContributions(null);
+    }
+  }
+
+  private getCurrentSelectedThreadID(): string | null {
+    return this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? this.activeSelectedThreadID;
+  }
+
+  private sameSelectedThread(a: string | null, b: string | null): boolean {
+    if (a === null && b === null) return true;
+    if (a === null || b === null) return false;
+    return UUIDsEqual(a, b);
+  }
+
+  private slotBelongsToThread(threadID: string | null): boolean {
+    if (this.slotContributionsThreadID === undefined) return false;
+    return this.sameSelectedThread(this.slotContributionsThreadID, threadID);
+  }
+
+  private clearSlotContributions(): void {
+    const hasContributions =
+      this.WorkspaceData.SlotContributions.length > 0 ||
+      this.slotContributionsThreadID !== undefined ||
+      this.WorkspaceData.SlotContributionsThreadID !== undefined;
+    this.slotContributionsThreadID = undefined;
+    if (!hasContributions) return;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      SlotContributions: [],
+      SlotContributionsThreadID: undefined,
+    };
+    this.cdr.markForCheck();
+  }
+
+  private resolveProvider() {
+    let provider = this.Provider;
+    if (!provider) {
+      try {
+        provider = this.ProviderToUse;
+      } catch {
+        provider = null;
+      }
+    }
+    return provider;
+  }
+
+  private resolveEffectiveSelectedThreadID(threads: ReadonlyArray<InboxThreadModel>): string | null {
+    const fromController = this.workspaceComp?.GetStreamState()?.SelectedThreadID;
+    if (fromController) return fromController;
+    if (this.initialThreadID) return this.initialThreadID;
+    const visible = SelectVisibleThreads(
+      threads,
+      CreateInitialStreamState({
+        ActiveView: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+      }),
+    );
+    return visible[0]?.ID ?? null;
+  }
+
+  private async loadThreadsForActiveView(
+    append: boolean,
+    skipAutoHydrate = false,
+  ): Promise<void> {
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    const seq = ++this.viewQuerySeq;
+    const startRow = append ? this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE : 0;
+
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const page = await adapter.ListThreadsForView(
+        this.activeView,
+        this.activeChannelID,
+        this.WorkspaceData.Accounts,
+        this.WorkspaceData.ChannelTypes,
+        startRow,
+        DEFAULT_INBOX_PAGE_SIZE,
+      );
+      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+
+      this.currentPageOffset = startRow;
+      const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        Threads: mergedThreads,
+        TotalThreadCount: page.TotalCount,
+      };
+      this.cdr.markForCheck();
+
+      if (!skipAutoHydrate) {
+        const effectiveSelected = this.getCurrentSelectedThreadID();
+        if (!this.slotBelongsToThread(effectiveSelected)) {
+          this.clearSlotContributions();
+        }
+        if (effectiveSelected) {
+          await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelected, false);
+        } else {
+          await this.reloadSlotContributions(null);
+        }
+      }
+    } catch {
+      // Preserve currently loaded threads on transient view refresh error.
+    }
+  }
+
+  private async ensureThreadHydratedAndSlotsLoaded(
+    threadID: string,
+    forceRehydrate: boolean,
+  ): Promise<void> {
+    await Promise.all([
+      this.hydrateOrFetchThreadByID(threadID, forceRehydrate),
+      this.reloadSlotContributions(threadID),
+    ]);
+  }
+
+  private async hydrateOrFetchThreadByID(
+    threadID: string,
+    forceRehydrate: boolean,
+  ): Promise<void> {
+    const provider = this.resolveProvider();
+    if (!provider || this.isDestroyed) return;
+
+    const existing = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
+    const hasElapsedOrSendingOutbox = Boolean(
+      existing?.Messages.some(
+        (m) =>
+          m.OutboxState === 'Sending' ||
+          (m.OutboxState === 'Queued' &&
+            (!m.OutboxSendsAt || Date.parse(m.OutboxSendsAt) <= Date.now())),
+      ),
+    );
+    if (
+      existing &&
+      existing.IsHydrated &&
+      !existing.HydrationError &&
+      !forceRehydrate &&
+      !hasElapsedOrSendingOutbox
+    ) {
+      return;
+    }
+
+    if (!forceRehydrate) {
+      const inFlight = this.activeHydrations.Get(threadID);
+      if (inFlight) {
+        await inFlight;
+        return;
+      }
+    }
+
+    const seq = (this.hydrateSeqByThread.Get(threadID) ?? 0) + 1;
+    this.hydrateSeqByThread.Set(threadID, seq);
+
+    const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq);
+    this.activeHydrations.Set(threadID, run);
+    await run;
+  }
+
+  private async executeThreadHydration(
+    provider: NonNullable<ReturnType<MJInboxConnectedWorkspaceComponent['resolveProvider']>>,
+    threadID: string,
+    existing: InboxThreadModel | null,
+    seq: number,
+  ): Promise<void> {
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
+    try {
+      if (existing) {
+        const hydrated = await adapter.HydrateThread(
+          existing,
+          this.WorkspaceData.Accounts,
+          internalDomains,
+        );
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        const existsNow = this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, threadID));
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          Threads: existsNow
+            ? this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t))
+            : this.mergeThreadLists(this.WorkspaceData.Threads, [hydrated]),
+        };
+        this.cdr.markForCheck();
+      } else {
+        // Deep link or search hit outside the currently loaded page -> fetch directly by ID!
+        const fetched = await adapter.FetchThreadByID(
+          threadID,
+          this.WorkspaceData.Accounts,
+          this.WorkspaceData.ChannelTypes,
+          internalDomains,
+        );
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        if (!fetched) {
+          this.recoverFromMissingDeepLinkThread(threadID);
+          return;
+        }
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          Threads: this.mergeThreadLists(this.WorkspaceData.Threads, [fetched]),
+        };
+        this.cdr.markForCheck();
+      }
+    } catch (error) {
+      if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+      const errMsg = error instanceof Error ? error.message : String(error);
+      if (existing) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          Threads: this.WorkspaceData.Threads.map((t) =>
+            UUIDsEqual(t.ID, threadID) ? { ...t, IsHydrated: false, HydrationError: errMsg } : t,
+          ),
+        };
+        this.cdr.markForCheck();
+      } else {
+        this.recoverFromMissingDeepLinkThread(threadID);
+      }
+    } finally {
+      if (this.hydrateSeqByThread.Get(threadID) === seq) {
+        this.activeHydrations.Delete(threadID);
+      }
+    }
+  }
+
+  private recoverFromMissingDeepLinkThread(missingThreadID: string): void {
+    if (!this.sameSelectedThread(this.getCurrentSelectedThreadID(), missingThreadID)) {
+      return;
+    }
+    const visible = SelectVisibleThreads(
+      this.WorkspaceData.Threads,
+      CreateInitialStreamState({
+        ActiveView: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+      }),
+    );
+    const fallbackId = visible[0]?.ID ?? null;
+    this.initialThreadID = fallbackId;
+    this.activeSelectedThreadID = fallbackId;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      InitialThreadID: fallbackId,
+    };
+    this.workspaceComp?.ApplyNavigationState({ SelectedThreadID: fallbackId });
+    this.cdr.markForCheck();
+    this.ViewStateChanged.emit({
+      View: this.activeView,
+      ChannelID: this.activeChannelID,
+      SelectedThreadID: fallbackId,
+    });
+    if (fallbackId) {
+      void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
+    } else {
+      void this.reloadSlotContributions(null);
+    }
+  }
+
+  private async reloadSlotContributions(threadID: string | null): Promise<void> {
+    const provider = this.resolveProvider();
+    if (!provider || this.isDestroyed) return;
+    if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
+    if (!this.slotBelongsToThread(threadID)) {
+      this.clearSlotContributions();
+    }
+    const seq = ++this.slotSeq;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const nextSlots = await adapter.LoadSlotContributions(threadID);
+      if (this.isDestroyed || seq !== this.slotSeq) return;
+      if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
+      this.slotContributionsThreadID = threadID;
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        SlotContributions: nextSlots,
+        SlotContributionsThreadID: threadID,
+      };
+      this.cdr.markForCheck();
+    } catch {
+      if (this.isDestroyed || seq !== this.slotSeq) return;
+      const currentSelected = this.getCurrentSelectedThreadID();
+      if (!this.slotBelongsToThread(currentSelected)) {
+        this.clearSlotContributions();
+      }
+    }
+  }
+
+  private mergeThreadLists(
+    current: ReadonlyArray<InboxThreadModel>,
+    incoming: ReadonlyArray<InboxThreadModel>,
+  ): InboxThreadModel[] {
+    const merged: InboxThreadModel[] = [...current];
+    const indexById = new UUIDMap<number>();
+    for (let i = 0; i < merged.length; i++) {
+      indexById.Set(merged[i]!.ID, i);
+    }
+    for (const next of incoming) {
+      if (this.discardedThreadIds.Has(next.ID)) {
+        continue;
+      }
+      const idx = indexById.Get(next.ID);
+      if (idx !== undefined) {
+        const existing = merged[idx]!;
+        const preserved = this.preserveChannelProvenance(existing, next);
+        if ((existing.IsHydrated || existing.Messages.length > 0) && !preserved.IsHydrated) {
+          const hasInFlightOutbox = existing.Messages.some(
+            (m) =>
+              m.OutboxState === 'Queued' ||
+              m.OutboxState === 'Sending' ||
+              m.OutboxState === 'Pending Approval',
+          );
+          const summaryUnchanged =
+            existing.IsHydrated &&
+            !hasInFlightOutbox &&
+            existing.LastActivityAt === preserved.LastActivityAt &&
+            existing.MessageCount === preserved.MessageCount;
+          merged[idx] = summaryUnchanged
+            ? {
+                ...preserved,
+                Messages: existing.Messages,
+                EntityLinks: existing.EntityLinks,
+                AudienceHash: existing.AudienceHash,
+                IsHydrated: true,
+                HydrationError: null,
+              }
+            : {
+                ...preserved,
+                Messages: existing.Messages,
+                EntityLinks: existing.EntityLinks,
+                AudienceHash: null,
+                IsHydrated: false,
+                HydrationError: null,
+              };
+        } else {
+          merged[idx] = preserved;
+        }
+      } else {
+        indexById.Set(next.ID, merged.length);
+        merged.push(next);
+      }
+    }
+    return merged;
+  }
+
+  private preserveChannelProvenance(
+    existing: InboxThreadModel,
+    incoming: InboxThreadModel,
+  ): InboxThreadModel {
+    if (!UUIDsEqual(existing.AccountID, incoming.AccountID)) {
+      return incoming;
+    }
+    const incomingMissingProvenance = !incoming.ChannelTypeID && !incoming.ChannelDriverClass;
+    const existingHasProvenance = Boolean(existing.ChannelTypeID || existing.ChannelDriverClass);
+    if (!incomingMissingProvenance || !existingHasProvenance) {
+      return incoming;
+    }
+    return {
+      ...incoming,
+      ChannelTypeID: existing.ChannelTypeID,
+      ChannelDisplayName: existing.ChannelDisplayName,
+      ChannelDriverClass: existing.ChannelDriverClass,
+      ChannelCategory: existing.ChannelCategory,
+      ChannelShape: existing.ChannelShape,
+      SourceChannelKind: incoming.SourceChannelKind ?? existing.SourceChannelKind,
+    };
+  }
+
+  private applyLocalThreadActionToWorkspaceData(
+    threadID: string,
+    action: InboxThreadActionKind,
+  ): void {
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: this.WorkspaceData.Threads.map((t) => {
+        if (!UUIDsEqual(t.ID, threadID)) return t;
+        switch (action) {
+          case 'MarkRead':
+            return { ...t, IsRead: true };
+          case 'MarkUnread':
+            return { ...t, IsRead: false };
+          case 'Archive':
+            return { ...t, Status: 'Archived' };
+          case 'Reopen':
+            return { ...t, Status: 'Open', SnoozedUntil: null };
+          case 'Snooze':
+            return { ...t, Status: 'Snoozed' };
+          case 'Star':
+            return { ...t, IsStarred: true };
+          case 'Unstar':
+            return { ...t, IsStarred: false };
+          default:
+            return t;
+        }
+      }),
+    };
+    this.cdr.markForCheck();
+  }
+
+  private upsertRuleInWorkspaceData(rule: InboxRuleModel, serverRuleID: string | null): void {
+    const persistedId = serverRuleID ?? rule.ID;
+    const { ConditionsJSON, ActionsJSON } = RuleModelToServerJson(rule);
+    const persistedRule: InboxRuleModel = {
+      ...rule,
+      ID: persistedId,
+      RawConditionsJSON: ConditionsJSON,
+      RawActionsJSON: ActionsJSON,
+    };
+    const existingIdx = this.WorkspaceData.Rules.findIndex(
+      (r) => UUIDsEqual(r.ID, rule.ID) || UUIDsEqual(r.ID, persistedId),
+    );
+    const nextRules = [...this.WorkspaceData.Rules];
+    if (existingIdx >= 0) {
+      nextRules[existingIdx] = persistedRule;
+    } else {
+      nextRules.push(persistedRule);
+    }
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Rules: nextRules,
+    };
+    this.cdr.markForCheck();
+  }
+
+  private applyLinkFeedbackToWorkspaceData(
+    linkID: string,
+    feedback: InboxLinkFeedbackKind,
+  ): void {
+    const nextState: InboxEntityLinkModel['State'] =
+      feedback === 'Dismiss' ? 'Dismissed' : feedback === 'Confirm' ? 'Confirmed' : 'Corrected';
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: this.WorkspaceData.Threads.map((t) => ({
+        ...t,
+        EntityLinks: t.EntityLinks.map((l) =>
+          UUIDsEqual(l.ID, linkID) ? { ...l, State: nextState } : l,
+        ),
+      })),
+    };
+    this.cdr.markForCheck();
+  }
+
+  private findThreadIDForMessage(messageID: string): string | null {
+    const targetIds = new UUIDSet([messageID]);
+    for (const thread of this.WorkspaceData.Threads) {
+      if (thread.Messages.some((m) => targetIds.Has(m.ID))) {
+        return thread.ID;
+      }
+    }
+    return null;
+  }
+
+  private removeMessageFromWorkspaceData(messageID: string): void {
+    const targetIds = new UUIDSet([messageID]);
+    const removedThreadIds = new UUIDSet();
+    const nextThreads: InboxThreadModel[] = [];
+
+    for (const t of this.WorkspaceData.Threads) {
+      const removed = t.Messages.filter((m) => targetIds.Has(m.ID));
+      if (removed.length === 0) {
+        nextThreads.push(t);
+        continue;
+      }
+      const nextMessages = t.Messages.filter((m) => !targetIds.Has(m.ID));
+      const removedCounted = removed.filter(
+        (m) =>
+          !m.IsDraft &&
+          (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+      ).length;
+      const nextMessageCount = Math.max(0, t.MessageCount - removedCounted);
+      if (nextMessages.length === 0 && nextMessageCount === 0) {
+        removedThreadIds.Add(t.ID);
+        this.discardedThreadIds.Add(t.ID);
+        continue;
+      }
+      nextThreads.push({
+        ...t,
+        Messages: nextMessages,
+        MessageCount: nextMessageCount,
+      });
+    }
+
+    const currentSelected = this.getCurrentSelectedThreadID();
+    const selectedWasRemoved =
+      currentSelected !== null && removedThreadIds.Has(currentSelected);
+    let fallbackId: string | null | undefined = undefined;
+    if (selectedWasRemoved) {
+      const visible = SelectVisibleThreads(
+        nextThreads,
+        CreateInitialStreamState({
+          ActiveView: this.activeView,
+          ChannelTypeID: this.activeChannelID,
+        }),
+      );
+      fallbackId = visible[0]?.ID ?? null;
+      this.initialThreadID = fallbackId;
+      this.activeSelectedThreadID = fallbackId;
+    }
+
+    const nextTotalCount =
+      removedThreadIds.Size > 0 && typeof this.WorkspaceData.TotalThreadCount === 'number'
+        ? Math.max(0, this.WorkspaceData.TotalThreadCount - removedThreadIds.Size)
+        : this.WorkspaceData.TotalThreadCount;
+
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: nextThreads,
+      TotalThreadCount: nextTotalCount,
+      ...(selectedWasRemoved ? { InitialThreadID: fallbackId } : {}),
+    };
+
+    if (this.workspaceComp) {
+      this.workspaceComp.Data = this.WorkspaceData;
+    } else if (selectedWasRemoved) {
+      this.clearSlotContributions();
+      this.ViewStateChanged.emit({
+        View: this.activeView,
+        ChannelID: this.activeChannelID,
+        SelectedThreadID: fallbackId ?? null,
+      });
+      if (fallbackId) {
+        void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
+      } else {
+        void this.reloadSlotContributions(null);
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async refreshAfterOutboundMutation(affectedThreadID: string | null): Promise<void> {
+    try {
+      await this.loadThreadsForActiveView(false, true);
+      if (this.isDestroyed) return;
+
+      // Re-read the active selection AFTER the list refresh so we never overwrite a newly selected thread's slots.
+      const currentSelectedId = this.getCurrentSelectedThreadID();
+      const tasks: Promise<void>[] = [];
+      if (affectedThreadID) {
+        tasks.push(this.hydrateOrFetchThreadByID(affectedThreadID, true));
+      }
+      if (
+        currentSelectedId &&
+        (!affectedThreadID || !UUIDsEqual(currentSelectedId, affectedThreadID))
+      ) {
+        tasks.push(this.hydrateOrFetchThreadByID(currentSelectedId, false));
+      }
+      tasks.push(this.reloadSlotContributions(currentSelectedId));
+      await Promise.all(tasks);
+    } catch {
+      // Non-fatal; preserve current workspace state on transient refresh failure.
+    }
+  }
+
+  private updateEntityLinkDisplayName(
+    entityID: string,
+    recordID: string,
+    nextDisplayName: string,
+  ): void {
+    const trimmed = nextDisplayName.trim();
+    if (!trimmed) return;
+    let changed = false;
+    const nextThreads = this.WorkspaceData.Threads.map((thread) => {
+      let threadChanged = false;
+      const nextLinks = thread.EntityLinks.map((link) => {
+        if (
+          UUIDsEqual(link.EntityID, entityID) &&
+          InboxRecordKeysEqual(link.RecordID, recordID) &&
+          link.DisplayName !== trimmed
+        ) {
+          threadChanged = true;
+          changed = true;
+          return { ...link, DisplayName: trimmed };
+        }
+        return link;
+      });
+      return threadChanged ? { ...thread, EntityLinks: nextLinks } : thread;
+    });
+    if (changed) {
+      this.WorkspaceData = { ...this.WorkspaceData, Threads: nextThreads };
+      this.cdr.markForCheck();
+    }
+  }
+
+  private buildCallbacks(): InboxWorkspaceControllerCallbacks {
+    const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
+    return {
+      OnThreadAction: async (threadID, action) => {
+        const ok = await getAdapter().ApplyThreadAction(threadID, action);
+        if (ok) {
+          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+        }
+        return ok;
+      },
+      OnPreviewAudience: (request) => getAdapter().PreviewAudience(request),
+      OnSendMessage: async (payload) => {
+        const res = await getAdapter().SendMessage(payload);
+        if (res.Success) {
+          const affectedThreadId = res.ThreadID ?? null;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
+      OnSendReply: async (payload) => {
+        const res = await getAdapter().ReplyToThread(payload);
+        if (res.Success) {
+          const affectedThreadId = res.ThreadID ?? payload.ThreadID;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
+      OnSendDraft: async (payload) => {
+        const res = await getAdapter().SendDraft(payload);
+        if (res.Success) {
+          const affectedThreadId =
+            res.ThreadID ??
+            payload.ThreadID ??
+            this.findThreadIDForMessage(payload.MessageID) ??
+            null;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
+      OnCancelUndoOutbox: async (messageID) => {
+        const ok = await getAdapter().CancelUndoOutbox(messageID);
+        if (ok) {
+          const affectedThreadId =
+            this.outboxThreadByMessageId.Get(messageID) ??
+            this.getCurrentSelectedThreadID() ??
+            null;
+          this.outboxThreadByMessageId.Delete(messageID);
+          void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return ok;
+      },
+      OnOutboxWindowElapsed: async (ticket) => {
+        const threadID =
+          ticket.ThreadID ??
+          this.outboxThreadByMessageId.Get(ticket.MessageID) ??
+          this.findThreadIDForMessage(ticket.MessageID) ??
+          this.getCurrentSelectedThreadID();
+        if (!threadID) {
+          return null;
+        }
+        await this.hydrateOrFetchThreadByID(threadID, true);
+        if (this.isDestroyed) return null;
+        const refreshedThread = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
+        const refreshedMsg =
+          refreshedThread?.Messages.find((m) => UUIDsEqual(m.ID, ticket.MessageID)) ?? null;
+        if (
+          refreshedMsg &&
+          refreshedMsg.OutboxState !== 'Queued' &&
+          refreshedMsg.OutboxState !== 'Sending'
+        ) {
+          this.outboxThreadByMessageId.Delete(ticket.MessageID);
+        }
+        return refreshedMsg;
+      },
+      OnDiscardDraft: async (messageID) => {
+        const res = await getAdapter().DiscardDraft(messageID);
+        if (res.Success) {
+          this.outboxThreadByMessageId.Delete(messageID);
+          this.removeMessageFromWorkspaceData(messageID);
+        }
+        return res;
+      },
+      OnDraftReply: (request) => getAdapter().DraftReply(request),
+      OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
+      OnSaveRecordPreview: async (request) => {
+        const res = await getAdapter().SaveRecordPreview(request);
+        if (res.Success && res.Preview?.Title) {
+          this.updateEntityLinkDisplayName(
+            request.Link.EntityID,
+            request.Link.RecordID,
+            res.Preview.Title,
+          );
+        }
+        return res;
+      },
+      OnSubmitLinkFeedback: async (linkID, feedback) => {
+        const ok = await getAdapter().SubmitLinkFeedback(linkID, feedback);
+        if (ok) {
+          this.applyLinkFeedbackToWorkspaceData(linkID, feedback);
+        }
+        return ok;
+      },
+      OnAttachToRecord: async (submission) => {
+        const res = await getAdapter().AttachToRecord(submission);
+        if (res.Success && submission.ThreadID) {
+          await this.hydrateOrFetchThreadByID(submission.ThreadID, true);
+        }
+        return res;
+      },
+      OnSearchPromotionTargets: (query) => getAdapter().SearchPromotionTargets(query),
+      OnSearchRecipients: (query) =>
+        getAdapter().SearchRecipientCandidates(
+          query,
+          this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+        ),
+      OnSaveRule: async (rule) => {
+        const res = await getAdapter().SaveRule(rule);
+        if (res.Success) {
+          this.upsertRuleInWorkspaceData(rule, res.RuleID ?? null);
+        }
+        return res;
+      },
+      OnSaveGovernance: async (patch) => {
+        const res = await getAdapter().SaveGovernance(
+          patch,
+          this.WorkspaceData.Governance.UserPolicyID,
+          this.WorkspaceData.Governance.AppliedPolicyIDs,
+        );
+        if (res.Success && res.Governance) {
+          this.WorkspaceData = { ...this.WorkspaceData, Governance: res.Governance };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnSyncAccount: async (accountID) => {
+        const acct = this.WorkspaceData.Accounts.find((a) => UUIDsEqual(a.ID, accountID));
+        const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
+        const res = await getAdapter().SyncAccount(accountID);
+        if (res.Success) {
+          await this.refreshWorkspaceInPlace();
+        } else {
+          this.Notification.emit({
+            Message: res.ErrorMessage || `Failed to sync ${label}.`,
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnSyncAllAccounts: () => this.SyncAllActiveAccounts({ Silent: false }),
+      OnGetAttachmentContent: async (messageID, attachmentID) => {
+        const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
+        if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Failed to download attachment.',
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
+      OnUpdateAccountSyncPolicy: async (request) => {
+        const res = await getAdapter().UpdateAccountSyncPolicy(request);
+        if (res.Success) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Accounts: this.WorkspaceData.Accounts.map((a) =>
+              UUIDsEqual(a.ID, request.AccountID)
+                ? {
+                    ...a,
+                    ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
+                    ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
+                    ...(typeof res.SyncTagsToSource === 'boolean'
+                      ? { SyncTagsToSource: res.SyncTagsToSource }
+                      : typeof request.SyncTagsToSource === 'boolean'
+                        ? { SyncTagsToSource: request.SyncTagsToSource }
+                        : {}),
+                    ...(typeof res.WriteCorrelationIdToSource === 'boolean'
+                      ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
+                      : typeof request.WriteCorrelationIdToSource === 'boolean'
+                        ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
+                        : {}),
+                  }
+                : a,
+            ),
+          };
+          this.cdr.markForCheck();
+          if (typeof request.IsActive === 'boolean') {
+            await this.loadThreadsForActiveView(false);
+          }
+        }
+        return res;
+      },
+      OnTriageThread: async (threadID) => {
+        const res = await getAdapter().TriageThread(threadID);
+        if (res.Success) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              UUIDsEqual(t.ID, threadID)
+                ? {
+                    ...t,
+                    TriagePriority: res.Priority ?? t.TriagePriority ?? null,
+                    TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
+                    TriageSummary: res.Summary ?? t.TriageSummary ?? null,
+                    TriageProvenance: res.Provenance ?? t.TriageProvenance ?? null,
+                    NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
+                    Tags:
+                      res.SuggestedTags && res.SuggestedTags.length > 0
+                        ? [...new Set([...t.Tags, ...res.SuggestedTags])]
+                        : t.Tags,
+                  }
+                : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnExplainThreadTriage: (threadID) => getAdapter().ExplainThreadTriage(threadID),
+      OnExecuteProviderAction: async (request) => {
+        const res = await getAdapter().ExecuteProviderAction(request);
+        if (res.Success && request.ThreadID) {
+          void this.hydrateOrFetchThreadByID(request.ThreadID, true);
+        }
+        return res;
+      },
+      OnSimulateTriagePlan: (request) => getAdapter().SimulateTriagePlan(request),
+      OnApplyTriagePlan: async (request) => {
+        const adapter = getAdapter();
+        const res = await adapter.ApplyTriagePlan(request);
+        if (res.Success) {
+          const rules = await adapter.ListRules();
+          if (!this.isDestroyed) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              Rules: rules.length > 0 ? rules : this.WorkspaceData.Rules,
+              ...(res.UpdatedSteering && typeof request.ProposedSteeringText === 'string'
+                ? { TriageSteering: request.ProposedSteeringText.trim() }
+                : {}),
+              LastPlanRevisionID: res.PlanRevisionID ?? this.WorkspaceData.LastPlanRevisionID ?? null,
+            };
+            this.cdr.markForCheck();
+          }
+        }
+        return res;
+      },
+      OnRollbackTriagePlan: async (revisionID) => {
+        const adapter = getAdapter();
+        const res = await adapter.RollbackTriagePlan(revisionID);
+        if (res.Success) {
+          const rules = await adapter.ListRules();
+          const engine = this.resolveUserInfoEngine();
+          const provider = this.resolveProvider();
+          let nextSteering = this.WorkspaceData.TriageSteering ?? '';
+          let nextRevisionID: string | null = null;
+          if (engine && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
+            try {
+              await engine.Config(true, provider.CurrentUser, provider);
+              const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider.CurrentUser);
+              const rawLegacySteering = rawUnified?.trim()
+                ? undefined
+                : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider.CurrentUser);
+              const parsed = ParseInboxUserSettings(rawUnified, undefined, rawLegacySteering);
+              this.userSettings = parsed;
+              nextSteering = parsed.Triage.SteeringInstructions.trim();
+              const rawSnaps = engine.GetSetting(INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY, provider.CurrentUser);
+              if (typeof rawSnaps === 'string' && rawSnaps.trim()) {
+                const parsedSnaps = JSON.parse(rawSnaps) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
+                const first = Array.isArray(parsedSnaps) && parsedSnaps.length > 0 ? parsedSnaps[0] : null;
+                if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+                  nextRevisionID = first.PlanRevisionID.trim();
+                } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+                  nextRevisionID = first.RevisionID.trim();
+                }
+              }
+            } catch {
+              // Non-fatal; rules already reloaded from server.
+            }
+          }
+          if (!this.isDestroyed) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              Rules: rules,
+              TriageSteering: nextSteering,
+              LastPlanRevisionID: nextRevisionID,
+            };
+            this.cdr.markForCheck();
+          }
+        }
+        return res;
+      },
+      OnSetThreadTags: async (request) => {
+        const res = await getAdapter().SetThreadTags(request.ThreadID, request.Tags, request.Mode);
+        if (res.Success && Array.isArray(res.Tags)) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              UUIDsEqual(t.ID, request.ThreadID) ? { ...t, Tags: res.Tags! } : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        } else if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Unable to update thread tags.',
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnToggleMessageReaction: async (request) => {
+        const res = await getAdapter().ToggleMessageReaction(
+          request.MessageID,
+          request.ReactionType,
+          request.Action,
+        );
+        if (res.Success && Array.isArray(res.Reactions)) {
+          const targetMsgIds = new UUIDSet([request.MessageID]);
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              t.Messages.some((m) => targetMsgIds.Has(m.ID))
+                ? {
+                    ...t,
+                    Messages: t.Messages.map((m) =>
+                      targetMsgIds.Has(m.ID)
+                        ? { ...m, Reactions: res.Reactions }
+                        : m,
+                    ),
+                  }
+                : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        } else if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Unable to update reaction.',
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnResolveParticipantAvatar: (accountID, userIdentifier) =>
+        getAdapter().GetParticipantAvatar(accountID, userIdentifier),
+      OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
+      OnLayoutChange: (prefs) => this.saveLayoutPrefsToUserSettings(prefs),
+      OnRemoteSearch: (query) => getAdapter().SearchThreads(query),
+      OnLoadMoreThreads: () => this.loadThreadsForActiveView(true),
+      OnRetryLoad: () => this.Refresh(),
+      OnRetryHydrateThread: (threadID) => this.ensureThreadHydratedAndSlotsLoaded(threadID, true),
+      // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
+    };
+  }
+}
+
+function extractLegacyListCollapsed(rawLegacyLayout: string | null | undefined): boolean {
+  if (!rawLegacyLayout || !rawLegacyLayout.trim()) return false;
+  try {
+    const parsed = JSON.parse(rawLegacyLayout) as { ListCollapsed?: unknown; listCollapsed?: unknown };
+    return parsed?.ListCollapsed === true || parsed?.listCollapsed === true;
+  } catch {
+    return false;
+  }
+}

@@ -14,6 +14,7 @@ export interface RecordPreviewFieldDescriptor {
     EntityIDFieldName?: string | null;
     RelatedEntityNameFieldMap?: string | null;
     TSType?: string;
+    ExtendedType?: string | null;
     EntityFieldValues?: readonly { Value: string }[];
 }
 
@@ -51,6 +52,10 @@ export interface RecordPreviewData {
     CanEditRecord?: boolean;
     NameFieldName?: string | null;
     NameFieldEditable?: boolean;
+    /** Optional validated row-level avatar, photo, or logo URL (https:/http:/data:image/). */
+    ImageURL?: string | null;
+    /** Optional row-level icon class override (e.g. fa-solid fa-building) when no image is present. */
+    RowIconClass?: string | null;
 }
 
 export interface RecordPreviewNavigateEvent {
@@ -73,6 +78,72 @@ export function FormatPreviewTitle(title: string, recordID: string, entityLabel:
     return `${entityLabel} · ${FormatCompactRecordID(IsUuidString(recordID) ? recordID : title)}`;
 }
 
+const IMAGE_FIELD_NAME_RE = /^(avatar|photo|image|logo|profile_?image|thumbnail|picture)_?url$/i;
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+const ROW_ICON_FIELD_NAME_RE = /^(iconclass|icon)$/i;
+const SAFE_ICON_CLASS_RE = /^[a-z0-9\-_\s]{2,80}$/i;
+
+/**
+ * Validate that a candidate image URL uses a safe scheme (`https:`, `http:`, or raster `data:image/*;base64,`).
+ * Rejects `javascript:`, `data:text/html`, and `data:image/svg+xml`.
+ */
+export function IsSafePreviewImageUrl(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\/[^\s<>"\x27]+$/i.test(trimmed)) {
+        return trimmed;
+    }
+    if (SAFE_IMAGE_DATA_URL_RE.test(trimmed)) {
+        return trimmed;
+    }
+    return null;
+}
+
+/** Check whether a field descriptor represents a row-level image/avatar/logo field. */
+export function IsPreviewImageField(field: RecordPreviewFieldDescriptor): boolean {
+    const ext = (field.ExtendedType ?? '').trim().toLowerCase();
+    return ext === 'image' || IMAGE_FIELD_NAME_RE.test(field.Name.trim());
+}
+
+/** Extract the first safe row-level image/avatar/logo URL from a record row using entity metadata. */
+export function ExtractPreviewRowImageUrl<T extends RecordPreviewFieldDescriptor>(
+    entity: RecordPreviewEntityDescriptor<T>,
+    row: Record<string, unknown> | null
+): string | null {
+    if (!row) return null;
+    for (const field of entity.Fields) {
+        if (!IsPreviewImageField(field)) continue;
+        const safe = IsSafePreviewImageUrl(row[field.Name]);
+        if (safe) return safe;
+    }
+    for (const [key, value] of Object.entries(row)) {
+        if (!IMAGE_FIELD_NAME_RE.test(key.trim())) continue;
+        const safe = IsSafePreviewImageUrl(value);
+        if (safe) return safe;
+    }
+    return null;
+}
+
+/** Extract a safe row-level CSS icon class (e.g. `fa-solid fa-star`) when present on the record row. */
+export function ExtractPreviewRowIconClass<T extends RecordPreviewFieldDescriptor>(
+    entity: RecordPreviewEntityDescriptor<T>,
+    row: Record<string, unknown> | null
+): string | null {
+    if (!row) return null;
+    for (const field of entity.Fields) {
+        if (!ROW_ICON_FIELD_NAME_RE.test(field.Name.trim())) continue;
+        const raw = row[field.Name];
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (trimmed && SAFE_ICON_CLASS_RE.test(trimmed) && /(?:^|\s)fa[a-z-]*\b/i.test(trimmed)) {
+                return trimmed;
+            }
+        }
+    }
+    return null;
+}
+
 export function SelectPreviewCandidateFields<T extends RecordPreviewFieldDescriptor>(
     entity: RecordPreviewEntityDescriptor<T>
 ): T[] {
@@ -80,11 +151,16 @@ export function SelectPreviewCandidateFields<T extends RecordPreviewFieldDescrip
     const eligible = entity.Fields.filter(field =>
         !field.IsPrimaryKey && !field.Name.startsWith('__mj_') && field.Name.toLowerCase() !== name &&
         field.Status !== 'Deprecated' && field.Status !== 'Disabled' &&
+        !IsPreviewImageField(field) &&
         (field.MaxLength == null || (field.MaxLength >= 0 && field.MaxLength <= 500))
     );
     const preferred = eligible.filter(field => field.DefaultInView);
     // Four visible slots and one spare for a missing value or status badge.
     return (preferred.length >= 2 ? preferred : eligible).slice(0, 5);
+}
+
+export function IsPreviewStatusField(fieldName: string): boolean {
+    return /^(status|state|stage|priority|health)$/i.test(fieldName.trim());
 }
 
 export function IsPreviewFieldWide(field: RecordPreviewFieldDescriptor, value: string): boolean {
@@ -146,7 +222,7 @@ function buildFields<T extends RecordPreviewFieldDescriptor>(
         const raw = row[field.Name];
         const value = hooks.FormatValue(mapped ? row[mapped] ?? raw : raw, field);
         if (!value) continue;
-        const isStatus = /^(status|state|stage|priority|health)$/i.test(field.Name);
+        const isStatus = IsPreviewStatusField(field.Name);
         if (isStatus) status ??= value;
         if (fields.length >= 4) continue;
         const editable = hooks.IsQuickEditable(field, allowed);
@@ -176,10 +252,14 @@ export function BuildRecordPreviewData<T extends RecordPreviewFieldDescriptor>(
     const title = String(raw ?? '').trim() || displayName || recordID;
     const editable = allowed && !IsUuidString(title) && hooks.IsQuickEditable(nameField, allowed);
     const grid = buildFields(row ? candidates : [], row ?? {}, allowed, hooks);
+    const imageURL = ExtractPreviewRowImageUrl(entity, row);
+    const rowIconClass = ExtractPreviewRowIconClass(entity, row);
     return {
         EntityName: entity.Name, EntityDisplayName: label, EntityIcon: entity.Icon || 'fa-solid fa-table',
         RecordID: recordID, Title: FormatPreviewTitle(title, recordID, label), ...grid,
         CanEditRecord: allowed && (editable || grid.Fields.some(field => field.IsEditable)),
-        NameFieldName: nameField?.Name ?? null, NameFieldEditable: editable
+        NameFieldName: nameField?.Name ?? null, NameFieldEditable: editable,
+        ...(imageURL ? { ImageURL: imageURL } : {}),
+        ...(rowIconClass ? { RowIconClass: rowIconClass } : {})
     };
 }

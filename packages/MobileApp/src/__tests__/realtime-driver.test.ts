@@ -624,7 +624,7 @@ describe('app.json background audio, OS permissions, and LiveKit Expo plugins', 
         const rnMajor = Number.parseInt(rnPkg.version.split('.')[0], 10);
         // 1.1.0 accepts @livekit/react-native ^2.1.0 || ^3.0.0; 1.2.0 breaks on 2.x / webrtc 144.x.
         expect(pluginPkg.peerDependencies['@livekit/react-native']).toContain('^2.');
-        expect(rnMajor).toBe(2);
+        expect(rnMajor).toBe(3);
         const rtcMajor = Number.parseInt(rtcPkg.version.split('.')[0], 10);
         expect(rnPkg.peerDependencies['@livekit/react-native-webrtc']).toContain(`^${rtcMajor}.`);
     });

@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t181-mj-pages-draft-page-and-domain-records.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,crud,marketing,pages",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "250A815C-DF01-4C82-9154-B87715E49BF9"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T04:16:13.967Z",
+    "checksum": "034f6c4f3f758fadb2f1d213b417a34f719eb6cb9880056209aadaa1d7da49ac"
   }
 }

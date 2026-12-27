@@ -110,6 +110,7 @@
     "@memberjunction/communication-postmark": "6.3.0-edge.7",
     "@memberjunction/communication-sendgrid": "6.3.0-edge.7",
     "@memberjunction/communication-types": "6.3.0-edge.7",
+    "@memberjunction/inbox-server": "6.3.0-edge.7",
     "@memberjunction/computer-use-engine": "6.3.0-edge.7",
     "@memberjunction/content-autotagging": "6.3.0-edge.7",
     "@memberjunction/content-pipeline": "6.3.0-edge.7",

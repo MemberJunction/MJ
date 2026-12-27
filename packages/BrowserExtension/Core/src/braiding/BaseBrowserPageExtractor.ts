@@ -8,11 +8,69 @@
  * @module @memberjunction/browser-extension-core
  */
 
+import { parse as parsePublicSuffixDomain } from 'psl';
 import type {
     BrowserContextRuleSpec,
     BrowserContextSignalSpec,
     BrowserPageStateSnapshot,
 } from '../types/extension-types.js';
+
+const IPV4_OR_NUMERIC_HOST_PATTERN = /^\d+(?:\.\d+)*$/;
+
+/**
+ * Extracts the normalized lowercase registrable root domain (eTLD+1) from a URL or hostname
+ * using the Public Suffix List (`psl`), e.g.:
+ * - `'https://www.x.com/about'` -> `'x.com'`
+ * - `'app.hubspot.com'` -> `'hubspot.com'`
+ * - `'www.acme.co.za/team'` -> `'acme.co.za'`
+ * - `'asae.org.au'` -> `'asae.org.au'`
+ * - `'ox.ac.uk'` -> `'ox.ac.uk'`
+ *
+ * Returns `''` when the input is empty, an IP address, `localhost`, or a bare public suffix
+ * (such as `'co.za'`, `'org.au'`, `'com.sg'`, `'ac.uk'`, or `'com'`) so downstream filters
+ * and exact-match checks fail closed.
+ */
+export function ExtractRegistrableDomain(hostnameOrUrl: string): string {
+    const trimmed = (hostnameOrUrl ?? '').trim().toLowerCase();
+    if (!trimmed) {
+        return '';
+    }
+    let host = trimmed;
+    try {
+        if (host.includes('://')) {
+            host = new URL(host).hostname.toLowerCase();
+        } else if (host.startsWith('//')) {
+            host = new URL(`https:${host}`).hostname.toLowerCase();
+        } else {
+            host = new URL(`https://${host}`).hostname.toLowerCase();
+        }
+    } catch {
+        const slashIdx = host.indexOf('/');
+        if (slashIdx >= 0) {
+            host = host.slice(0, slashIdx);
+        }
+        const colonIdx = host.indexOf(':');
+        if (colonIdx >= 0) {
+            host = host.slice(0, colonIdx);
+        }
+    }
+    while (host.endsWith('.')) {
+        host = host.slice(0, -1);
+    }
+    if (
+        !host ||
+        host.includes(':') ||
+        host.startsWith('[') ||
+        IPV4_OR_NUMERIC_HOST_PATTERN.test(host)
+    ) {
+        return '';
+    }
+    const parsed = parsePublicSuffixDomain(host);
+    if ('error' in parsed || !parsed.domain) {
+        return '';
+    }
+    return parsed.domain.toLowerCase();
+}
 
 /**
  * Deterministic linear-time ($O(n)$) helper that strips trailing `'/'` characters
@@ -68,6 +126,17 @@ export abstract class BaseBrowserPageExtractor {
             case 'HostnameRoot':
                 rawValue = this.extractRegistrableDomain(snapshot.Hostname || snapshot.Url);
                 break;
+            case 'UrlParam':
+                if (signal.SelectorOrPattern && snapshot.Url) {
+                    try {
+                        const parsed = new URL(snapshot.Url);
+                        const paramVal = parsed.searchParams.get(signal.SelectorOrPattern);
+                        rawValue = paramVal !== null && paramVal.length > 0 ? paramVal : null;
+                    } catch {
+                        rawValue = null;
+                    }
+                }
+                break;
             case 'UrlRegexGroup':
                 if (signal.SelectorOrPattern) {
                     try {
@@ -85,6 +154,7 @@ export abstract class BaseBrowserPageExtractor {
                     rawValue =
                         snapshot.OpenGraph[key] ??
                         snapshot.OpenGraph[`og:${key}`] ??
+                        snapshot.MetaTags[key] ??
                         null;
                 }
                 break;
@@ -98,6 +168,22 @@ export abstract class BaseBrowserPageExtractor {
                 }
                 break;
             case 'DomCssSelector':
+                if (signal.SelectorOrPattern) {
+                    const attr = signal.Attribute?.trim();
+                    if (attr) {
+                        rawValue =
+                            snapshot.CapturedSignals[`${signal.SelectorOrPattern}@${attr}`] ??
+                            snapshot.CapturedSignals[`${signal.SelectorOrPattern}[${attr}]`] ??
+                            (signal.Key ? snapshot.CapturedSignals[signal.Key] : undefined) ??
+                            null;
+                    } else {
+                        rawValue =
+                            snapshot.CapturedSignals[signal.SelectorOrPattern] ??
+                            (signal.Key ? snapshot.CapturedSignals[signal.Key] : undefined) ??
+                            null;
+                    }
+                }
+                break;
             case 'DomXPath':
                 if (signal.SelectorOrPattern) {
                     rawValue = snapshot.CapturedSignals[signal.SelectorOrPattern] ?? null;
@@ -131,27 +217,7 @@ export abstract class BaseBrowserPageExtractor {
      * Extracts the registrable root domain (e.g. `app.hubspot.com` -> `hubspot.com`, `www.acme.co.uk` -> `acme.co.uk`).
      */
     protected extractRegistrableDomain(hostnameOrUrl: string): string {
-        let host = hostnameOrUrl.trim().toLowerCase();
-        if (host.includes('://')) {
-            try {
-                host = new URL(host).hostname.toLowerCase();
-            } catch {
-                // keep as-is
-            }
-        }
-        if (host.startsWith('www.')) {
-            host = host.slice(4);
-        }
-        const parts = host.split('.').filter((p) => p.length > 0);
-        if (parts.length <= 2) {
-            return parts.join('.');
-        }
-        const multiPartTlds = new Set(['co.uk', 'org.uk', 'gov.uk', 'com.au', 'co.jp', 'co.nz', 'com.br']);
-        const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-        if (multiPartTlds.has(lastTwo) && parts.length >= 3) {
-            return `${parts[parts.length - 3]}.${lastTwo}`;
-        }
-        return lastTwo;
+        return ExtractRegistrableDomain(hostnameOrUrl);
     }
 
     protected extractFromSchemaOrg(

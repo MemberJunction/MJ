@@ -49,7 +49,7 @@ export function DistillGoalPostconditions(options: DistillOptions): GoalPostcond
         posts.push(p);
     }
 
-    const elements = options.finalStep?.InteractiveElements ?? [];
+    const elements = options.finalStep?.PostActionInteractiveElements ?? options.finalStep?.InteractiveElements ?? [];
     const headings = elements.filter(e => (e.Role ?? '').trim().toLowerCase() === 'heading' && (e.Name ?? '').trim());
     for (const h of headings.slice(0, MAX_LANDMARK_POSTCONDITIONS)) {
         const p = new GoalPostcondition();

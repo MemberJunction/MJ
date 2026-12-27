@@ -239,7 +239,7 @@ export function InferLogprobProvider(
 }
 
 /** Find a matching ACTIVE MJ AI Model by `Name` or `APIName` (case-insensitive). Never returns inactive models. */
-function findActiveMJModelByName(
+export function FindActiveMJModelByName(
     models: readonly MJAIModelEntityExtended[],
     modelName: string
 ): MJAIModelEntityExtended | undefined {
@@ -414,7 +414,7 @@ async function resolveMJModelLLM(
         return { Warning: `[LogprobHeal] Failed to load MJ AI Models for "${modelName}": ${message}` };
     }
 
-    const matched = findActiveMJModelByName(models, modelName);
+    const matched = FindActiveMJModelByName(models, modelName);
     if (!matched) {
         if (!target.Provider) {
             const env = deps.Env ?? process.env;

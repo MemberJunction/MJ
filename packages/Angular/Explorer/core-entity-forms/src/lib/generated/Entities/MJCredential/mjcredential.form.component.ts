@@ -41,7 +41,8 @@ export class MJCredentialFormComponent extends BaseFormComponent {
             { sectionKey: 'mJUserConnectedAccountTypes', sectionName: 'User Connected Account Types', isExpanded: false },
             { sectionKey: 'mJMeetingProviderAccounts', sectionName: 'Meeting Provider Accounts', isExpanded: false },
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
-            { sectionKey: 'mJMessagingApps', sectionName: 'Messaging Apps', isExpanded: false }
+            { sectionKey: 'mJMessagingApps', sectionName: 'Messaging Apps', isExpanded: false },
+            { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false }
         ]);
     }
 }

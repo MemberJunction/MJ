@@ -19,6 +19,17 @@ import { Platform } from 'react-native';
  *   - Platform: Mobile and desktop applications
  *   - Redirect URI: `memberjunction://auth`
  *   - Advanced settings: enable "Allow public client flows"
+ *
+ * Catalog vs. env client ID precedence (`ResolveLoginAuthOptions`):
+ *   - When `GET /auth/providers` returns an Auth0 or MSAL row targeting the same tenant
+ *     as `EXPO_PUBLIC_AUTH0_DOMAIN` / `EXPO_PUBLIC_MSAL_TENANT_ID`, the build-time native
+ *     `clientId` is preferred so mobile uses the Native app with `memberjunction://auth`
+ *     registered instead of Explorer's web SPA client.
+ *   - When a catalog row omits `domain`/`issuer` or `clientId` on the default workspace
+ *     (with no conflicting tenant), it falls back to the build-time `EXPO_PUBLIC_*` config.
+ *   - Build-time `EXPO_PUBLIC_*` client IDs are never applied to a different tenant.
+ *   - Native mobile auth always unions requested scopes with `openid`, `profile`, and
+ *     `offline_access` so both `idToken` and rotating refresh tokens are issued.
  */
 
 /** Standard default MJAPI GraphQL port when no explicit endpoint is provided. */

@@ -1,0 +1,75 @@
+{
+  "TestId": "E785E276-A996-4457-B59A-326BDC671C1E",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8cd65b4f",
+  "RecordedAt": "2026-12-27T00:12:53.194Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is blocking the page. I need to dismiss it by clicking 'Not now' before clicking the Visitors tab in Web Studio.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the Visitors tab (index 7) in the Web Studio top bar.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Visitors",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 652,
+            "YMin": 13,
+            "XMax": 765,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/web-studio/Visitors"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/web-studio/Visitors",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

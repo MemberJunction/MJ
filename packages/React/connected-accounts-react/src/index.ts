@@ -14,3 +14,16 @@ export {
   type MJAgentConnectedAccountsPanelHandle,
   type MJAgentConnectedAccountsPanelProps,
 } from './MJAgentConnectedAccountsPanel.js';
+export {
+  MJBindingRequestCard,
+  type MJBindingRequestCardHandle,
+  type MJBindingRequestCardProps,
+} from './MJBindingRequestCard.js';
+export {
+  MJBindingRequestDialog,
+  type MJBindingRequestDialogProps,
+} from './MJBindingRequestDialog.js';
+export {
+  MJBindingRequestDrawer,
+  type MJBindingRequestDrawerProps,
+} from './MJBindingRequestDrawer.js';
