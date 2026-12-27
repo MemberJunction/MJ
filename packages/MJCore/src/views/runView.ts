@@ -1,6 +1,7 @@
 import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
+import { MarkClientSafeRefusal } from '../generic/entityInfo';
 import { BaseEntity } from '../generic/baseEntity';
 import { PlatformSQL, IsPlatformSQL } from '../generic/platformSQL';
 import { CompositeKey } from '../generic/compositeKey';
@@ -40,6 +41,7 @@ export class AfterKeyNotSupportedError extends Error {
     ) {
         super(message);
         this.name = 'AfterKeyNotSupportedError';
+        MarkClientSafeRefusal(this);
     }
 }
 
