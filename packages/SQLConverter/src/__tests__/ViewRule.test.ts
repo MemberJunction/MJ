@@ -312,8 +312,14 @@ SELECT [ID], [Name] FROM [__mj].[Base]`;
       expect(result).toContain("CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END");
       expect(result).toContain('WITH GRANT OPTION');
       expect(result).toContain('GRANT %s ON TABLE %I.%I TO %s%s');
+      expect(result).toContain('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
       expect(result).toContain('GRANT %s ON %s %I.%I(%s) TO %s%s');
       expect(result).toContain("EXECUTE v_captured_grants[v_n]->>'sql';");
+      // REVOKE FROM PUBLIC must precede routine GRANT replay so restored functions do not retain default PUBLIC EXECUTE
+      const revokeIdx = result.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
+      const routineGrantIdx = result.indexOf('GRANT %s ON %s %I.%I(%s) TO %s%s');
+      expect(revokeIdx).toBeGreaterThan(-1);
+      expect(routineGrantIdx).toBeGreaterThan(revokeIdx);
     });
 
     it('restores views, then functions, then grants AFTER DROP CASCADE and EXECUTE vsql', () => {

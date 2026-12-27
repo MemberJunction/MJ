@@ -335,8 +335,8 @@ export class AlterTableRule implements IConversionRule {
     ].join('|');
     const singleWordType = '"?[A-Za-z_]\\w*"?(?:\\s*\\(\\s*(?:MAX|\\d+(?:\\s*,\\s*\\d+)?)\\s*\\))?';
     const alterColRe = new RegExp(
-      `\\bALTER\\s+COLUMN\\s+("?\\w+"?)\\s+(?!(?:SET|DROP|TYPE|ADD|RESTART|RENAME)\\b)(${multiWordTypes}|${singleWordType})(?:\\s+(NOT\\s+NULL|NULL)\\b)?(?=\\s*(?:[;,]|$))`,
-      'gi',
+      `\\bALTER\\s+COLUMN\\s+("?\\w+"?)\\s+(?!(?:SET|DROP|TYPE|ADD|RESTART|RENAME)\\b)(${multiWordTypes}|${singleWordType})(?:\\s+(NOT\\s+NULL|NULL)\\b)?(?=[ \\t]*(?:[;,]|$)|\\s+(?:ALTER|CREATE|DROP|GO)\\b)`,
+      'gim',
     );
 
     return TransformCodeOnly(sql, (code) =>

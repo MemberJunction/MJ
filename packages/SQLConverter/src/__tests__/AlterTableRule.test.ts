@@ -236,6 +236,27 @@ describe('AlterTableRule', () => {
       const addRes = convert('ALTER TABLE [__mj].[Foo] ADD [Bar] NVARCHAR(100) NULL;');
       expect(addRes).not.toContain('DO $$');
     });
+
+    it('should convert adjacent semicolon-less ALTER TABLE ... ALTER COLUMN statements', () => {
+      const sql = [
+        'ALTER TABLE [__mj].[Foo] ALTER COLUMN [ColA] NVARCHAR(100) NOT NULL',
+        'ALTER TABLE [__mj].[Foo] ALTER COLUMN [ColB] NVARCHAR(200) NULL',
+        'ALTER TABLE [__mj].[Bar] ALTER COLUMN [ColC] INT',
+      ].join('\n');
+      const result = convert(sql);
+      expect(result).toContain('ALTER COLUMN "ColA" TYPE VARCHAR(100), ALTER COLUMN "ColA" SET NOT NULL');
+      expect(result).toContain('ALTER COLUMN "ColB" TYPE VARCHAR(200), ALTER COLUMN "ColB" DROP NOT NULL');
+      expect(result).toContain('ALTER COLUMN "ColC" TYPE INTEGER, ALTER COLUMN "ColC" DROP NOT NULL');
+      expect(result).toContain("a.attname = 'ColA'");
+      expect(result).toContain("a.attname = 'ColB'");
+      expect(result).toContain("a.attname = 'ColC'");
+    });
+
+    it('should handle multi-line ALTER COLUMN where nullability appears on the next line', () => {
+      const sql = 'ALTER TABLE [__mj].[Foo]\n  ALTER COLUMN [Status] NVARCHAR(50)\n  NOT NULL;';
+      const result = convert(sql);
+      expect(result).toContain('ALTER COLUMN "Status" TYPE VARCHAR(50), ALTER COLUMN "Status" SET NOT NULL');
+    });
   });
 
   describe('ADD COLUMN idempotency (IF NOT EXISTS)', () => {
