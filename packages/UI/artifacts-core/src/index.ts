@@ -21,6 +21,7 @@ export * from './office/pptx-patch-adapter.js';
 export * from './office/docx-open-xml-adapter.js';
 export * from './office/odf-open-document-adapter.js';
 export * from './sheets/spreadsheet-host-adapter.js';
+export * from './sheets/spreadsheet-financial-stats.js';
 export * from './sheets/spreadsheet-engine.js';
 export * from './sheets/spreadsheet-formula-pointing.helper.js';
 export * from './slides/slide-deck-host-adapter.js';

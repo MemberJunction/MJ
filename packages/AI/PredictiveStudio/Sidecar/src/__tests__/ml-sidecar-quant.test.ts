@@ -1,0 +1,267 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  QuantOptimizeRequest,
+  QuantOptimizeResponse,
+  QuantSobolRequest,
+  QuantSobolResponse,
+} from '../quant-types.js';
+
+interface CannedResponse {
+  statusCode: number;
+  body: string;
+}
+const responseQueue: CannedResponse[] = [];
+const requestLog: Array<{ method?: string; path?: string; body?: string }> = [];
+
+class MockClientRequest extends EventEmitter {
+  private writtenBody = '';
+  constructor(
+    private readonly options: { method?: string; path?: string },
+    private readonly onResponse: (res: EventEmitter & { statusCode: number }) => void
+  ) {
+    super();
+  }
+  write(data: string) {
+    this.writtenBody += data;
+  }
+  end() {
+    requestLog.push({ method: this.options.method, path: this.options.path, body: this.writtenBody });
+    const canned = responseQueue.shift();
+    queueMicrotask(() => {
+      if (!canned) {
+        this.emit('error', new Error('no canned response queued'));
+        return;
+      }
+      const res = Object.assign(new EventEmitter(), { statusCode: canned.statusCode });
+      this.onResponse(res);
+      res.emit('data', Buffer.from(canned.body));
+      res.emit('end');
+    });
+  }
+  destroy() {
+    /* no-op */
+  }
+}
+
+vi.mock('node:http', () => ({
+  default: {
+    request: (
+      options: { method?: string; path?: string },
+      cb: (res: EventEmitter & { statusCode: number }) => void
+    ) => new MockClientRequest(options, cb),
+  },
+}));
+
+import { MLSidecar, QuantRequestValidationError, SidecarError } from '../ml-sidecar.js';
+
+const URL_BASE = 'http://localhost:8000';
+
+function queue(statusCode: number, body: unknown) {
+  responseQueue.push({ statusCode, body: typeof body === 'string' ? body : JSON.stringify(body) });
+}
+
+describe('MLSidecar quant endpoints', () => {
+  beforeEach(() => {
+    responseQueue.length = 0;
+    requestLog.length = 0;
+    delete process.env.PREDICTIVE_STUDIO_SIDECAR_URL;
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('POSTs OptimizePortfolio requests to /quant/optimize and returns typed response', async () => {
+    const req: QuantOptimizeRequest = {
+      sense: 'maximize',
+      objective: [40, 30, 50],
+      variable_names: ['p1', 'p2', 'p3'],
+      integrality: ['binary', 'binary', 'binary'],
+      A_ub: [[4, 3, 6]],
+      b_ub: [10],
+    };
+    const res: QuantOptimizeResponse = {
+      status: 'optimal',
+      feasible: true,
+      objective_value: 90,
+      solution: [1, 0, 1],
+      solution_by_name: { p1: 1, p2: 0, p3: 1 },
+      constraint_slacks: { ub_slacks: [0], eq_residuals: [] },
+      mip_gap: 0,
+      message: 'Optimization terminated successfully.',
+    };
+    queue(200, res);
+
+    const sidecar = new MLSidecar({ url: URL_BASE });
+    const actual = await sidecar.OptimizePortfolio(req);
+    expect(actual).toEqual(res);
+    expect(requestLog).toHaveLength(1);
+    expect(requestLog[0].method).toBe('POST');
+    expect(requestLog[0].path).toBe('/quant/optimize');
+    expect(JSON.parse(requestLog[0].body || '{}')).toEqual(req);
+  });
+
+  it('POSTs SampleSobolQmc requests to /quant/sobol and propagates 400 SidecarError', async () => {
+    const req: QuantSobolRequest = {
+      dimension: 2,
+      num_samples: 64,
+      scramble: true,
+      seed: 42,
+      marginals: [
+        { kind: 'normal', mean: 0, std: 1 },
+        { kind: 'uniform', low: 10, high: 20 },
+      ],
+    };
+    const res: QuantSobolResponse = {
+      samples: [[0.1, 12.5]],
+      dimension: 2,
+      num_samples: 64,
+      discrepancy: 0.002,
+      scrambled: true,
+      seed: 42,
+      is_power_of_two: true,
+      warning: null,
+    };
+    queue(200, res);
+
+    const sidecar = new MLSidecar({ url: URL_BASE });
+    const actual = await sidecar.SampleSobolQmc(req);
+    expect(actual).toEqual(res);
+    expect(requestLog[0].path).toBe('/quant/sobol');
+
+    queue(400, { detail: 'correlation_matrix must be positive definite' });
+    await expect(sidecar.SampleSobolQmc(req)).rejects.toThrow(SidecarError);
+  });
+
+  describe('non-finite input validation before JSON serialization (F-1)', () => {
+    it('rejects OptimizePortfolio with a NaN upper bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [0, Number.NaN],
+            [0, null],
+          ],
+          A_ub: [[1, 1]],
+          b_ub: [1000],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][1]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with a NaN lower bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [Number.NaN, 300],
+            [0, null],
+          ],
+          A_ub: [[1, 1]],
+          b_ub: [1000],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][0]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with an Infinity bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [0, Number.POSITIVE_INFINITY],
+            [Number.NEGATIVE_INFINITY, null],
+          ],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][1]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with non-finite objective, A_ub, b_ub, A_eq, or b_eq without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, Number.NaN] })
+      ).rejects.toThrow(/objective\[1\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_ub: [[1, Number.POSITIVE_INFINITY]], b_ub: [5] })
+      ).rejects.toThrow(/A_ub\[0\]\[1\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_ub: [[1, 1]], b_ub: [Number.NaN] })
+      ).rejects.toThrow(/b_ub\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_eq: [[Number.NEGATIVE_INFINITY, 1]], b_eq: [5] })
+      ).rejects.toThrow(/A_eq\[0\]\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_eq: [[1, 1]], b_eq: [Number.NaN] })
+      ).rejects.toThrow(/b_eq\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], integrality: ['binary', 'binary'], mip_rel_gap: Number.NaN })
+      ).rejects.toThrow(/mip_rel_gap/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], integrality: ['integer', 'integer'], time_limit: Number.POSITIVE_INFINITY })
+      ).rejects.toThrow(/time_limit/);
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects SampleSobolQmc with a NaN seed without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 2,
+          num_samples: 64,
+          scramble: true,
+          seed: Number.NaN,
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'seed';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects SampleSobolQmc with non-finite dimension, num_samples, correlation_matrix, or marginal parameters', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.SampleSobolQmc({ dimension: Number.NaN, num_samples: 16 })
+      ).rejects.toThrow(/dimension/);
+      await expect(
+        sidecar.SampleSobolQmc({ dimension: 2, num_samples: Number.POSITIVE_INFINITY })
+      ).rejects.toThrow(/num_samples/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 2,
+          num_samples: 16,
+          correlation_matrix: [
+            [1, Number.NaN],
+            [Number.NaN, 1],
+          ],
+        })
+      ).rejects.toThrow(/correlation_matrix\[0\]\[1\]/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 1,
+          num_samples: 16,
+          marginals: [{ kind: 'normal', mean: 0, std: Number.POSITIVE_INFINITY }],
+        })
+      ).rejects.toThrow(/marginals\[0\]\.std/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 1,
+          num_samples: 16,
+          marginals: [{ kind: 'triangular', low: 0, mode: Number.NaN, high: 2 }],
+        })
+      ).rejects.toThrow(/marginals\[0\]\.mode/);
+      expect(requestLog).toHaveLength(0);
+    });
+  });
+});

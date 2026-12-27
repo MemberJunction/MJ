@@ -46,6 +46,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
+    "@memberjunction/financial-math": "6.3.0-edge.7",
     "dompurify": "^3.3.0",
     "lib0": "^0.2.99",
     "y-protocols": "^1.0.6",

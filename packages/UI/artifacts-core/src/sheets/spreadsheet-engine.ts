@@ -22,6 +22,7 @@ import {
     type SpreadsheetHostProvider,
     type SpreadsheetHostUser
 } from './spreadsheet-host-adapter.js';
+import { EvaluateFinancialOrStatsFunction, IsFinancialOrStatsFunction } from './spreadsheet-financial-stats.js';
 
 function escapeSqlLiteral(value: string | null | undefined): string {
     if (value == null) return '';
@@ -8584,15 +8585,22 @@ export class SpreadsheetEngine {
         };
 
         // Collect values distinguishing range cells (where text/booleans are ignored in SUM/AVERAGE) from direct scalar args
-        const collectAggregateNumbers = (coerceDirectScalars: boolean): number[] | string => {
+        const collectAggregateNumbers = (
+            coerceDirectScalars: boolean,
+            startIdx = 0,
+            endIdx: number = args.length,
+            preserveOrder = false
+        ): number[] | string => {
             const nums: number[] = [];
-            for (const arg of args) {
+            const limit = Math.min(endIdx, args.length);
+            for (let i = startIdx; i < limit; i++) {
+                const arg = args[i];
                 if (arg.kind === 'EmptyArg') {
                     if (coerceDirectScalars) nums.push(0);
                     continue;
                 }
                 if (isDirectRangeOrRef(arg)) {
-                    const flat = resolveNonBlankRangeValues(arg);
+                    const flat = resolveNonBlankRangeValues(arg, preserveOrder);
                     for (const v of flat) {
                         if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
                         if (typeof v === 'number' && !Number.isNaN(v)) {
@@ -11035,10 +11043,31 @@ export class SpreadsheetEngine {
                 );
                 return matrix[0]?.[0] ?? null;
             }
-            default:
+            default: {
+                if (IsFinancialOrStatsFunction(fnName)) {
+                    const finStatResult = EvaluateFinancialOrStatsFunction(fnName, {
+                        ArgCount: args.length,
+                        IsArgProvided: isArgProvided,
+                        EvalScalar: (idx: number) => evalScalar(args[idx]),
+                        ToNumberOrError: (v) => this.toNumberOrError(v),
+                        ToBooleanOrError: (v) => this.toBooleanOrError(v),
+                        ToDateOrError: (v) => {
+                            const serial = this.toExcelDateSerialOrError(v);
+                            return typeof serial === 'string' ? serial : excelSerialToUtcDate(serial);
+                        },
+                        CollectRangeNumbers: (startIdx: number, endIdx: number = args.length, coerceDirectScalars = true) =>
+                            collectAggregateNumbers(coerceDirectScalars, startIdx, endIdx, true),
+                        ResolveFlatValues: (idx: number) => resolveFlattenedRange(args[idx]),
+                        IsErrorOrSentinel: (v) => v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)
+                    });
+                    if (finStatResult !== undefined) {
+                        return finStatResult;
+                    }
+                }
                 // R7-7: Return the unimplemented sentinel for ALL unimplemented Excel functions (not just dynamic-array functions)
                 // so wrappers like IFERROR(LARGE(B1:B5, 2), 0) surface #NAME? honestly and omit <v> on .xlsx export/patch!
                 return UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL;
+            }
         }
     }
 
@@ -11112,7 +11141,11 @@ export class SpreadsheetEngine {
                 const y = parseInt(isoDateMatch[1], 10);
                 const m = parseInt(isoDateMatch[2], 10);
                 const d = parseInt(isoDateMatch[3], 10);
-                return Math.round(Date.UTC(y, m - 1, d) / 86_400_000) + EXCEL_EPOCH_OFFSET_DAYS;
+                const dt = new Date(Date.UTC(y, m - 1, d));
+                if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+                    return '#VALUE!';
+                }
+                return Math.round(dt.getTime() / 86_400_000) + EXCEL_EPOCH_OFFSET_DAYS;
             }
             const parsedMs = Date.parse(trimmed);
             if (!Number.isNaN(parsedMs)) {
@@ -19302,7 +19335,7 @@ function getEffectiveSheetDimensions(ws: WorksheetSpec): { maxRow: number; maxCo
 }
 
 const OOXML_FUTURE_FUNCTION_REGEX =
-    /(?<![A-Za-z0-9_.])\b(SEQUENCE|XLOOKUP|XMATCH|FILTER|UNIQUE|SORT|SORTBY|RANDARRAY|LET|LAMBDA|TEXTJOIN|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|IFNA|DAYS)(?=\s*\()/gi;
+    /(?<![A-Za-z0-9_.])\b(SEQUENCE|XLOOKUP|XMATCH|FILTER|UNIQUE|SORT|SORTBY|RANDARRAY|LET|LAMBDA|TEXTJOIN|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|IFNA|DAYS|PERCENTILE\.INC|PERCENTILE\.EXC|CONFIDENCE\.NORM|FORECAST\.LINEAR|COVARIANCE\.P|QUARTILE\.INC|LOGNORM\.DIST|LOGNORM\.INV|NORM\.S\.DIST|NORM\.S\.INV|NORM\.DIST|NORM\.INV|STDEV\.S|STDEV\.P|VAR\.S|VAR\.P)(?=\s*\()/gi;
 
 const UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL = '#UNIMPL_DYN!';
 const UNIMPLEMENTED_DYNAMIC_ARRAY_FN_SET = new Set<string>([
