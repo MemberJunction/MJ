@@ -310,6 +310,22 @@ class StubSplitAreaComponent {
   @Input() public minSize = 10;
 }
 
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-transfer-dialog',
+  template: '',
+})
+class StubArtifactTransferDialogComponent {
+  @Input() Open = false;
+  @Input() Title = '';
+  @Input() Mode = 'import';
+  @Input() TargetCollectionID: string | null = null;
+  @Input() TargetCollectionName: string | null = null;
+  @Input() ExportScope = 'library';
+  @Output() TransferCompleted = new EventEmitter<unknown>();
+  @Output() Closed = new EventEmitter<void>();
+}
+
 const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
   StubEmptyStateComponent,
   StubLoadingComponent,
@@ -330,6 +346,7 @@ const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
   StubCollectionShareModalComponent,
   StubArtifactShareModalComponent,
   StubArtifactCollectionPickerModalComponent,
+  StubArtifactTransferDialogComponent,
   StubSplitComponent,
   StubSplitAreaComponent,
 ];

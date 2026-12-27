@@ -1,8 +1,5 @@
-import { Component, Input, OnInit, OnDestroy } from '@angular/core';
-import { Observable, Subject } from 'rxjs';
-import { takeUntil } from 'rxjs/operators';
+import { Component, Input } from '@angular/core';
 import { BadgeConfig } from '../../models/notification.model';
-import { NotificationService } from '../../services/notification.service';
 
 /**
  * Displays notification badges with various styles and animations
@@ -230,7 +227,7 @@ import { NotificationService } from '../../services/notification.service';
     }
   `]
 })
-export class NotificationBadgeComponent implements OnInit, OnDestroy {
+export class NotificationBadgeComponent {
   @Input() ConversationId?: string;
 
   /** @deprecated Use {@link ConversationId}. */
@@ -252,30 +249,8 @@ export class NotificationBadgeComponent implements OnInit, OnDestroy {
     return this.BadgeConfig;
   }
 
-  private destroy$ = new Subject<void>();
-  private _loadedBadgeConfig: BadgeConfig | null = null;
-
-  constructor(private notificationService: NotificationService) {}
-
-  ngOnInit(): void {
-    // If badgeConfig not provided but conversationId is, load from service
-    if (!this.BadgeConfig && this.ConversationId) {
-      this.notificationService
-        .getBadgeConfig$(this.ConversationId)
-        .pipe(takeUntil(this.destroy$))
-        .subscribe(config => {
-          this._loadedBadgeConfig = config;
-        });
-    }
-  }
-
-  ngOnDestroy(): void {
-    this.destroy$.next();
-    this.destroy$.complete();
-  }
-
   get DisplayConfig(): BadgeConfig | null {
-    return this.BadgeConfig || this._loadedBadgeConfig;
+    return this.BadgeConfig ?? null;
   }
 
   /** @deprecated Use {@link DisplayConfig}. */

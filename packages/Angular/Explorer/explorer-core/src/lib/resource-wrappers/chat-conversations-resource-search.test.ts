@@ -26,7 +26,10 @@ vi.mock('@memberjunction/ng-shared', () => ({
   NavigationService: class {},
 }));
 
+vi.mock('@memberjunction/ng-auth-services', () => ({ MJAuthBase: class {} }));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
+  LibraryPrefetchService: class {},
   ConversationChatAreaComponent: class {},
   ConversationListComponent: class {},
   ConversationStreamingService: class {},

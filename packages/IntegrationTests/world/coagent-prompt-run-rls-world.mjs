@@ -1,3 +1,4 @@
+// @world-module core-mj/coagent-prompt-run-rls
 /**
  * Deterministic real-world multi-entity domain seed fixtures for co-agent
  * `AIPromptRun` persistence and usage/cost rollup under `rlsEnforcement.mode = 'sensitive'`.

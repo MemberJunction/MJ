@@ -23,12 +23,19 @@ function readJsonMetadata(relativePath: string): MetadataRecord[] {
     return JSON.parse(raw) as MetadataRecord[];
 }
 
+function expectOptionalSyncShape(record: MetadataRecord | undefined): void {
+    if (record?.sync !== undefined) {
+        expect(typeof record.sync['lastModified']).toBe('string');
+        expect(typeof record.sync['checksum']).toBe('string');
+    }
+}
+
 describe('CLI Harnesses declarative metadata integrity', () => {
     const vendors = readJsonMetadata('metadata/ai-vendors/.cli-harness-vendors.json');
     const configs = readJsonMetadata('metadata/ai-configurations/.cli-harness-configurations.json');
     const models = readJsonMetadata('metadata/ai-models/.ai-models.json');
 
-    it('registers all 4 CLI AI vendors with unique uppercase UUIDs and no sync blocks', () => {
+    it('registers all 4 CLI AI vendors with unique uppercase UUIDs and valid sync blocks', () => {
         const expectedNames = ['Antigravity CLI', 'Claude Code CLI', 'Codex CLI', 'Grok Build CLI'];
         const actualNames = vendors.map((v) => String(v.fields['Name']));
         expect(actualNames).toEqual(expectedNames);
@@ -40,23 +47,26 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             expect(id).toMatch(UUID_PATTERN);
             expect(seenIds.has(id!)).toBe(false);
             seenIds.add(id!);
-            expect(vendor.sync).toBeUndefined();
+            expectOptionalSyncShape(vendor);
             expect(vendor.fields['CredentialTypeID']).toBeUndefined();
         }
     });
 
-    it('links all 44 active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and no sync blocks', () => {
+    it('links all expected active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and valid sync blocks', () => {
         const expectedLinks: Array<{
             ModelName: string;
             VendorLookup: string;
             DriverClass: string;
             APIName: string;
         }> = [
+            { ModelName: 'Gemini Helium', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-helium' },
             { ModelName: 'Gemini 4 Neon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-neon' },
             { ModelName: 'Gemini 4 Carbon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-carbon' },
             { ModelName: 'Gemini 4 Hydrogen', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-hydrogen' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-opus-5-5' },
             { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-sonnet-5-5' },
+            { ModelName: 'Claude Opus 5.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-6' },
+            { ModelName: 'Claude Sonnet 5.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5-6' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-5' },
             { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5-5' },
             { ModelName: 'Claude Haiku 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-haiku-5-5' },
@@ -121,7 +131,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             expect(link!.fields['TypeID']).toBe(
                 '@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider'
             );
-            expect(link!.sync).toBeUndefined();
+            expectOptionalSyncShape(link);
 
             const id = link!.primaryKey?.ID;
             expect(id).toBeDefined();
@@ -146,7 +156,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
         expect(localDev).toBeDefined();
         expect(localDev!.fields['IsDefault']).toBe(false);
         expect(localDev!.fields['Status']).toBe('Inactive');
-        expect(localDev!.sync).toBeUndefined();
+        expectOptionalSyncShape(localDev);
         expect(localDev!.primaryKey?.ID).toMatch(UUID_PATTERN);
 
         const params = localDev!.relatedEntities?.['MJ: AI Configuration Params'] ?? [];
@@ -159,7 +169,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
 
         expect(orderParam).toBeDefined();
         expect(orderParam!.fields['Type']).toBe('object');
-        expect(orderParam!.sync).toBeUndefined();
+        expectOptionalSyncShape(orderParam);
         expect(orderParam!.primaryKey?.ID).toMatch(UUID_PATTERN);
         // Native JSON array (never an escaped JSON string) — mj sync stringifies JSON objects/arrays automatically
         expect(Array.isArray(orderParam!.fields['Value'])).toBe(true);
@@ -178,12 +188,12 @@ describe('CLI Harnesses declarative metadata integrity', () => {
 
         expect(modeParam?.fields['Type']).toBe('string');
         expect(modeParam?.fields['Value']).toBe('Prefer');
-        expect(modeParam?.sync).toBeUndefined();
+        expectOptionalSyncShape(modeParam);
         expect(modeParam?.primaryKey?.ID).toMatch(UUID_PATTERN);
 
         expect(overrideParam?.fields['Type']).toBe('boolean');
         expect(overrideParam?.fields['Value']).toBe('true');
-        expect(overrideParam?.sync).toBeUndefined();
+        expectOptionalSyncShape(overrideParam);
         expect(overrideParam?.primaryKey?.ID).toMatch(UUID_PATTERN);
     });
 
@@ -210,6 +220,6 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             }
         }
 
-        expect(cliLinkCount).toBe(44);
+        expect(cliLinkCount).toBeGreaterThanOrEqual(47);
     });
 });

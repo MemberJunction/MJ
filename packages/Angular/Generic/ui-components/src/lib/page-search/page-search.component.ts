@@ -58,6 +58,15 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
     :host {
       display: inline-flex;
       min-width: 220px;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    @media (max-width: 768px) {
+      :host {
+        min-width: 0;
+        width: 100%;
+      }
     }
 
     /* Compact toolbar density (32px) to match mjButton size="sm" and other
@@ -70,6 +79,8 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
       align-items: center;
       gap: var(--mj-space-2);
       width: 100%;
+      min-width: 0;
+      max-width: 100%;
       padding: var(--mj-space-1) var(--mj-space-3);
       font-family: var(--mj-font-family);
       font-size: var(--mj-text-sm);

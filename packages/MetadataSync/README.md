@@ -199,7 +199,7 @@ For more information about how CodeGen reflects system-level data from the datab
 
 ### Entity fields and entity relationships
 
-**Entity field rows (`MJ: Entity Fields`) belong to CodeGen.** The generated `spCreateEntityField` procedure has no `EntityID`, `Name`, `Sequence`, `Type` or `IsVirtual` parameter, so push cannot create a field row; it can only update the business-level columns of one that exists. If a host database built from migrations is missing a field, such as a virtual field from a view, re-run CodeGen against a database with the schema change and fold its full output into the migration, so every install gets the row.
+**Entity field rows (`MJ: Entity Fields`) can be created by push.** Because the generated `spCreateEntityField` procedure has no `EntityID`, `Name`, `Sequence`, `Type` or `IsVirtual` parameter, push inserts new field rows with a parameterized `INSERT` inside the push transaction (computing `Sequence` with apply-time `COALESCE(MAX(Sequence), 0) + 1` when omitted and defaulting `AllowUpdateAPI` to `false` when `IsVirtual` is `true` and unset), then reloads the row and applies any remaining business-level columns through `spUpdateEntityField`. Updating an existing field row still only writes business-level columns.
 
 **Entity relationship rows (`MJ: Entity Relationships`) can be created by push.** `spCreateEntityRelationship` takes `EntityID`, `RelatedEntityID` and `RelatedEntityJoinField`, so an app can carry the relationships CodeGen does not infer in its own metadata folder (for example `entity-relationships/`) and push creates them.
 

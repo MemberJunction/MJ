@@ -38,6 +38,7 @@ export * from './lib/components/previews/audio-artifact-preview.component';
 // Snapshot helpers (pure functions for creating DataSnapshots from artifact content)
 export * from './lib/snapshot-helpers';
 export { ComputeLineDiff, type LineDiffLine, type LineDiffResult } from './lib/utils/line-diff';
+export * from './lib/utils/artifact-comment-sync.util';
 export * from './lib/utils/artifact-suggestion-normalizer.util';
 export * from './lib/utils/doc-record-link.util';
 export * from './lib/utils/frozen-snapshot-verification.util';
@@ -60,6 +61,9 @@ export * from './lib/components/mj-artifact-slideover/mj-artifact-slideover.comp
 export * from './lib/components/mj-record-docs-list/mj-record-docs-list.component';
 export * from './lib/components/mj-embedded-doc-panel/mj-embedded-doc-panel.component';
 export * from './lib/components/artifact-version-history.component';
+export * from './lib/components/office-transfer/office-transfer.types';
+export * from './lib/components/office-transfer/library-transfer-panel.component';
+export * from './lib/components/office-transfer/artifact-transfer-dialog.component';
 export * from './lib/components/artifact-message-card.component';
 export * from './lib/components/context-menu/context-menu.types';
 export * from './lib/components/context-menu/context-menu-position.util';

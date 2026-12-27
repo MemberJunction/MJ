@@ -3,16 +3,40 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "28c6254b",
-  "RecordedAt": "2026-12-05T16:32:57.850Z",
+  "RecordedAt": "2026-12-26T23:49:29.479Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on the Home landing screen, and a 'Welcome to MemberJunction' tour modal is currently displayed over the dashboard. I will click 'Not now' to dismiss it so I can clearly verify the Home workspa",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    }
   ],
-  "Steps": [],
   "GoalPostconditions": [
     {
       "Kind": "url",

@@ -52,6 +52,7 @@ import {
     type ArtifactAskAiRequest
 } from '@memberjunction/ng-artifacts';
 import { PendingAttachment } from '@memberjunction/ng-composer';
+import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
 
 /** Visual state of the overlay panel */
 export type ChatOverlayState = 'collapsed' | 'expanded' | 'maximized';
@@ -250,6 +251,13 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
      */
     @Input() TopBoundaryPx: number = 0;
 
+    /**
+     * When true, suppresses the collapsed floating "Live call" pill (e.g. while a Guided Tour
+     * card already docks `<mj-realtime-session-overlay Chrome="bar">`) without hiding the
+     * expanded call panel when the user chooses to expand it.
+     */
+    @Input() SuppressLiveCallPill = false;
+
     // --- Outputs ---
 
     /** Emitted when the overlay visibility changes */
@@ -269,6 +277,12 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     /** Emitted when an entity record open is requested */
     @Output() OpenEntityRecord = new EventEmitter<{entityName: string; compositeKey: CompositeKey}>();
+
+    /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+    @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+    /** @deprecated Use {@link ConfigureAgentBindings}. */
+    @Output() configureAgentBindings = this.ConfigureAgentBindings;
 
     /** Emitted when a task is clicked */
     @Output() TaskClicked = new EventEmitter<MJTaskEntity>();
@@ -654,6 +668,11 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     /** Handle entity record open requests */
     public OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
         this.OpenEntityRecord.emit(event);
+    }
+
+    /** Handle configure bindings requests from inline `@Agent` hover preview cards */
+    public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+        this.ConfigureAgentBindings.emit(event);
     }
 
     /** Handle navigation requests from the chat area */
@@ -1178,7 +1197,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this.bridge.ExpandOverlayRequested$
             .pipe(takeUntil(this.destroy$))
             .subscribe(() => {
-                if (this.State === 'collapsed') {
+                if (this.IsVisible && this.State === 'collapsed') {
                     this.Expand();
                 }
             });

@@ -1,0 +1,178 @@
+@if (Embedded) {
+  <mj-page-header-interior
+    Title="Bulk Runs"
+    Subtitle="Bulk communication run history, chunk progress, and per-run outcomes"
+    Role="group"
+    AriaLabel="Bulk run controls">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior>
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Runs"
+      Icon="fa-solid fa-play-circle"
+      Subtitle="Bulk communication run history, chunk progress, and per-run outcomes">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+      <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
+
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+</ng-template>
+
+<ng-template #headerToolbar>
+  <mj-filter-popover
+    Label="Filters"
+    Icon="fa-solid fa-filter"
+    [ActiveCount]="ActiveFilterCount"
+    [ShowClearAll]="ActiveFilterCount > 0"
+    (ClearAllRequested)="ResetFilters()">
+    <mj-filter-panel
+      [Fields]="FilterFields"
+      [Values]="FilterValues"
+      (ValuesChange)="OnFilterValuesChange($event)"
+      (Reset)="ResetFilters()">
+    </mj-filter-panel>
+  </mj-filter-popover>
+</ng-template>
+
+<ng-template #pageBody>
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load runs" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="loadData()">
+            <i class="fa-solid fa-rotate-right"></i> Try again
+          </button>
+        </div>
+      </mj-alert>
+    } @else if (RunCountsNotice) {
+      <mj-alert Variant="warning" Size="sm"
+        Title="Per-run message counts are unavailable"
+        [Message]="RunCountsNotice">
+      </mj-alert>
+    }
+    <div class="card">
+      <!-- SUMMARY STATS -->
+      <div class="runs-summary">
+        <div class="run-stat-card info">
+          <div class="run-stat-value">{{Summary.active | number}}</div>
+          <div class="run-stat-label">Active Runs</div>
+        </div>
+        <div class="run-stat-card success">
+          <div class="run-stat-value">{{Summary.completed | number}}</div>
+          <div class="run-stat-label">Completed (24h)</div>
+        </div>
+        <div class="run-stat-card neutral">
+          <div class="run-stat-value">{{Summary.successRate}}%</div>
+          <div class="run-stat-label">Success Rate</div>
+        </div>
+      </div>
+
+      <!-- TIMELINE -->
+      <div class="run-timeline">
+        @for (run of Runs; track run.ID) {
+          @let counts = GetRunCounts(run.ID);
+          <div class="run-entry">
+            <div class="run-timeline-dot" [ngClass]="GetRunDotClass(run.Status)"></div>
+            <div class="run-entry-content">
+              <div class="run-entry-header">
+                <div class="run-entry-title-group">
+                  <button
+                    type="button"
+                    class="run-entry-title-btn"
+                    (click)="OpenRunRecord(run)"
+                    title="Open communication run record">
+                    Run #{{run.ID.substring(0, 8)}}
+                  </button>
+                  <span class="run-status-badge" [ngClass]="GetStatusClass(run.Status)">
+                    {{run.Status}}
+                  </span>
+                  <span class="run-direction-badge" [ngClass]="run.Direction.toLowerCase()">
+                    <i [class]="run.Direction === 'Sending' ? 'fa-solid fa-arrow-up-right' : 'fa-solid fa-arrow-down-left'"></i>
+                    {{run.Direction}}
+                  </span>
+                  @if (run.DeliveryGuarantee) {
+                    <span class="run-guarantee-badge" title="Delivery guarantee">
+                      <i class="fa-solid fa-shield-halved"></i> {{run.DeliveryGuarantee}}
+                    </span>
+                  }
+                </div>
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="RequestViewRunLogs(run)">
+                  View Run Logs <i class="fa-solid fa-arrow-right"></i>
+                </button>
+              </div>
+
+              <div class="run-entry-meta">
+                <span><i class="fa-solid fa-user"></i> {{run.User || 'System'}}</span>
+                @if (run.StartedAt) {
+                  <span><i class="fa-solid fa-clock"></i> {{run.StartedAt | date:'medium'}}</span>
+                }
+                @if (run.EndedAt) {
+                  <span><i class="fa-solid fa-flag-checkered"></i> {{run.EndedAt | date:'shortTime'}}</span>
+                }
+                @if (run.ChunkCount != null) {
+                  <span>
+                    <i class="fa-solid fa-cubes"></i>
+                    {{run.ChunkCount | number}} {{run.ChunkCount === 1 ? 'chunk' : 'chunks'}}
+                  </span>
+                }
+              </div>
+
+              <div class="run-outcome-strip">
+                <span class="outcome-pill total">
+                  <i class="fa-solid fa-envelope"></i> {{counts.Total | number}} processed
+                </span>
+                <span class="outcome-pill complete">
+                  <i class="fa-solid fa-check"></i> {{counts.Complete | number}} complete
+                </span>
+                @if (counts.Failed > 0) {
+                  <span class="outcome-pill failed">
+                    <i class="fa-solid fa-xmark"></i> {{counts.Failed | number}} failed
+                  </span>
+                }
+                @if (counts.Pending > 0) {
+                  <span class="outcome-pill pending">
+                    <i class="fa-solid fa-hourglass-half"></i> {{counts.Pending | number}} pending
+                  </span>
+                }
+              </div>
+
+              @if (run.Comments) {
+                <div class="run-entry-comments">
+                  {{run.Comments}}
+                </div>
+              }
+
+              @if (run.ErrorMessage) {
+                <div class="run-error-callout">
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  <span>{{run.ErrorMessage}}</span>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        @if (Runs.length === 0 && !isLoading) {
+          <mj-empty-state
+            [Variant]="StatusFilter ? 'no-results' : 'empty'"
+            Icon="fa-solid fa-play-circle"
+            [Title]="StatusFilter ? 'No runs match the selected status filter' : 'No communication runs found'" />
+        }
+      </div>
+    </div>
+</ng-template>

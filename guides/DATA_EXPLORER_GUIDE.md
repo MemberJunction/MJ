@@ -275,3 +275,14 @@ node scripts/capture-data-explorer-screenshots.mjs \
   --api-url http://localhost:4012 \
   --dev-user da-robot-tester@bluecypress.io
 ```
+
+---
+
+## Related Guides & Package References
+
+- [User Views and Data Explorer Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) — Saved views, view modes, and sharing inside Data Explorer
+- [Viewing Components API Guide](VIEWING_COMPONENTS_API_GUIDE.md) — Typed view-type configuration and AI smart-filter previews
+- [Home App and Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md) — Hosting Data Explorer panels alongside dashboards
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Deep links and query-param round-trips for entity lists
+- [`packages/Angular/Generic/entity-viewer/README.md`](../packages/Angular/Generic/entity-viewer/README.md) — Core grid, card, and multi-mode entity viewer
+- [`packages/Angular/Generic/data-context/README.md`](../packages/Angular/Generic/data-context/README.md) — Shared data-context primitives

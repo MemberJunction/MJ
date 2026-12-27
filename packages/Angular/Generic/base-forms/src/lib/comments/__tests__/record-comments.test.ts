@@ -13,8 +13,13 @@ import { NormalizeUUID } from '@memberjunction/global';
 import { FormRecordCommentsCoordinatorService } from '../form-record-comments-coordinator.service';
 import { MjRecordCommentsComponent } from '../record-comments.component';
 import { RecordCommentsToolbarAction } from '../../toolbar/actions/record-comments-toolbar-action';
-import { FormToolbarActionLifecycleContext } from '../../toolbar/base-form-toolbar-action';
+import {
+    FormToolbarActionLifecycleContext,
+    ResolveFormToolbarActionsForEntity
+} from '../../toolbar/base-form-toolbar-action';
 import { FormRecordRefreshCoordinator } from '../../form-record-refresh.coordinator';
+import { CommentComposerComponent } from '../unified-comment-composer/comment-composer.component';
+import { CommentComposerSubmitEvent } from '../unified-comment-composer/comment-mention-tokens';
 
 function makeEntityInfo(deniedFields: string[] = []): EntityInfo {
     const deniedSet = new Set(deniedFields.map((f) => f.toLowerCase()));
@@ -150,6 +155,14 @@ describe('FormRecordCommentsCoordinatorService', () => {
 });
 
 describe('RecordCommentsToolbarAction', () => {
+    it('is registered with Mode both so comments work in read and edit modes', () => {
+        // Ensure class decorator side-effect ran
+        expect(RecordCommentsToolbarAction).toBeDefined();
+        const actions = ResolveFormToolbarActionsForEntity('Contacts');
+        const commentsAction = actions.find((a) => a.Metadata.Key === 'comments');
+        expect(commentsAction?.Metadata.Mode).toBe('both');
+    });
+
     it('syncs badge and active state with the form container context', () => {
         const action = new RecordCommentsToolbarAction();
         let badgeVal: string | number | null | undefined;
@@ -818,5 +831,146 @@ describe('MjRecordCommentsComponent', () => {
             loadDetailsSpy.mockRestore();
             loadSubtypesSpy.mockRestore();
         }
+    });
+
+    it('OpenAndFocusDeepLink opens the drawer, clears restrictive filters for resolved/suggestion threads, and emits anchor navigation', async () => {
+        const user = { ID: 'U0000000-0000-0000-0000-000000000001', Name: 'Alice' } as unknown as UserInfo;
+        const provider = { CurrentUser: user } as unknown as IMetadataProvider;
+        const entityInfo = makeEntityInfo();
+        const record = makeRecord(entityInfo, true);
+        const resolvedConvId = 'C0000000-0000-0000-0000-000000000777';
+        const resolvedConv = makeConv({
+            ID: resolvedConvId,
+            AnchorType: 'Field',
+            AnchorKey: 'Email',
+            IsResolved: true,
+            AnchorMetadataObject: { fieldName: 'Email', sectionKey: 'contactSection' }
+        });
+        const suggestion = {
+            ID: 'S0000000-0000-0000-0000-000000000777',
+            AnchorKey: 'Email',
+            SuggestedValue: 'updated@example.com',
+            Outcome: null
+        } as unknown as MJFieldSuggestionEntity;
+
+        const loadConvSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversations')
+            .mockResolvedValue([resolvedConv]);
+        const loadDetailsSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversationDetails')
+            .mockResolvedValue(new Map<string, MJConversationDetailEntity[]>());
+        const loadSubtypesSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredCommentsAndSuggestions')
+            .mockResolvedValue({
+                CommentsByConversationId: new Map<string, MJCommentEntity>(),
+                SuggestionsByConversationId: new Map<string, MJFieldSuggestionEntity>([
+                    [NormalizeUUID(resolvedConvId), suggestion]
+                ]),
+                CommentTypeCodeByConversationId: new Map<string, string>([
+                    [NormalizeUUID(resolvedConvId), COMMENT_TYPE_CODES.FIELD_SUGGESTION]
+                ])
+            });
+
+        try {
+            const service = new FormRecordCommentsCoordinatorService();
+            await service.LoadForRecord(record, provider);
+
+            service.SetDrawerStatusFilter('open');
+            service.SetDrawerTypeFilter(COMMENT_TYPE_CODES.COMMENT);
+
+            const navEvents: unknown[] = [];
+            service.NavigateToAnchor$.subscribe((req) => navEvents.push(req));
+
+            service.OpenAndFocusDeepLink({
+                SuggestionID: suggestion.ID,
+                ConversationDetailID: 'D0000000-0000-0000-0000-000000000777'
+            });
+
+            expect(service.IsDrawerOpen).toBe(true);
+            expect(service.DrawerStatusFilter).toBe('all');
+            expect(service.DrawerTypeFilter).toBe('all');
+            expect(service.ActiveThreadID).toBe(resolvedConvId);
+            expect(service.ActiveMessageID).toBe('D0000000-0000-0000-0000-000000000777');
+            expect(navEvents).toHaveLength(1);
+            expect(navEvents[0]).toMatchObject({
+                AnchorType: 'Field',
+                AnchorKey: 'Email',
+                ConversationID: resolvedConvId,
+                ConversationDetailID: 'D0000000-0000-0000-0000-000000000777'
+            });
+        } finally {
+            loadConvSpy.mockRestore();
+            loadDetailsSpy.mockRestore();
+            loadSubtypesSpy.mockRestore();
+        }
+    });
+
+    it('CommentComposerComponent separates @User and @Agent mentions on submit', () => {
+        const composer = Object.assign(Object.create(CommentComposerComponent.prototype), {
+            _draftText: 'Looping in @Alice Smith and @Sage to check this',
+            SelectedAgentMode: 'suggest',
+            Disabled: false,
+            allCandidates: [],
+            candidateKeys: new Set<string>(),
+            selectedMentionsByKey: new Map([
+                ['user:u1', { Type: 'user', ID: 'u1', Name: 'Alice Smith' }],
+                ['agent:a1', { Type: 'agent', ID: 'a1', Name: 'Sage' }]
+            ]),
+            Submitted: { emit: vi.fn() }
+        }) as unknown as CommentComposerComponent;
+
+        composer.OnSubmit();
+
+        const emitMock = composer.Submitted.emit as ReturnType<typeof vi.fn>;
+        expect(emitMock).toHaveBeenCalledTimes(1);
+        const payload = emitMock.mock.calls[0][0] as CommentComposerSubmitEvent;
+        expect(payload.UserMentions).toEqual([{ Type: 'user', ID: 'u1', Name: 'Alice Smith' }]);
+        expect(payload.AgentMentions).toEqual([{ Type: 'agent', ID: 'a1', Name: 'Sage' }]);
+        expect(payload.AgentMode).toBe('suggest');
+        expect(payload.PlainText).toBe('Looping in @Alice Smith and @Sage to check this');
+    });
+
+    it('FormatAuthorName and FormatAuthorInitials display the real Agent name when Role is AI', () => {
+        const comp = Object.assign(Object.create(MjRecordCommentsComponent.prototype), {
+            Coordinator: {
+                GetWorkingAgentName: (convId: string) => (convId === 'conv-working' ? 'Researcher Agent' : null)
+            }
+        }) as unknown as MjRecordCommentsComponent;
+
+        const sageReply = {
+            Role: 'AI',
+            Agent: 'Sage',
+            ConversationID: 'conv-1',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(sageReply)).toBe('Sage');
+        expect(comp.FormatAuthorInitials(sageReply)).toBe('SA');
+
+        const workingFallback = {
+            Role: 'AI',
+            Agent: null,
+            ConversationID: 'conv-working',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(workingFallback)).toBe('Researcher Agent');
+        expect(comp.FormatAuthorInitials(workingFallback)).toBe('AI');
+
+        const anonAi = {
+            Role: 'AI',
+            Agent: null,
+            ConversationID: 'conv-anon',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(anonAi)).toBe('AI Assistant');
+        expect(comp.FormatAuthorInitials(anonAi)).toBe('AI');
+
+        const humanMsg = {
+            Role: 'User',
+            Agent: null,
+            ConversationID: 'conv-1',
+            User: 'Sarah Chen'
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(humanMsg)).toBe('Sarah Chen');
+        expect(comp.FormatAuthorInitials(humanMsg)).toBe('SC');
     });
 });

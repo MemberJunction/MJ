@@ -111,6 +111,14 @@ export interface SupportAccessScope {
  * TRUST BOUNDARY: populated strictly server-side from verified impersonation API keys;
  * never a database/GraphQL field and never client-settable.
  */
+/**
+ * Row-Level Security scope ceiling mode for user impersonation sessions.
+ * - `'target'` (default): evaluates RLS strictly as the target user (existing behavior).
+ * - `'targetWithinActor'`: intersects the target user's effective RLS clause with the
+ *   impersonating actor's effective RLS clause (`(<target>) AND (<actor>)`).
+ */
+export type ImpersonationScopeMode = 'target' | 'targetWithinActor';
+
 export interface ImpersonationSessionContext {
     /** Authenticated actor user ID who initiated the impersonation session (null for legacy keys). */
     readonly ActorUserID: string | null;
@@ -120,6 +128,8 @@ export interface ImpersonationSessionContext {
     readonly APIKeyID: string;
     /** Impersonation execution mode (`'ViewAs'` read-only or `'ActAs'` write-enabled). */
     readonly Mode: 'ViewAs' | 'ActAs';
+    /** Effective RLS scope ceiling mode (`'target'` default or `'targetWithinActor'`). */
+    readonly ScopeMode?: ImpersonationScopeMode;
 }
 
 /**
@@ -375,6 +385,23 @@ export class UserInfo extends BaseInfo {
     }
     public set ImpersonationContext(value: ImpersonationSessionContext | undefined) {
         this._impersonationContext = value;
+    }
+
+    private _impersonationActorUser?: UserInfo = undefined;
+
+    /**
+     * Per-request cloned actor `UserInfo` stamped server-side when
+     * `ImpersonationContext.ScopeMode === 'targetWithinActor'`. Kept separate from
+     * {@link ImpersonationContext} so the plain metadata context stays JSON-safe and free
+     * of circular or bulky user references. Consumed by
+     * {@link EntityInfo.GetEffectiveRowFilterWhereClause} to intersect target reach with the
+     * operator's own RLS ceiling. Never a DB/GraphQL field and never client-settable.
+     */
+    public get ImpersonationActorUser(): UserInfo | undefined {
+        return this._impersonationActorUser;
+    }
+    public set ImpersonationActorUser(value: UserInfo | undefined) {
+        this._impersonationActorUser = value;
     }
 
     private _aPIKeyRowFilters?: APIKeyRowFilterBinding[] = undefined;

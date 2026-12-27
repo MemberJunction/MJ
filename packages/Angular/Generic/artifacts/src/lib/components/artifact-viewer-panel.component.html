@@ -179,6 +179,19 @@
     </div>
   }
 
+  <mj-artifact-transfer-dialog
+    [Open]="IsTransferDialogOpen"
+    [Title]="TransferDialogMode === 'import' ? 'Import New Office / ODF Version' : 'Lossless OpenXML / ODF Export'"
+    [Mode]="TransferDialogMode"
+    [ArtifactID]="artifactId"
+    [ArtifactName]="displayName"
+    [ArtifactTypeName]="artifact?.Type ?? null"
+    [ExportScope]="'artifact'"
+    [ShowModeTabs]="true"
+    (TransferCompleted)="OnOfficeTransferCompleted()"
+    (Closed)="IsTransferDialogOpen = false"
+  ></mj-artifact-transfer-dialog>
+
   <div class="panel-content">
     @if (isLoading) {
       <div class="loading-state">

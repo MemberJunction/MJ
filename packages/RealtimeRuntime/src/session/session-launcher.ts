@@ -132,6 +132,8 @@ interface MintExtensions {
   HostNarrowing: boolean;
   /** Server-resolved modality and tool policy fields (`OutputMode` and `ToolPolicy` on the mint reply). */
   OutputModePolicy: boolean;
+  /** Server-resolved desktop-control session note (`DesktopControlNoteTemplate` on the mint reply). */
+  DesktopControlNote: boolean;
 }
 
 /** What the launcher says, once, when the server rejects an extension of the mint. */
@@ -144,6 +146,7 @@ const UNSUPPORTED_EXTENSION_WARNINGS: Readonly<Record<keyof MintExtensions, stri
   Timing: '[RealtimeSession] The server does not report the session timing — minting without it; the client driver uses its own connection limits.',
   HostNarrowing: '[RealtimeSession] The server does not take hostNarrowingJson — minting without it; narrowing will still be enforced locally.',
   OutputModePolicy: '[RealtimeSession] The server does not report OutputMode/ToolPolicy — minting without them.',
+  DesktopControlNote: '[RealtimeSession] The server does not report DesktopControlNoteTemplate — minting without it; desktop clients will use fallback wording.',
 };
 
 /** The mint's catalog-timing fields, asked for together under the `Timing` extension. */
@@ -193,6 +196,9 @@ function unsupportedExtension(error: unknown, asked: MintExtensions): keyof Mint
     (IsUnsupportedGraphQLExtension(error, 'OutputMode') || IsUnsupportedGraphQLExtension(error, 'ToolPolicy'))
   ) {
     return 'OutputModePolicy';
+  }
+  if (asked.DesktopControlNote && IsUnsupportedGraphQLExtension(error, 'DesktopControlNoteTemplate')) {
+    return 'DesktopControlNote';
   }
   if (
     asked.ChannelScoping &&
@@ -279,6 +285,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
       Timing: !this.serverLacks.has('Timing'),
       HostNarrowing: hostNarrowingJson !== null && !this.serverLacks.has('HostNarrowing'),
       OutputModePolicy: !this.serverLacks.has('OutputModePolicy'),
+      DesktopControlNote: !this.serverLacks.has('DesktopControlNote'),
     };
     for (;;) {
       try {
@@ -324,6 +331,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
       ...(asked.Timing ? TIMING_FIELDS : []),
       asked.OutputModePolicy ? 'OutputMode' : '',
       asked.OutputModePolicy ? 'ToolPolicy' : '',
+      asked.DesktopControlNote ? 'DesktopControlNoteTemplate' : '',
     ]
       .filter((field) => field.length > 0)
       .map((field) => `\n          ${field}`)

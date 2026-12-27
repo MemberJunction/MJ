@@ -89,7 +89,7 @@ import { InstallApp, UpgradeApp, RemoveApp } from '../install/install-orchestrat
 import type { OrchestratorContext } from '../install/install-orchestrator.js';
 import { CheckWorkspacePackages } from '../install/workspace-packages.js';
 import { FetchManifestFromGitHub } from '../github/github-client.js';
-import { SchemaExists, CreateAppSchema } from '../install/schema-manager.js';
+import { SchemaExists, CreateAppSchema, DropAppSchema } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
 import { AddAppPackages, PreflightAppPackages } from '../install/package-manager.js';
 import { RecordAppInstallation, FindInstalledApp, ListInstalledApps, FindDependentApps, SetAppStatus } from '../install/history-recorder.js';
@@ -200,6 +200,7 @@ beforeEach(() => {
     vi.mocked(CheckWorkspacePackages).mockResolvedValue({ Success: true, Missing: [] });
     vi.mocked(SchemaExists).mockResolvedValue(false);
     vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+    vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
     vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
     vi.mocked(ListInstalledApps).mockResolvedValue([]);
     vi.mocked(FindDependentApps).mockResolvedValue([]);
@@ -245,6 +246,28 @@ describe('InstallApp from a local folder', () => {
 
         expect(result.Success).toBe(true);
         expect(migrationRuns).toEqual([{ 'V1__create_event.pg.sql': CREATE_PG_SQL }]);
+    });
+
+    it('falls back to migrations/ on PostgreSQL when migrations-pg does not exist', async () => {
+        writeManifest('1.0.0');
+        writeSql('migrations', 'V1__create_event.sql', CREATE_SQL);
+
+        const result = await InstallApp({ Source: LOCATOR }, buildContext('postgresql'));
+
+        expect(result.Success).toBe(true);
+        expect(migrationRuns).toEqual([{ 'V1__create_event.sql': CREATE_SQL }]);
+    });
+
+    it('surfaces hard errors from migrations-pg on PostgreSQL instead of falling back to migrations/', async () => {
+        writeManifest('1.0.0');
+        writeSql('migrations', 'V1__create_event.sql', CREATE_SQL);
+        writeSql('migrations-pg/d1/d2/d3/d4/d5/d6/d7/d8/d9', 'V1__too_deep.pg.sql', CREATE_PG_SQL);
+
+        const result = await InstallApp({ Source: LOCATOR }, buildContext('postgresql'));
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/nesting exceeds/i);
+        expect(migrationRuns).toEqual([]);
     });
 
     it('stops before any change when a requested version is not the folder version', async () => {

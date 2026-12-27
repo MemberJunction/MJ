@@ -51,6 +51,7 @@ import {
   OwnTasksFilter,
 } from '../../services/conversation-tasks-filter';
 import { ConversationChatAreaComponent } from '../conversation/conversation-chat-area.component';
+import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
 import { Subject, takeUntil } from 'rxjs';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { ActionableCommand, AutomaticCommand } from '@memberjunction/ai-core-plus';
@@ -286,6 +287,11 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
    */
   @Output() automaticCommandExecuted = this.AutomaticCommandExecuted;
   @Output() NavigationRequested = new EventEmitter<NavigationRequest>();
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() configureAgentBindings = this.ConfigureAgentBindings;
 
   /**
    * @deprecated Use {@link NavigationRequested}.
@@ -1695,6 +1701,10 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
 
   OnNavigationRequest(event: NavigationRequest): void {
     this.NavigationRequested.emit(event);
+  }
+
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    this.ConfigureAgentBindings.emit(event);
   }
 
   /** @deprecated Use {@link OnNavigationRequest}. */

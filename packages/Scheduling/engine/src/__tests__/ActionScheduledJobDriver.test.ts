@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock all external dependencies
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    RequiresSubclass: () => () => undefined,
     UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase(),
     SafeJSONParse: (value: string) => {
         try {

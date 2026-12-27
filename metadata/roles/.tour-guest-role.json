@@ -1,0 +1,15 @@
+[
+  {
+    "fields": {
+      "Name": "Tour Guest",
+      "Description": "Isolated zero-CRUD role for anonymous public Tour Surface visitors. Grants no direct entity create, read, update, or delete permissions; guest sessions operate strictly through scoped Remote Operations (Tours.GetSurfaceTours, Tours.RecordEvents, and Tours.EvaluatePredicates) where SurfaceID and VisitorKey are derived from verified JWT claims."
+    },
+    "primaryKey": {
+      "ID": "CCAFF742-DBD5-4E2B-BFA8-DD5DD20A3721"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.934Z",
+      "checksum": "4163de95c6f327413a5f96b2c93cb907210c53a9a36261803124a9c5c2256c05"
+    }
+  }
+]

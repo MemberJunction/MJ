@@ -1,5 +1,145 @@
 # @memberjunction/notifications
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- ab2d896: Add unified OS notification L0 contract (`IOSNotificationHostAdapter`), `MJ: User Push Devices` schema and `Push` notification channel columns (SQL Server + PostgreSQL parity), and `NotificationEngine` push/desktopOS dispatch:
+  - **`@memberjunction/interactive-component-types`**: Publish framework-free L0 `IOSNotificationHostAdapter` contract (`GetPermissionState`, `RequestPermission`, `Show`, `Dismiss`, `SetBadgeCount`, `OnClick`), payload/deep-link/action types, badge normalization, and runtime type guards.
+  - **Schema & Metadata (SQL Server + PostgreSQL parity)**: Add `MJ: User Push Devices` entity (`UserID`, `Platform`, `Provider`, `DeviceToken`, `SubscriptionData`, `InstallationID`, `DeviceName`, `AppSlug`, `IsActive`, `LastSeenAt`, `LastError`, `LastErrorAt`), `UserNotificationType.DefaultPush`, `UserNotificationPreference.PushEnabled`, and `ScopedNotificationConfig.Push` (with `pg-migrate-v2` baked CodeGen PG counterpart). Seed declarative metadata for `Push` base message type, `Expo Push` communication provider, self-only RLS permissions and `AllowCaching: false` / `NotCloneable` protection on `MJ: User Push Devices`, and generated ORM/GraphQL/Angular form artifacts.
+  - **`@memberjunction/notifications` & `@memberjunction/communication-expo-push` & `@memberjunction/server`**: Extend `NotificationEngine` and `ScopedNotificationConfigResolver` with the `push` channel and a `desktopOS` dispatcher hook; load active `MJ: User Push Devices` scoped to the recipient (with graceful fallback to legacy `MJ: User Settings` `mobile.pushDeviceToken`), dispatch via `Expo Push`, and automatically deactivate devices (`IsActive = false`) and record `LastError` on `DeviceNotRegistered` receipts.
+
+- 8dfd21b: Unified commenting, in-place WYSIWYG suggestions, dedicated `Comment Mention` notifications with end-to-end anchor deep-links, and calm fire-and-forget `@Agent` comment execution across MJ Docs, MJ Sheets, MJ Slides, and Data Entity Records.
+  - Added the dedicated `Comment Mention` notification type and `Comment Mention - Email` template in `metadata/notifications/` and `metadata/templates/`, decoupled from `Resource Shared`.
+  - Fixed mention notification routing (`Entity` name on record comments, `Artifacts` resource type for `MJ: Artifacts` / `MJ: Conversation Artifacts`, `{ type: 'conversation', conversationId, messageId }` for unanchored chat mentions), `NavigationService.OpenEntityRecord` / `OpenArtifact` query-param forwarding, and `RecordResource` / `ArtifactResource` anchor deep-link round-tripping.
+  - Added the unified fire-and-forget `InvokeAgentInCommentThread` GraphQL mutation with `AgentRunStatusPublisher` + `StartLivenessPulse` calm working state, `AgentRunner.persistProgressToDetail` option (preventing noisy step-by-step progress overwrites in comment threads), A19 `MarkServerAuthoredReply()` fixes across `DocumentCollaborationResolver` and `artifact-comment-suggestion-helper`, and resolve/reopen authorization for collaborators on plain anchored comments.
+  - Added reusable L2 `<mj-comment-composer>` and `<mj-comment-mention-text>` components (shared across Docs, Sheets, Slides, and Record Comments), upgraded inline `MJ: Field Suggestions` previews on form fields, and upgraded MJ Docs, MJ Sheets, and MJ Slides with in-place WYSIWYG track-changes/redlines, Suggesting/Clean Preview toggles, and anchored margin comment cards.
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [f3daadc]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [786c6fe]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [29987c6]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/communication-types@6.3.0-edge.7
+  - @memberjunction/communication-engine@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- 3f9dda5: Notifications have a new Messaging channel: a direct message from a connected chat app, such as Microsoft Teams or Slack. It works like the in-app, email and SMS channels. New columns: `DefaultMessaging` on `MJ: User Notification Types` (default off), `MessagingEnabled` on `MJ: User Notification Preferences`, and `Messaging` (Allow or Deny) on `MJ: Scoped Notification Configs`. A chat app registers with `NotificationEngine.Instance.RegisterMessagingSender`; the engine sends to each registered chat app without waiting, and `NotificationResult.messagingSent` tells whether one got the notification. A scheduled job sends a chat app direct message only when it sends in-app notifications. The notification settings in MJ Explorer have a Chat Apps checkbox for each type, shown when `MessagingAppEngine` has at least one active messaging app. The seeded scoped config that silences grants written by the system user now also denies the Messaging channel. The PostgreSQL migration is made at release time.
+
+### Patch Changes
+
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/communication-engine@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/templates@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

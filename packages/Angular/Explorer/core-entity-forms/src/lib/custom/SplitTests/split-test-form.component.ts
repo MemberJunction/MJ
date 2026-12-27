@@ -51,6 +51,7 @@ export class MJSplitTestFormComponentExtended extends MJSplitTestFormComponent i
             { sectionKey: 'mJSplitTestSnapshots', sectionName: 'Split Test Snapshots', isExpanded: false },
             { sectionKey: 'mJSplitTestAssignments', sectionName: 'Split Test Assignments', isExpanded: false },
             { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Run Observations', isExpanded: false },
         ]);
     }
 

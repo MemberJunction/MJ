@@ -376,3 +376,13 @@ A gap means a `@RegisterClass` class is in an excluded package but not reachable
 ### Changes to lazy config not taking effect
 
 The lazy config lives in `explorer-core`, not `MJExplorer`. After regenerating, you need to rebuild `explorer-core` (not just MJExplorer) for the changes to compile into the package.
+
+---
+
+## Related Guides & Package References
+
+- [Dynamic Package Loading Guide](DYNAMIC_PACKAGE_LOADING_GUIDE.md) — Server-side dynamic package discovery and loading
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — Keeping lazy-loaded Angular bundles cleanly layered
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Lazy loading patterns for MJ Explorer dashboards
+- [`packages/Angular/CLAUDE.md`](../packages/Angular/CLAUDE.md) — Angular module and lazy-loading conventions
+- [`packages/MJExplorer/README.md`](../packages/MJExplorer/README.md) — Explorer shell and route configuration

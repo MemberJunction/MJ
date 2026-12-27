@@ -1,5 +1,6 @@
 export * from './transforms';
 export * from './transformRegistry';
+export * from './SafeFormulaHelpers';
 export * from './SafeTransformAstEvaluator';
 export * from './FieldTransformEngine';
 export * from './rules';

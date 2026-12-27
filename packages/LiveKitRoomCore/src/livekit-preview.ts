@@ -92,7 +92,7 @@ export class LiveKitMediaPreview {
   /** Wires a WebAudio analyser to the preview audio track for the level meter. */
   private wireLevelAnalyser(track: LocalAudioTrack): void {
     const mediaTrack = track.mediaStreamTrack;
-    if (!mediaTrack || typeof AudioContext === 'undefined') {
+    if (!mediaTrack || typeof AudioContext === 'undefined' || typeof MediaStream === 'undefined') {
       return;
     }
     this.audioContext = new AudioContext();

@@ -502,3 +502,9 @@ Everything exported carries full JSDoc — IDE hover docs are the authoritative 
 ## Conventions
 
 This package follows the MemberJunction Generic-component rules: PascalCase public members (inputs/outputs/methods), camelCase private members, standalone components with modern `@if`/`@for` templates, `inject()` DI, no Router imports, and design-token-only styling.
+
+## Related Guides
+
+- [Realtime Co-Agents Guide](../../../../guides/REALTIME_CO_AGENTS_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

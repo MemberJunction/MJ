@@ -6,6 +6,7 @@ import type { UpdateHostAdapter } from '@memberjunction/interactive-component-ty
 import { Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    AdaptOSNotificationHostToShell,
     BrowserShellDeepLinkHostAdapter,
     BrowserShellNotificationHostAdapter,
     BrowserShellWindowHostAdapter,
@@ -16,6 +17,7 @@ import {
     ShellNotificationHostAdapter,
     ShellWindowHostAdapter,
 } from '../lib/shell-host-adapters';
+import type { IOSNotificationHostAdapter } from '@memberjunction/interactive-component-types';
 import { SwUpdateHostAdapter } from '../lib/sw-update-host-adapter';
 import { UPDATE_HOST_ADAPTER, UPDATE_HOST_ADAPTER_CONFIG } from '../lib/update-host-adapter.tokens';
 
@@ -264,5 +266,37 @@ describe('ShellHostAdapters & UpdateHostAdapter DI Tokens', () => {
             providers: [{ provide: SHELL_WINDOW_HOST_ADAPTER, useValue: electronWindow }],
         });
         expect(TestBed.inject(SHELL_WINDOW_HOST_ADAPTER)).toBe(electronWindow);
+    });
+
+    it('bridges IOSNotificationHostAdapter to ShellNotificationHostAdapter via AdaptOSNotificationHostToShell', async () => {
+        const showSpy = vi.fn().mockResolvedValue({ Delivered: true, NotificationId: 'n-1' });
+        const requestPermissionSpy = vi.fn().mockResolvedValue('granted');
+        const setBadgeSpy = vi.fn().mockResolvedValue(undefined);
+        const l0Adapter: IOSNotificationHostAdapter = {
+            HostKind: 'electron',
+            GetPermissionState: vi.fn().mockResolvedValue('granted'),
+            RequestPermission: requestPermissionSpy,
+            Show: showSpy,
+            Dismiss: vi.fn().mockResolvedValue(undefined),
+            SetBadgeCount: setBadgeSpy,
+            OnClick: vi.fn(() => () => undefined),
+        };
+
+        const bridged = AdaptOSNotificationHostToShell(l0Adapter);
+        expect(bridged.Platform).toBe('desktop');
+
+        await bridged.Notify({ Title: 'Update Ready', Body: 'Restart to apply', Tag: 'upd-1', Urgent: true });
+        expect(showSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                Id: 'upd-1',
+                Title: 'Update Ready',
+                Body: 'Restart to apply',
+                Tag: 'upd-1',
+                Urgent: true,
+            })
+        );
+        expect(await bridged.RequestPermission?.()).toBe('granted');
+        await bridged.SetBadgeCount?.(-3);
+        expect(setBadgeSpy).toHaveBeenCalledWith(0);
     });
 });

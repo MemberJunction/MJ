@@ -4,7 +4,8 @@
  * and renders each agent's `initial` on a disc tinted with its `color`.
  */
 import { StyleSheet, Text, View } from 'react-native';
-import { Colors } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { ColorForAgent, type MobileColorPalette } from '@/theme/tokens';
 import type { ConversationParticipantAgent } from '@/data/types';
 
 /** Props for {@link AgentAvatarStack}. */
@@ -23,7 +24,10 @@ type Props = {
  * to make multi-agent threads visually obvious without forcing the data model
  * into a one-agent-per-thread shape.
  */
-export function AgentAvatarStack({ agents, size = 30, borderColor = Colors.bg }: Props) {
+export function AgentAvatarStack({ agents, size = 30, borderColor }: Props) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const effectiveBorderColor = borderColor ?? Colors.bg;
     // All spacing/typography derive from `size` so the stack scales as one unit.
     const overlap = Math.round(size * 0.32);
     const fontSize = Math.round(size * 0.36);
@@ -40,8 +44,8 @@ export function AgentAvatarStack({ agents, size = 30, borderColor = Colors.bg }:
                             width: size,
                             height: size,
                             borderRadius: size / 2,
-                            backgroundColor: agent.color,
-                            borderColor,
+                            backgroundColor: agent.name ? ColorForAgent(agent.name, Colors) : agent.color,
+                            borderColor: effectiveBorderColor,
                             borderWidth,
                             left: idx * (size - overlap),
                             zIndex: agents.length - idx,
@@ -55,7 +59,7 @@ export function AgentAvatarStack({ agents, size = 30, borderColor = Colors.bg }:
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     row: { position: 'relative' },
     disc: {
         position: 'absolute',

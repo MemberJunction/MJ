@@ -5,7 +5,7 @@ import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ComputeContentHash } from './ContentHash.js';
 import type { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
 import { SerializeKeyValue } from './KeySerialization.js';
-import { PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE } from './StreamingDiscovery.js';
+import { MarkSyntheticKeyColumn, PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE, SyntheticKeyColumnOf } from './StreamingDiscovery.js';
 import {
     BaseIntegrationConnector,
     type ExternalObjectSchema,
@@ -1052,9 +1052,14 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         if (declared) return declared.Name;
         // (2) discovery via fetch: let the value-statistic classifier pick the key from the fetched rows.
         try {
-            const fields = await this.DiscoverFieldsViaStream(records.map(r => r.Fields), { ReadOnly: true });
+            const fields = await this.DiscoverFieldsViaStream(
+                records.map(r => r.Fields),
+                { Pk: this.DiscoveryPkOptions(parentObj.Name), ReadOnly: true },
+            );
             const classified = fields.find(f => f.IsPrimaryKey);
-            if (classified) return classified.Name;
+            // A column the engine filled with a content hash cannot address a parent at the source.
+            const isSynthetic = classified != null && records.some(r => SyntheticKeyColumnOf(r.Fields) === classified.Name);
+            if (classified && !isSynthetic) return classified.Name;
         } catch { /* classifier abstains on a thin/ambiguous sample → adjourn */ }
         // No name is ever assumed. If neither declared metadata nor the value-statistic classifier over the
         // fetched rows yields a key, the parent is genuinely keyless → adjourn (its child is caught on the
@@ -1793,6 +1798,10 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         let fields = raw;
         if (!allPkPresent && pkFieldNames.length === 1 && (raw[pkFieldNames[0]] == null || SerializeKeyValue(raw[pkFieldNames[0]]).length === 0)) {
             fields = { ...raw, [pkFieldNames[0]]: resolvedID };
+            // The source did not send this value. Discovery samples these same records, and with no
+            // declared key the column is the fallback `ID`, which a source can also own. The mark
+            // lets the key pick tell the two apart: it must not choose this column over a source one.
+            MarkSyntheticKeyColumn(fields, pkFieldNames[0]);
         }
         return {
             ExternalID: resolvedID,

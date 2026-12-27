@@ -17,6 +17,9 @@ export * from './ThemeStudio/theme-studio-resource.component';
 export * from './ThemeStudio/theme-manager-dashboard.component';
 export * from './ThemeStudio/theme-manager-resource.component';
 export * from './LoginStudio/login-studio-resource.component';
+export * from './TourStudio/tour-studio-dashboard.component';
+export * from './TourStudio/tour-studio.types';
+export * from './TourStudio/tour-studio-agent-context';
 export * from './DevTools';
 export * from './Admin';
 export * from './Lists';
@@ -171,7 +174,9 @@ export {
   TestingRunsResourceComponent,
   TestingAnalyticsResourceComponent,
   TestingReviewResourceComponent,
-  TestingExplorerResourceComponent
+  TestingExplorerResourceComponent,
+  TestingBenchmarksResourceComponent,
+  TestingCanariesResourceComponent
 } from './Testing/components';
 
 // Query Browser
@@ -358,8 +363,13 @@ export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminEgressGovernance';
 export * from './AdminOverrides';
 
 // Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
 export * from './Notetaker';
+
+// Inbox Explorer Resource (thin L4A wrapper over <mj-inbox-connected-workspace>)
+export * from './Inbox';
+export { InboxDashboardsModule } from './inbox-dashboards.module';
 

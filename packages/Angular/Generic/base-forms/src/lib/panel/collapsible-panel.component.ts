@@ -311,8 +311,11 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     if (this.chrome?.Spec.RelatedRoles.get(this.SectionKey) === 'Detail') {
       classes.push('mj-form-role-detail');
     }
-    if (this.chrome?.HidesAccordionChrome(this.SectionKey)) {
+    if (this.chrome?.HidesAccordionChrome(this.SectionKey) || this.IsEmbeddedInDetailRow) {
       classes.push('mj-chrome-plain');
+    }
+    if (this.IsEmbeddedInDetailRow) {
+      classes.push('mj-embedded-detail');
     }
     if (!this.hasRenderableContent()) {
       classes.push('mj-panel-empty');
@@ -394,7 +397,13 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     return persisted;
   }
 
+  /** True when mounted inside a Grid Master-Detail row that supplies its own panel frame/header. */
+  public get IsEmbeddedInDetailRow(): boolean {
+    return this.FormContext?.EmbeddedInDetailRow === true;
+  }
+
   private hidesAccordionChrome(): boolean {
+    if (this.IsEmbeddedInDetailRow) return true;
     if (this.chrome?.HidesAccordionChrome(this.SectionKey)) return true;
     const el = this.elementRef.nativeElement as HTMLElement | undefined;
     return !!el?.classList.contains('mj-chrome-show');

@@ -5,7 +5,8 @@ import path from 'path';
 
 import { SQLUtilityBase } from './sql';
 import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
-import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
+import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias } from './codeGenDatabaseProvider';
+import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validation';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
@@ -309,32 +310,33 @@ export interface InheritedParentColumn {
 
 /**
  * The parent columns an IS-A child's generated base view selects, in parent-chain order and each
- * parent's field order. The child's view joins each parent's BASE TABLE, so a column qualifies only
- * if it is physically on that table:
- * - primary keys are shared with the child and `__mj_` columns are the child's own;
- * - a view-only virtual field (`IsVirtual` and not `IsComputed`) is not on the table and is skipped;
- * - a computed column (`IsVirtual` and `IsComputed`, e.g. a persisted `DisplayName`) IS on the
- *   table and is selected (#5899), unless an ancestor further up the chain also has a field of that
- *   name: then the row on this parent is an inherited mirror and the ancestor's join supplies it.
- * A name is selected once even if two parents carry it.
+ * parent's field order. Joins every ancestor's base table directly and skips:
+ * - primary keys and `__mj_*` system columns (which belong to the child's own table),
+ * - non-computed virtual fields (view-only joins / hierarchy columns that don't exist on the parent's base table),
+ * - virtual/computed mirrors on an intermediate parent that already exist on a higher ancestor (#5899).
  */
-export function InheritedParentColumns(entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>): InheritedParentColumn[] {
+export function InheritedParentColumns(
+    entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>
+): InheritedParentColumn[] {
     if (!entity.IsChildType) return [];
     const chain = entity.ParentChain;
+    if (!chain || chain.length === 0) return [];
+
     const columns: InheritedParentColumn[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < chain.length; i++) {
         const parent = chain[i];
+        const alias = ISAParentJoinAlias(i);
         const ancestorFieldNames = new Set(
             chain.slice(i + 1).flatMap(a => a.Fields.map(f => f.Name.toLowerCase()))
         );
         for (const field of parent.Fields) {
             if (field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
-            if (field.IsVirtual && (!field.IsComputed || ancestorFieldNames.has(field.Name.toLowerCase()))) continue;
             const key = field.Name.toLowerCase();
+            if (field.IsVirtual && (!field.IsComputed || ancestorFieldNames.has(key))) continue;
             if (seen.has(key)) continue;
             seen.add(key);
-            columns.push({ Alias: `__mj_isa_p${i + 1}`, Parent: parent, Field: field });
+            columns.push({ Alias: alias, Parent: parent, Field: field });
         }
     }
     return columns;
@@ -1182,6 +1184,17 @@ export class SQLCodeGenBase {
 
             // Advisory only: an out-of-scope IS-A child's view is another app's to regenerate.
             await this.WarnOnOutOfScopeISAChildDrift(pool, md.Entities, configInfo.excludeSchemas ?? []);
+
+            // Validate IS-A hierarchy rules (one delete type per family warning, delete-permission
+            // superset check, and SubtypeSelector.RequireResolvedSubtype metadata validation).
+            const isaIssues = ValidateISAHierarchyRules(md.Entities);
+            LogISAValidationIssues(isaIssues);
+            for (const issue of isaIssues) {
+                if (issue.Severity === 'error') {
+                    this.RecordSQLPassStepFailure(`ISA validation (${issue.EntityName})`, issue.Message);
+                    overallSuccess = false;
+                }
+            }
 
             return overallSuccess;
         }
@@ -3525,13 +3538,10 @@ export class SQLCodeGenBase {
 
     /**
      * Generates SELECT field expressions for IS-A parent entity columns.
-     * Walks the ParentID chain upward, joining to each parent's base table, and includes
-     * the columns physically on each parent table ({@link InheritedParentColumns}).
+     * Walks the ParentID chain upward using {@link InheritedParentColumns}.
      * Returns a string starting with ',\n' if there are parent fields, or '' if none.
      */
     protected generateParentEntityFieldSelects(entity: EntityInfo): string {
-        // Which parent columns qualify (PKs, __mj_ and view-only virtual fields are skipped;
-        // computed columns are kept): see InheritedParentColumns.
         const fieldExpressions = InheritedParentColumns(entity).map(c =>
             `    ${c.Alias}.${this._dbProvider.Dialect.QuoteIdentifier(c.Field.Name)}`
         );
@@ -3540,33 +3550,30 @@ export class SQLCodeGenBase {
     }
 
     /**
-     * Generates INNER JOIN clauses for IS-A parent entity base tables.
-     * Chains joins from child -> parent -> grandparent using PK-to-PK conditions.
-     * Each parent is joined via its base table (not view) to avoid view dependency ordering issues.
+     * Generates INNER JOIN clauses for IS-A parent entities by joining every ancestor's
+     * base table directly (`__mj_isa_p1` = direct parent, `__mj_isa_p2` = grandparent, ...).
+     * Soft-deleted ancestors are filtered in `buildSoftDeleteWhereClause` via explicit
+     * `<alias>.__mj_DeletedAt IS NULL` predicates (#6805 PR 1).
      */
     protected generateParentEntityJoins(entity: EntityInfo, classNameFirstChar: string): string {
         if (!entity.IsChildType) return '';
+        const chain = entity.ParentChain;
+        if (!chain || chain.length === 0) return '';
 
-        const parentChain = entity.ParentChain;
-        if (parentChain.length === 0) return '';
-
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
         const joins: string[] = [];
 
-        for (let i = 0; i < parentChain.length; i++) {
-            const parent = parentChain[i];
-            const parentAlias = `__mj_isa_p${i + 1}`;
-            // First parent joins to child table alias; deeper parents chain to previous parent alias
-            const sourceAlias = i === 0 ? classNameFirstChar : `__mj_isa_p${i}`;
-
-            // Build PK-to-PK join condition (supports composite keys)
-            const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        for (let i = 0; i < chain.length; i++) {
+            const parent = chain[i];
+            const alias = ISAParentJoinAlias(i);
+            const sourceAlias = i === 0 ? classNameFirstChar : ISAParentJoinAlias(i - 1);
             const joinConditions = entity.PrimaryKeys.map(pk =>
-                `${qi(sourceAlias)}.${qi(pk.Name)} = ${parentAlias}.${qi(pk.Name)}`
+                `${qi(sourceAlias)}.${qi(pk.Name)} = ${alias}.${qi(pk.Name)}`
             ).join(' AND ');
 
-            const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
             joins.push(
-                `INNER JOIN\n    ${qs(parent.SchemaName, parent.BaseTable)} AS ${parentAlias}\n  ON\n    ${joinConditions}`
+                `INNER JOIN\n    ${qs(parent.SchemaName, parent.BaseTable)} AS ${alias}\n  ON\n    ${joinConditions}`
             );
         }
 
@@ -3644,7 +3651,7 @@ export class SQLCodeGenBase {
         const rootFields = recursiveFKs.length > 0 ? this.generateRootFieldSelects(entity, recursiveFKs, classNameFirstChar) : '';
         const rootJoins = recursiveFKs.length > 0 ? this.generateRootIDJoins(recursiveFKs, classNameFirstChar, entity) : '';
 
-        // IS-A parent entity JOINs — walk ParentID chain, JOIN to each parent's base table
+        // IS-A parent entity JOINs — join every ancestor's base table directly
         const parentFieldsString: string = this.generateParentEntityFieldSelects(entity);
         const parentJoinsString: string = this.generateParentEntityJoins(entity, classNameFirstChar);
 
@@ -3819,7 +3826,17 @@ export class SQLCodeGenBase {
      */
     public async WarnOnOutOfScopeISAChildDrift(pool: CodeGenConnection, entities: EntityInfo[], excludeSchemas: string[]): Promise<OutOfScopeISAChildDrift[]> {
         const children = OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas);
+        const excludeSet = new Set(excludeSchemas.map(s => s.toLowerCase()));
+        const customViewSoftChildren = entities.filter(e =>
+            e.IsChildType &&
+            !e.BaseViewGenerated &&
+            !excludeSet.has((e.SchemaName ?? '').toLowerCase()) &&
+            e.ParentChain.some(p => p.DeleteType === 'Soft')
+        );
         if (children.length === 0) {
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
             return [];
         }
         try {
@@ -3847,10 +3864,79 @@ export class SQLCodeGenBase {
                     `once the child's EntityField rows list the column, saves fail until the view has it.`
                 );
             }
+
+            // Also warn when an out-of-scope IS-A child has a soft-delete ancestor but its live
+            // base view does not filter on __mj_DeletedAt (#3607 Gap 3).
+            const softParentChildren = children.filter(c => c.ParentChain.some(p => p.DeleteType === 'Soft'));
+            if (softParentChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, softParentChildren, 'outside this run\'s scope');
+            }
+
+            // Also warn for in-scope IS-A children with custom (non-generated) base views whose
+            // ancestor uses soft delete — CodeGen does not regenerate those views.
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
+
             return drift;
         } catch (e) {
             LogIf(configInfo.verboseOutput, `Could not check out-of-scope IS-A child views: ${e instanceof Error ? e.message : String(e)}`);
             return [];
+        }
+    }
+
+    /**
+     * Inspects live view definitions for IS-A child entities whose ancestor uses soft delete
+     * and warns when the view does not reference `__mj_DeletedAt` (#3607 Gap 3).
+     */
+    private async warnOnMissingSoftDeleteFilterInViews(
+        pool: CodeGenConnection,
+        children: EntityInfo[],
+        reason: string
+    ): Promise<void> {
+        try {
+            const esc = (s: string) => s.replace(/'/g, "''");
+            const isPG = this._dbProvider?.Dialect?.PlatformKey === 'postgresql';
+            const predicates = children.map(c =>
+                `(TABLE_SCHEMA = '${esc(c.SchemaName)}' AND TABLE_NAME = '${esc(c.GeneratedViewName)}')`
+            );
+            const sql = isPG
+                ? `SELECT schemaname AS "TableSchema", viewname AS "TableName", definition AS "ViewDefinition"
+                   FROM pg_views
+                   WHERE ${children.map(c => `(schemaname = '${esc(c.SchemaName)}' AND viewname = '${esc(c.GeneratedViewName)}')`).join(' OR ')}`
+                : `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName",
+                          OBJECT_DEFINITION(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))) AS "ViewDefinition"
+                   FROM INFORMATION_SCHEMA.VIEWS
+                   WHERE ${predicates.join(' OR ')}`;
+            const res = await pool.query(sql);
+            const defs = new Map<string, string>();
+            for (const row of res.recordset as Array<{ TableSchema: string; TableName: string; ViewDefinition: string | null }>) {
+                defs.set(`${row.TableSchema}.${row.TableName}`.toLowerCase(), row.ViewDefinition ?? '');
+            }
+            const deletedColLower = EntityInfo.DeletedAtFieldName.toLowerCase();
+            for (const child of children) {
+                const key = `${child.SchemaName}.${child.GeneratedViewName}`.toLowerCase();
+                const def = defs.get(key);
+                if (def === undefined) continue;
+
+                const defLower = def.toLowerCase();
+                // Count __mj_DeletedAt references so a Soft child filtering only its OWN __mj_DeletedAt
+                // is still flagged when it omits soft-delete ancestor filter(s).
+                const deletedRefs = (defLower.match(new RegExp(deletedColLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? []).length;
+                const requiredRefs = (child.DeleteType === 'Soft' ? 1 : 0) +
+                    child.ParentChain.filter(p => p.DeleteType === 'Soft').length;
+                if (deletedRefs < requiredRefs) {
+                    const softAncestors = child.ParentChain.filter(p => p.DeleteType === 'Soft').map(p => p.Name).join(', ');
+                    LogWarning(
+                        `IS-A child '${child.Name}' (${reason}) has soft-delete ancestor(s) [${softAncestors}], ` +
+                        `but its view ${child.SchemaName}.${child.GeneratedViewName} does not filter every soft-delete ancestor ` +
+                        `on ${EntityInfo.DeletedAtFieldName}. ` +
+                        `Soft-deleted ancestor rows will remain visible through this child view until the view is updated.`
+                    );
+                }
+            }
+        } catch (e) {
+            LogIf(configInfo.verboseOutput, `Could not check IS-A soft-delete filter in child views: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 

@@ -1,6 +1,7 @@
 import { MJLruCache } from '../MJLruCache';
 import { SafeExpressionEvaluator } from '../SafeExpressionEvaluator';
 import { CompileTransformExpression } from './SafeTransformAstEvaluator';
+import { SAFE_FORMULA_HELPER_NAMES } from './SafeFormulaHelpers';
 import { GetFieldTransform } from './transformRegistry';
 import type {
     TransformStep,
@@ -220,7 +221,7 @@ export class FieldTransformEngine {
      * syntax or allowlist validation.
      */
     public Compile(expression: string): CompiledExpression | Error {
-        const rejection = SafeExpressionEvaluator.ScreenExpression(expression, FORMULA_IDENTIFIERS);
+        const rejection = SafeExpressionEvaluator.ScreenExpression(expression, FORMULA_IDENTIFIERS, SAFE_FORMULA_HELPER_NAMES);
         if (rejection) {
             return new Error(`Expression rejected: ${rejection}`);
         }

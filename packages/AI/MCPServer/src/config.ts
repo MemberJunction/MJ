@@ -18,7 +18,12 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import {
+  IsPIIDecisionModel, IsValidPIIEntityType, IsValidPIIPolicyProfile, PIIPolicyConfigurationError,
+  PIIProtectionEngine, PIIRedactionOperatorRegistry, PIIScrubPolicy, type IPIIDecisionModel, type PIIOperatorType,
+} from '@memberjunction/pii-protection';
 import { OAuthProxyRateLimitSchema, TrustProxySettingSchema } from './ProxySettings.js';
+import { RLSEnforcementSettingSchema } from './ProviderSetup.js';
 
 /**
  * IMPORTANT: Why we use dynamic import() for DEFAULT_SERVER_CONFIG
@@ -115,6 +120,31 @@ const mcpServerPromptToolInfoSchema = z.object({
 const mcpServerCommunicationToolInfoSchema = z.object({
   enabled: z.boolean().optional().default(false),
   allowedProviders: z.array(z.string()).optional(),
+});
+
+/** Characters of text one Get_File_Text call returns by default: about 12,000 tokens, below the output limit of common MCP clients. */
+const DEFAULT_FILE_CHARACTERS_PER_CALL = 50_000;
+
+/** Largest file Get_File_Text reads by default. The file is parsed in memory, and a parser needs several times its size. */
+const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+
+/**
+ * Zod schema for the file tool group (List_Record_Files, Get_File_Text). Off by default: turning it
+ * on sends the content of files a user can read to the MCP client that user connected.
+ */
+const mcpServerFileToolInfoSchema = z.object({
+  /** Master switch for the file tools */
+  enabled: z.boolean().optional().default(false),
+  /**
+   * Names of the `MJ: File Categories` whose files the tools may list and read (case-insensitive).
+   * Unset allows every file the user can read. When set, a file with no category is refused, and an
+   * empty list allows none.
+   */
+  allowedCategories: z.array(z.string()).optional(),
+  /** Most characters of text one Get_File_Text call returns; the caller asks for the rest by offset */
+  maxCharactersPerCall: z.number().int().positive().optional().default(DEFAULT_FILE_CHARACTERS_PER_CALL),
+  /** Largest file, in bytes, Get_File_Text reads */
+  maxFileBytes: z.number().int().positive().optional().default(DEFAULT_MAX_FILE_BYTES),
 });
 
 const mcpServerAgentToolInfoSchema = z.object({
@@ -239,7 +269,24 @@ const mcpServerAuthSettingsSchema = z.object({
   proxy: oauthProxySettingsSchema.optional(),
 });
 
+const piiScrubbingSchema = z.object({
+  enabled: z.boolean().default(false),
+  // Trusted runtime dependencies from the host configuration only, never client input.
+  engine: z.instanceof(PIIProtectionEngine).optional(),
+  stage2Model: z.custom<IPIIDecisionModel>(IsPIIDecisionModel, 'Invalid Stage-2 decision model').optional(),
+  profile: z.string().refine(IsValidPIIPolicyProfile, 'Invalid PII profile').optional(),
+  mode: z.string().refine(
+    (value): value is PIIOperatorType => PIIRedactionOperatorRegistry.CreateDefault().Has(value),
+    'Invalid PII operator'
+  ).optional(),
+  entityTypes: z.array(z.string().refine(IsValidPIIEntityType, 'Invalid PII entity type')).optional(),
+  allowPaths: z.array(z.string()).optional(),
+  forceRedactPaths: z.array(z.string()).optional(),
+});
+
 const mcpServerInfoSchema = z.object({
+  /** Scrub entity values only after field projection. Use `**.Field` to match records and view rows. */
+  piiScrubbing: piiScrubbingSchema.optional(),
   port: z.coerce.number().optional().default(3100),
   entityTools: z.array(mcpServerEntityToolInfoSchema).optional(),
   actionTools: z.array(mcpServerActionToolInfoSchema).optional(),
@@ -248,6 +295,7 @@ const mcpServerInfoSchema = z.object({
   queryTools: mcpServerQueryToolInfoSchema.optional(),
   promptTools: z.array(mcpServerPromptToolInfoSchema).optional(),
   communicationTools: mcpServerCommunicationToolInfoSchema.optional(),
+  fileTools: mcpServerFileToolInfoSchema.optional(),
   enableMCPServer: z.boolean().optional().default(false),
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
@@ -308,6 +356,9 @@ const configInfoSchema = z.object({
 
   mjCoreSchema: z.string(),
 
+  // Which entities the database protects itself; the block MJAPI reads
+  rlsEnforcement: RLSEnforcementSettingSchema,
+
   // System API key from MJ_API_KEY environment variable
   // Note: This may come from DEFAULT_SERVER_CONFIG, but initConfig() also reads
   // directly from process.env to handle cases where dotenv runs after MJServer import
@@ -323,6 +374,7 @@ export type MCPServerAgentManagementToolInfo = z.infer<typeof mcpServerAgentMana
 export type MCPServerQueryToolInfo = z.infer<typeof mcpServerQueryToolInfoSchema>;
 export type MCPServerPromptToolInfo = z.infer<typeof mcpServerPromptToolInfoSchema>;
 export type MCPServerCommunicationToolInfo = z.infer<typeof mcpServerCommunicationToolInfoSchema>;
+export type MCPServerFileToolInfo = z.infer<typeof mcpServerFileToolInfoSchema>;
 export type MCPServerAuthSettingsInfo = z.infer<typeof mcpServerAuthSettingsSchema>;
 export type OAuthProxySettingsInfo = z.infer<typeof oauthProxySettingsSchema>;
 
@@ -564,8 +616,11 @@ function loadConfig(defaultConfig: Record<string, unknown>): ConfigInfo {
   // Validate the merged configuration
   const configParsing = configInfoSchema.safeParse(mergedConfig);
   if (!configParsing.success) {
+    const piiIssue = configParsing.error.issues.find(issue => issue.path.includes('piiScrubbing'));
+    if (piiIssue) throw new PIIPolicyConfigurationError(`Configuration validation failed for piiScrubbing. ${piiIssue.message}`);
     LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
     throw new Error('Configuration validation failed');
   }
+  PIIScrubPolicy.FromSettings(configParsing.data.mcpServerSettings?.piiScrubbing);
   return configParsing.data;
 }

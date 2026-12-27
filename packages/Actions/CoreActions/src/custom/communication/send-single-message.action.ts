@@ -20,6 +20,7 @@ function isUntrustedExternalSenderContext(context: unknown): boolean {
  * Params:
  *  * Subject: The subject of the message.
  *  * Body: The body of the message.
+ *  * HTMLBody: Optional HTML body of the message.
  *  * To: The recipient of the message.
  *  * From: The sender of the message.
  *  * Provider: The name of the Communication Provider to use to send the message.
@@ -41,6 +42,7 @@ export class SendSingleMessageAction extends BaseAction {
         // Extract all parameters first
         const subject = params.Params.find(p => p.Name.trim().toLowerCase() === 'subject');
         const body = params.Params.find(p => p.Name.trim().toLowerCase() === 'body');
+        const htmlBody = params.Params.find(p => p.Name.trim().toLowerCase() === 'htmlbody');
         const to = params.Params.find(p => p.Name.trim().toLowerCase() === 'to');
         const from = params.Params.find(p => p.Name.trim().toLowerCase() === 'from');
         const provider = params.Params.find(p => p.Name.trim().toLowerCase() === 'provider');
@@ -76,6 +78,7 @@ export class SendSingleMessageAction extends BaseAction {
             To: to.Value,
             Subject: subject?.Value,
             Body: body?.Value,
+            HTMLBody: htmlBody?.Value,
         }
 
         // Send message

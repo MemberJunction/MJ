@@ -30,7 +30,8 @@ export class MJCompanyFormComponent extends BaseFormComponent {
             { sectionKey: 'mJDiagnosticSessions', sectionName: 'Diagnostic Sessions', isExpanded: false },
             { sectionKey: 'mJDiagnosticBundles', sectionName: 'Diagnostic Bundles', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycles', sectionName: 'AI Agent Learning Cycles', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycles', sectionName: 'AI Agent Learning Cycles', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
         ]);
     }
 }

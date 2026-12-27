@@ -325,3 +325,8 @@ must fit inside the platform's termination grace period.
 5. Pass when: every delivery ends `Completed`, `DeadLettered` or `Discarded`; no `Exclusive`/`Ordered` key ever had two
    `InFlight` rows (`SELECT SubscriptionID, PartitionKey, COUNT(*) FROM WorkQueueDelivery WHERE Status = 'InFlight' AND PartitionKey IS NOT NULL GROUP BY SubscriptionID, PartitionKey HAVING COUNT(*) > 1` returns nothing throughout);
    `Ordered` completion order per key equals `OrderKey` order; `mj queue stats` shows no stuck `InFlight` after the run.
+
+## Related Guides
+
+- [Work Queue Consumer Guide](../../../guides/WORK_QUEUE_CONSUMER_GUIDE.md)
+- [Server Scaling & Broadcast Architecture](../../../guides/SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md)

@@ -34,6 +34,10 @@ import {
     DEFAULT_CANON_CONTEXT_CONFIG,
     ResolveCanonContextConfig,
 } from './canon/CanonContextConfig';
+import {
+    MEMORY_TOOL_DOCS_TEMPLATE_NAME,
+    RenderAgentDocTemplate,
+} from './helpers/agent-doc-templates';
 
 /** Single source of truth for in-flight memory tool names. */
 export const MemoryToolNames = ['searchMemory', 'expandMemoryGraph'] as const;
@@ -300,6 +304,22 @@ export class MemoryToolManager {
             '- `expandMemoryGraph`: `{ "conceptId": string, "graphId"?: string, "depth"?: 1|2, "maxResults"?: number, "asOfDate"?: string }`',
             'Results respect user/audience permissions and label Provisional vs Approved status.',
         ].join('\n');
+    }
+
+    /**
+     * Renders memory tool documentation from the seeded `Agent Tool Docs - Memory Tools`
+     * metadata template when loaded, falling back to {@link GetToolDocumentation}.
+     */
+    public async GetToolDocumentationAsync(contextUser?: UserInfo): Promise<string> {
+        if (!this.IsAvailable) {
+            return '';
+        }
+        const rendered = await RenderAgentDocTemplate(
+            MEMORY_TOOL_DOCS_TEMPLATE_NAME,
+            {},
+            { contextUser: contextUser ?? this._contextUser, autoescape: false }
+        );
+        return rendered ?? this.GetToolDocumentation();
     }
 
     public async ExecuteSingleToolCall(call: MemoryToolCall): Promise<MemoryToolExecutionResult> {

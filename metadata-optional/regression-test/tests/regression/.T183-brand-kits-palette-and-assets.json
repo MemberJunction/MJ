@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t183-brand-kits-palette-and-assets.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,crud,video-studio,brand-kits",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "7EB8C885-4010-4739-88F4-9637BF877DE8"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.533Z",
+    "checksum": "56aff272ab91c5cc167ba0f0d8e8baa7110b22f4a3e9d2423eb423c37981a7dd"
   }
 }

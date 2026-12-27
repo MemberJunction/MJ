@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5425ce66",
-  "RecordedAt": "2026-12-13T22:30:18.587Z",
+  "RecordedAt": "2026-12-26T23:41:58.390Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The queries list is still showing '0 of 0 queries' and 'No queries available'. I will click the Refresh button to see if it loads the queries.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the view of the Queries browser. I will click 'Not now' to dismiss it and then check if queries have loaded.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The Command Studio header renders cleanly showing 'Queries', '0 of 0 queries', 'Dry-Run Refresh All', 'Refresh', and '+ New Query'. The left panel still says 'No queries available'. I will click the R",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The Queries browser has loaded cleanly with 67 of 68 queries. I will expand the 'MJ' category in the left tree to look for Composition Demos or AI Usage queries.",
+      "Instruction": "The Queries browser has finished loading, displaying '72 of 74 queries', status filter chips ('Approved 72', 'Pending 2'), and the hierarchical category tree. I will click on the 'MJ' category (43 que",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -48,12 +71,12 @@
         "Target": {
           "Role": "div",
           "Name": "MJ\n(43)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[5]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[6]/div[1]",
           "BoundingBox": {
             "XMin": 12,
-            "YMin": 464,
+            "YMin": 498,
             "XMax": 315,
-            "YMax": 496
+            "YMax": 530
           }
         }
       },
@@ -64,21 +87,22 @@
       }
     },
     {
-      "Instruction": "The MJ folder is expanded showing approved queries (green dots). The MJ folder has 43 queries; I need to find a composed query or any approved query without required parameters. ExternalChangeDetectio",
+      "Instruction": "A 'Working with a Record' guided tour popup appeared. I will dismiss it by clicking 'Not now' and then expand the 'Demos' subcategory under MJ to look for a composed query (e.g., Composition Demos).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Search queries...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 45,
-            "YMin": 235,
-            "XMax": 298,
-            "YMax": 267
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -89,21 +113,21 @@
       }
     },
     {
-      "Instruction": "The MJ folder is expanded showing approved queries (green dots). The MJ folder has 43 queries; I need to find a composed query or any approved query without required parameters. ExternalChangeDetectio",
+      "Instruction": "A 'Working with a Record' guided tour popup appeared. I will dismiss it by clicking 'Not now' and then expand the 'Demos' subcategory under MJ to look for a composed query (e.g., Composition Demos).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
-        "Method": "type",
-        "Text": "Composition",
-        "PressEnter": false,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Search queries...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "Role": "div",
+          "Name": "Demos\n(3)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[6]/div[6]/div[1]",
           "BoundingBox": {
-            "XMin": 45,
-            "YMin": 235,
-            "XMax": 298,
-            "YMax": 267
+            "XMin": 36,
+            "YMin": 838,
+            "XMax": 315,
+            "YMax": 870
           }
         }
       },
@@ -113,7 +137,7 @@
       }
     },
     {
-      "Instruction": "The search for 'Composition' surfaced 'User Activity Summary' under MJ -> Demos, which is an approved composed query. I will click on it to open and run it in the right viewer panel.",
+      "Instruction": "The Demos category is expanded and shows 'User Activity Summary', which is described as a composed query joining Active Users with Recent Entity Changes. I will click it to select and run it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -122,12 +146,12 @@
         "Target": {
           "Role": "div",
           "Name": "User Activity Summary\nComposed query that joins Active Users with Recent Entity Changes to show each user's recent activ",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[3]/div[2]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[6]/div[6]/div[2]/div[3]",
           "BoundingBox": {
             "XMin": 64,
-            "YMin": 394,
+            "YMin": 642,
             "XMax": 315,
-            "YMax": 442
+            "YMax": 690
           }
         }
       },
@@ -141,56 +165,7 @@
       }
     },
     {
-      "Instruction": "The 'User Activity Summary' query returned 'No results' and an error toast saying it does not exist or lacks permission. I will clear the search box to find another approved query (e.g., under AI Usag",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 266,
-            "YMin": 237,
-            "XMax": 294,
-            "YMax": 265
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
-    },
-    {
-      "Instruction": "The search box is cleared. I see 'Common: Directory Dashboard Summary' (index 37) which is an approved query without a parameter icon. I will click it to run it in the right viewer panel.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "div",
-          "Name": "Common: Directory Dashboard Summary\nDirectory dashboard KPI tiles as a single row of scalars. Replaces in-browser counts",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[3]/div[2]/div[2]",
-          "BoundingBox": {
-            "XMin": 40,
-            "YMin": 680,
-            "XMax": 315,
-            "YMax": 728
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
-    },
-    {
-      "Instruction": "Common: Directory Dashboard Summary executed and returned 1 row in 170ms. Now I will click the 'Info' button (index 27) to open the SQL / Info drawer and inspect the query SQL.",
+      "Instruction": "The 'User Activity Summary' query executed (showing 300ms timing) but returned an error toast saying it does not exist or lacks permission to run, with 'No records to display.' I will click the 'Info'",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -199,12 +174,13 @@
         "Target": {
           "Role": "button",
           "Name": "Query information",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[1]/div[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/button[4]",
+          "Scope": "toolbar:Query actions",
           "BoundingBox": {
-            "XMin": 1113,
-            "YMin": 246,
-            "XMax": 1184,
-            "YMax": 275
+            "XMin": 1100,
+            "YMin": 244,
+            "XMax": 1180,
+            "YMax": 278
           }
         }
       },
@@ -215,7 +191,33 @@
       }
     },
     {
-      "Instruction": "The Query Information drawer is open showing the Overview section. I will scroll down inside the drawer to locate and inspect the formatted SQL.",
+      "Instruction": "The Query Information drawer is open for 'User Activity Summary'. I will click the 'SQL Query' button (index 45) to inspect the query SQL and see if there is a clickable {{query:\"...\"}} composition to",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[5]/div[1]/div[1]/button[1]",
+          "Scope": "region:User Activity Summary",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 1269,
+            "XMax": 1219,
+            "YMax": 1311
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query section in the Query Information drawer is now expanded, as shown by the upward chevron and the top edge of the SQL viewer. I will scroll down inside the Query Information drawer to insp",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "scroll",
@@ -231,67 +233,27 @@
       }
     },
     {
-      "Instruction": "I will collapse the Fields section in the Query Information drawer to reveal the formatted SQL viewer below it.",
+      "Instruction": "Following the feedback, I will click the clickable {{query:\"MJ/Demos/Active Users\"}} composition token on line 11 of the SQL Query viewer to verify whether the nested composition inspection drawer ope",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Fields\n(16)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[3]/div[1]/div[1]/button[1]",
+          "Role": "textbox",
+          "Name": "-- Composed query: Joins Active Users with Recent Entity Changes\n-- Demonstrates {{query:\"...\"}} composition syntax\n-- R",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[5]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-query-sql-viewer[1]/div[1]/div[1]/mj-code-editor[1]/div[1]/div[1]/div[1]/div[2]/div[2]",
+          "Scope": "region:SQL Query",
           "BoundingBox": {
-            "XMin": 847,
-            "YMin": 442,
-            "XMax": 1219,
-            "YMax": 484
+            "XMin": 900,
+            "YMin": 354,
+            "XMax": 1246,
+            "YMax": 989
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
-    },
-    {
-      "Instruction": "Collapsing the Fields section revealed the 'SQL Query' section (index 40). I will click it to expand and inspect the formatted SQL.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "SQL Query",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[5]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 847,
-            "YMin": 582,
-            "XMax": 1219,
-            "YMax": 624
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
-    },
-    {
-      "Instruction": "The SQL Query section is expanded, and the top edge of the SQL viewer is visible at the bottom of the Query Information drawer. I will scroll down inside the drawer to bring the formatted SQL viewer i",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 288,
-        "PointX": 1024,
-        "PointY": 504
-      },
-      "Precondition": {
-        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
       }

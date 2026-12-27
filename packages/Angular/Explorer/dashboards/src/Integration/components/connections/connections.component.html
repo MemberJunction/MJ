@@ -17,9 +17,17 @@
   </mj-page-header>
 
   <mj-page-body [Flex]="true" [Padding]="false">
+<mj-integration-toast-host></mj-integration-toast-host>
 <!-- Main container -->
 <div class="connections-container" [class.detail-active]="!!SelectedSummary"
      [class.editor-active]="!!EditorEntityMap">
+
+  <mj-integration-error-banner
+    Title="Unable to Load Integrations"
+    [Message]="LoadError"
+    [ShowRetry]="true"
+    (Retry)="LoadData()">
+  </mj-integration-error-banner>
 
   <!-- ======================================================================
        CARD GRID VIEW (shown when no wizard and no detail selected)
@@ -42,44 +50,141 @@
         (Action)="OpenWizard()" />
     }
 
-    <!-- Card grid -->
+    <!-- Card / Table Directory -->
     @if (!IsLoading && Connections.length > 0) {
+      <div class="directory-toolbar">
+        <div class="directory-toolbar-left">
+          <div class="detail-search">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text"
+                   placeholder="Filter connections or instance..."
+                   [value]="DirectorySearch"
+                   (input)="DirectorySearch = $any($event.target).value" />
+          </div>
+          <div class="dir-seg-group" role="group" aria-label="Filter by status">
+            @for (st of ['All', 'Active', 'Syncing', 'Error', 'Paused']; track st) {
+              <button type="button" class="dir-seg-btn"
+                      [class.active]="DirectoryStatusFilter === st"
+                      (click)="DirectoryStatusFilter = st">{{ st }}</button>
+            }
+          </div>
+        </div>
+        <div class="directory-toolbar-right">
+          <span class="detail-map-count">{{ FilteredConnections.length }} of {{ Connections.length }}</span>
+          <div class="dir-seg-group" role="group" aria-label="View mode">
+            <button type="button" class="dir-seg-btn" [class.active]="DirectoryViewMode === 'cards'" (click)="SetDirectoryViewMode('cards')">
+              <i class="fa-solid fa-grip"></i> Cards
+            </button>
+            <button type="button" class="dir-seg-btn" [class.active]="DirectoryViewMode === 'table'" (click)="SetDirectoryViewMode('table')">
+              <i class="fa-solid fa-table-list"></i> Table
+            </button>
+          </div>
+        </div>
+      </div>
+
+      @if (DirectoryViewMode === 'table') {
+        <div class="dir-table-card">
+          <table class="dir-table">
+            <thead>
+              <tr>
+                <th>Connection</th>
+                <th>Instance / Storage</th>
+                <th>Credential</th>
+                <th>Status</th>
+                <th>Maps</th>
+                <th>Last Sync</th>
+                <th style="text-align:right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (summary of FilteredConnections; track summary.Integration.ID) {
+                <tr (click)="SelectIntegrationCard(summary)">
+                  <td>
+                    <div class="dir-table-name">
+                      <span class="dir-table-icon" [style.background-color]="GetIconBrandColor(summary.Integration.Integration)">
+                        <i [class]="GetIntegrationIcon(summary.Integration.Integration, summary.Icon)"></i>
+                      </span>
+                      <div>
+                        <strong>{{ summary.Integration.Name }}</strong>
+                        <div class="dir-table-sub">{{ summary.Integration.Company }} &middot; {{ GetSourceTypeLabel(summary) }}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    @if (summary.Integration.InstanceCode) {
+                      <span class="instance-code-badge">{{ summary.Integration.InstanceCode }}</span>
+                    }
+                    <span class="storage-mode-badge">{{ summary.Integration.StorageMode || 'Shared' }}</span>
+                  </td>
+                  <td>{{ GetCredentialHint(summary) }}</td>
+                  <td><span [class]="GetStatusBadgeClass(summary)">{{ GetStatusBadge(summary) }}</span></td>
+                  <td>{{ GetEntityMapCount(summary.Integration.ID) }}</td>
+                  <td>{{ summary.RelativeTime }}</td>
+                  <td style="text-align:right;" (click)="$event.stopPropagation()">
+                    <div class="dir-table-actions">
+                      <button mjButton variant="outline" size="sm" [disabled]="!!TestingCardID" (click)="TestExistingConnection(summary.Integration.ID)">Test</button>
+                      <button mjButton variant="primary" size="sm" [disabled]="!IsConnectionActive(summary) || !!SyncingIntegrationID" (click)="RunSyncWithDirection(summary.Integration.ID, false, 'Pull', $event)">Sync</button>
+                    </div>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
       <div class="card-grid">
-        @for (summary of Connections; track summary.Integration.ID) {
+        @for (summary of FilteredConnections; track summary.Integration.ID) {
           <div class="connection-card">
-            <!-- Card header + body: clickable to open detail view -->
-            <div class="card-clickable" (click)="SelectIntegrationCard(summary)">
-              <div class="card-header">
-                <div class="icon-circle" [style.background-color]="GetIconBrandColor(summary.Integration.Integration)">
-                  <i [class]="GetIntegrationIcon(summary.Integration.Integration, summary.Icon)" class="icon-large"></i>
+            <!-- Card body: clickable to open detail view -->
+            <div class="card-clickable conn-card-body" (click)="SelectIntegrationCard(summary)">
+              <div class="conn-card-top">
+                <div class="conn-card-identity">
+                  <div class="conn-card-avatar" [style.background-color]="GetIconBrandColor(summary.Integration.Integration)">
+                    <i [class]="GetIntegrationIcon(summary.Integration.Integration, summary.Icon)"></i>
+                  </div>
+                  <div class="conn-card-titles">
+                    <div class="card-name">{{ summary.Integration.Name }}</div>
+                    <div class="card-company">{{ summary.Integration.Company }} &middot; {{ GetSourceTypeLabel(summary) }}</div>
+                  </div>
                 </div>
                 <span [class]="GetStatusBadgeClass(summary)">{{ GetStatusBadge(summary) }}</span>
               </div>
 
-              <!-- Card body -->
-              <div class="card-body">
-              <div class="card-name">
-                {{ summary.Integration.Name }}
+              <div class="conn-card-meta">
                 @if (summary.Integration.InstanceCode) {
                   <span class="instance-code-badge" [title]="'Instance: ' + summary.Integration.InstanceCode">
                     {{ summary.Integration.InstanceCode }}
                   </span>
                 }
-                @if (summary.Integration.StorageMode === 'Per Instance') {
-                  <span class="storage-mode-badge" title="Dedicated schema per instance">
-                    Per-Instance
+                <span class="storage-mode-badge" [class.storage-mode-badge--per-instance]="summary.Integration.StorageMode === 'Per Instance'">
+                  {{ summary.Integration.StorageMode || 'Shared' }}
+                </span>
+                @if (summary.Integration.CredentialID) {
+                  <span class="cred-pill cred-pill--ok">
+                    <i class="fa-solid fa-key" aria-hidden="true"></i>
+                    {{ GetCredentialHint(summary) }}
+                  </span>
+                } @else {
+                  <span class="cred-pill cred-pill--missing">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    {{ GetCredentialHint(summary) }}
                   </span>
                 }
               </div>
-              <div class="card-company">{{ summary.Integration.Company }}</div>
-              <div class="card-meta">
-                <span class="meta-label">{{ GetSourceTypeLabel(summary) }}</span>
-                <span class="meta-separator">&middot;</span>
-                <span class="meta-value">{{ GetCredentialHint(summary) }}</span>
-              </div>
-              <div class="card-sync-info">
-                <i class="fa-solid fa-arrows-rotate"></i>
-                Syncing {{ GetEntityMapCount(summary.Integration.ID) }} entities
+
+              <div class="conn-card-stats">
+                <div class="conn-stat">
+                  <div class="conn-stat-lbl">Entity Maps</div>
+                  <div class="conn-stat-val">{{ GetEntityMapCount(summary.Integration.ID) }} mapped</div>
+                </div>
+                <div class="conn-stat">
+                  <div class="conn-stat-lbl">Last Sync</div>
+                  <div class="conn-stat-val">{{ summary.RelativeTime }}</div>
+                </div>
+                <div class="conn-stat">
+                  <div class="conn-stat-lbl">Today</div>
+                  <div class="conn-stat-val">{{ summary.TotalRecordsSyncedToday.toLocaleString() }} rows</div>
+                </div>
               </div>
 
               <!-- Inline test result -->
@@ -93,8 +198,7 @@
                   <span>{{ testResult.Message }}</span>
                 </div>
               }
-            </div>
-          </div><!-- /card-clickable -->
+            </div><!-- /card-clickable -->
 
             <!-- Delete confirmation overlay -->
             @if (IsDeleteConfirming(summary.Integration.ID)) {
@@ -105,6 +209,7 @@
                   <div class="delete-confirm-actions">
                     <button mjButton
                             variant="danger"
+                            size="sm"
                             [disabled]="IsDeleting"
                             (click)="ConfirmDelete(summary.Integration.ID)">
                       @if (IsDeleting) {
@@ -114,7 +219,7 @@
                         Delete
                       }
                     </button>
-                    <button mjButton variant="outline" (click)="CancelDelete()">
+                    <button mjButton variant="outline" size="sm" (click)="CancelDelete()">
                       Cancel
                     </button>
                   </div>
@@ -122,10 +227,11 @@
               </div>
             }
 
-            <!-- Card footer -->
+            <!-- Compact single-row Card Footer -->
             <div class="card-footer">
               <button mjButton
                       variant="outline"
+                      size="sm"
                       [disabled]="!!TestingCardID"
                       (click)="TestExistingConnection(summary.Integration.ID)">
                 @if (IsTestingCard(summary.Integration.ID)) {
@@ -134,12 +240,12 @@
                   Test
                 }
               </button>
-              <button mjButton variant="outline" (click)="OnMenuAction('edit', summary)">
+              <button mjButton variant="outline" size="sm" (click)="OnMenuAction('edit', summary)">
                 Configure
               </button>
               @if (IsConnectionActive(summary)) {
                 <div class="sync-menu-wrapper">
-                  <button mjButton variant="primary"
+                  <button mjButton variant="primary" size="sm"
                           [disabled]="!!SyncingIntegrationID"
                           (click)="ToggleSyncMenu(summary.Integration.ID, $event)">
                     @if (IsSyncing(summary.Integration.ID)) {
@@ -150,7 +256,7 @@
                     }
                   </button>
                   @if (SyncMenuIntegrationID === summary.Integration.ID) {
-                    <div class="sync-dropdown">
+                    <div class="sync-dropdown sync-dropdown-left">
                       <div class="sync-dropdown-group">
                         <span class="sync-dropdown-label">Pull (External → MJ)</span>
                         <button class="sync-dropdown-item" (click)="RunSyncWithDirection(summary.Integration.ID, false, 'Pull', $event)">
@@ -178,27 +284,24 @@
                           <i class="fa-solid fa-rotate"></i> Full Both
                         </button>
                       </div>
+                      <div class="sync-dropdown-group">
+                        <span class="sync-dropdown-label">Worker Queue</span>
+                        <button class="sync-dropdown-item" (click)="EnqueueSyncFromMenu(summary.Integration.ID, false, 'Pull', $event)">
+                          <i class="fa-solid fa-layer-group"></i> Enqueue Pull (Async)
+                        </button>
+                      </div>
                     </div>
                   }
                 </div>
               }
-              <button class="card-delete-btn" (click)="OnMenuAction('delete', summary)" title="Delete integration">
+              <button class="card-delete-btn" (click)="OnMenuAction('delete', summary)" title="Delete integration" aria-label="Delete integration">
                 <i class="fa-solid fa-trash-can"></i>
               </button>
             </div>
           </div>
         }
-
-        <!-- New connection card -->
-        <div class="connection-card new-connection-card" (click)="OpenWizard()">
-          <div class="new-card-content">
-            <div class="new-card-icon">
-              <i class="fa-solid fa-plus"></i>
-            </div>
-            <span class="new-card-label">Add Integration</span>
-          </div>
-        </div>
       </div>
+      }
     }
   }
 
@@ -230,26 +333,41 @@
           </button>
           <div class="detail-header-info">
             <div class="icon-circle" [style.background-color]="GetIconBrandColor(SelectedSummary.Integration.Integration)">
-              <i [class]="GetIntegrationIcon(SelectedSummary.Integration.Integration)" class="icon-large"></i>
+              <i [class]="GetIntegrationIcon(SelectedSummary.Integration.Integration, SelectedSummary.Icon)" class="icon-large"></i>
             </div>
             <div class="detail-header-text">
-              <h2 class="detail-title">{{ SelectedSummary.Integration.Name }}</h2>
+              <div class="detail-title-row">
+                <h2 class="detail-title">{{ SelectedSummary.Integration.Name }}</h2>
+                @if (SelectedSummary.Integration.InstanceCode) {
+                  <span class="instance-code-badge">{{ SelectedSummary.Integration.InstanceCode }}</span>
+                }
+                <span class="storage-mode-badge">{{ SelectedSummary.Integration.StorageMode || 'Shared' }}</span>
+              </div>
               <span class="detail-subtitle">
                 {{ SelectedSummary.Integration.Company }}
                 <span class="meta-separator">&middot;</span>
                 {{ GetSourceTypeLabel(SelectedSummary) }}
+                <span class="meta-separator">&middot;</span>
+                {{ GetCredentialHint(SelectedSummary) }}
                 <span class="meta-separator">&middot;</span>
                 <span [class]="GetStatusBadgeClass(SelectedSummary)">{{ GetStatusBadge(SelectedSummary) }}</span>
               </span>
             </div>
           </div>
           <div class="detail-header-actions">
-            <button class="detail-edit-btn" (click)="OpenEditPanel(SelectedSummary)" title="Configure">
-              <i class="fa-solid fa-pen-to-square"></i>
+            <button mjButton variant="outline" size="sm" [disabled]="!!TestingCardID" (click)="TestExistingConnection(SelectedSummary.Integration.ID)">
+              <i class="fa-solid" [class]="IsTestingCard(SelectedSummary.Integration.ID) ? 'fa-spinner fa-spin' : 'fa-plug'"></i> Test
+            </button>
+            <button mjButton variant="outline" size="sm" [disabled]="IsTogglingPause" (click)="TogglePauseConnection(SelectedSummary)">
+              <i class="fa-solid" [class]="IsConnectionActive(SelectedSummary) ? 'fa-pause' : 'fa-play'"></i>
+              {{ IsConnectionActive(SelectedSummary) ? 'Pause' : 'Resume' }}
+            </button>
+            <button mjButton variant="outline" size="sm" (click)="OpenEditPanel(SelectedSummary)" title="Configure connection">
+              <i class="fa-solid fa-pen-to-square"></i> Edit
             </button>
             @if (IsConnectionActive(SelectedSummary)) {
               <div class="sync-menu-wrapper">
-                <button mjButton variant="primary"
+                <button mjButton variant="primary" size="sm"
                         [disabled]="!!SyncingIntegrationID"
                         (click)="ToggleSyncMenu(SelectedSummary.Integration.ID, $event)">
                   @if (IsSyncing(SelectedSummary.Integration.ID)) {
@@ -288,6 +406,12 @@
                         <i class="fa-solid fa-rotate"></i> Full Both
                       </button>
                     </div>
+                    <div class="sync-dropdown-group">
+                      <span class="sync-dropdown-label">Worker Queue</span>
+                      <button class="sync-dropdown-item" (click)="EnqueueSyncFromMenu(SelectedSummary.Integration.ID, false, 'Pull', $event)">
+                        <i class="fa-solid fa-layer-group"></i> Enqueue Pull (Async)
+                      </button>
+                    </div>
                   </div>
                 }
               </div>
@@ -295,59 +419,118 @@
           </div>
         </div>
 
-        <!-- Schedule section -->
-        <div class="schedule-section">
-          <div class="schedule-section-header">
-            <div class="schedule-section-title">
-              <i class="fa-solid fa-calendar-check"></i>
-              <span>Sync Schedule</span>
-            </div>
-          </div>
-          @if (ScheduledJobID) {
-            <mj-scheduled-job-summary
-              [ScheduledJobID]="ScheduledJobID"
-              (EditRequested)="OpenSchedulePanel()">
-            </mj-scheduled-job-summary>
-          } @else {
-            <div class="schedule-empty">
-              <span class="schedule-empty-text">No sync schedule configured</span>
-              <button class="schedule-create-btn" (click)="OpenSchedulePanel()">
-                <i class="fa-solid fa-plus"></i>
-                Schedule Sync
-              </button>
-            </div>
-          }
+        <!-- Detail 4 Sub-Tabs -->
+        <div class="detail-subtabs" role="tablist">
+          <button type="button" role="tab" class="detail-subtab" [class.active]="DetailTab === 'maps'" (click)="SetDetailTab('maps')">
+            <i class="fa-solid fa-diagram-project"></i> Entity Maps
+            <span class="subtab-count">{{ DetailEntityMaps.length }}</span>
+          </button>
+          <button type="button" role="tab" class="detail-subtab" [class.active]="DetailTab === 'schema'" (click)="SetDetailTab('schema')">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Schema, Drift &amp; Actions
+          </button>
+          <button type="button" role="tab" class="detail-subtab" [class.active]="DetailTab === 'schedules'" (click)="SetDetailTab('schedules')">
+            <i class="fa-solid fa-calendar-check"></i> Schedules
+          </button>
+          <button type="button" role="tab" class="detail-subtab" [class.active]="DetailTab === 'settings'" (click)="SetDetailTab('settings')">
+            <i class="fa-solid fa-sliders"></i> Tuning &amp; Settings
+          </button>
         </div>
 
-        <!-- Schedule slide panel -->
-        <mj-scheduled-job-slide-panel
-          [IsOpen]="ShowScheduleSlidePanel"
-          [ScheduledJobID]="ScheduledJobID"
-          [JobTypeID]="IntegrationSyncJobTypeID"
-          [DefaultConfiguration]="ScheduleDefaultConfiguration"
-          [HideJobType]="true"
-          (Close)="CloseSchedulePanel()"
-          (Saved)="OnScheduleSaved()"
-          (Deleted)="OnScheduleDeleted()">
-        </mj-scheduled-job-slide-panel>
+        @if (DetailTab === 'schema') {
+          <div class="detail-tab-scroll">
+            <mj-integration-schema-drift-tab
+              [CompanyIntegrationID]="SelectedSummary.Integration.ID"
+              [IntegrationName]="SelectedSummary.Integration.Integration"
+              [EntityMaps]="DetailEntityMaps">
+            </mj-integration-schema-drift-tab>
+          </div>
+        } @else if (DetailTab === 'schedules') {
+          <div class="detail-tab-scroll">
+            <div class="detail-sched-bar">
+              <div>
+                <strong>Sync &amp; Discovery Schedules</strong>
+                <div class="dir-table-sub">Managed via MJ: Scheduled Jobs (shared with the Fleet Schedules view)</div>
+              </div>
+              <button mjButton variant="primary" size="sm" (click)="OpenSharedScheduleDrawer()">
+                <i class="fa-solid fa-plus"></i> Add Schedule
+              </button>
+            </div>
+            @if (IsLoadingDetailSchedules) {
+              <div class="loading-container"><mj-loading text="Loading schedules..."></mj-loading></div>
+            } @else if (DetailSchedules.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-calendar-check"
+                Title="No schedules configured"
+                Message="Create a Sync or Schema Discovery schedule for this connection."
+                ActionText="Add Schedule" ActionIcon="fa-solid fa-plus"
+                (Action)="OpenSharedScheduleDrawer()" />
+            } @else {
+              <div class="dir-table-card">
+                <table class="dir-table">
+                  <thead>
+                    <tr>
+                      <th style="width:60px;">Active</th>
+                      <th>Name</th>
+                      <th>Cron / Timezone</th>
+                      <th>Next Run</th>
+                      <th>Last Run</th>
+                      <th style="text-align:right;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (job of DetailSchedules; track job.ID) {
+                      <tr>
+                        <td>
+                          <label class="toggle-switch">
+                            <input type="checkbox" [checked]="job.Status === 'Active'" (change)="ToggleDetailSchedule(job)" />
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </td>
+                        <td><strong>{{ job.Name }}</strong></td>
+                        <td><code>{{ job.CronExpression }}</code> &middot; {{ job.Timezone || 'UTC' }}</td>
+                        <td>{{ job.NextRunAt ? (job.NextRunAt | date:'short') : 'Not scheduled' }}</td>
+                        <td>{{ job.LastRunAt ? (job.LastRunAt | date:'short') : 'Never' }}</td>
+                        <td style="text-align:right;">
+                          <button mjButton variant="outline" size="sm" (click)="OpenSharedScheduleDrawer(job)">Edit</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </div>
+        } @else if (DetailTab === 'settings') {
+          <div class="detail-tab-scroll">
+            <mj-integration-connection-settings-tab
+              [CompanyIntegrationID]="SelectedSummary.Integration.ID">
+            </mj-integration-connection-settings-tab>
+          </div>
+        } @else {
 
-        <!-- Entity maps toolbar -->
+        <!-- Fixed Single-Row Entity Maps Toolbar -->
         <div class="detail-toolbar">
           <div class="detail-toolbar-left">
             <span class="detail-map-count">
-              {{ DetailEntityMaps.length }} entity map{{ DetailEntityMaps.length !== 1 ? 's' : '' }}
+              {{ DetailEntityMaps.length }} map{{ DetailEntityMaps.length !== 1 ? 's' : '' }}
               <span class="meta-separator">&middot;</span>
               {{ DetailActiveMapCount }} active
             </span>
-          </div>
-          <div class="detail-toolbar-right">
             <div class="detail-search">
-              <i class="fa-solid fa-filter"></i>
+              <i class="fa-solid fa-magnifying-glass"></i>
               <input type="text"
                      placeholder="Filter entity maps..."
                      [value]="DetailSearchTerm"
                      (input)="OnDetailSearch($event)" />
             </div>
+            <div class="dir-seg-group" role="group" aria-label="Filter by direction">
+              @for (dir of ['All', 'Pull', 'Bidirectional', 'Push']; track dir) {
+                <button type="button" class="dir-seg-btn"
+                        [class.active]="DetailDirectionFilter === dir"
+                        (click)="SetDetailDirectionFilter($any(dir))">{{ dir === 'Bidirectional' ? 'Bi' : dir }}</button>
+              }
+            </div>
+          </div>
+          <div class="detail-toolbar-right">
             <button class="add-map-btn" (click)="ToggleCreateTablesPanel()" [class.active]="ShowCreateTablesPanel"
                     title="Select source objects and create entity tables">
               <i class="fa-solid fa-table"></i> Create Tables
@@ -361,9 +544,9 @@
               }
             </button>
             <button class="add-map-btn" (click)="ToggleAutoMapPanel()" [class.active]="ShowAutoMapPanel">
-              <i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Map Schema
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Map
             </button>
-            <button class="add-map-btn" (click)="ToggleAddMapPanel()" [class.active]="ShowAddMapPanel">
+            <button class="add-map-btn apply-all-btn" (click)="ToggleAddMapPanel()" [class.active]="ShowAddMapPanel">
               <i class="fa-solid fa-plus"></i> Add Map
             </button>
           </div>
@@ -660,14 +843,12 @@
                   {{ em.Entity }}
                 </span>
                 <span class="dt-col-meta">
-                  @if (em.MatchStrategy) {
-                    <span class="detail-config-badge" title="Match strategy configured">
-                      <i class="fa-solid fa-link"></i>
-                    </span>
-                  }
-                  <span class="detail-config-badge" [title]="'Conflict: ' + em.ConflictResolution">
-                    <i class="fa-solid fa-arrows-rotate"></i>
-                  </span>
+                  <button type="button" class="row-mini-btn" (click)="RunSingleEntitySync(em, $event)" title="Sync only this entity">
+                    <i class="fa-solid fa-play"></i>
+                  </button>
+                  <button type="button" class="row-mini-btn" (click)="OpenMapRulesDrawer(em, $event)" [title]="'Rules: ' + em.ConflictResolution + ' · ' + em.DeleteBehavior">
+                    <i class="fa-solid fa-sliders"></i>
+                  </button>
                   <!-- No click handler: the click bubbles to the row's (click). -->
                   <span class="map-edit-hint">
                     <button type="button" mjButton Variant="icon" Size="sm"
@@ -685,6 +866,74 @@
             }
           </div>
         }
+        }
+      }
+
+      <!-- Shared Schedule Slide-In Drawer -->
+      <mj-integration-schedule-drawer
+        [Open]="ShowSharedScheduleDrawer"
+        [Connections]="ScheduleDrawerConnections"
+        [DefaultConnectionID]="SelectedSummary.Integration.ID"
+        [LockConnection]="true"
+        [ExistingJob]="EditingScheduleJob"
+        (Close)="ShowSharedScheduleDrawer = false"
+        (Saved)="OnSharedScheduleChanged()"
+        (Deleted)="OnSharedScheduleChanged()">
+      </mj-integration-schedule-drawer>
+
+      <!-- Entity Map Rules Slide-In Drawer -->
+      @if (EditingRulesMap) {
+        <div class="rules-drawer-backdrop" (click)="CloseMapRulesDrawer()">
+          <aside class="rules-drawer" (click)="$event.stopPropagation()">
+            <div class="rules-drawer-head">
+              <div>
+                <h3>Entity Map Rules</h3>
+                <div class="dir-table-sub">{{ EditingRulesMap.ExternalObjectLabel || EditingRulesMap.ExternalObjectName }} &rarr; {{ EditingRulesMap.Entity }}</div>
+              </div>
+              <button type="button" class="detail-back-btn" (click)="CloseMapRulesDrawer()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="rules-drawer-body">
+              @if (RulesError) {
+                <mj-alert Size="sm" Variant="error">{{ RulesError }}</mj-alert>
+              }
+              <label class="rules-field">
+                <span>Sync Direction</span>
+                <select [(ngModel)]="RulesSyncDirection">
+                  <option value="Pull">Pull (External &rarr; MJ)</option>
+                  <option value="Push">Push (MJ &rarr; External)</option>
+                  <option value="Bidirectional">Bidirectional (3-Way Merge)</option>
+                </select>
+              </label>
+              <label class="rules-field">
+                <span>Conflict Resolution</span>
+                <select [(ngModel)]="RulesConflictResolution">
+                  <option value="SourceWins">SourceWins</option>
+                  <option value="DestWins">DestWins</option>
+                  <option value="MostRecent">MostRecent</option>
+                  <option value="Manual">Manual (Quarantine)</option>
+                </select>
+              </label>
+              <label class="rules-field">
+                <span>Delete Behavior</span>
+                <select [(ngModel)]="RulesDeleteBehavior">
+                  <option value="SoftDelete">SoftDelete</option>
+                  <option value="DoNothing">DoNothing</option>
+                  <option value="HardDelete">HardDelete</option>
+                </select>
+              </label>
+              <label class="rules-field">
+                <span>Execution Priority</span>
+                <input type="number" [(ngModel)]="RulesPriority" />
+              </label>
+            </div>
+            <div class="rules-drawer-foot">
+              <button mjButton variant="outline" size="sm" [disabled]="IsSavingRules" (click)="CloseMapRulesDrawer()">Cancel</button>
+              <button mjButton variant="primary" size="sm" [disabled]="IsSavingRules" (click)="SaveMapRules()">
+                {{ IsSavingRules ? 'Saving...' : 'Save Rules' }}
+              </button>
+            </div>
+          </aside>
+        </div>
       }
 
     </div>
@@ -756,7 +1005,7 @@
                        [class.picker-selected]="IsSelectedIntegration(def)"
                        (click)="SelectIntegration(def)">
                     <div class="picker-icon-circle" [style.background-color]="GetIconBrandColor(def.Name)">
-                      <i [class]="GetIntegrationIcon(def.Name, def.Get('Icon'))"></i>
+                      <i [class]="GetIntegrationIcon(def.Name, def.Icon)"></i>
                     </div>
                     <div class="picker-name">{{ def.Name }}</div>
                     @if (def.Description) {

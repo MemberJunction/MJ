@@ -21,6 +21,7 @@ const { mockClassFactory } = vi.hoisted(() => {
 });
 
 vi.mock('@memberjunction/global', () => ({
+    UUIDSet: class UUIDSetMock extends Set<string> {},
     MJGlobal: {
         Instance: {
             ClassFactory: mockClassFactory,

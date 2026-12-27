@@ -342,6 +342,25 @@ describe('TaskGraphDispatcher saga coordinator', () => {
         expect(c.sagaStates).toContain('Compensating');
     });
 
+    it.each(['Cancelled', 'Failed'] as const)('preserves finally rows when forward work ends %s', async (status) => {
+        checkoutGraph(db);
+        db.Rows.get('T-C')!.Status = status;
+        db.Add({ ID: 'cleanup', Name: 'Teardown', ActionID: RELEASE, Configuration: '{"isFinallyStep":true}' });
+        const c = coordinator(db);
+        await c.pass();
+        expect(db.Rows.get('cleanup')?.Status).toBe('Pending');
+        expect(compensationOf(db, 'T-B')?.ActionID).toBe(VOID_INVOICE);
+    });
+
+    it('compensates a failed start only when explicitly requested', async () => {
+        checkoutGraph(db);
+        db.Rows.get('T-C')!.Configuration = JSON.stringify({ compensation: {
+            compensationActionId: RELEASE, compensateOnFailedStart: true,
+        } });
+        await coordinator(db).pass();
+        expect(compensationOf(db, 'T-C')?.ActionID).toBe(RELEASE);
+    });
+
     it('reads the action defaults through explicit typed columns (B4b)', async () => {
         checkoutGraph(db);
         await coordinator(db).pass();
@@ -982,10 +1001,12 @@ describe('TaskGraphDispatcher action retries (B4c), now durable', () => {
      * A retry is no longer run inside the claim: the run happens once, and a retryable failure is
      * scheduled on the row for a later claim — so a restart cannot lose it.
      */
-    async function runStep(row: Row, failures: number, opts: { attemptCount?: number; scheduleAccepted?: boolean } = {}): Promise<StepOutcome> {
+    async function runStep(row: Row, failures: number, opts: { attemptCount?: number; scheduleAccepted?: boolean; retryAfter?: number; cost?: number; payload?: string } = {}): Promise<StepOutcome> {
         const run = vi.fn();
-        for (let i = 0; i < failures; i++) run.mockResolvedValueOnce({ Success: false, ErrorMessage: 'transient' });
-        run.mockResolvedValue({ Success: true, Output: {} });
+        for (let i = 0; i < failures; i++) run.mockResolvedValueOnce({
+            Success: false, ErrorMessage: 'transient', RetryAfterMs: opts.retryAfter, TransientFailure: opts.retryAfter != null,
+        });
+        run.mockResolvedValue({ Success: true, Output: { body: opts.payload }, CostUsd: opts.cost });
         const actionRunner: TaskActionRunner = { EnforcesSecurityEnvelope: true, RunActionForTask: run };
         const dispatcher = new TaskGraphDispatcher(
             { CreateProvider: vi.fn().mockResolvedValue({} as IMetadataProvider) },
@@ -1026,6 +1047,22 @@ describe('TaskGraphDispatcher action retries (B4c), now durable', () => {
         expect(outcome.Runs).toBe(1);
         expect(outcome.Scheduled).toEqual({ MaxAttempts: 2, DelayMs: 100, Error: 'transient' });
         expect(outcome.Recorded).toBeNull(); // not a failure yet: nothing downstream may react to it
+    });
+
+    it('honors Retry-After only on a transient idempotent failure', async () => {
+        db.Actions.push({ ID: RESERVE, CompensationActionID: null, CompensationInputMapping: null, IsIdempotent: true });
+        const row = db.Add({ ID: 'T-1', Name: 'Reserve', ActionID: RESERVE,
+            Configuration: JSON.stringify({ policy: { retryCount: 2, retryTransientOnly: true } }) });
+        expect((await runStep(row, 1)).Scheduled).toBeNull();
+        expect((await runStep(row, 1, { retryAfter: 5000 })).Scheduled?.DelayMs).toBe(5000);
+    });
+
+    it('fails oversized UTF-8 output and over-budget steps without retrying', async () => {
+        const row = db.Add({ ID: 'T-1', Name: 'Reserve', ActionID: RESERVE,
+            Configuration: JSON.stringify({ policy: { retryCount: 2, maxCostUsd: 1 } }) });
+        expect((await runStep(row, 0, { cost: 2 })).Recorded).toBe('Failed');
+        expect((await runStep(row, 0, { payload: '🔥'.repeat(65536) })).Recorded).toBe('Failed');
+        expect((await runStep(row, 0, { cost: 1 })).Recorded).toBe('Complete');
     });
 
     it('backs off from the attempt already on the row', async () => {

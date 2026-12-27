@@ -24,6 +24,7 @@ interface ForEachOperation {
     };  // Execute action per iteration
     steps?: LoopBodyActionStep[];  // Execute an ordered sequence of actions per iteration with zero LLM turns between steps.
     subAgent?: {
+        subGraph?: import('./task-graph/task-graph-spec').FlowSubGraphReference;
         name: string;
         message: string;
         templateParameters?: Record<string, string>;

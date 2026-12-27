@@ -596,6 +596,18 @@ The `DriverClass` value must exactly match the second argument of `@RegisterClas
 | Dashboard | `"Dashboards"` | Not needed | Required | Load an MJ Dashboard record |
 | Route | N/A | N/A | N/A | Navigate to a URL route (use `Route` field) |
 
+### Desktop / Electron Compatibility (Zero-Rewrite)
+
+MemberJunction Desktop hosts the connected MJ Explorer SPA directly (Option C Hybrid Dual-Mode), so OpenApps work inside the desktop app with **zero per-app rewrites** as long as their client packages follow MJ's standard UI layering contract:
+
+- **Follow L0–L3 layering:** Navigate exclusively through `NavigationService` (never `@angular/router` below L3), call `NotifyLoadComplete()`, and round-trip restorable tab state via query parameters so `mj://` deep links, OS Back/Forward, Tab Tear-Off (`?mjWindowMode=tearoff`), and update-restart restore work automatically.
+- **Persist preferences with `UserInfoEngine`:** Store user settings in `UserInfoEngine.Instance` (`MJ: User Settings`), never `localStorage` or `sessionStorage`.
+- **Safe links and printing:** Use `window.open(url, '_blank', 'noopener,noreferrer')` for external links. Avoid `window.open('', '_blank')` blank popups (blocked by Electron); render printable reports into a hidden off-screen `0×0` `visibility: hidden` `<iframe srcdoc>` with a `script-src 'none'` CSP instead.
+- **Custom top bars:** Apps defining a custom top region via `BaseApplication.GetShellLayout()` (`TopRegionType`) inherit `--mj-desktop-titlebar-inset-left` (`84px` macOS), `--mj-desktop-titlebar-inset-right` (`140px` Windows/Linux), and `.mj-desktop-drag-region` automatically.
+- **No Electron imports:** Never import `electron` in an OpenApp. For optional desktop-only enhancements, feature-detect via `DesktopBridgeService` (`@memberjunction/ng-auth-services`) or `DesktopShellIntegrationService` (`IsDesktopHost`, `@memberjunction/ng-explorer-core`).
+
+See the full contract and security boundaries in the [UI Layering Guide — Desktop & Electron Unified Shell Compatibility](../../guides/UI_LAYERING_GUIDE.md#12-desktop--electron-unified-shell-compatibility).
+
 ---
 
 ## App Manifest Reference

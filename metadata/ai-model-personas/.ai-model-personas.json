@@ -1246,5 +1246,1381 @@
       "lastModified": "2026-12-10T03:03:32.265Z",
       "checksum": "a59ec105381d39da4d9ba7af478b8d9d81f4e7bf2a30718c30f82171ff660a48"
     }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Cedar",
+      "Sequence": 1,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "699F9808-AC4A-4814-A2E8-3A5BEE0F27A0"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.642Z",
+      "checksum": "3d0d261536e3e9cb402dcb5358303a8bdbb135adb82767c4b590a6e8b38d3506"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Marin",
+      "Sequence": 2,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "993A92CB-8B8C-4B9A-AE3A-C1E7E71745E6"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.650Z",
+      "checksum": "fe06432a8b1bd4c87a6d277b52ff17f455547244699d46d3f06efb1f238a9cb5"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Alloy",
+      "Sequence": 3,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "6E454049-6384-47F0-97BA-136F295610FD"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.656Z",
+      "checksum": "c35479197ddb625c06416c92a6efcb04ac164408b3a2dc4c98be6f878205cf34"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Echo",
+      "Sequence": 4,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "8E6A0082-0DF2-4B1F-929E-500C969BF215"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.665Z",
+      "checksum": "d3c0eb678f1604162277d2839cc2f1f725bbcf34bb258acb653580a3e6899abb"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ash",
+      "Sequence": 5,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "AD35FC03-BFBC-4048-A33C-D439A00265E9"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.671Z",
+      "checksum": "beeb6ce71cf7e6b13f7a69d0ab793daa3c65331d774295d5d9dc52d10bf997f7"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ballad",
+      "Sequence": 6,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5CD58F55-29A3-4710-AF35-896E65F8F406"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.678Z",
+      "checksum": "f9c3c1087bd1e7aabb574e84b2940a415b2d7f95b8a5f66790af66d5654f069e"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Coral",
+      "Sequence": 7,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5A2274D3-A7C9-4A45-995F-0AF2AD93401B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.686Z",
+      "checksum": "78d85786fa3f9bdbc8744df8d5f325730cce672f9bfed43f80d6f875acda3616"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sage",
+      "Sequence": 8,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "6AD1BBAC-D938-4141-B61C-5D9BABF94547"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.692Z",
+      "checksum": "4264ac0fb9debc3991ba6b51a1e0dc068659e1a512fb8ef0b77a49fc95c5a094"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Shimmer",
+      "Sequence": 9,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "D82ECE0D-EE5E-4595-AB51-0A9D0851A6B6"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.699Z",
+      "checksum": "5ac9db5fae26de65d7e4c974fac13ec83c327b373092276e00fdc403b92825c0"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Verse",
+      "Sequence": 10,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "FBAB6C2C-98B8-4849-9F7C-7245C196C81B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.705Z",
+      "checksum": "3a2341bb8c79a624b105112b5e6cfed9f28b40999d338ba53fd2b85314a849b9"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Yomna",
+      "Sequence": 11,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "A8D7CD41-2429-4F03-87F7-A40EE1178536"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.712Z",
+      "checksum": "1cde4b4ebf6eec35792436bff7c7a2c64f225b08459926c824e8a35367eb82a8"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nader",
+      "Sequence": 12,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "A0DE0A9A-4E07-46EA-A6D9-F792B390C847"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.718Z",
+      "checksum": "5ff5436dd01677e66c8ee5dff82b0c15f181cc35a4d780f8800a7d998606628a"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Pearl",
+      "Sequence": 13,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "F49FBA53-8348-4E06-9ED5-CDCDE168C884"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.725Z",
+      "checksum": "7609e9747ec7d2bd4b8e812c4a2136eca3ec956fd4f5aecd69d04975a812263b"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Quartz",
+      "Sequence": 14,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "468F0CBC-4F0A-430B-B85F-485509DC0910"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.734Z",
+      "checksum": "24c77028c3c8d08618608d47f5ac303c6c3ea754dac213ec90251aafdd17f9f0"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ripple",
+      "Sequence": 15,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "883526A2-D143-4E74-99D6-B3F04B58BF99"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.741Z",
+      "checksum": "cbd96e433670eddfc7587307eb41ef9748a9011a8774628b95482492e475db79"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Halo",
+      "Sequence": 16,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B5E84798-59A4-4C1D-BD88-5529AAC235B4"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.747Z",
+      "checksum": "816c7809d8fde8f28299e20503be78d3c38300c3322d242a5082d46d3cacfe2b"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Vesper",
+      "Sequence": 17,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1712755F-BFC1-4771-861E-5FA88F90D68E"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.754Z",
+      "checksum": "61e5bf635fc107c16e25da05941e94cef881c9e8e5d4a596f6861408214c14ee"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Aabha",
+      "Sequence": 18,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B6D3FF6D-1979-4ADC-80E6-131660AF5E88"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.761Z",
+      "checksum": "a6c401efad45a1f32e7ca519ac2a3d49155fdd0cc0843595f2e639dc360306af"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Willow",
+      "Sequence": 19,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "A0A0F144-F561-4145-883F-8BC4526484E2"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.767Z",
+      "checksum": "ff73218407d4e9e7b9360afd5e66a52aa9f5460e3c524ccc99112ea0c90d53c8"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Stone",
+      "Sequence": 20,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "7EFFFE7A-C658-4322-89CA-2B5DE2756FA1"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.774Z",
+      "checksum": "da4401f589ebeb55093f282509eec6fd4f419c1fcb87ff3cfd602807d08f4fb2"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Gleam",
+      "Sequence": 21,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "4D6C003D-185E-4922-8030-2CC91FBDEB5B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.781Z",
+      "checksum": "7707d085e243614fae84d86ea2105081122b32f9675bd88ffb628cebae55b984"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Meridian",
+      "Sequence": 22,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B6CB6881-0DC6-44C3-B859-649A7D2C7C9F"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.788Z",
+      "checksum": "e9383a1cda5edea3522f670d38032a141238561817b2552d40f29bec3acd0ff1"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Bossa",
+      "Sequence": 23,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "DB16B757-05E8-4CBD-B23A-83D0C3674740"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.794Z",
+      "checksum": "39e52b3498389328602338452c20a124cc93a6bae52c956838cb39e9637eedd9"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Tempo",
+      "Sequence": 24,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5887D261-6AA3-4A24-8C24-A89BF65FA2DC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.803Z",
+      "checksum": "9cd68422163cf4918682e012f277898e17c0018cd441c61e2abd3945c8ec895a"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Beacon",
+      "Sequence": 25,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5280453F-39D3-4858-82B4-F25DFAB152A3"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.810Z",
+      "checksum": "fdb35836cb1064c52e976616b5fe1ab68bc09a8afe039dea0304faa094130913"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Delta",
+      "Sequence": 26,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "75D096E1-5029-4E17-8FFD-B6D93EFB4A0B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.817Z",
+      "checksum": "822f82a140b3b77688039a02d53b36af883d119b1dae75b99d695ce60db4aaf5"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Cinder",
+      "Sequence": 27,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1F727D23-9ECE-4E01-B645-CBEFA18FE4F2"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.823Z",
+      "checksum": "2de849734ce7202395ad4cf8a02a0d2dfb3958df0ab2565dff3c45ffb3b658b9"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Calandria",
+      "Sequence": 28,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B59A4617-AED0-4FB1-A384-92D45C677091"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.830Z",
+      "checksum": "b24384af72120bc7bba40bd153ad5ba38b90256c9574f6df84d1ae2941f75c42"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Comp\u00e1s",
+      "Sequence": 29,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "562E01FC-E855-44CA-8662-DA8345B2B998"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.837Z",
+      "checksum": "4f770aca4b3d2f55e067afdb5e4be5ac47bec9d42156eb254e6f385696935d09"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Hornero",
+      "Sequence": 30,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "C9AEED9F-606E-46C3-9E4A-742FF90CDC6C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.845Z",
+      "checksum": "2affe317c04e8268833a0af48e3e3a3ba7e588a9a496902a0b637e62cfe1ff33"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Luci\u00e9rnaga",
+      "Sequence": 31,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "72CFBD23-986B-481B-9C31-BBC5F8DFAB02"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.853Z",
+      "checksum": "6fc967eee26f1afdf27e6ca96c9f6f9d9ad0ec35e00939c887e33105ae136097"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Destello",
+      "Sequence": 32,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "82C955E4-F798-48C9-829A-D61CA1C92031"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.860Z",
+      "checksum": "d89f83baf0da661e4bba6a5e379750fd1ec73bf61f63b51b654ec85cb0959d92"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Senda",
+      "Sequence": 33,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "93C114F3-B15C-4F45-9A73-7298A8F15E70"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.867Z",
+      "checksum": "e3a05b27de5ded661aa5e855163664d0283c06d17d0c6212a6dacb6517164f62"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Lino",
+      "Sequence": 34,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1E4FA208-0EF1-4CEA-BAFA-743F1EABE5BC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.875Z",
+      "checksum": "a6cd1b688d7797f58f178e82b33d4080a2f38cc14d14ac944042d7f6c064bd0b"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nuri",
+      "Sequence": 35,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "F0AFBDB2-2327-4457-8D48-D777214C978D"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.882Z",
+      "checksum": "80e309baa7a94faa33ea8afc121cac9501b4a11288445f8e7e755c174f610900"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Juni",
+      "Sequence": 36,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "99F45EB7-7F3B-48CE-8BAB-806D5C41AFEC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.889Z",
+      "checksum": "b62763526109564d78f104c0809559e5c3a528adccee5d688a49a61d25fc0b5b"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Flitz",
+      "Sequence": 37,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "2B158A9B-0C58-4AA6-B3B0-6DBE0B87D157"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.896Z",
+      "checksum": "6d45bacfd4c8a9ccf6e96ecb18387f22aa208cf5711da086a9ade2f9b288c79e"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Brise",
+      "Sequence": 38,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "44F124CF-F0AA-4AAA-973D-AD89B38FE67F"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.903Z",
+      "checksum": "096ca27ba67028cdda56790cc12f88957b56bef9dc629f1637d4115e4b1fad66"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sillage",
+      "Sequence": 39,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "66DE2823-54DC-4B78-84C7-3E852BFE471E"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.910Z",
+      "checksum": "3ade9765f3d563178f302c804847408d288129d7ef73f651437ab9bf92b8d180"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nira",
+      "Sequence": 40,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "8B1A25C5-9004-42C3-8E46-92CB67667091"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.917Z",
+      "checksum": "f06b267e5fa337e05a9ad12db91bd63858b178c9a129a1860326853342a99006"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Harema",
+      "Sequence": 41,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5A68B93F-64B6-46BB-AC05-C22D364ECE29"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.923Z",
+      "checksum": "0f536378ca4ed6ca06caa50ee7cac03b6e29193816557cf113226743b2bf2a08"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Shida",
+      "Sequence": 42,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "79A7F4C2-19D4-4510-BF2E-81A5260D827E"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.931Z",
+      "checksum": "0d43a6283a07c0eb86551414b487834c0c0c695f5436f2c5314d2ee26dc51499"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Noeul",
+      "Sequence": 43,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "C49DC000-E7AA-4752-8908-ABCF36305177"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.938Z",
+      "checksum": "73158899ea171be0686522b7f075f8131834f7aaea3616d5ab05fbcfbe5e5720"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sandeul",
+      "Sequence": 44,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "9E641647-5919-408D-98AA-517837117B9A"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.946Z",
+      "checksum": "cb151968fcda481124763daf8c1f7227726a6c687662ef020543fce9cf6323aa"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Bailin",
+      "Sequence": 45,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1FF7A8D1-FCCC-4834-AA94-7E4F87FD9B9B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.953Z",
+      "checksum": "934bb9f154dd77e30b3d329691ce8c3cebe0fe1de93dec1dcbd51900d2b6d370"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Tanyang",
+      "Sequence": 46,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "20243F8D-BD85-402B-A706-BBB59F8847CB"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.960Z",
+      "checksum": "a1bd14278440a286dcdaefe5f3e38086a355442c056034fb0c3c907466622faa"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Yaz",
+      "Sequence": 47,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "A462ECD2-E7BC-4207-8B71-B22289E13034"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.966Z",
+      "checksum": "8dc9382820a8a06d4df453b1bc96cd32fc719b9bc207dbc1e88eaba13cf135c1"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Orkun",
+      "Sequence": 48,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "376086E0-3BA7-41C0-83AE-D236E8D79181"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.972Z",
+      "checksum": "00f86a0f44c297f6f7dcda21f8e7667675eac372293c0a3911b6be1f43bde7a3"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Yomna",
+      "Sequence": 11,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "02E6747C-59FA-40C2-B16E-60C9DEA654B7"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.979Z",
+      "checksum": "1812b6004b4298948ecbb7c41a732b48e809910eaf37658d2ed0e79a05474307"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nader",
+      "Sequence": 12,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "02CB5A90-8038-4DF1-943B-A9B9C1F35BBE"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.986Z",
+      "checksum": "dd39611ebbb01c5177d8654205d81d2cf29a5fe9e5d0dd1608b3ab84a34e7fbe"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Pearl",
+      "Sequence": 13,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "E271D8B1-ECAD-4330-8614-9BBFEA56748A"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.992Z",
+      "checksum": "504933cc476185623d644e890d5bd8bf903ddc15b8fa42eebe83e092af209de1"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Quartz",
+      "Sequence": 14,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "2A31CF15-C220-46B8-8AC1-1E6343D2D349"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:23.999Z",
+      "checksum": "a043dc17c038f839e4c95aa1ce6def4e204499c07b880ab9986256503e7e4439"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ripple",
+      "Sequence": 15,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "43446E4D-E8E2-4176-B5C7-3768E788C1B0"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.004Z",
+      "checksum": "abc0439c621f8bc0fffa0a4eb55c8482d12af261a6f04c20859247d001d2e398"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Halo",
+      "Sequence": 16,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "9FC938D1-C0FB-42F0-B4C5-70CF1BB7E357"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.012Z",
+      "checksum": "dcff1ccfc696bee3051707de223e8f23103ceb8ec732e2c0ab76543cdf01f8d3"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Vesper",
+      "Sequence": 17,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "20B47182-079B-4013-9C84-A2748D9BE962"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.018Z",
+      "checksum": "ec2ac024d76a82d62aa58c2133107548340e54d6ab8b5fcd8251bacc32e41520"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Aabha",
+      "Sequence": 18,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "0D894693-1A02-45E3-873F-3F00B604AE26"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.025Z",
+      "checksum": "21e36e6c38ba6ffbc5c56ed260eba28f227d0f72c4d721b792bd8cc1b59484e6"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Willow",
+      "Sequence": 19,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B3D5D655-A286-4A55-BDFB-AF5E2E61F616"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.030Z",
+      "checksum": "542c76823c71e1ce01340a1d0f570df8904461d71c0341f17531936de7b12a45"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Stone",
+      "Sequence": 20,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5A018E53-1FC1-4D9B-99F9-67B283FE0954"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.047Z",
+      "checksum": "09df60a04c457ffc871a5b13b184c879018dff956ba7a3d9f964a2bd93cd80f2"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Gleam",
+      "Sequence": 21,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "AAF8F179-117C-44EF-A848-EF8D6273EA04"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.053Z",
+      "checksum": "eaa4b7c3faf3710d0c9b590ddeeec20dd0ee7398120f5810494854889eac882d"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Meridian",
+      "Sequence": 22,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "2F8FD189-7C68-441B-B26F-3D573A5E2937"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.060Z",
+      "checksum": "9cde6b26ae5c47a8c5e55e8da2faaf4c12d67cfddf6049451789beeb7369e40f"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Bossa",
+      "Sequence": 23,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "FBC5FAB9-F48E-4D80-9E19-C30DEA026522"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.067Z",
+      "checksum": "eef64ac955b26a1e8c58fc2c915770c6dcd073c21ff16b9302e8a5d655893dd6"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Tempo",
+      "Sequence": 24,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "FB10D49B-624B-4A68-86AF-BEE0963A8559"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.073Z",
+      "checksum": "a1552cb5fb24771f9b7f2ada1e2bb58a770999e00bdfc64c0c88a11ac753828e"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Beacon",
+      "Sequence": 25,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "25123043-FB5C-4B24-B8B9-D28B1A738648"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.089Z",
+      "checksum": "8bde2d25a75e1de4897813296eabc11d7cb0053e42b604bfef975d6d09a4dfde"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Delta",
+      "Sequence": 26,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "557128A9-2D2D-42E1-BC22-9736947445F9"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.102Z",
+      "checksum": "c98df1c1a59d4a0d7123063f17fea4c8523e3f5ef38cc61a575ba088a5e6f6a2"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Cinder",
+      "Sequence": 27,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "767B355B-8DFD-4D01-B064-81326D3B2168"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.109Z",
+      "checksum": "4bcffd209eed2ab625cd52c5df4936f18022367d2e847e190c4d4d47a89e655d"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Calandria",
+      "Sequence": 28,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "9C7F7353-E426-4FEA-8944-EEA49FE2B7E0"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.118Z",
+      "checksum": "9498cdafe831712de23c262fa81fe0bad3e341c384b5097dc89d594f989b08b5"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Comp\u00e1s",
+      "Sequence": 29,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "4B3C3940-96EB-4030-BDCC-8239AB0F3F79"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.125Z",
+      "checksum": "d3e2db62c0db32b5ed27bbdbf3b404ff364e3c3e701f8179da424c6d2de91956"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Hornero",
+      "Sequence": 30,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "73E905EE-AE82-4C7E-8C19-EB728B6E2C8B"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.131Z",
+      "checksum": "8f2bfdd3315f51b1143b9c1c3fb5da8df09cd01ac89b0307b18955183cef1c70"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Luci\u00e9rnaga",
+      "Sequence": 31,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B2C51AFB-68A3-4106-A532-09FDEFCB1D45"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.141Z",
+      "checksum": "e2b7d4c2d083dffee68a6b29ec6b4794a860c7660544184e6ed4bb9516c56905"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Destello",
+      "Sequence": 32,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "82382D93-2F99-4FB4-A2E5-2E548EC457ED"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.147Z",
+      "checksum": "692f59241077c8e4cdc97fd4aea2d351d2d592511068de99bd2b25276d5e8f0c"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Senda",
+      "Sequence": 33,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "486052BD-3942-49D3-83BD-95BEA44628B0"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.154Z",
+      "checksum": "c722f4138015a56819449931abd349fb2debd494008875c423e8d8431b18331c"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Lino",
+      "Sequence": 34,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B528B76B-4B4B-4C17-AA34-DF744EB926BC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.161Z",
+      "checksum": "bacd68607ce679784815d125f2f1d4411d4da7df98d82451939bd46f6bdc943c"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nuri",
+      "Sequence": 35,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "BB0B7AFC-A1CB-4200-AD47-54AF8D0FF434"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.167Z",
+      "checksum": "f9a8e037f9bec536034d6e95deca80b4a2a450150d6668683f5b2dca7adf58f2"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Juni",
+      "Sequence": 36,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "B5E5DD76-709D-4908-AEE0-ABF5278A856C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.174Z",
+      "checksum": "67276907d7959cfb9e441007d16c34baa4ffef55359dbf22db955e15b79e74f5"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Flitz",
+      "Sequence": 37,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "97620EB8-B8F3-409B-BBAD-73DAAEF5C56C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.180Z",
+      "checksum": "ef3fe45f25533709ce58355b4cfc561e3d8cc4ece5fe6e6034b777164e547ad1"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Brise",
+      "Sequence": 38,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "FA327C14-B88B-466B-B66C-427BE3C51ADE"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.187Z",
+      "checksum": "0e71469961c55f00b04013a5901581a8e910c56f056881e207e97f68bdf654e7"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sillage",
+      "Sequence": 39,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "75D08B0C-9FCF-4446-AB9E-EE93651E92C8"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.196Z",
+      "checksum": "2a0c7db1adc871a1034df5128eaa04a4b5d4c79c55550ca7e0caa66bdcbcd5e8"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Nira",
+      "Sequence": 40,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "34384FDA-496C-4634-9965-4E29F3703594"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.203Z",
+      "checksum": "d34b41d468db9dded7cd757a57111ee9eab98b009c6c66e7c2fd0f4112d5bade"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Harema",
+      "Sequence": 41,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1D33E6CE-F0F1-43AC-B986-97F75AF772B3"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.209Z",
+      "checksum": "29080419dbe976807b7e22e5ad5aed2006148e9dc583af223256fed67b8a4c77"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Shida",
+      "Sequence": 42,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "DB5EAACD-7765-4F47-91D0-E738E63C6B25"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.216Z",
+      "checksum": "88d71bc4e2ae2173b0232c6dfb40bc98f503fa1edfdc8b9bf6cb8a25fcc64b81"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Noeul",
+      "Sequence": 43,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "7005E9DA-6EBD-4656-AB44-3C6418DC9030"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.224Z",
+      "checksum": "665a1415b215f4a518e2618de1755caae6d06a90d1ed3abdef7429993b65f16d"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sandeul",
+      "Sequence": 44,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "7D03F634-2AFC-47C1-8B22-28E7FAC8D670"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.233Z",
+      "checksum": "3698b166973faded09c547e6ba30be2e296af7e78e0999d6718b6f6cb6869e6a"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Bailin",
+      "Sequence": 45,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "7DE05BDA-7478-4E41-87F0-15C0AD1E484D"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.242Z",
+      "checksum": "402d968eba58d46bc35bf2d39f6bb862eed52951920c39ce9e55a88ccb8f70b9"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Tanyang",
+      "Sequence": 46,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "BDAC7E39-7463-46D4-9232-75AD78766890"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.250Z",
+      "checksum": "a40fda58646078121d3bea9142d1b26c7af65c0805e695650e86442867a80f85"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Yaz",
+      "Sequence": 47,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "3D94530E-0235-4A47-8456-3B8E93DBA7A2"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.257Z",
+      "checksum": "78b668b2b29d86af6461e3bf7b1780fbfb7354bee6fa60c7b74f303c095866b7"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Orkun",
+      "Sequence": 48,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "D05C0455-148B-495F-81B5-54334E1CB2DA"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:24.264Z",
+      "checksum": "cc173f28f22eac202fe2037a828308c89f6731faf3cb1b65f43ff9af1cca8f88"
+    }
   }
 ]

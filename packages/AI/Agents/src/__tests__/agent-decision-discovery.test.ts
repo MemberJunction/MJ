@@ -335,7 +335,7 @@ class DiscoveryHarness {
             Prompts: [
                 { ID: SYS_PROMPT_ID, Name: 'Loop System Prompt', EffortLevel: null },
                 { ID: CHILD_PROMPT_ID, Name: 'Agent Child Prompt', EffortLevel: null },
-                { ID: DECISION_PROMPT_ID, Name: 'Default Decision', EffortLevel: null },
+                { ID: DECISION_PROMPT_ID, Name: 'Calibrated Decision', EffortLevel: null },
             ],
             PromptModels: this.promptModels,
             ModelVendors: [{ ID: DECISION_MODEL_VENDOR_ID, ModelID: DECISION_MODEL_ID, VendorID: DECISION_VENDOR_ID }],
@@ -637,7 +637,7 @@ describe('decision discovery — the options', () => {
         expect(ask).toHaveBeenCalledTimes(1);
         const asked = ask.mock.calls[0][0];
         expect(asked.State).toBe(OPENING_REQUEST);
-        expect(asked.PromptName).toBe('Default Decision');
+        expect(asked.PromptName).toBe('Calibrated Decision');
         expect(asked.AgentID).toBe(SELF_ID);
         expect(asked.CancellationToken).toBeInstanceOf(AbortSignal);
         // Not the running agent, not SECRET (not runnable), not HELPER (a Sub-Agent), not BLANK (no description).
@@ -720,13 +720,23 @@ describe('decision discovery — the options', () => {
     });
 
     it('reads the decision prompt name from the prompt params', async () => {
-        harness.self = makeSelf({ ...ON, decisionPromptName: 'Routing Decision' });
+        harness.self = makeSelf({ ...ON, calibratedDecisionPromptName: 'Routing Decision' });
         const ask = vi.spyOn(AgentDecisionService.prototype, 'Ask').mockImplementation(answering(BILLING, 0.9, 0.95));
         const { agent } = makeAgent();
 
         await agent.Execute(makeParams());
 
         expect(ask.mock.calls[0][0].PromptName).toBe('Routing Decision');
+    });
+
+    it('ignores decisionPromptName, which drives only the uncalibrated decisions', async () => {
+        harness.self = makeSelf({ ...ON, decisionPromptName: 'Something Else' });
+        const ask = vi.spyOn(AgentDecisionService.prototype, 'Ask').mockImplementation(answering(BILLING, 0.9, 0.95));
+        const { agent } = makeAgent();
+
+        await agent.Execute(makeParams());
+
+        expect(ask.mock.calls[0][0].PromptName).toBe('Calibrated Decision');
     });
 
     it.each([
@@ -819,7 +829,7 @@ describe('decision discovery — what reaches the prompt', () => {
         expect(steps[0].Status).toBe('Completed');
         expect(JSON.parse(steps[0].InputData ?? '{}')).toMatchObject({
             request: OPENING_REQUEST,
-            promptName: 'Default Decision',
+            promptName: 'Calibrated Decision',
             minConfidence: DECISION_DISCOVERY_MIN_CONFIDENCE,
             timeoutMS: DECISION_DISCOVERY_TIMEOUT_MS,
         });

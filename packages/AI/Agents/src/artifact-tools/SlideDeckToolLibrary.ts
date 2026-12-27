@@ -37,6 +37,11 @@ import {
     ParseSuggestionAnchor,
     ValidateEmbeddedArtifactAccess
 } from './artifact-comment-suggestion-helper';
+import {
+    ExecuteApplyBrandKitTool,
+    ExecuteListBrandKitsTool,
+    GetSlideDeckThemeAndBrandKitToolDefinitions
+} from './slide-deck-brand-kit-helper';
 
 const VALID_SLIDE_LAYOUTS: string[] = SLIDE_LAYOUT_CATALOG.map((m) => m.Kind);
 const VALID_SLIDE_TRANSITIONS: string[] = ['none', 'fade', 'slide', 'zoom'];
@@ -366,68 +371,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                     }
                 }
             },
-            {
-                name: 'apply_theme',
-                description:
-                    'Applies a preset theme (mj-default, executive-slate, emerald-growth, crimson-bold, cobalt-editorial, ivory-luxury, carbon-mono, nordic-mint) or derives a new theme from organization brand color seeds (Accept #4).',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        themeId: {
-                            type: 'string',
-                            enum: VALID_THEME_PRESET_IDS,
-                            description:
-                                'Preset ThemeID (mj-default, executive-slate, emerald-growth, crimson-bold, cobalt-editorial, ivory-luxury, carbon-mono, nordic-mint).'
-                        },
-                        organizationName: { type: 'string', description: 'Optional organization name for brand seeds.' },
-                        primaryColor: { type: 'string', description: 'Organization brand primary hex color.' },
-                        accentColor: { type: 'string', description: 'Organization brand accent hex color.' },
-                        backgroundColor: { type: 'string', description: 'Slide stage background hex color.' },
-                        surfaceColor: { type: 'string', description: 'Card/region surface hex color.' },
-                        textColor: { type: 'string', description: 'Primary text hex color.' },
-                        expectedRevisionHash: {
-                            type: 'string',
-                            description: 'Optional SHA-256 revision hash for optimistic concurrency protection.'
-                        }
-                    }
-                }
-            },
-            {
-                name: 'apply_design_preset',
-                description:
-                    'Applies a designer visual preset (themeId + optional cardElevation, backgroundStyle, and deck-wide transition across unlocked slides) in one atomic step.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        themeId: {
-                            type: 'string',
-                            enum: VALID_THEME_PRESET_IDS,
-                            description:
-                                'Preset ThemeID (mj-default, executive-slate, emerald-growth, crimson-bold, cobalt-editorial, ivory-luxury, carbon-mono, nordic-mint).'
-                        },
-                        transition: {
-                            type: 'string',
-                            enum: ['none', 'fade', 'slide', 'zoom'],
-                            description: 'Optional transition applied across unlocked slides.'
-                        },
-                        cardElevation: {
-                            type: 'string',
-                            enum: ['flat', 'soft', 'glass'],
-                            description: 'Optional card surface elevation.'
-                        },
-                        backgroundStyle: {
-                            type: 'string',
-                            enum: ['solid', 'gradient', 'mesh', 'accent-strip'],
-                            description: 'Optional slide backdrop style.'
-                        },
-                        expectedRevisionHash: {
-                            type: 'string',
-                            description: 'Optional SHA-256 revision hash for optimistic concurrency protection.'
-                        }
-                    },
-                    required: ['themeId']
-                }
-            },
+            ...GetSlideDeckThemeAndBrandKitToolDefinitions(VALID_THEME_PRESET_IDS),
             {
                 name: 'beautify_slide',
                 description:
@@ -615,6 +559,10 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 return this.handleUpdateDeckMetadata(contentStr, input, context);
             case 'apply_theme':
                 return this.handleApplyTheme(contentStr, input, context);
+            case 'list_brand_kits':
+                return await ExecuteListBrandKitsTool(input, context);
+            case 'apply_brand_kit':
+                return await this.handleApplyBrandKit(contentStr, input, context);
             case 'apply_design_preset':
                 return this.handleApplyDesignPreset(contentStr, input, context);
             case 'beautify_slide':
@@ -1619,6 +1567,31 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 updatedContent
             }
         };
+    }
+
+    private async handleApplyBrandKit(
+        contentStr: string,
+        input: ArtifactToolArgs,
+        context?: ArtifactToolExecutionContext
+    ): Promise<ArtifactToolResult> {
+        const revError = this.checkRevision(contentStr, input.expectedRevisionHash);
+        if (revError) {
+            return { success: false, data: null, errorMessage: revError };
+        }
+
+        const deck = SlideDeckEngine.Instance.ParseDeckSpec(contentStr);
+        const lockContext = this.extractLockContext(context);
+        const lockErr = this.assertDeckUnlockedForGlobalEdit(deck, lockContext);
+        if (lockErr) {
+            return { success: false, data: null, errorMessage: lockErr };
+        }
+
+        return ExecuteApplyBrandKitTool({
+            Deck: deck,
+            Input: input,
+            Context: context,
+            ComputeRevisionHash: (updatedContent) => this.ComputeRevisionHash(updatedContent)
+        });
     }
 
     private handleApplyDesignPreset(

@@ -82,6 +82,10 @@ Resolution priority:
 2. **By ID** -- `credentialId` in options (specific credential lookup)
 3. **By name** -- The `credentialName` parameter (most common usage)
 
+`LastUsedAt` and the access audit row are written as the MJ system user, so they are recorded for
+callers who may not read or update credential rows; the audit row's `UserID` names the caller.
+`LastUsedAt` is written at most once per `TimestampTouchIntervalMs` (default one minute).
+
 A match is then checked against its expiry before its values are decrypted -- see
 [Expiration](#expiration).
 

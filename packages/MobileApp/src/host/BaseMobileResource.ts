@@ -41,6 +41,8 @@ export type MobileResourceProps = {
     ApplicationName: string;
     /** The nav item that opened this resource. */
     NavItem: MobileNavItem;
+    /** Optional route/deep-link parameters passed to the hosted resource (e.g. `sessionId`, `code`). */
+    RouteParams?: Readonly<Record<string, string>>;
 };
 
 /**

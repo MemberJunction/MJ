@@ -1,4 +1,4 @@
-import { BaseEngine, BaseEnginePropertyConfig, EntityInfo, IMetadataProvider, Metadata, UserInfo, RunView } from '@memberjunction/core';
+import { BaseEngine, BaseEnginePropertyConfig, EntityInfo, HasVectorStore, IMetadataProvider, Metadata, UserInfo, RunView } from '@memberjunction/core';
 import { MJEntityDocumentEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID } from '@memberjunction/global';
 
@@ -95,7 +95,7 @@ export class EntityDocumentAvailabilityEngine extends BaseEngine<EntityDocumentA
   }
 
   /**
-   * Determine, per active Entity Document, whether it has at least one populated vector record,
+   * Determine, per active Entity Document with a vector store, whether it has at least one populated vector record,
    * and return the set of owning entity IDs. Uses a single batched {@link RunView.RunViews} with
    * `MaxRows: 1` per document so it's a lightweight existence probe, not a full fetch. Returns a
    * fresh set that the caller swaps in atomically once fully populated (see {@link ensureVectorPresence}).
@@ -103,7 +103,7 @@ export class EntityDocumentAvailabilityEngine extends BaseEngine<EntityDocumentA
   private async loadVectorPresence(provider?: IMetadataProvider, contextUser?: UserInfo): Promise<Set<string>> {
     const entityIDsWithVectors = new Set<string>();
 
-    const docs = this._entityDocuments;
+    const docs = this._entityDocuments.filter(HasVectorStore);
     if (docs.length === 0) {
       return entityIDsWithVectors;
     }
@@ -139,11 +139,10 @@ export class EntityDocumentAvailabilityEngine extends BaseEngine<EntityDocumentA
   }
 
   /**
-   * Return the active Entity Document rows for a given entity, matched by EntityID
+   * Return the active Entity Document rows with a vector store for a given entity, matched by EntityID
    * (case-insensitive UUID comparison). Used by the Cluster view-type renderer to
-   * resolve a **deterministic** source document for the entity's vectors — picking
-   * the first active doc explicitly rather than letting the server choose one
-   * non-deterministically.
+   * resolve a **deterministic** source document for the entity's vectors, with
+   * `PickPreferredEntityDocument`; the rows themselves come in no particular order.
    *
    * @param entity The entity to find active documents for.
    * @returns The active Entity Document rows for that entity (possibly empty).
@@ -153,7 +152,7 @@ export class EntityDocumentAvailabilityEngine extends BaseEngine<EntityDocumentA
       return [];
     }
     const target = NormalizeUUID(entity.ID);
-    return this._entityDocuments.filter((d) => NormalizeUUID(d.EntityID) === target);
+    return this._entityDocuments.filter((d) => HasVectorStore(d) && NormalizeUUID(d.EntityID) === target);
   }
 
   /**

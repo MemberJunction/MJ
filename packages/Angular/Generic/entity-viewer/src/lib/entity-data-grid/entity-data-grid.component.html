@@ -549,11 +549,11 @@
       <mj-empty-state
         class="mj-grid-state-fill"
         [Size]="EmptyStateSize"
-        Variant="error"
-        Icon="fa-solid fa-triangle-exclamation"
-        Title="Couldn't load this data"
+        [Variant]="ErrorStateVariant"
+        [Icon]="ErrorStateIcon"
+        [Title]="ErrorStateTitle"
         [Message]="FriendlyErrorMessage"
-        ActionText="Retry"
+        [ActionText]="ErrorStateActionText"
         ActionIcon="fa-solid fa-arrows-rotate"
         (Action)="Refresh()" />
     }
@@ -709,12 +709,14 @@
   (Closed)="OnContextMenuClosed()">
 </mj-grid-context-menu>
 
-<mj-grid-bulk-edit-dialog
-  [IsOpen]="ShowBulkEditDialog"
-  [Entity]="EntityInfo"
-  [CurrentUser]="CurrentGridUser"
-  [Provider]="MutationProvider"
-  [SelectedRows]="ShowBulkEditDialog ? SelectedRowDataForBulk : []"
-  (Completed)="OnBulkEditCompleted($event)"
-  (Cancelled)="OnBulkEditCancelled()">
-</mj-grid-bulk-edit-dialog>
+@if (ShowBulkEditDialog) {
+  <mj-grid-bulk-edit-studio
+    [IsOpen]="ShowBulkEditDialog"
+    [Entity]="EntityInfo"
+    [CurrentUser]="CurrentGridUser"
+    [Provider]="MutationProvider"
+    [SelectedRows]="SelectedRowDataForBulk"
+    (Completed)="OnBulkEditCompleted($event)"
+    (Cancelled)="OnBulkEditCancelled()">
+  </mj-grid-bulk-edit-studio>
+}

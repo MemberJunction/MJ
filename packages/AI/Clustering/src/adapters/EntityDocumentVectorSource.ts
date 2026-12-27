@@ -15,7 +15,7 @@
  * because vectors from different embedding spaces are not co-clusterable.
  */
 
-import { CompositeKey, RunView, RunViewParams, UserInfo, LogError, Metadata, IMetadataProvider, EntityInfo } from '@memberjunction/core';
+import { CompositeKey, PickPreferredEntityDocument, RunView, RunViewParams, UserInfo, LogError, Metadata, IMetadataProvider, EntityInfo } from '@memberjunction/core';
 import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     MJEntityRecordDocumentEntity,
@@ -250,7 +250,7 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
         return single ? [single] : [];
     }
 
-    /** Resolve a single Entity Document ID, defaulting to the first active doc for the entity. */
+    /** Resolve a single Entity Document ID, defaulting to the entity's preferred active document. */
     private async resolveSingleEntityDocumentID(config: ClusterConfig): Promise<string | null> {
         if (config.EntityDocumentID) {
             assertUUIDs([config.EntityDocumentID], 'EntityDocumentID');
@@ -278,17 +278,17 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
             {
                 EntityName: 'MJ: Entity Documents',
                 ExtraFilter: filterParts.join(' AND '),
-                OrderBy: '__mj_CreatedAt ASC',
-                MaxRows: 1,
+                Fields: ['ID', 'VectorIndexID', '__mj_CreatedAt'],
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
             },
             this.contextUser,
         );
-        if (!result.Success || result.Results.length === 0) {
+        if (!result.Success) {
+            LogError(`EntityDocumentVectorSource: could not load the entity's documents: ${result.ErrorMessage}`);
             return null;
         }
-        return result.Results[0].ID;
+        return PickPreferredEntityDocument(result.Results)?.ID ?? null;
     }
 
     /**

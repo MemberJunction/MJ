@@ -55,6 +55,17 @@ export interface EscalationTargetProcessor {
     ProcessBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, RecordResult>>;
     /** The pin and input hash the target computed a record's answer under in its last batch; undefined when it did not succeed. */
     FeatureValueKeyOf(recordID: string): FeatureValueKeyParts | undefined;
+    /** Optional pre-rehydration scrubbed payload the target computed for a record in its last batch, for safe per-record fan-out (F-2). */
+    ScrubbedPayloadOf?(recordID: string): unknown | undefined;
+    /**
+     * Optional hook materializing a pre-rehydration scrubbed payload for a sibling record in an escalated
+     * key group using the target processor's own PII scrubber, spec, and canonical field order (F-3).
+     */
+    MaterializeScrubbedPayload?(
+        record: RecordRef,
+        scrubbedPayload: unknown,
+        context: RecordProcessorContext
+    ): Promise<{ Payload: unknown; Rehydrated: boolean }>;
 }
 
 /** Builds an Infer Feature Pipeline's processor from its `MJ: Record Processes` row. */
@@ -80,6 +91,13 @@ export interface EscalationRequest {
 export interface EscalatedAnswer {
     /** The target's validated payload, shaped by the target's output Refs. */
     Payload: unknown;
+    /** Optional pre-rehydration scrubbed payload returned by the target when PII redaction is active, used for per-record key-group fan-out (F-2). */
+    ScrubbedPayload?: unknown;
+    /**
+     * Optional sibling materializer bound to the target processor and target context so escalated
+     * key-group siblings rehydrate through the target's own scrubber, spec, and field order (F-3).
+     */
+    MaterializeSibling?: (record: RecordRef, scrubbedPayload: unknown) => Promise<{ Payload: unknown; Rehydrated: boolean }>;
     /** The target pipeline's outputs, so the payload can be read by output name. */
     TargetOutputs: DataFeatureOutput[];
     /** The `MJ: AI Prompts` ID of the target's prompt. */
@@ -97,6 +115,8 @@ export interface EscalatedAnswer {
     InputHash: string | null;
     /** For the history row's reasoning: that the record escalated, to which pipeline, and from what confidence. */
     Note: string;
+    /** The escalation header line without target model reasoning, used when rebuilding per-record rehydrated notes (F-1, F-2). */
+    EscalationPrefix?: string;
     /** Why the record escalated (`Decision confidence below 0.7 (IsVIP 0.4)`), for a failure message. */
     EscalationReason: string;
     /** The target pipeline's name, for a failure message. */
@@ -208,7 +228,7 @@ export class FeaturePipelineEscalator {
         }
         const results = await this.runTarget(resolution, requests, context);
         for (const request of requests) {
-            outcomes.set(request.Record.RecordID, this.toOutcome(request, results.get(request.Record.RecordID), resolution));
+            outcomes.set(request.Record.RecordID, this.toOutcome(request, results.get(request.Record.RecordID), resolution, context));
         }
         return outcomes;
     }
@@ -319,7 +339,12 @@ export class FeaturePipelineEscalator {
     }
 
     /** Turns the target's result for one record into its outcome. */
-    private toOutcome(request: EscalationRequest, result: RecordResult | undefined, target: ResolvedEscalationTarget): EscalationOutcome {
+    private toOutcome(
+        request: EscalationRequest,
+        result: RecordResult | undefined,
+        target: ResolvedEscalationTarget,
+        context: RecordProcessorContext
+    ): EscalationOutcome {
         if (!result || result.Status !== 'Succeeded') {
             return {
                 ErrorMessage: DescribeEscalationFailure(
@@ -342,10 +367,18 @@ export class FeaturePipelineEscalator {
                 AIPromptRunID: result.AIPromptRunID,
             };
         }
+        const scrubbedPayload = target.Processor.ScrubbedPayloadOf?.(request.Record.RecordID);
+        const targetCtx = this.targetContext(context, target.ID);
+        const materializeSibling = target.Processor.MaterializeScrubbedPayload
+            ? (siblingRecord: RecordRef, siblingScrubbedPayload: unknown) =>
+                  target.Processor.MaterializeScrubbedPayload!(siblingRecord, siblingScrubbedPayload, targetCtx)
+            : undefined;
         return {
             Pin: key.Pin,
             InputHash: key.InputHash,
             Payload: result.ResultPayload,
+            ...(scrubbedPayload !== undefined ? { ScrubbedPayload: scrubbedPayload } : {}),
+            ...(materializeSibling ? { MaterializeSibling: materializeSibling } : {}),
             TargetOutputs: target.Processor.Spec?.Outputs ?? [],
             PromptID: target.Processor.PromptID,
             AIPromptRunID: result.AIPromptRunID,
@@ -353,6 +386,7 @@ export class FeaturePipelineEscalator {
             ConstraintHash: target.Processor.ConstraintHash,
             FeatureValueCacheID: result.FeatureValueCacheID,
             Note: BuildEscalationNote(target.Name, this.settings.BelowConfidence, request.BelowFloor, result.ResultPayload),
+            EscalationPrefix: BuildEscalationNote(target.Name, this.settings.BelowConfidence, request.BelowFloor, null),
             EscalationReason: this.escalationReason(request.BelowFloor),
             PipelineName: target.Name,
             SupersededNote: BuildSupersededDecisionNote(target.Name, this.settings.BelowConfidence, request.BelowFloor),

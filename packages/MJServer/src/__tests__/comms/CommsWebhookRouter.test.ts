@@ -288,6 +288,8 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                     CredentialID: 'cred-tw-1',
                     SignatureVerifiedAtIngress: true,
                 });
+                // Never persist request auth headers into WorkQueue payloads
+                expect(published[0].Headers).toBeUndefined();
                 const events = JSON.parse(String(published[0].RawBody)) as Array<{ CommunicationProviderID: string; EventType: string }>;
                 expect(events[0].CommunicationProviderID).toBe('prov-twilio-1');
                 expect(events[0].EventType).toBe('Unsubscribed');
@@ -759,7 +761,7 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                         },
                         body,
                     });
-                    expect(res.status).toBe(202);
+                    expect(res.status).toBe(200);
                 },
             );
         });
@@ -827,14 +829,14 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                         },
                         body: '{}',
                     });
-                    expect(proxyRes.status).toBe(202);
+                    expect(proxyRes.status).toBe(200);
 
                     const customRes = await fetch(`${baseUrl}/custom/webhooks/proxy-provider/cred-9`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: '{}',
                     });
-                    expect(customRes.status).toBe(202);
+                    expect(customRes.status).toBe(200);
 
                     expect(seenUrls).toEqual([
                         'POST https://public.example.test/comms/webhooks/proxy-provider?foo=bar',
@@ -1029,6 +1031,45 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
         afterEach(() => {
             vi.restoreAllMocks();
             ClearSendGridWebhookKeyCache();
+        });
+
+        it('loads a cold CommunicationEngine on the first dynamic webhook instead of answering 404', async () => {
+            const systemUser = { ID: 'sys-1', Name: 'System', Email: 'sys@example.test', UserRoles: [] };
+            let loaded = false;
+            vi.spyOn(CommunicationEngine.Instance, 'Loaded', 'get').mockImplementation(() => loaded);
+            const configSpy = vi.spyOn(CommunicationEngine.Instance, 'Config').mockImplementation(async () => {
+                loaded = true;
+            });
+            // Providers are only known once the engine has been configured.
+            vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockImplementation(
+                () => (loaded ? [{ ID: 'prov-pm', Name: 'Postmark', DefaultCredentialID: null }] : []) as never,
+            );
+            const parseSpy = vi.fn().mockResolvedValue({
+                Success: true,
+                SignatureValid: true,
+                Notifications: [],
+                SuggestedResponseStatus: 200,
+            });
+            vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({ ParseNotification: parseSpy } as never);
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser as never);
+
+            await withMountedApp(
+                (app) => {
+                    app.use('/comms/webhooks', CreateCommsWebhookRouter({ PublishActivity: async () => undefined }));
+                },
+                async (baseUrl) => {
+                    const res = await fetch(`${baseUrl}/comms/webhooks/postmark`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ RecordType: 'Delivery' }),
+                    });
+                    expect(res.status).toBe(200);
+                },
+            );
+
+            expect(configSpy).toHaveBeenCalledTimes(1);
+            expect(configSpy).toHaveBeenCalledWith(false, systemUser);
+            expect(parseSpy).toHaveBeenCalledTimes(1);
         });
 
         it('rejects deactivated (IsActive === false) dynamic webhook credentials with 401 and resolves SendGrid keys strictly by credentialId', async () => {

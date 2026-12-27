@@ -138,5 +138,101 @@
       "lastModified": "2026-11-18T00:23:28.029Z",
       "checksum": "ac779853793d614bad2f097fcb91e2fd111564b7d517837a59462fcb79c33d3b"
     }
+  },
+  {
+    "fields": {
+      "Name": "Gemini Decision 2",
+      "Description": "Google's second decision model, gemini-decision-2, released December 15, 2026 and served by the same Gemini Decisions API as Gemini Decision 1 (POST https://generativelanguage.googleapis.com/v1beta/decisions) in Google AI Studio, and in public preview in Gemini for business on Google Cloud. Like Gemini Decision 1 it answers Likelihood (noul), Choice and Score questions about one shared input and returns a probability for every option or level plus a confidence, in one forward pass with no text written, so only input tokens are billed: $0.10 per million input tokens and $0 output, unchanged from Gemini Decision 1. It reads text, images, audio, video and PDFs natively (MJ sends media through DecisionParams.Media) and takes up to 256K tokens of input in one request. Google reports a score of 79 on the Artificial Analysis Decision Index, tied for first and 13 points above Gemini Decision 1, end-to-end API latency of 120 to 170 ms, and its largest gains on multi-step reasoning, 256K long-context evaluation, rubric scoring, multilingual understanding and native multimodal tasks. The question, option and level limits are Gemini Decision 1's, since both models are served by the same API; Google's announcement does not restate them. MJ has not yet measured it on its own decision corpora and holds no calibration for it, so its raw probabilities are uncalibrated: fit a calibration before setting thresholds on it.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Decision",
+      "PowerRank": 62,
+      "IsActive": true,
+      "SpeedRank": 0,
+      "CostRank": 0,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "Decision": {
+          "MaxQuestionsPerCall": 1000,
+          "MaxChoiceOptions": 255,
+          "MaxScoreLevels": 255,
+          "MaxStateTokens": 262144
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "5B0BCA33-FEF0-4885-A46F-E846E8F4F351"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:26:53.442Z",
+            "checksum": "b2dda844c0d01e8186a3004dd69dc1851a98b32983b9b9122f3790118a339ab6"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 2,
+            "Status": "Active",
+            "DriverClass": "GeminiDecision",
+            "APIName": "gemini-decision-2",
+            "MaxInputTokens": 262144,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "412997DF-7D4A-492F-8341-916B2655086D"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:26:53.487Z",
+            "checksum": "046ba9df81ae651bfcf8660ebefac001ac82b81cab635c67292207c34ea465ed"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-15T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.1,
+            "OutputPricePerUnit": 0,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Decisions API (gemini-decision-2), December 2026: $0.10 per million input tokens and $0 for output tokens, the same price as Gemini Decision 1. The shared input is billed once per request however many questions it carries, with no output-token or thinking-token charges. A no-cost tier is available in Google AI Studio for prototyping. Source: https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-decision-2/"
+          },
+          "primaryKey": {
+            "ID": "85920450-899F-4017-A4B3-BE27BAC31709"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:26:53.605Z",
+            "checksum": "047a86e1ec5d05d41d0bb292a9931d8e1ad35efccfada39da0d4af9430227a92"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "009FCACF-4C98-4B8E-AE54-6CFB7B5C0D58"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:53.398Z",
+      "checksum": "3b7729fc7451ae55d23a46884b4042770d8a43dbe39dc8c977d6bf1e1b419873"
+    }
   }
 ]

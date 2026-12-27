@@ -8,11 +8,19 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import {
+  EvaluateImpersonationActorActive,
   EvaluateTargetImpersonationEligibility,
   ParseImpersonationKeyLabel,
   RunWithImpersonationSession,
   StampImpersonationSession,
 } from './auth/impersonationGuard.js';
+import {
+  BuildImpersonationPolicyActor,
+  EvaluateImpersonationTargetPolicy,
+  ResolveImpersonationScopeModeByPolicy,
+  ResolveImpersonationTargetPolicy,
+} from './auth/impersonationTargetPolicy.js';
+import { ResolveUserImpersonationConfig } from './userImpersonationConfigUnits.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
 import {
   InspectPublicGuestMeetingGraphQLBody,
@@ -532,6 +540,79 @@ export const GetUserPayload = async (
             throw new AuthenticationError('Impersonated target user is no longer eligible for impersonation');
           }
 
+          // Evaluate host-registered eligibility policy and scopeMode ceiling on every request.
+          const impConfig = ResolveUserImpersonationConfig();
+          const { policy: targetPolicy, isCustomPolicy } = ResolveImpersonationTargetPolicy();
+          let effectiveScopeMode = impConfig.scopeMode;
+          let actorForCeiling: ReturnType<typeof CloneUserForSessionContext> | undefined;
+
+          let cachedActor = parsedImpersonation.actorUserId
+            ? UserCache.Instance.UserByID(parsedImpersonation.actorUserId)
+            : undefined;
+          // Always re-verify the impersonating operator still holds User Impersonation authorization
+          // (and direct ActAs write auth when readOnly is false) on every v1 impersonated request.
+          if (parsedImpersonation.format === 'v1') {
+            const actorStatus = EvaluateImpersonationActorActive(
+              parsedImpersonation.actorUserId ? cachedActor : undefined,
+              parsedImpersonation.readOnly,
+              md,
+              { requireConfiguredAuthorizations: true }
+            );
+            if (!actorStatus.allowed) {
+              throw new AuthenticationError(actorStatus.reason ?? 'Impersonating operator is not authorized');
+            }
+          }
+
+          if (isCustomPolicy || impConfig.scopeMode === 'targetWithinActor') {
+            if (!parsedImpersonation.actorUserId) {
+              throw new AuthenticationError(
+                'Impersonation key lacks actor identity required by policy or scopeMode'
+              );
+            }
+            if (!cachedActor || cachedActor.IsActive === false) {
+              throw new AuthenticationError(
+                'Impersonating operator account is missing or inactive'
+              );
+            }
+            const clonedActor = CloneUserForSessionContext(cachedActor);
+            if (isCustomPolicy) {
+              const policyActor = BuildImpersonationPolicyActor(clonedActor);
+              const policyTarget = {
+                ID: userRecord.ID,
+                Email: userRecord.Email ?? null,
+                Name: userRecord.Name ?? null,
+                Type: userRecord.Type ?? null,
+                RoleNames: targetRoleNames,
+                RoleIDs: targetRoleIds,
+              };
+              const policyContext = {
+                Provider: readOnlyDataSource,
+                PrivilegedUser: systemUser,
+              };
+              const policyDecision = await EvaluateImpersonationTargetPolicy(
+                targetPolicy,
+                policyActor,
+                policyTarget,
+                policyContext
+              );
+              if (!policyDecision.allowed) {
+                throw new AuthenticationError(
+                  'Impersonated target user is no longer permitted by the configured target policy'
+                );
+              }
+              effectiveScopeMode = await ResolveImpersonationScopeModeByPolicy(
+                targetPolicy,
+                policyActor,
+                policyTarget,
+                impConfig.scopeMode,
+                policyContext
+              );
+            }
+            if (effectiveScopeMode === 'targetWithinActor') {
+              actorForCeiling = clonedActor;
+            }
+          }
+
           impersonationSession = StampImpersonationSession(userRecord, {
             apiKeyId: validationResult.APIKeyId,
             mode: parsedImpersonation.mode,
@@ -539,6 +620,8 @@ export const GetUserPayload = async (
             actorUserId: parsedImpersonation.actorUserId,
             targetUserId: userRecord.ID,
             expiresAtMs: apiKeyExpiresAtMs,
+            scopeMode: effectiveScopeMode,
+            ...(actorForCeiling ? { actorUser: actorForCeiling } : {}),
           });
         }
 

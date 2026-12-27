@@ -27,6 +27,7 @@ import { javascript } from '@codemirror/lang-javascript';
 import { sql } from '@codemirror/lang-sql';
 import { python } from '@codemirror/lang-python';
 import { languages } from '@codemirror/language-data';
+import { GraphQLLanguage } from './graphql-language';
 
 // Import toolbar configuration
 import { ToolbarConfig, ToolbarButton, ToolbarButtonGroup, ToolbarActionEvent } from './toolbar-config';
@@ -212,7 +213,7 @@ export class CodeEditorComponent extends BaseAngularComponent implements OnInit,
    *
    * Don't support change dynamically!
    */
-  @Input() Languages: LanguageDescription[] = languages;
+  @Input() Languages: LanguageDescription[] = [...languages, GraphQLLanguage];
 
   /** @deprecated Use {@link Languages}. */
   @Input() set languages(value: LanguageDescription[]) {

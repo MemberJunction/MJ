@@ -6,7 +6,7 @@ import {
     CloudWaitMode,
     HarnessNetworkPolicy,
 } from '../types.js';
-import { ISandboxProvider, SandboxConfig, SandboxHandle, WorkspaceKey } from './ISandboxProvider.js';
+import { ISandboxProvider, SandboxConfig, SandboxFinalizeOutcome, SandboxHandle, SandboxProviderCapabilities, WorkspaceKey } from './ISandboxProvider.js';
 import { HarnessProcess, HarnessProcessSpec, ISandboxProcessExecutor } from './SandboxExecutor.js';
 
 /** Default turn wait budget (2 minutes) before bounded timeout or adaptive-wake detach. */
@@ -52,6 +52,11 @@ export class CloudDisallowedProcessExecutor implements ISandboxProcessExecutor {
  */
 export class CloudSandboxProvider implements ISandboxProvider {
     public readonly Name = 'cloud' as const;
+    public readonly Capabilities: SandboxProviderCapabilities = {
+        SupportsHibernation: false,
+        SupportsCheckpoints: false,
+        SupportsForking: false,
+    };
     private readonly defaultCloudOptions: CloudSandboxOptions;
     private readonly activeHandles = new Map<string, CloudSandboxMetadata>();
 
@@ -108,7 +113,7 @@ export class CloudSandboxProvider implements ISandboxProvider {
     /** @inheritdoc */
     public async Finalize(
         handle: SandboxHandle,
-        outcome: 'success' | 'failure' | 'cancelled',
+        outcome: SandboxFinalizeOutcome,
     ): Promise<void> {
         try {
             const sessionKey =

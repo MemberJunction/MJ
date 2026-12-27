@@ -1,4 +1,12 @@
 {
+  "owners": [
+    "cu-t075@regression.test",
+    "cu-t077@regression.test",
+    "cu-t126@regression.test",
+    "cu-t156@regression.test",
+    "cu-reg-mj-0208@regression.test",
+    "cu-reg-mj-0211@regression.test"
+  ],
   "conversations": [
     "cu-t092@regression.test",
     "cu-t093@regression.test",
@@ -19,6 +27,7 @@
   "dashboards": [
     { "user": "cu-t048@regression.test", "name": "CU List Test A" },
     { "user": "cu-t048@regression.test", "name": "CU List Test B" },
-    { "user": "cu-t051@regression.test", "name": "CU Toolbar Test" }
+    { "user": "cu-t051@regression.test", "name": "CU Toolbar Test" },
+    { "user": "cu-reg-mj-0210@regression.test", "name": "CU Editor Test" }
   ]
 }

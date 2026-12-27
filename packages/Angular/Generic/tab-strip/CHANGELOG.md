@@ -1,5 +1,24 @@
 # Change Log - @memberjunction/ng-tabstrip
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- 40fd7bd: Ensure `MJTabBodyComponent` drives its own change detection when `TabVisible` updates so `mj-tab-strip` no longer triggers Angular `NG0100` on `[hidden]` in dev mode.
+- Updated dependencies [a9792ef]
+- Updated dependencies [735d927]
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/ng-container-directives@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [4763f00]
+- Updated dependencies [77c7987]
+  - @memberjunction/ng-ui-components@6.3.0-edge.6
+  - @memberjunction/ng-container-directives@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

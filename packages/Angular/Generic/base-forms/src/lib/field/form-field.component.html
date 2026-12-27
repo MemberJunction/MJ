@@ -199,6 +199,7 @@
           </div>
         }
       </div>
+      <ng-container *ngTemplateOutlet="inlineFieldSuggestionTpl"></ng-container>
     </div>
   }
 
@@ -232,6 +233,7 @@
               class="mj-forms-field-input"
               [class.mj-forms-field-input--linked]="FKHasLinkedValue"
               [value]="FKSearchText"
+              [attr.data-testid]="'form-field-fk-' + FieldName"
               (input)="OnFKInput($event)"
               (focus)="OnFKFocus($event)"
               (blur)="OnFKBlur()"
@@ -549,36 +551,47 @@
             @case ('textbox') {
               <input type="text"
                 class="mj-forms-field-input"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (input)="OnInputChange($event)">
             }
             @case ('textarea') {
               <textarea
                 class="mj-forms-field-input mj-forms-field-input--textarea"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (input)="OnInputChange($event)"></textarea>
             }
             @case ('number') {
               <input type="number"
                 class="mj-forms-field-input mj-forms-field-input--number"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="Value"
                 (change)="OnNumberChange($event)">
             }
             @case ('datepicker') {
               <input type="date"
                 class="mj-forms-field-input mj-forms-field-input--date"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="DateInputValue"
                 (change)="OnDateChange($event)">
             }
             @case ('checkbox') {
               <div class="mj-forms-field-checkbox">
                 <input type="checkbox"
+                  [attr.aria-label]="DisplayName"
+                  [attr.data-testid]="'form-field-' + FieldName"
                   [checked]="!!Value"
                   (change)="OnCheckboxChange($event)">
               </div>
             }
             @case ('select') {
               <div class="mj-custom-select-trigger"
+                [attr.data-testid]="'form-field-select-' + FieldName"
                 tabindex="0"
                 (click)="OnSelectTriggerClick($event)"
                 (blur)="OnSelectTriggerBlur()">
@@ -590,7 +603,7 @@
               @if (ShowSelectDropdown && PossibleValues.length > 0) {
                 <div class="mj-fk-dropdown" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
                   @for (option of PossibleValues; track option) {
-                    <div class="mj-fk-option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
+                    <div class="mj-fk-option" [attr.data-testid]="'form-field-option-' + FieldName + '-' + option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
                       {{ option }}
                     </div>
                   }
@@ -601,6 +614,8 @@
               <div class="mj-fk-search">
                 <input type="text"
                   class="mj-forms-field-input"
+                  [attr.aria-label]="DisplayName"
+                  [attr.data-testid]="'form-field-autocomplete-' + FieldName"
                   [value]="FormatValue()"
                   (input)="OnValueListInput($event)"
                   (focus)="OnValueListFocus($event)"
@@ -621,6 +636,8 @@
             @default {
               <input type="text"
                 class="mj-forms-field-input"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (change)="OnInputChange($event)">
             }
@@ -695,6 +712,7 @@
           </div>
         </div>
       }
+      <ng-container *ngTemplateOutlet="inlineFieldSuggestionTpl"></ng-container>
     </div>
   }
 }
@@ -782,5 +800,61 @@
         <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
       </button>
     }
+  }
+</ng-template>
+
+<!-- Shared template for sleek inline WYSIWYG pending MJ: Field Suggestions preview -->
+<ng-template #inlineFieldSuggestionTpl>
+  @if (CanCommentOnField && PrimaryPendingSuggestion) {
+    <div
+      class="mj-forms-field__inline-suggestion"
+      [class.mj-forms-field__inline-suggestion--full]="!ShowLabel"
+      role="status"
+      aria-label="Pending field suggestion">
+      <i class="fa-solid fa-wand-magic-sparkles mj-forms-field__inline-suggestion-icon" aria-hidden="true"></i>
+      <span class="mj-forms-field__inline-suggestion-diff">
+        <span class="mj-forms-field__inline-suggestion-current">{{ InlineSuggestionCurrentDisplay }}</span>
+        <i class="fa-solid fa-arrow-right mj-forms-field__inline-suggestion-arrow" aria-hidden="true"></i>
+        <span class="mj-forms-field__inline-suggestion-proposed">{{ InlineSuggestionProposedDisplay }}</span>
+      </span>
+
+      @if (InlineSuggestionConfidenceLabel) {
+        <span class="mj-forms-field__inline-suggestion-confidence">{{ InlineSuggestionConfidenceLabel }}</span>
+      }
+
+      @if (InlineSuggestionAdditionalCount > 0) {
+        <span class="mj-forms-field__inline-suggestion-more">+{{ InlineSuggestionAdditionalCount }} more</span>
+      }
+
+      <span class="mj-forms-field__inline-suggestion-actions">
+        @if (CanQuickActOnInlineSuggestion) {
+          <button
+            type="button"
+            class="mj-forms-field__inline-suggestion-icon-btn mj-forms-field__inline-suggestion-icon-btn--accept"
+            title="Accept suggested value"
+            aria-label="Accept suggested value"
+            [disabled]="InlineSuggestionAction !== null"
+            (click)="OnQuickAcceptInlineSuggestion($event)">
+            <i [class]="InlineSuggestionAction === 'accept' ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-check'" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="mj-forms-field__inline-suggestion-icon-btn mj-forms-field__inline-suggestion-icon-btn--reject"
+            title="Reject suggested value"
+            aria-label="Reject suggested value"
+            [disabled]="InlineSuggestionAction !== null"
+            (click)="OnQuickRejectInlineSuggestion($event)">
+            <i [class]="InlineSuggestionAction === 'reject' ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-xmark'" aria-hidden="true"></i>
+          </button>
+        }
+        <button
+          type="button"
+          class="mj-forms-field__inline-suggestion-review-btn"
+          title="Review field suggestion details and evidence"
+          (click)="OnReviewInlineSuggestion($event)">
+          Review
+        </button>
+      </span>
+    </div>
   }
 </ng-template>

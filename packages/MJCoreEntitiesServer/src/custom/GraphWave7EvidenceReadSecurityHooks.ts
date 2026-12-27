@@ -32,7 +32,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDSet } from '@memberjunction/global';
-import { GraphEngine, GraphPermissionProvider } from '@memberjunction/core-entities';
+import { GetGraphPermissionProvider, GraphEngine } from '@memberjunction/core-entities';
 import {
     CreateProtectedEntityReadHooks,
     type ProtectedRowDecision,
@@ -69,7 +69,7 @@ async function resolveUserGraphReadContext(
             AdminDeniedGraphIds: new UUIDSet(),
         };
     }
-    const permProvider = new GraphPermissionProvider();
+    const permProvider = GetGraphPermissionProvider();
     if (isAdminRole) {
         const distinct = Array.from(new UUIDSet(candidateGraphIds.filter((id) => id.trim().length > 0)));
         if (distinct.length === 0) {

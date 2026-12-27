@@ -1,0 +1,75 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Graph Concept Resolution — 01 Same Synonym Match",
+    "Description": "Classifies a paraphrase as `same` and returns the exact existing concept ID.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-graph-concept-resolution",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "CandidateConceptJson": "{\"name\":\"Pass-to-the-k Reliability\",\"conceptType\":\"Metric\",\"description\":\"Probability that all k independent evaluation trials succeed.\"}",
+        "ExistingCandidatesJson": "[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"pass^k\",\"conceptType\":\"Metric\",\"synonyms\":[\"reliability pass^k\"],\"description\":\"Measures consistency across k repeated trials; passes only if every trial passes.\",\"status\":\"Approved\",\"score\":0.91}]",
+        "SectionContext": "MJ Bench tracks reliability using pass^k alongside headline Intelligence Index."
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns decision \"same\" with exact matchedConceptId \"11111111-1111-4111-8111-111111111111\" and valid JSON schema",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"same\"",
+        "11111111-1111-4111-8111-111111111111"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-graph-concept-resolution",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Graph Concept Resolution",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "45CAFED2-55E1-434A-8F79-E883D934D29D"
+  }
+}

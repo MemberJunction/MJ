@@ -1,0 +1,35 @@
+{
+  "primaryKey": {
+    "ID": "4C4A87D3-8784-4A71-BD9F-B5F897F973EE"
+  },
+  "fields": {
+    "Name": "Realtime Channel - Local Browser Instructions",
+    "Description": "Contract instructions describing the LocalBrowser realtime channel descriptor. Paired with the parity-tested fallback in @memberjunction/browser-extension-core.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "560E7AC3-F945-48BC-8C21-E9C6BDFC3E65"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/realtime-channel-local-browser-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.134Z",
+          "checksum": "19bdebc0fa585df64830d08bc9c5671df8f8fe2af2c8f57a4889e2e2b553e45c"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.126Z",
+    "checksum": "06f2f8a86e1774b14dc2aa29b8a766d3e8a99dcc32d6aba6303fb963c2440e2e"
+  }
+}

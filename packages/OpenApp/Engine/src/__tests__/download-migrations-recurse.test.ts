@@ -3,7 +3,7 @@
  * download is a failure, not a green install with an empty schema.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -76,8 +76,44 @@ describe('DownloadMigrations (#3858)', () => {
         treeOf({ 'migrations': [{ type: 'file', name: 'notes.md', path: 'migrations/notes.md' }] });
         const result = await DownloadMigrations('https://github.com/o/r', undefined, 'migrations', dir, OPTIONS);
         expect(result.Success).toBe(false);
+        expect(result.NotFound).toBe(true);
         expect(result.ErrorMessage).toMatch(/No \.sql files/);
         expect(result.ErrorMessage).toMatch(/mj-app\.json/);
+    });
+
+    it('cleans up already-written files when Contents API download fails partway through', async () => {
+        getContent.mockImplementation(async ({ path }: { path: string }) => {
+            if (path === 'migrations') {
+                return {
+                    data: [
+                        { type: 'file', name: 'V1__first.sql', path: 'migrations/V1__first.sql', sha: 'sha-1' },
+                        { type: 'dir', name: 'nested', path: 'migrations/nested', sha: 'sha-dir' },
+                    ],
+                };
+            }
+            if (path === 'migrations/nested') {
+                return {
+                    data: [
+                        { type: 'file', name: 'V2__fail.sql', path: 'migrations/nested/V2__fail.sql', sha: 'sha-2' },
+                    ],
+                };
+            }
+            if (path === 'migrations/V1__first.sql') {
+                return {
+                    data: {
+                        type: 'file', sha: 'sha-1', encoding: 'base64',
+                        content: Buffer.from('SELECT 1;').toString('base64'),
+                    },
+                };
+            }
+            throw new Error('simulated network drop');
+        });
+
+        const result = await DownloadMigrations('https://github.com/o/r', undefined, 'migrations', dir, OPTIONS);
+        expect(result.Success).toBe(false);
+        expect(result.NotFound).toBeFalsy();
+        expect(result.ErrorMessage).toMatch(/simulated network drop/);
+        expect(readdirSync(dir)).toEqual([]);
     });
 
     it('refuses a pathologically deep tree instead of walking forever', async () => {

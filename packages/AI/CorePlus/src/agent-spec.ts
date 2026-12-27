@@ -8,6 +8,8 @@ import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-
 import type { SubAgentOutputMapping } from './sub-agent-output-mapping';
 
 export interface AgentSpec {
+    /** Serialized type-specific JSON, e.g. IFlowAgentTypeConfiguration for Flow agents. */
+    TypeConfiguration?: string | null;
     /**
      * Detailed markdown formatted requirements that explain the business goals of the agent without
      * specific technical implementation details.

@@ -1,3 +1,4 @@
+// @world-module core-mj/meeting-collaboration
 /**
  * Multi-entity domain world fixture for persistent meeting chat (Everyone/DM/replies/files/reactions),
  * strict DM RLS boundary enforcement, ChatPolicy transitions, server BaseSpeechToText captions + WebVTT

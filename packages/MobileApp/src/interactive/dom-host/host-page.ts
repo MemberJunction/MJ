@@ -322,12 +322,13 @@ export function BuildHostPage(
       };
       try { utilities.md.Entities = await rpc('md.Entities', []); } catch (e) { /* non-fatal */ }
 
-      var props = RT.buildComponentProps({}, init.SavedUserSettings || {}, utilities, {
+      var props = RT.buildComponentProps(init.ComponentProps || {}, init.SavedUserSettings || {}, utilities, {
         OpenEntityRecord: function (entityName, key) { callback('OpenEntityRecord', [entityName, key]); },
         CreateSimpleNotification: function (message, style) { callback('CreateSimpleNotification', [message, style]); },
         NotifyEvent: function (name, args) { callback('NotifyEvent', [name, args]); },
         RegisterMethod: function () {}
       }, result.components || {}, init.Styles);
+      Object.assign(props, init.ComponentProps || {});
       props.libraries = libs;
       props.primitives = buildHostPrimitives(window.React);
       props.savedUserSettings = init.SavedUserSettings || {};

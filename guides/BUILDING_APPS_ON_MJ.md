@@ -628,3 +628,17 @@ These apply no matter which layer you're working in. The **[guides/ index](READM
 They're the same platform. The data you brought in is the foundation; everything in this guide is what you build on top of it — and the fact that you build it *once* and run it *everywhere* is what makes MJ fast.
 
 For the bird's-eye view of all 175 packages, see the **[packages/ directory overview](../packages/README.md)** and the package directory in the root **[README](../README.md)**.
+
+---
+
+## Related Guides & Package References
+
+- [Naming Conventions Guide](NAMING_CONVENTIONS_GUIDE.md) — Repo-wide TypeScript, entity, and package naming rules
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Authoring tables, migrations, metadata, and generated entities
+- [Diagnostic Bundles Guide](DIAGNOSTIC_BUNDLES_GUIDE.md) — Capturing and analyzing `.mjdiag` bundles in production
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Connecting external data stores alongside MemberJunction entities
+- [Excel Add-in Guide](EXCEL_ADDIN_GUIDE.md) — Surfacing MJ entities inside Microsoft Excel
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L0–L3 UI architecture across generic and Explorer packages
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Core metadata, `RunView`, and `BaseEntity` API
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — GraphQL API server configuration and runtime
+- [`packages/MJExplorer/README.md`](../packages/MJExplorer/README.md) — Angular Explorer web application

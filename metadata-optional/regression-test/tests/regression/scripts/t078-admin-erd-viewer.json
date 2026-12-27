@@ -2,19 +2,42 @@
   "TestId": "FA9B363B-9A93-4DE8-8807-654137E4A483",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "7ab047a8",
-  "RecordedAt": "2026-12-13T21:59:48.285Z",
+  "GoalHash": "eed69df8",
+  "RecordedAt": "2026-12-26T23:25:49.388Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the Admin application.",
+      "Instruction": "There is a Welcome tour modal blocking the page. I will click 'Not now' to dismiss it so I can use the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. Now I will click the application switcher dropdown next to the logo ('Switch application — current: Home', index 2) to open the list of applications and select Da",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Admin' is listed as interactive element [27]. I will click it to switch to the Admin application.",
+      "Instruction": "The application switcher modal is now open, and 'Data Explorer' is visible at index 12. I will click it to switch to the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -47,14 +70,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "link",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[23]",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 824,
-            "XMax": 778,
-            "YMax": 903
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
           }
         }
       },
@@ -64,24 +87,24 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "We are in the Admin application. Now I will click 'Data & Schema' ([4]) in the top navigation bar to open the Data & Schema section.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "We are in Data Explorer. There is a 'More 2' button (index 7, 'More navigation items') in the top navigation bar next to 'Queries'. Let's click it to find and open the 'ERD' tab. Also there is a small",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Data & Schema",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 432,
+            "XMin": 616,
             "YMin": 13,
-            "XMax": 597,
+            "XMax": 733,
             "YMax": 47
           }
         }
@@ -89,15 +112,57 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "The ERD diagram is rendered. Now I will start checkpoint (1) erd-search by typing 'User' into the diagram header search box ([23]).",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The 'More 2' dropdown is now open, showing 'ERD' at index 9. I will click it to navigate to the Entity Relationship Diagram tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "ERD",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 98,
+            "XMax": 771,
+            "YMax": 136
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The ERD diagram has loaded. First I will dismiss the 'Working with a Record' guided tour modal by clicking 'Not now', then type 'User' into the diagram header search box (index 20) to begin the erd-se",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Selector": "button:has-text(\"Not now\")"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The ERD diagram has loaded. First I will dismiss the 'Working with a Record' guided tour modal by clicking 'Not now', then type 'User' into the diagram header search box (index 20) to begin the erd-se",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "type",
         "Text": "User",
@@ -105,117 +170,12 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search entities",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/label[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/label[1]/input[1]",
           "BoundingBox": {
-            "XMin": 790,
-            "YMin": 311,
-            "XMax": 974,
-            "YMax": 329
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      }
-    },
-    {
-      "Instruction": "The search box 'User' narrowed the diagram to '206 of 754 entities · 552 relationships', completing erd-search. Next, I will collapse the left navigation rail to reveal the zoom and layout toolbars in",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Collapse navigation",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 11,
-            "YMin": 179,
-            "XMax": 49,
-            "YMax": 207
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      },
-      "CheckpointsSeen": [
-        "erd-search"
-      ]
-    },
-    {
-      "Instruction": "The zoom and layout toolbars in the diagram header are cut off on the right because the Entity Filters panel is open. I will close the filter panel ([16]) temporarily to reveal the zoom and layout con",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Close filter panel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/mj-entity-filter-panel[1]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 242,
-            "YMin": 301,
-            "XMax": 286,
-            "YMax": 333
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      }
-    },
-    {
-      "Instruction": "The zoom controls are available in the interactive elements list ([29] Zoom in, [31] Fit to view). I will click Zoom in twice and then Fit to view to complete the erd-zoom checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Zoom in",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
-          "Scope": "group:Zoom controls",
-          "BoundingBox": {
-            "XMin": 2248,
-            "YMin": 306,
-            "XMax": 2276,
-            "YMax": 334
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      }
-    },
-    {
-      "Instruction": "The zoom controls are available in the interactive elements list ([29] Zoom in, [31] Fit to view). I will click Zoom in twice and then Fit to view to complete the erd-zoom checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Zoom in",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
-          "Scope": "group:Zoom controls",
-          "BoundingBox": {
-            "XMin": 2248,
-            "YMin": 306,
-            "XMax": 2276,
-            "YMax": 334
+            "XMin": 599,
+            "YMin": 200,
+            "XMax": 783,
+            "YMax": 218
           }
         }
       },
@@ -225,8 +185,104 @@
       }
     },
     {
-      "Instruction": "The zoom controls are available in the interactive elements list ([29] Zoom in, [31] Fit to view). I will click Zoom in twice and then Fit to view to complete the erd-zoom checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The guided tour modal is dismissed, and typing 'User' into the ERD header search box narrowed the diagram from 863 to 233 entities (605 relationships). Checkpoint erd-search is reached. I will close t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1217,
+            "YMin": 93,
+            "XMax": 1239,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      },
+      "CheckpointsSeen": [
+        "erd-search"
+      ]
+    },
+    {
+      "Instruction": "The ERD header currently shows the title, search box, and schema filter pills overflowing to the right. I don't see the zoom toolbar in the visible viewport or the top of the interactive elements list",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Selector": "button[title*=\"Zoom in\" i], button[aria-label*=\"Zoom in\" i]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The zoom toolbar is now visible on the right side of the ERD header (showing 42%). I will click 'Zoom in' (index 31) twice and then 'Fit to view' (index 33) to complete the erd-zoom checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The zoom toolbar is now visible on the right side of the ERD header (showing 42%). I will click 'Zoom in' (index 31) twice and then 'Fit to view' (index 33) to complete the erd-zoom checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The zoom toolbar is now visible on the right side of the ERD header (showing 42%). I will click 'Zoom in' (index 31) twice and then 'Fit to view' (index 33) to complete the erd-zoom checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -234,13 +290,13 @@
         "Target": {
           "Role": "button",
           "Name": "Fit to view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[3]",
           "Scope": "group:Zoom controls",
           "BoundingBox": {
-            "XMin": 2308,
-            "YMin": 306,
-            "XMax": 2336,
-            "YMax": 334
+            "XMin": 1204,
+            "YMin": 195,
+            "XMax": 1232,
+            "YMax": 223
           }
         }
       },
@@ -250,8 +306,88 @@
       }
     },
     {
-      "Instruction": "The erd-zoom checkpoint is complete (zoom-in x2 and fit-to-view executed, 35% readout visible). Now I will click the Hierarchical layout button ([28]) to complete the erd-layout checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The zoom toolbar currently shows 35%. I will click 'Zoom in' (index 31) twice so the zoom-percent readout visibly changes from 35%, confirming the zoom control works before fitting to view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      },
+      "CheckpointsSeen": [
+        "erd-zoom"
+      ]
+    },
+    {
+      "Instruction": "The zoom toolbar currently shows 35%. I will click 'Zoom in' (index 31) twice so the zoom-percent readout visibly changes from 35%, confirming the zoom control works before fitting to view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The zoom readout changed from 35% to 50% after clicking Zoom in twice. Now I will click 'Fit to view' (index 33) to complete the erd-zoom checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Fit to view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[3]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1204,
+            "YMin": 195,
+            "XMax": 1232,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "Fit to view changed the zoom readout back from 50% to 35%, completing erd-zoom. Now I will click the Hierarchical layout button (index 30) next to the zoom toolbar to switch layouts and reach the erd-",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -259,54 +395,300 @@
         "Target": {
           "Role": "button",
           "Name": "Hierarchical layout",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[2]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[2]/button[2]",
           "Scope": "group:Layout mode",
           "BoundingBox": {
             "XMin": 1092,
-            "YMin": 306,
+            "YMin": 195,
             "XMax": 1120,
-            "YMax": 334
+            "YMax": 223
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      },
-      "CheckpointsSeen": [
-        "erd-zoom"
-      ]
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
     },
     {
-      "Instruction": "ClickElement on [35] timed out, so I will click directly on the visible 'MJ: Applications' entity card on the left side of the diagram using its bounding box.",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The Hierarchical layout has rearranged the entity cards out of the visible viewport. Clicking 'Fit to view' (index 33) will bring them back into view so I can click an entity card for the erd-entity-d",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Selector": "span.erd-node-name[title=\"MJ: Applications\"]",
+          "Role": "button",
+          "Name": "Fit to view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[3]",
+          "Scope": "group:Zoom controls",
           "BoundingBox": {
-            "XMin": 101,
-            "YMin": 428,
-            "XMax": 178,
-            "YMax": 460
+            "XMin": 1204,
+            "YMin": 195,
+            "XMax": 1232,
+            "YMax": 223
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The Hierarchical layout canvas is still blank after clicking 'Fit to view'. I will switch back to the Schema-grid layout (index 29) so the entity cards are visible in the viewport and I can click one ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Schema-grid layout",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[2]/button[1]",
+          "Scope": "group:Layout mode",
+          "BoundingBox": {
+            "XMin": 1062,
+            "YMin": 195,
+            "XMax": 1090,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The Schema-grid layout button is active and entity nodes are present in the DOM (e.g. index 34), but the canvas appears blank because the viewport is panned/zoomed away from them. I will click 'Fit to",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Fit to view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[3]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1204,
+            "YMin": 195,
+            "XMax": 1232,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The ERD canvas is still blank after switching back to Schema-grid and clicking Fit to view, and clicking entity node index 34 timed out. Toggling the Filters panel (index 13) may trigger a resize/re-r",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Toggle Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1166,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The Filters panel opened successfully, confirming the toggle works, but the zoom toolbar is now pushed off-screen and the ERD canvas is still blank. I will click 'Toggle Filters' (index 13) to close t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Toggle Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1166,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The Filters panel is closed and the zoom toolbar is visible again, but the ERD canvas is still blank with 863 of 863 entities. Clicking a smaller schema chip like 'skip_client 5' (index 28) will filte",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "skip_client\n5",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[1]/button[13]",
+          "Scope": "group:Filter by schema",
+          "BoundingBox": {
+            "XMin": 924,
+            "YMin": 198,
+            "XMax": 1038,
+            "YMax": 221
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "Clicking 'skip_client 5' did not change the '863 of 863 entities' pill and the ERD canvas remains blank at 35%. I will try clicking 'Zoom in' (index 31) to see if zooming changes the readout and bring",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "Clicking 'skip_client 5' did not change the '863 of 863 entities' pill and the ERD canvas remains blank at 35%. I will try clicking 'Zoom in' (index 31) to see if zooming changes the readout and bring",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom in",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/header[1]/div[2]/div[3]/button[1]",
+          "Scope": "group:Zoom controls",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 195,
+            "XMax": 1172,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The ERD canvas is stuck blank after switching layouts and zooming, and clicking entity nodes in the DOM times out. Following the feedback, I will refresh the page to reset the ERD viewer and bring the",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
       },
       "CheckpointsSeen": [
-        "erd-layout"
+        "erd-layout",
+        "erd-filter-panel"
       ]
     },
     {
-      "Instruction": "The right-side details panel for MJ: Applications is now open showing Schema, Table, Fields (19) expanded, and Related Entities (15), completing erd-entity-details. Next, I will click Keys ([36]), FKs",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The 'GUIDED TOUR: Make Home Yours' modal is visible at the bottom center of the screen after the refresh, which may be intercepting clicks or causing the timeout. I will click 'Not now' to dismiss it ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      }
+    },
+    {
+      "Instruction": "The Guided Tour modal is dismissed and the ERD diagram is fully visible. Clicking the highlighted 'MJ: AI Agent Skills' entity card by coordinates (since clicking SVG <g> elements by index timed out) ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "g",
+          "Name": "MJ: AI Agent SkillsPKIDuniqueidentifierFKAgentIDuniqueidentifierFKSkillIDuniqueidentifier + 6 more fields",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-erd[1]/mj-erd-diagram[1]/div[1]/svg[1]/g[1]/g[15]/g[250]",
+          "BoundingBox": {
+            "XMin": 553,
+            "YMin": 641,
+            "XMax": 630,
+            "YMax": 688
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
+      },
+      "CheckpointsSeen": [
+        "erd-entity-details"
+      ]
+    },
+    {
+      "Instruction": "The right-side details panel for 'MJ: AI Agent Skills' is open showing Schema, Table, Fields (9), and Related Entities (2). I will now click the 'Keys' filter button (index 27) to verify the field lis",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -314,51 +696,24 @@
         "Target": {
           "Role": "button",
           "Name": "Show primary keys and ID fields",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/mj-entity-details[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/div[1]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/mj-entity-details[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 1082,
-            "YMin": 443,
+            "YMin": 309,
             "XMax": 1129,
-            "YMax": 465
+            "YMax": 331
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      },
-      "CheckpointsSeen": [
-        "erd-entity-details"
-      ]
-    },
-    {
-      "Instruction": "The right-side details panel for MJ: Applications is now open showing Schema, Table, Fields (19) expanded, and Related Entities (15), completing erd-entity-details. Next, I will click Keys ([36]), FKs",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Show foreign key fields only",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/mj-entity-details[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/div[1]/div[1]/button[3]",
-          "BoundingBox": {
-            "XMin": 1133,
-            "YMin": 443,
-            "XMax": 1174,
-            "YMax": 465
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
       }
     },
     {
-      "Instruction": "The right-side details panel for MJ: Applications is now open showing Schema, Table, Fields (19) expanded, and Related Entities (15), completing erd-entity-details. Next, I will click Keys ([36]), FKs",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "Clicking 'Keys' narrowed the Fields list from Fields (9) to Fields (3). Now I will click 'All' (index 26) to restore the full list of 9 fields and mark the erd-field-filter checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -366,23 +721,24 @@
         "Target": {
           "Role": "button",
           "Name": "Show all fields",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/mj-entity-details[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-erd-composite[1]/div[1]/as-split[1]/as-split-area[2]/mj-entity-details[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 1044,
-            "YMin": 443,
+            "YMin": 309,
             "XMax": 1078,
-            "YMax": 465
+            "YMax": 331
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
       }
     },
     {
-      "Instruction": "The erd-field-filter checkpoint is complete (All is selected and the 19 fields are restored). Now I will click the header 'Filters' button ([15]) to toggle the left filter panel open for the erd-filte",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "The 'All' filter button in the Fields section is now active (blue) and shows 'Fields (9)', confirming the full list of fields is restored for the erd-field-filter checkpoint. Now I will click the 'Fil",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -390,58 +746,30 @@
         "Target": {
           "Role": "button",
           "Name": "Toggle Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 1166,
-            "YMin": 212,
+            "YMin": 101,
             "XMax": 1256,
-            "YMax": 245
+            "YMax": 134
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
       },
       "CheckpointsSeen": [
         "erd-field-filter"
       ]
-    },
-    {
-      "Instruction": "The header Filters button was clicked and the left Entity Filters panel is now visible (it was hidden before). The erd-filter-panel checkpoint requires toggling once more to confirm it flips back, so ",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Toggle Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-entity-admin-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 1166,
-            "YMin": 212,
-            "XMax": 1256,
-            "YMax": 245
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
-      }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/ERD",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "erd-filter-panel"
   ]
 }

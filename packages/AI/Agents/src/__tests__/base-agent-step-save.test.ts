@@ -649,7 +649,9 @@ describe('BaseAgent.compactMessage (AI Summary) — shared prompt runner, tree b
         originalLength: 950,
       },
       {
-        agent: { ID: 'a1', Name: 'TestAgent' },
+        agent: { ID: 'a1', Name: 'TestAgent', RedactionModeID: 'agent-mode' },
+        piiPolicy: 'Pseudonymize',
+        conversationId: 'summary-scope',
         contextUser: ctx,
         conversationMessages: [],
       },
@@ -658,6 +660,9 @@ describe('BaseAgent.compactMessage (AI Summary) — shared prompt runner, tree b
     await pending();
 
     expect(executePromptMock).toHaveBeenCalledOnce();
+    expect(executePromptMock.mock.calls[0][0]).toMatchObject({
+      agentId: 'a1', agent: { RedactionModeID: 'agent-mode' }, piiPolicy: 'Pseudonymize', conversationId: 'summary-scope',
+    });
     expect(summaryText).toContain('Concise summary of tool output.');
     expect(step.StepType).toBe('Compaction');
     expect(step.StepNumber).toBe(1);

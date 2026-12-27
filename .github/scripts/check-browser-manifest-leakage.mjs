@@ -61,9 +61,8 @@
  * `package.json`. The bounded direct-dependency check below closes that hole for the two
  * bootstrap manifests without walking a 107-node graph.
  *
- * On PR-filtered CI runs the manifests are not regenerated, so a PR can introduce a poisoned
- * edge while leaving a stale-but-clean manifest untouched. That is why `test.yml` runs this
- * gate a SECOND time on the full-suite path, after the build has regenerated the manifests and
+ * A PR can introduce a poisoned edge while leaving a stale-but-clean manifest untouched. That is
+ * why `test.yml` runs this gate a SECOND time, after the build has regenerated the manifests and
  * before the freshness gate reports the same problem as an opaque diff.
  *
  * Usage:  node .github/scripts/check-browser-manifest-leakage.mjs [--json]

@@ -538,9 +538,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-consult', {
             CreatedConversationIds: [],
         };
     },
-    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+    ResourceTeardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         const fx = consultFixture;
-        consultFixture = undefined;
         activeScriptState = undefined;
         if (!fx) {
             return;
@@ -548,6 +547,17 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-consult', {
         fx.RestoreConversationNaming();
         fx.Llm.Reset();
         fx.RestoreLlm();
+        if (ctx.PreserveData) {
+            consultFixture = undefined;
+        }
+    },
+    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        const fx = consultFixture;
+        consultFixture = undefined;
+        activeScriptState = undefined;
+        if (!fx) {
+            return;
+        }
 
         const rv = RunView.FromMetadataProvider(ctx.Provider);
 

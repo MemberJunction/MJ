@@ -964,3 +964,12 @@ sidecar-dependent scripts (`cross-server-invalidation-tests.ts`, `agent-memory-t
   [`packages/TestingFramework/README.md`](../packages/TestingFramework/README.md) — the
   `TestType` / `Test` / `TestSuite` / `TestRun` model shared by every test type (agent evals,
   computer use, integration).
+- **Related CI, Release & Operations Guides:**
+  [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) ·
+  [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) ·
+  [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) ·
+  [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md).
+- **Related AI & Agent Guides:**
+  [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) ·
+  [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) ·
+  [Predictive Studio Guide](PREDICTIVE_STUDIO_GUIDE.md).

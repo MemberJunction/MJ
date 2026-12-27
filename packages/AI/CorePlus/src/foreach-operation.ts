@@ -108,6 +108,7 @@ export interface ForEachOperation {
 
     /** Execute sub-agent per iteration */
     subAgent?: {
+        subGraph?: import('./task-graph/task-graph-spec').FlowSubGraphReference;
         name: string;
         message: string;
         templateParameters?: Record<string, string>;

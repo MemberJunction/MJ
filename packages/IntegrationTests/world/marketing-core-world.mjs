@@ -1,3 +1,4 @@
+// @world-module core-mj/marketing-core
 /**
  * Synthetic, non-PII cross-pillar world fixture for the Marketing Core integration check.
  *

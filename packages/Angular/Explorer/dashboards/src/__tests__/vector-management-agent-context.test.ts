@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
     BuildVectorAgentContext,
     ResolveSyncRow,
+    ResolveSyncTarget,
     BuildVectorNotFoundError,
     CapVectorNames,
     VECTOR_AGENT_CONTEXT_NAME_LIST_CAP,
@@ -52,6 +53,30 @@ describe('resolveSyncRow', () => {
     });
     it('errors on empty input', () => {
         expect(ResolveSyncRow('', rows).ok).toBe(false);
+    });
+});
+
+describe('ResolveSyncTarget', () => {
+    const row = (EntityDocumentID: string, EntityName: string, CanSync: boolean) =>
+        ({ EntityDocumentID, EntityName, DocumentName: `${EntityDocumentID} doc`, VectorCount: 0, Status: 'Pending' as const, CanSync });
+    const mixed = [row('CANON', 'MJ: Entities', false), row('SEARCH', 'MJ: Entities', true), row('GRAPH', 'MJ: Graph Concepts', false)];
+
+    it('passes over a document that cannot be synced when the entity has one that can', () => {
+        const r = ResolveSyncTarget('MJ: Entities', mixed);
+        expect(r.ok && r.value.EntityDocumentID).toBe('SEARCH');
+    });
+
+    it('says why when every match has no vector index', () => {
+        for (const input of ['MJ: Graph Concepts', 'CANON']) {
+            const r = ResolveSyncTarget(input, mixed);
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('no vector index');
+        }
+    });
+
+    it('keeps the not-found error for an unknown name', () => {
+        const r = ResolveSyncTarget('nope', mixed);
+        expect(!r.ok && r.error).toContain('No vector entity document matches');
     });
 });
 

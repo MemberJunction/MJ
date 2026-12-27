@@ -445,9 +445,9 @@ describe('AntigravityCliAdapter', () => {
             {
                 Type: 'usage',
                 InputTokens: 500,
-                OutputTokens: 110,
+                OutputTokens: 155,
                 PromptTokens: 500,
-                CompletionTokens: 110,
+                CompletionTokens: 155,
                 ThinkingTokens: 45,
                 CostUsd: 0.042,
             },
@@ -730,9 +730,9 @@ describe('AntigravityCloudAdapter — bounded-poll, adaptive-wake handoff & resu
         expect(events).toContainEqual({
             Type: 'usage',
             InputTokens: 820,
-            OutputTokens: 190,
+            OutputTokens: 255,
             PromptTokens: 820,
-            CompletionTokens: 190,
+            CompletionTokens: 255,
             ThinkingTokens: 65,
             CostUsd: 0.031,
         });
@@ -1099,6 +1099,69 @@ describe('ClaudeCodeCloudAdapter — Managed Sessions, Cancellation & Error Hand
             expect(errEvents[0].Error).toContain('HTTP 503');
             expect(errEvents[0].Error).toContain('Upstream sandbox capacity exhausted');
         }
+    });
+
+    it('reads usage.output_tokens_details.thinking_tokens first (including 0) before falling back to usage.thinking_tokens', async () => {
+        const makeCompletedTransport = (usage: CloudJsonObject): MockCloudHttpTransport =>
+            new MockCloudHttpTransport((req) => {
+                if (req.Method === 'POST' && req.Url === DEFAULT_CLAUDE_CLOUD_API_URL) {
+                    return jsonHttpResponse({ id: 'sess_think_1', status: 'idle' });
+                }
+                return jsonHttpResponse({
+                    id: 'sess_think_1',
+                    status: 'completed',
+                    content: [{ id: 't1', type: 'text', text: '{"taskComplete":true,"message":"done","reasoning":"ok"}' }],
+                    usage,
+                });
+            });
+
+        const detailsAdapter = new ClaudeCodeCloudAdapter(
+            makeCompletedTransport({
+                input_tokens: 300,
+                output_tokens: 120,
+                output_tokens_details: { thinking_tokens: 55 },
+                thinking_tokens: 99,
+            }),
+        );
+        await detailsAdapter.StartSession({
+            Executor: NOOP_CLOUD_EXECUTOR,
+            WorkspacePath: 'cloud://claude-ws',
+            Environment: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const detailsEvents = await collectEvents(detailsAdapter.RunTurn('Check nested thinking'));
+        expect(detailsEvents).toContainEqual({
+            Type: 'usage',
+            InputTokens: 300,
+            OutputTokens: 120,
+            PromptTokens: 300,
+            CompletionTokens: 120,
+            ThinkingTokens: 55,
+            CostUsd: undefined,
+        });
+
+        const zeroDetailsAdapter = new ClaudeCodeCloudAdapter(
+            makeCompletedTransport({
+                input_tokens: 200,
+                output_tokens: 80,
+                output_tokens_details: { thinking_tokens: 0 },
+                thinking_tokens: 40,
+            }),
+        );
+        await zeroDetailsAdapter.StartSession({
+            Executor: NOOP_CLOUD_EXECUTOR,
+            WorkspacePath: 'cloud://claude-ws',
+            Environment: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const zeroEvents = await collectEvents(zeroDetailsAdapter.RunTurn('Check explicit zero'));
+        expect(zeroEvents).toContainEqual({
+            Type: 'usage',
+            InputTokens: 200,
+            OutputTokens: 80,
+            PromptTokens: 200,
+            CompletionTokens: 80,
+            ThinkingTokens: 0,
+            CostUsd: undefined,
+        });
     });
 });
 

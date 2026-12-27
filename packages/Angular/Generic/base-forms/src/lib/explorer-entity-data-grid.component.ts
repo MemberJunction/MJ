@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ViewChild, ElementRef, ChangeDetectorRef, NgZone, AfterViewInit, OnDestroy, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, RunViewParams } from '@memberjunction/core';
 import { FormRecordRefreshCoordinator } from './form-record-refresh.coordinator';
 import {
     EntityDataGridComponent,
@@ -36,6 +36,7 @@ type GridUserFilter = CompositeFilterDescriptor | null;
              GridState to manage — suppress the "Manage Columns" chooser (AllowColumnToggle=false). -->
         <mj-entity-data-grid
             #innerGrid
+            [Provider]="Provider"
             [Params]="Params"
             [Columns]="Columns"
             [GridState]="GridState"
@@ -97,6 +98,7 @@ export class ExplorerEntityDataGridComponent implements AfterViewInit, OnDestroy
     private destroy$ = new Subject<void>();
 
     // Pass-through inputs from EntityDataGridComponent
+    @Input() Provider: IMetadataProvider | null = null;
     @Input() Params: RunViewParams | null = null;
     @Input() NewRecordValues: Record<string, unknown> = {};
     @Input() AllowLoad: boolean = true;

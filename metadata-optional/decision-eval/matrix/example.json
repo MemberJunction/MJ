@@ -10,7 +10,7 @@
     "Pass the copy with --matrix. As committed, no cell pins a model, so every cell runs whatever the",
     "decision prompt selects and the Jev and LLM Decision cells are the same measurement; the generator warns.",
     "",
-    "Optional per cell: promptName (default 'Default Decision'); failover (default false when the cell pins",
+    "Optional per cell: promptName (default 'Calibrated Decision'); failover (default false when the cell pins",
     "a model or vendor); inputPricePer1M / outputPricePer1M in USD (the dry-run cost estimate only).",
     "temperature and seed are accepted and recorded, but the decision path does not pass them to the model:",
     "the driver records them as not applied.",

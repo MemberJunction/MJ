@@ -1,13 +1,15 @@
 @if (Row) {
-  <div class="detail-header">
-    <div class="detail-title">
-      <span class="connector">{{ Row.Connector }}</span>
-      <span class="run-time">{{ Row.StartedAt ? (Row.StartedAt | date: 'd MMM y, HH:mm') : '' }}</span>
+  @if (ShowHeader) {
+    <div class="detail-header">
+      <div class="detail-title">
+        <span class="connector">{{ Row.Connector }}</span>
+        <span class="run-time">{{ Row.StartedAt ? (Row.StartedAt | date: 'd MMM y, HH:mm') : '' }}</span>
+      </div>
+      <button mjButton Variant="icon" type="button" class="close-button" AriaLabel="Close" title="Close" (click)="RequestClose()">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
     </div>
-    <button mjButton Variant="icon" type="button" class="close-button" AriaLabel="Close" title="Close" (click)="RequestClose()">
-      <i class="fa-solid fa-xmark"></i>
-    </button>
-  </div>
+  }
 
   @if (Row.Analytics; as analytics) {
     <div class="detail-meta">
@@ -26,8 +28,8 @@
         <div class="stat" data-stat="rate-limit"><span class="stat-value">{{ analytics.Http.RateLimitHits | number }}</span><span class="stat-label">Rate-limit hits</span></div>
         <div class="stat" data-stat="retry-after"><span class="stat-value">{{ analytics.Http.RetryAfterSeen | number }}</span><span class="stat-label">Retry-After seen</span></div>
         <div class="stat" data-stat="auth"><span class="stat-value">{{ analytics.Http.AuthFailures | number }}</span><span class="stat-label">Auth failures</span></div>
-        <div class="stat" data-stat="p50"><span class="stat-value">{{ analytics.Http.ResponseTimeP50Ms === null ? '—' : (analytics.Http.ResponseTimeP50Ms | number) + ' ms' }}</span><span class="stat-label">Response p50</span></div>
-        <div class="stat" data-stat="p95"><span class="stat-value">{{ analytics.Http.ResponseTimeP95Ms === null ? '—' : (analytics.Http.ResponseTimeP95Ms | number) + ' ms' }}</span><span class="stat-label">Response p95</span></div>
+        <div class="stat" data-stat="p50"><span class="stat-value">{{ analytics.Http.ResponseTimeP50Ms == null ? '—' : (analytics.Http.ResponseTimeP50Ms | number) + ' ms' }}</span><span class="stat-label">Response p50</span></div>
+        <div class="stat" data-stat="p95"><span class="stat-value">{{ analytics.Http.ResponseTimeP95Ms == null ? '—' : (analytics.Http.ResponseTimeP95Ms | number) + ' ms' }}</span><span class="stat-label">Response p95</span></div>
       </div>
       @if (StatusCounts.length > 0) {
         <div class="status-codes">

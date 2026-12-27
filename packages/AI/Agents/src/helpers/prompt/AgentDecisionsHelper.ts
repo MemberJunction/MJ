@@ -612,6 +612,8 @@ export class AgentDecisionsHelper {
                 return 'the run was cancelled before they were asked';
             case 'failure':
                 return 'the run failed before they were asked';
+            case 'awaiting_feedback':
+                return 'the run paused awaiting feedback before they were asked';
             default:
                 return 'the run ended before they were asked';
         }

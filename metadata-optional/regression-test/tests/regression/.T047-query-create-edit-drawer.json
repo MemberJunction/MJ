@@ -35,7 +35,7 @@
         "goal-completion": 0.7,
         "url-match": 0.3
       },
-      "ReplayScript": "@file:regression/scripts/t047-query-create-edit-drawer.json"
+      "ReplayScript": "@file:regression/scripts/t047-query-createedit-drawer.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,query",
@@ -52,7 +52,7 @@
     "ID": "B50D12CB-A301-4000-A315-3DF2B8D52D30"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.758Z",
-    "checksum": "cbb78b155b57ea31f473bbc869c992155f2b6e53dc18f8bf549c0c416fbe9755"
+    "lastModified": "2026-12-27T00:23:09.458Z",
+    "checksum": "34bd718c5f20445bd87688e71f13340896e2ae13742cc781359101d91c61e334"
   }
 }

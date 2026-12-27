@@ -153,7 +153,7 @@ An Open App extends the core agent in two places, without core knowing about it:
 
 Open Apps extend the Chief of Staff strictly through **typed domain actions** bound to skills (zero raw SQL or generic CRUD, enforced by the `agent-skill-governance` repo standard) and optional `Briefing`-role actions (`AISkillAction.Role = 'Briefing'`, `ExposeToModel = 0`) that `Assemble My Briefing` runs in parallel in a single call. For example:
 - **BizApps Tasks** (`bizapps-tasks`) ships `Chief of Staff Tasks & To-dos`, `Work reports`, and `Chief of Staff Meetings & Transcripts`, plus offered rhythm templates (`tasks-daily-triage`, `tasks-weekly-review`, `daily-15five`).
-- **BizApps Planning** (`bizapps-planning`) ships `Strategic Plan & OKRs` (bundling `Align Strategic Planning Coach` as a sub-agent under the Chief of Staff's policy ceiling), `Huddles`, and `Planning Administration`, plus offered planning rhythm templates.
+- **BizApps Planning** (`bizapps-planning`) ships `Strategic Plan & OKRs` (bundling `Strategic Planning Coach` as a sub-agent under the Chief of Staff's policy ceiling), `Huddles`, and `Planning Administration`, plus offered planning rhythm templates.
 
 ### Personal Agent Instances & Prototype Inheritance
 
@@ -195,4 +195,19 @@ All three actions declare `AuthorizesCaller = true`, extend `BaseUserViewAction`
 6. **Mandatory Dry-Run `RunView` & Navigation Outputs:** Executes a `MaxRows: 1` dry-run `RunView` against the compiled filter, `OrderBy`, and `AlternateBaseView` before calling `.Save()` (aborting with `ResultCode: 'INVALID_FILTER'` on failure). Successful mutations emit `ViewID`, `ViewName`, `EntityName`, `ViewTypeName`, `SampleTotalRowCount`, `DeepLinkUrl` (`/app/data-explorer?entity=...&viewId=...`), `DirectViewUrl` (`/resource/view/...`), and `OpenResourceCommand`.
 
 See [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md), [Filter Builder & Evaluation](FILTER_BUILDER_AND_EVALUATION.md), and [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) for the underlying filter compilation, FLS, and base-view contracts.
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring custom agents
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Security seams, configuration cascade, and governance
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — Extending `BaseAgent` and custom step handlers
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Role permissions and prototype inheritance
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Full guide to the Chief of Staff agent
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Work surfaces, inbound channels, and primary thread architecture
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled and recurring agent runs
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime
+- [`@memberjunction/ai-agent-manager` README](../packages/AI/AgentManager/README.md) — Agent management and lifecycle services
+- [`@memberjunction/ai-agents-client` README](../packages/AI/AgentsClient/README.md) — Client-side agent execution and streaming helpers
 

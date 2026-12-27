@@ -276,3 +276,13 @@ Alternate base views inherit the parent entity's security boundaries with zero d
 - **Isolated fingerprints**: `LocalCacheManager.GenerateRunViewFingerprint` and `GenericDatabaseProvider.buildSingleFlightRunViewKey` append `|abv:<lowercased-name>` when `AlternateBaseView` is active, ensuring cached results for `Active` never collide with `BaseView` or another alternate view.
 - **Narrowing segment classification**: `LocalCacheManager.hasNarrowingSegment` classifies `abv:<name>` as a narrowing segment so in-memory smart-cache filtering never serves unfiltered `BaseView` rows to an `AlternateBaseView` request.
 - **Invalidation**: Saving or deleting a record on the parent entity invalidates both the canonical `BaseView` cache and all `Default`-policy alternate base view caches for that entity.
+
+---
+
+## Related Guides & Package References
+
+- [Binary Fields Guide](BINARY_FIELDS_GUIDE.md) — Keeping large binary columns out of default views
+- [Soft Deletes Guide](SOFT_DELETES_GUIDE.md) — How soft-delete filtering applies to alternate views
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Exposing external projections through entity views
+- [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) — Declaring `MJ: Entity Alternate Base Views` metadata
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunViewParams.AlternateBaseView` API

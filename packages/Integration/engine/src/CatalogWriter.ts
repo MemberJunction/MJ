@@ -251,7 +251,7 @@ async function viewRows<T>(
     // writer is the read on that path. With it here, fields created 207 -> 0 and updated 0 -> 76, and
     // unresolved objects 34 -> 4 — the 4 that genuinely carry no key.
     const res = await rv.RunView<BaseEntity>(
-        { EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object', BypassCache: true, Telemetry: CATALOG_READ_TELEMETRY },
+        { EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true, Telemetry: CATALOG_READ_TELEMETRY },
         contextUser);
     // A failed read is an ERROR, never an empty catalog. Returning [] here was read by every
     // consumer as "this object has no fields": the classifier then reported every object
@@ -287,7 +287,7 @@ async function keyedOwnerIDs(
         const res = await rv.RunView<Record<string, unknown>>(
             {
                 EntityName: entityName, ExtraFilter: `${ownerColumn} IN (${list})`, Fields: [ownerColumn, 'IsPrimaryKey'],
-                ResultType: 'simple', BypassCache: true, Telemetry: CATALOG_READ_TELEMETRY,
+                ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true, Telemetry: CATALOG_READ_TELEMETRY,
             },
             contextUser);
         if (!res?.Success) {

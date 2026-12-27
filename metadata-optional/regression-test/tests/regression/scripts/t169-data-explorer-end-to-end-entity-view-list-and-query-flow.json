@@ -3,26 +3,49 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "353e968a",
-  "RecordedAt": "2026-12-13T23:48:02.721Z",
+  "RecordedAt": "2026-12-27T03:22:57.021Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I'm on the Data Explorer home. The left rail has a filter box for entities. I'll type the entity name into it to surface 'MJ: AI Models'.",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I should click 'Not now' (index 65) to dismiss it first.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I need to select 'MJ: AI Models' from the persistent left navigation rail. I will type 'MJ: AI Models' into the filter textbox (index 14).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
-        "Text": "AI Models",
+        "Text": "MJ: AI Models",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter 746 entities or views...",
+          "Name": "Filter 832 entities or views...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 10,
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The left rail filter shows 'AI Models' under 'AI' at index 25. I will click it to open MJ: AI Models.",
+      "Instruction": "The left rail filter shows 'AI Models' under 'AI' (index 26). I will click it to open the 'MJ: AI Models' workspace grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -67,7 +90,7 @@
       }
     },
     {
-      "Instruction": "The MJ: AI Models grid is loaded. I need to switch the View Type to Chart. Following the instruction to click the View Type dropdown button as the only action of this step, I will click index 32 ('Gri",
+      "Instruction": "The MJ: AI Models grid has finished loading (310 records). I will now click the View Type dropdown ('Grid View', index 34) as the only action of this step, following the instructions.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -92,7 +115,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click 'Chart' at index 38 to switch to Chart view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Chart' (index 40) to switch to Chart view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -117,7 +140,7 @@
       }
     },
     {
-      "Instruction": "Chart view is active, showing a bar chart. I need to switch it to a Pie chart, so I will click 'Chart Studio' (index 38) to open the chart settings.",
+      "Instruction": "The Chart view has loaded as a bar chart. There is a 'Working with a Record' guided tour popup blocking the legend area, so I will dismiss it by clicking 'Not now' (index 62). I will also click 'Confi",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -125,13 +148,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Chart studio settings",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[1]/div[2]/button[4]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1135,
-            "YMin": 212,
-            "XMax": 1268,
-            "YMax": 245
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -142,7 +166,7 @@
       }
     },
     {
-      "Instruction": "Chart Configuration is open. I will click 'Pie' (index 48) to switch the chart type to Pie.",
+      "Instruction": "The Chart view has loaded as a bar chart. There is a 'Working with a Record' guided tour popup blocking the legend area, so I will dismiss it by clicking 'Not now' (index 62). I will also click 'Confi",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -150,92 +174,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Pie",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/aside[1]/div[2]/mj-chart-view-prop-sheet[1]/div[1]/div[1]/div[1]/button[7]",
-          "Scope": "complementary:Chart Configuration",
+          "Name": "Configure view settings (columns, filters, sorting)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 957,
-            "YMin": 443,
-            "XMax": 1052,
-            "YMax": 488
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
-      }
-    },
-    {
-      "Instruction": "The Chart Configuration popover is open and covering the legend items, causing the click on the second legend item to fail. I will close the Chart Configuration popover first using index 49.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Close Chart Configuration",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/aside[1]/div[1]/button[1]",
-          "Scope": "complementary:Chart Configuration",
-          "BoundingBox": {
-            "XMin": 1231,
-            "YMin": 275,
-            "XMax": 1255,
-            "YMax": 299
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
-      }
-    },
-    {
-      "Instruction": "The Chart Configuration popover is closed and the legend items are now uncovered. I will click 'LLM: 216 (72%)' (index 40) and 'Realtime: 19 (6%)' (index 41) to open color-matched multi-tab drill-down",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "LLM: 216 (72%)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/button[1]",
-          "Scope": "list:Chart legend",
-          "BoundingBox": {
-            "XMin": 1047,
-            "YMin": 270,
-            "XMax": 1260,
-            "YMax": 296
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
-      }
-    },
-    {
-      "Instruction": "The Chart Configuration popover is closed and the legend items are now uncovered. I will click 'LLM: 216 (72%)' (index 40) and 'Realtime: 19 (6%)' (index 41) to open color-matched multi-tab drill-down",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Realtime: 19 (6%)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/button[2]",
-          "Scope": "list:Chart legend",
-          "BoundingBox": {
-            "XMin": 1047,
-            "YMin": 300,
-            "XMax": 1260,
-            "YMax": 325
+            "XMin": 440,
+            "YMin": 116,
+            "XMax": 472,
+            "YMax": 148
           }
         }
       },
@@ -245,7 +190,107 @@
       }
     },
     {
-      "Instruction": "The two color-matched drill-down tabs ('AI Model Type: LLM (216)' and 'AI Model Type: Realtime (19)') are open beneath the chart. Now I need to switch back to Grid view. Following the instruction to c",
+      "Instruction": "I am in the Chart Studio panel. I will click 'Pie' (index 60) in the Chart Type Gallery to switch from Bar to Pie chart, and then click 'Save Default Layout' (index 73) to apply the change and close t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pie",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[2]/mj-chart-view-prop-sheet[1]/div[1]/div[1]/div[1]/button[7]",
+          "BoundingBox": {
+            "XMin": 277,
+            "YMin": 477,
+            "XMax": 562,
+            "YMax": 522
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
+      }
+    },
+    {
+      "Instruction": "I am in the Chart Studio panel. I will click 'Pie' (index 60) in the Chart Type Gallery to switch from Bar to Pie chart, and then click 'Save Default Layout' (index 73) to apply the change and close t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Default Layout",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 673,
+            "XMax": 201,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Pie chart is now displayed with its legend items. I will click two numbered legend items ('Decision: 14' at index 45 and 'Realtime: 22' at index 49) to confirm color-matched multi-tab drill-down t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Decision: 14",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[1]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-chart-data-renderer[1]/mj-donut-chart[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[2]/button[1]",
+          "Scope": "group:Chart legend",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 683,
+            "XMax": 406,
+            "YMax": 707
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
+      }
+    },
+    {
+      "Instruction": "The Pie chart is now displayed with its legend items. I will click two numbered legend items ('Decision: 14' at index 45 and 'Realtime: 22' at index 49) to confirm color-matched multi-tab drill-down t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Realtime: 22",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[1]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-chart-data-renderer[1]/mj-donut-chart[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[2]/button[5]",
+          "Scope": "group:Chart legend",
+          "BoundingBox": {
+            "XMin": 769,
+            "YMin": 683,
+            "XMax": 857,
+            "YMax": 707
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Both color-matched drill-down tabs ('Decision (14)' and 'Realtime (22)') are open beneath the Pie chart, confirming the multi-tab drill-down works. Next, I will switch back to Grid view by clicking th",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -270,7 +315,7 @@
       }
     },
     {
-      "Instruction": "The View Type dropdown is open. I will click 'Grid' (index 33) to switch back to Grid view.",
+      "Instruction": "The View Type dropdown is open. I will click 'Grid' (index 34) to switch back to Grid view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -295,7 +340,7 @@
       }
     },
     {
-      "Instruction": "We are back in Grid view. I will select the first data row ('Eleven Labs', index 48) by clicking the extracted row directly as instructed.",
+      "Instruction": "We are back in Grid view for MJ: AI Models. I will select the first row ('Eleven Labs', index 41) by clicking the extracted row directly.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -303,13 +348,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Eleven Labs\n10\n1\n$5.00\nTTS\nEleven Labs\n—",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "Eleven Labs\nTTS\nEleven Labs\n10\n1\n5\n—\n✓",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[2]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:AI Models — Grid view",
           "BoundingBox": {
-            "XMin": 288,
-            "YMin": 320,
-            "XMax": 1278,
-            "YMax": 360
+            "XMin": 289,
+            "YMin": 294,
+            "XMax": 1209,
+            "YMax": 334
           }
         }
       },
@@ -320,7 +366,7 @@
       }
     },
     {
-      "Instruction": "The row 'Eleven Labs' is selected. I will click 'Add selected records to a list' (index 46) in the toolbar to add it to a list.",
+      "Instruction": "One row ('Eleven Labs') is selected and its detail inspector drawer is open on the right, but there is no 'Add to List' button visible in the toolbar. I will click 'Select multiple rows' (index 37) to",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -328,14 +374,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Add selected records to a list",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[4]",
-          "Scope": "toolbar:Grid actions",
+          "Name": "Select multiple rows",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "toolbar:Grid controls",
           "BoundingBox": {
-            "XMin": 785,
-            "YMin": 222,
-            "XMax": 816,
-            "YMax": 252
+            "XMin": 442,
+            "YMin": 210,
+            "XMax": 530,
+            "YMax": 243
           }
         }
       },
@@ -346,7 +392,33 @@
       }
     },
     {
-      "Instruction": "The Manage Lists modal is open and shows 'No lists yet'. I will click '+ Create List' (index 83) to create a new list named 'E2E Cross-Surface Models'.",
+      "Instruction": "Multi-select mode revealed the 'Add to List' button (index 62) at the bottom of the grid with 1 record ('Eleven Labs') selected. I will click 'Add to List' to open the dialog and add it to a list.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add to List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-bulk-action-bar[1]/div[1]/div[2]/button[2]",
+          "Scope": "toolbar:Bulk row actions",
+          "BoundingBox": {
+            "XMin": 616,
+            "YMin": 630,
+            "XMax": 739,
+            "YMax": 663
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Add 1 record to Lists' dialog is open and shows 'No lists yet'. I will click '+ Create List' (index 75) to create a new list named 'E2E Cross-Surface Models'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -355,7 +427,7 @@
         "Target": {
           "Role": "button",
           "Name": "Create List",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/mj-empty-state[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/mj-empty-state[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 569,
             "YMin": 482,
@@ -371,7 +443,7 @@
       }
     },
     {
-      "Instruction": "The Create New List form is open. I will type 'E2E Cross-Surface Models' into the List name field (index 83) and click 'Create List' (index 86).",
+      "Instruction": "The Create New List form is open. I will type 'E2E Cross-Surface Models' into the 'List name *' textbox (index 75) and then click 'Create List' (index 78).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "type",
@@ -380,7 +452,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "List name *",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/div[2]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/div[2]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 360,
             "YMin": 336,
@@ -396,7 +468,7 @@
       }
     },
     {
-      "Instruction": "The Create New List form is open. I will type 'E2E Cross-Surface Models' into the List name field (index 83) and click 'Create List' (index 86).",
+      "Instruction": "The Create New List form is open. I will type 'E2E Cross-Surface Models' into the 'List name *' textbox (index 75) and then click 'Create List' (index 78).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -405,7 +477,7 @@
         "Target": {
           "Role": "button",
           "Name": "Create List",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/div[2]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-list-management-dialog[1]/div[1]/div[1]/div[4]/div[2]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 717,
             "YMin": 524,
@@ -420,7 +492,7 @@
       }
     },
     {
-      "Instruction": "The new list 'E2E Cross-Surface Models' is created and selected. I will click 'Apply Changes' (index 85) to add 'Eleven Labs' to the list.",
+      "Instruction": "The 'E2E Cross-Surface Models' list has been created and is already selected in the modal. I will click 'Apply Changes' (index 77) to add the 'Eleven Labs' record to this list.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -429,7 +501,7 @@
         "Target": {
           "Role": "button",
           "Name": "Apply Changes",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-list-management-dialog[1]/div[1]/div[1]/div[5]/div[2]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-list-management-dialog[1]/div[1]/div[1]/div[5]/div[2]/button[2]",
           "BoundingBox": {
             "XMin": 785,
             "YMin": 553,
@@ -445,7 +517,32 @@
       }
     },
     {
-      "Instruction": "The Manage Lists modal has closed after applying changes. Next, I need to click the 'Lists' tab (index 6) in Data Explorer's top navigation bar to verify the 'E2E Cross-Surface Models' list appears wi",
+      "Instruction": "The 'Add 1 record to Lists' modal has closed, indicating 'Eleven Labs' was added to 'E2E Cross-Surface Models'. Next, I will click 'More navigation items' (index 7) in the top navigation bar to find a",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 616,
+            "YMin": 13,
+            "XMax": 733,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown menu is open showing 'Lists' (index 8). I will click 'Lists' to navigate to the Lists tab and verify 'E2E Cross-Surface Models' and its added 'Eleven Labs' record.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -454,12 +551,12 @@
         "Target": {
           "Role": "link",
           "Name": "Lists",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 616,
-            "YMin": 13,
-            "XMax": 704,
-            "YMax": 47
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
           }
         }
       },
@@ -473,7 +570,7 @@
       }
     },
     {
-      "Instruction": "The 'E2E Cross-Surface Models' list is visible with '1 item' (non-zero item count). I will click it (index 26) to open it and confirm the added AI Model record ('Eleven Labs') appears.",
+      "Instruction": "We are on the Lists Hub and 'E2E Cross-Surface Models' appears with '1 item'. I will click the list card (index 27) to open it and confirm the added AI Model record ('Eleven Labs') appears.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -499,7 +596,7 @@
       }
     },
     {
-      "Instruction": "The 'E2E Cross-Surface Models' list is open and shows the added AI Model record 'Eleven Labs'. Next, I will click the 'Views' tab (index 4) in Data Explorer's top navigation bar to open the Views Libr",
+      "Instruction": "The 'E2E Cross-Surface Models' list is open and confirms the added AI Model record ('Eleven Labs') appears (1 row). Next, I will click the 'Views' tab (index 5) in Data Explorer's top navigation bar t",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -527,7 +624,7 @@
       }
     },
     {
-      "Instruction": "The Views Library shows '0 of 0 views' and 'No Saved Views Yet'. To verify saved views render, preview one, and click 'Open in Data Explorer', we need a saved view. I will click '+ New View' (index 13",
+      "Instruction": "The Views Library loaded and shows 'No Saved Views Yet' (0 of 0 views). I will click '+ New View' (index 15) to create a saved view so I can preview it and open it in Data Explorer with ?entity= and ?",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -536,7 +633,7 @@
         "Target": {
           "Role": "button",
           "Name": "New View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 1141,
             "YMin": 101,
@@ -552,7 +649,7 @@
       }
     },
     {
-      "Instruction": "The Create New View modal is open with 'Access Control Rules' selected. I will click 'Open in Data Explorer' (index 28) so I can create and save a view, then return to the Views tab to preview and re-",
+      "Instruction": "The Create New View modal is open with 'Access Control Rules' selected. I will click 'Open in Data Explorer' (index 30) to open that entity in Data Explorer so I can save a view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -581,7 +678,7 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer on Access Control Rules. I will click 'Configure view settings' (index 29) to open the view configuration panel and save a named view.",
+      "Instruction": "We are on MJ: Access Control Rules in Data Explorer. I need to open the Configure View panel to create and save a new named view so it appears in the Views Library.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Access Control Rules",
       "Action": {
         "Method": "click",
@@ -589,7 +686,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Configure view settings (columns, filters, sorting)",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 440,
@@ -606,7 +703,7 @@
       }
     },
     {
-      "Instruction": "The Configure View panel is open on 'Personal Default Layout'. I will click '+ Save as New Named View' (index 48) to switch to the named view creation tab.",
+      "Instruction": "The Configure View panel is open on 'Personal Default Layout'. I will click the '+ Save as New Named View' tab (index 41) to create a named saved view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Access Control Rules",
       "Action": {
         "Method": "click",
@@ -631,7 +728,7 @@
       }
     },
     {
-      "Instruction": "The '+ Save as New Named View' tab is active with the name 'My Access Control Rules View' pre-filled. I will click '+ Create View' (index 65) to save the view.",
+      "Instruction": "The 'Save as New Named View' tab is active with the name 'My Access Control Rules View' already filled in. I will click '+ Create View' (index 59) to save this view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Access Control Rules",
       "Action": {
         "Method": "click",
@@ -656,7 +753,7 @@
       }
     },
     {
-      "Instruction": "The view 'My Access Control Rules View' has been created and is now active. Next, I will click the 'Views' tab (index 4) in Data Explorer's top navigation bar to verify it appears in the Views Library",
+      "Instruction": "My Access Control Rules View has been saved and is now active in the view selector. Next, I will click the 'Views' tab (index 5) in Data Explorer's top navigation bar to verify the saved view appears ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Access Control Rules&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -684,7 +781,7 @@
       }
     },
     {
-      "Instruction": "We are on the Saved Views page and it still shows '0 of 0 views'. I will click the 'Refresh' button (index 12) to reload the saved views list and see if 'My Access Control Rules View' appears.",
+      "Instruction": "The Views Library still shows '0 of 0 views' ('No Saved Views Yet') after navigating back from creating 'My Access Control Rules View'. I will click the 'Refresh' button (index 14) to reload the saved",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -709,7 +806,7 @@
       }
     },
     {
-      "Instruction": "The Views Library now renders 'My Access Control Rules View' (1 of 1 views). I will click the view card (index 30) to preview it.",
+      "Instruction": "The Views Library has finished loading and now displays 'My Access Control Rules View' (1 of 1 views). I will click the view card (index 32) to preview it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -737,7 +834,7 @@
       }
     },
     {
-      "Instruction": "The preview panel for 'My Access Control Rules View' is open on the right, showing the 'Open in Data Explorer' button (index 31). I will click it to verify it re-opens cleanly in Data Explorer with UR",
+      "Instruction": "The preview pane for 'My Access Control Rules View' is open on the right. I will click 'Open in Data Explorer' (index 33) to re-open the view cleanly in Data Explorer and verify the URL contains ?enti",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views?viewId={uuid}",
       "Action": {
         "Method": "click",

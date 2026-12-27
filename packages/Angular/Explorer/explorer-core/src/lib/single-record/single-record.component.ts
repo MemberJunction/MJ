@@ -7,6 +7,7 @@ import { GetDeletedRecordFromEvent, NavigationService, RecentAccessService, Reco
 import { MJEvent, MJGlobal } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import type { RecordCommentDeepLink } from '../resource-wrappers/record-comment-deep-link';
 
 /**
  * Explorer-side host for a single entity record in the main tab area.
@@ -38,6 +39,21 @@ export class SingleRecordComponent extends BaseAngularComponent implements OnDes
    * {@link SwitchFormMode} so the host's unsaved-work guard applies.
    */
   @Input() public FormMode: EntityFormMode = 'default';
+
+  private _commentDeepLink: RecordCommentDeepLink | null = null;
+
+  /**
+   * Optional comment-thread deep link forwarded to `<mj-entity-form-host>`
+   * (`conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`).
+   */
+  @Input()
+  public set CommentDeepLink(value: RecordCommentDeepLink | null) {
+    this._commentDeepLink = value ?? null;
+    this.forwardCommentDeepLink();
+  }
+  public get CommentDeepLink(): RecordCommentDeepLink | null {
+    return this._commentDeepLink;
+  }
 
   /**
    * Re-emitted host `FormModeChange`: the mode changed inside the host — the
@@ -199,12 +215,27 @@ export class SingleRecordComponent extends BaseAngularComponent implements OnDes
    * keep publishing over the live one.
    */
   onFormCreated(form: BaseFormComponent): void {
+    this.forwardCommentDeepLink();
     this.compositionSub?.unsubscribe();
     this.compositionSub = form.CompositionChanged.subscribe((snapshot: FormCompositionSnapshot) =>
       this.CompositionChanged.emit(snapshot),
     );
     if (form.CompositionSnapshot) {
       this.CompositionChanged.emit(form.CompositionSnapshot);
+    }
+  }
+
+  /**
+   * Assigns `CommentDeepLink` onto the mounted `<mj-entity-form-host>` once available.
+   * Uses a structural extension type so this package compiles cleanly before the host's
+   * `CommentDeepLink` `@Input()` lands in `@memberjunction/ng-base-forms`.
+   */
+  private forwardCommentDeepLink(): void {
+    const host = this.formHost as
+      | (MjEntityFormHostComponent & { CommentDeepLink?: RecordCommentDeepLink | null })
+      | undefined;
+    if (host) {
+      host.CommentDeepLink = this._commentDeepLink;
     }
   }
 

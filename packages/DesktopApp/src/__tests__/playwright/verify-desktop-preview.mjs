@@ -20,12 +20,15 @@ const MIME_BY_EXT = {
 
 function startStaticServer() {
     const previewHtmlPath = resolve(pkgRoot, 'src', 'renderer', 'desktop-preview.html');
+    const previewJsPath = resolve(pkgRoot, 'src', 'renderer', 'desktop-preview.js');
     const tokensCssPath = resolve(repoRoot, 'packages', 'UI', 'primitives-core', 'styles', 'tokens.css');
     const primitivesCssPath = resolve(repoRoot, 'packages', 'UI', 'primitives-core', 'styles', 'primitives.css');
 
     const routes = new Map([
         ['/', previewHtmlPath],
+        ['/desktop-preview.js', previewJsPath],
         ['/packages/DesktopApp/src/renderer/desktop-preview.html', previewHtmlPath],
+        ['/packages/DesktopApp/src/renderer/desktop-preview.js', previewJsPath],
         ['/packages/UI/primitives-core/styles/tokens.css', tokensCssPath],
         ['/packages/UI/primitives-core/styles/primitives.css', primitivesCssPath],
     ]);

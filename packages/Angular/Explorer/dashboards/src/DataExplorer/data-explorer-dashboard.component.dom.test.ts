@@ -283,6 +283,7 @@ function fakeNavigation() {
     ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: (_tabId: string) => of({}),
     UpdateTabQueryParams: vi.fn(),
+    OpenNewEntityRecord: vi.fn<NavigationService['OpenNewEntityRecord']>(),
     SetAgentContext: vi.fn(),
     SetAgentClientTools: vi.fn<NavigationService['SetAgentClientTools']>(),
     SwitchToApp: vi.fn(async (_appId: string, _navItemName?: string) => undefined),
@@ -359,6 +360,20 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     fixture.detectChanges();
     return { fixture, settings, views, notifications, navigation, appManager, explorerState };
   }
+
+  it('passes the owning tab on both create actions after an entity deep link', async () => {
+    const { fixture, navigation } = await renderExplorer({
+      entities: [ACCOUNTS],
+      initialQueryParams: { entity: ACCOUNTS.Name },
+    });
+    const workspace = fixture.debugElement.query(el => el.name === 'mj-view-workspace').componentInstance as ViewWorkspaceStub;
+    workspace.CreateNewRecordRequested.emit(ACCOUNTS);
+    expect(navigation.OpenNewEntityRecord).toHaveBeenCalledWith(ACCOUNTS.Name, { SourceTabId: TAB_ID });
+
+    navigation.OpenNewEntityRecord.mockClear();
+    fixture.componentInstance.OnCreateNewRecord();
+    expect(navigation.OpenNewEntityRecord).toHaveBeenCalledWith(ACCOUNTS.Name, { SourceTabId: TAB_ID });
+  });
 
   it('never renders the removed legacy Dashboards moved banner on Home', async () => {
     const home = await renderExplorer();

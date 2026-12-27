@@ -1,5 +1,5 @@
 # Rendering showcase E2E: deep-link to the markdown-preview harness and confirm
-# the native renderers produce their expected output — prismjs-highlighted code,
+# the native renderers produce their expected output — pure-TS syntax highlighting,
 # the HTML->RN renderer, and the SVG charts — without a crash.
 appId: org.memberjunction.mobile
 ---
@@ -7,7 +7,7 @@ appId: org.memberjunction.mobile
 - extendedWaitUntil:
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 30000
-- openLink: "mjmobile://markdown-preview"
+- openLink: "memberjunction://markdown-preview"
 - runFlow:
     when:
       visible: "Open"
@@ -18,7 +18,7 @@ appId: org.memberjunction.mobile
     timeout: 20000
 # HTML->RN renderer output.
 - assertVisible: "HTML artifact renderer"
-# prismjs code-highlighting section.
-- assertVisible: "Code highlighting (prismjs)"
+# Native pure-TS code-highlighting section.
+- assertVisible: "Code highlighting"
 # SVG charts.
 - assertVisible: "Bar chart (react-native-svg)"

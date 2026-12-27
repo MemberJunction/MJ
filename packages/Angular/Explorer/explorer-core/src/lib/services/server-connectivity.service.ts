@@ -21,11 +21,19 @@ export class ServerConnectivityService implements OnDestroy {
   private static readonly POLL_INTERVAL_MS = 30_000;
   private static readonly FETCH_TIMEOUT_MS = 5_000;
 
+  /**
+   * Optional grace period (in milliseconds) before a WebSocket disconnect emits `false` on
+   * `IsConnected$`. Defaults to `0` (immediate notification, preserving legacy behavior).
+   * Repeated `'disconnected'` events while a grace timer is pending do not reset the timer.
+   */
+  public DisconnectGraceMs: number = 0;
+
   private readonly isConnected = new BehaviorSubject<boolean>(true);
   public readonly IsConnected$: Observable<boolean> = this.isConnected.asObservable();
 
   private healthCheckUrl: string | null = null;
   private pollingTimerId: ReturnType<typeof setTimeout> | null = null;
+  private disconnectGraceTimerId: ReturnType<typeof setTimeout> | null = null;
   private socketSubscription: Subscription | null = null;
   private boundVisibilityHandler: (() => void) | null = null;
   /**
@@ -58,6 +66,7 @@ export class ServerConnectivityService implements OnDestroy {
 
   /** Stop monitoring and clean up resources */
   public Stop(): void {
+    this.clearDisconnectGraceTimer();
     this.clearPollTimer();
     this.detachVisibilityListener();
     if (this.socketSubscription) {
@@ -96,10 +105,7 @@ export class ServerConnectivityService implements OnDestroy {
   private onSocketStateChange(state: SocketConnectionState): void {
     if (state === 'disconnected') {
       this.degraded = true;
-      if (this.isConnected.value) {
-        this.isConnected.next(false);
-        LogError('Server connectivity lost (WebSocket closed)');
-      }
+      this.scheduleDisconnectedEmission();
       this.scheduleNextPoll();
       return;
     }
@@ -107,6 +113,7 @@ export class ServerConnectivityService implements OnDestroy {
     if (state === 'connected') {
       // The only signal that ends a known outage: frames can flow again.
       this.degraded = false;
+      this.clearDisconnectGraceTimer();
       this.clearPollTimer();
       if (!this.isConnected.value) {
         this.isConnected.next(true);
@@ -124,9 +131,42 @@ export class ServerConnectivityService implements OnDestroy {
       this.scheduleNextPoll();
       return;
     }
+    this.clearDisconnectGraceTimer();
     this.clearPollTimer();
     if (!this.isConnected.value) {
       this.isConnected.next(true);
+    }
+  }
+
+  private scheduleDisconnectedEmission(): void {
+    if (!this.isConnected.value) {
+      return;
+    }
+
+    if (this.DisconnectGraceMs <= 0) {
+      this.clearDisconnectGraceTimer();
+      this.emitDisconnected();
+      return;
+    }
+
+    // Start the grace timer only once on entry into disconnected so repeated
+    // 'disconnected' samples cannot reset the timer and starve emission.
+    if (this.disconnectGraceTimerId != null) {
+      return;
+    }
+
+    this.disconnectGraceTimerId = setTimeout(() => {
+      this.disconnectGraceTimerId = null;
+      if (this.degraded) {
+        this.emitDisconnected();
+      }
+    }, this.DisconnectGraceMs);
+  }
+
+  private emitDisconnected(): void {
+    if (this.isConnected.value) {
+      this.isConnected.next(false);
+      LogError('Server connectivity lost (WebSocket closed)');
     }
   }
 
@@ -177,6 +217,7 @@ export class ServerConnectivityService implements OnDestroy {
       // 'disconnected' and raises the warning again.
       if (provider && provider.ActiveSubscriptionCount === 0) {
         this.degraded = false;
+        this.clearDisconnectGraceTimer();
         this.clearPollTimer();
         if (!this.isConnected.value) {
           this.isConnected.next(true);
@@ -213,6 +254,13 @@ export class ServerConnectivityService implements OnDestroy {
     }
   }
 
+  private clearDisconnectGraceTimer(): void {
+    if (this.disconnectGraceTimerId != null) {
+      clearTimeout(this.disconnectGraceTimerId);
+      this.disconnectGraceTimerId = null;
+    }
+  }
+
   private attachVisibilityListener(): void {
     if (typeof document === 'undefined') return;
 
@@ -232,8 +280,8 @@ export class ServerConnectivityService implements OnDestroy {
 
     if (document.hidden) {
       this.clearPollTimer();
-    } else if (!this.isConnected.value) {
-      // Tab became visible while disconnected — check immediately
+    } else if (this.degraded || !this.isConnected.value) {
+      // Tab became visible while degraded (including during disconnect grace period) or disconnected — check immediately
       this.runHealthCheck();
     }
   }

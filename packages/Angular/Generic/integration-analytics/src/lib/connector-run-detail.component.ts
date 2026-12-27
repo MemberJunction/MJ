@@ -36,6 +36,9 @@ export class ConnectorRunDetailComponent {
         return this._row;
     }
 
+    /** When false, omits the built-in title and close button (for embedded inspector tabs). */
+    @Input() ShowHeader = true;
+
     /** Emitted when the user clicks the close button. */
     @Output() CloseRequested = new EventEmitter<void>();
 

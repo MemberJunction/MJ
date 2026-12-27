@@ -20,15 +20,27 @@ function reasonOf(app) {
 }
 
 /**
- * Sorts tests (`{ Name, Apps }`) into the tests the stack can run and a `NotRun` list of
- * `{ Test, App, Reason }`. A test runs when each app it needs has the status `installed`.
- * With no app status (a stack that installs every app or stops), every test runs.
+ * Sorts tests (`{ Name, Apps, SuiteStatus, SkipReason }`) into the tests the stack can run and a
+ * `NotRun` list of `{ Test, App, Reason }`. Tests whose suite membership status is not `Active`
+ * go to `NotRun` regardless of `appsStatus`. Otherwise, a test runs when each app it needs has
+ * the status `installed` (or when `appsStatus` is absent).
  */
 export function PlanForStack(tests, appsStatus) {
-    if (!appsStatus) return { Run: tests, NotRun: [] };
-    const byName = new Map(appsStatus.Apps.map((app) => [app.Name, app]));
+    const byName = appsStatus ? new Map(appsStatus.Apps.map((app) => [app.Name, app])) : null;
     const plan = { Run: [], NotRun: [] };
     for (const test of tests) {
+        if (test.SuiteStatus && test.SuiteStatus !== 'Active') {
+            plan.NotRun.push({
+                Test: test.Name,
+                App: `suite:${test.SuiteStatus}`,
+                Reason: test.SkipReason || `suite membership status is ${test.SuiteStatus}`,
+            });
+            continue;
+        }
+        if (!byName) {
+            plan.Run.push(test);
+            continue;
+        }
         const absent = test.Apps.find((name) => byName.get(name)?.Status !== INSTALLED);
         if (absent === undefined) plan.Run.push(test);
         else plan.NotRun.push({ Test: test.Name, App: absent, Reason: reasonOf(byName.get(absent)) });

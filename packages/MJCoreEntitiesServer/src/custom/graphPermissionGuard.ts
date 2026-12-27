@@ -11,7 +11,8 @@ import { GetGlobalObjectStore, NormalizeUUID, UUIDSet } from '@memberjunction/gl
 import {
     EvaluateAuthorizationChecks,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
+    type GraphPermissionProvider,
 } from '@memberjunction/core-entities';
 import { IsGraphLinkAdminUser } from './MJGraphLinkEntityServer.server';
 
@@ -101,7 +102,7 @@ async function defaultCheckPerGraphPermission(
     action: PermissionAction,
     provider?: IMetadataProvider,
 ): Promise<boolean> {
-    const permProvider = new GraphPermissionProvider();
+    const permProvider = GetGraphPermissionProvider();
     const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
     return res.Allowed;
 }
@@ -122,7 +123,7 @@ export async function HasDirectUserGraphDeny(
     if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
         return false;
     }
-    const permProvider = new GraphPermissionProvider();
+    const permProvider = GetGraphPermissionProvider();
     const res = await permProvider.CheckPermission(user, 'Graphs', graphId, 'Read', provider);
     return res.MatchedPermission?.Effect === 'Deny';
 }

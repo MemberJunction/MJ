@@ -100,7 +100,18 @@ export abstract class BaseCdpRemoteBrowserProvider extends BaseRemoteBrowserProv
 
         const adapter = this.createAdapter();
         const config = this.buildBrowserConfig(acquired.CdpEndpoint, ctx);
-        await adapter.Launch(config);
+        try {
+            await adapter.Launch(config);
+        } catch (launchError) {
+            try {
+                await acquired.Backend.Release();
+            } catch (releaseError) {
+                LogError(
+                    `BaseCdpRemoteBrowserProvider.Connect: backend.Release failed after adapter.Launch error: ${this.errorDetail(releaseError)}`,
+                );
+            }
+            throw launchError;
+        }
 
         this.activeAdapter = adapter;
         this.activeBackend = acquired.Backend;

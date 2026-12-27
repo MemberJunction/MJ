@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { SimpleChange } from '@angular/core';
 import type { DomSanitizer } from '@angular/platform-browser';
-import type { CompositeFilterDescriptor } from '@memberjunction/core';
+import type { CompositeFilterDescriptor } from '../lib/types/filter-protocol';
 import { FilterBuilderComponent } from '../lib/filter-builder/filter-builder.component';
 import { FilterRuleComponent } from '../lib/filter-rule/filter-rule.component';
 import type { FilterFieldInfo, FilterSource } from '../lib/types/filter.types';
@@ -134,5 +134,49 @@ describe('FilterBuilderComponent', () => {
     expect(nextFields).toBe(rule.fields);
     expect(nextSources).toBe(rule.Sources);
     expect(rule.ActiveSourceKey).toBe('Roles');
+  });
+
+  it('supports L1A MJCancellableEventArgs veto and imperative Validate/GetState/ApplyState', async () => {
+    const { MJCancellableEventArgs, MJEventArgs } = await import('@memberjunction/display-core');
+    const comp = new FilterBuilderComponent(sanitizerStub);
+    comp.Fields = [{ name: 'Name', displayName: 'Name', type: 'string' }];
+    comp.Filter = { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Alice' }] };
+    comp.ngOnInit();
+
+    expect(comp.Validate()).toBe(true);
+
+    const emitted: unknown[] = [];
+    comp.FilterChange.subscribe((f) => emitted.push(f));
+    comp.BeforeFilterChange.subscribe((e) => {
+      expect(e).toBeInstanceOf(MJCancellableEventArgs);
+      e.Cancel = true;
+    });
+    comp.onFilterChange({ logic: 'or', filters: [] });
+    expect(emitted).toHaveLength(0);
+    expect(comp.GetFilterCount()).toBe(1);
+
+    const appliedAfter: unknown[] = [];
+    comp.AfterApply.subscribe((e) => {
+      expect(e).toBeInstanceOf(MJEventArgs);
+      appliedAfter.push(e);
+    });
+    comp.BeforeApply.subscribe((e) => {
+      e.Cancel = true;
+    });
+    comp.ApplyFilter();
+    expect(appliedAfter).toHaveLength(0);
+
+    comp.BeforeClear.subscribe((e) => {
+      e.Cancel = true;
+    });
+    comp.ClearFilter();
+    expect(comp.GetFilterCount()).toBe(1);
+
+    const state = comp.GetState();
+    comp.ExpandSummary();
+    expect(comp.IsSummaryExpanded).toBe(true);
+    comp.ApplyState(state);
+    expect(comp.IsSummaryExpanded).toBe(false);
+    expect(comp.GetFilterCount()).toBe(1);
   });
 });

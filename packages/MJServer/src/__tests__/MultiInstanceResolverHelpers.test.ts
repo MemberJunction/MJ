@@ -440,7 +440,7 @@ describe('MultiInstanceResolverHelpers', () => {
         it('collects diff.DeferredColumns in Phase 5 and passes deferredCols to reconcileFieldMapsForEntityMap in Phase 6', () => {
             expect(resolverSrc).toContain('diff.DeferredColumns');
             expect(resolverSrc).toMatch(
-                /this\.reconcileFieldMapsForEntityMap\(\s*em,\s*io\.ID,\s*user,\s*md,\s*autoEnableNewColumns,\s*scopedFields,\s*deferredCols\s*\)/
+                /this\.reconcileFieldMapsForEntityMap\(\s*em,\s*io\.ID,\s*user,\s*md,\s*autoEnableNewColumns,\s*scopedFields,\s*deferredCols(?:\s*,[\s\S]*?)?\s*\)/
             );
         });
 

@@ -16,6 +16,7 @@ import { CODE_FALLBACK_LIMITS, IMetadataProvider, LimitsConfigResolver, LogError
 import { EscapeSQLString } from '@memberjunction/global';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { ForEachEnqueueCoordinator } from './enqueue-fanout';
+import { SignalOutputTaint } from './verified-human-review';
 import { TaskClaimStore } from './TaskClaimStore';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
 import {
@@ -24,7 +25,6 @@ import {
     PayloadAtStartOf,
     WAITING_STEP_MARKER,
     WaitingStepKindOf,
-    WaitingStepOutputTaint,
     type PendingWaitingSignal,
 } from './waiting-steps';
 
@@ -228,7 +228,7 @@ async function completeOne(
         provider, task.ID, WAITING_STEP_MARKER, status, output,
         status === 'Failed' ? (request.ErrorMessage ?? 'The step was reported as failed.') : null,
         // Only used when the step is completed now; a held signal decides its taint when applied.
-        JSON.stringify(signal), WaitingStepOutputTaint(config, request.Payload), contextUser,
+        JSON.stringify(signal), await SignalOutputTaint(task, config, signal, provider, contextUser), contextUser,
     );
     recordOutcome(task, outcome, result);
 }

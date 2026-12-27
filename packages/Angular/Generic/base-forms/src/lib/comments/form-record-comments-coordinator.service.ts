@@ -24,6 +24,15 @@ import {
     CoalescePendingFieldSuggestions,
     CoalescedFieldSuggestionGroup
 } from './field-suggestion-coalescing';
+import type { CommentAgentMode } from './unified-comment-composer/comment-mention-tokens';
+
+interface GraphQLCapableProvider extends IMetadataProvider {
+    ExecuteGQL(query: string, variables?: Record<string, unknown>): Promise<unknown>;
+}
+
+function isGraphQLCapableProvider(provider: IMetadataProvider | null): provider is GraphQLCapableProvider {
+    return Boolean(provider && typeof (provider as Partial<GraphQLCapableProvider>).ExecuteGQL === 'function');
+}
 
 /**
  * Viewport rectangle used to tether the inline anchored comment popover to a field or section trigger button.
@@ -63,7 +72,57 @@ export interface FormCommentAnchorNavigationRequest {
     AnchorKey: string | null;
     SectionKey?: string | null;
     GroupKey?: string | null;
+    ConversationID?: string | null;
+    ConversationDetailID?: string | null;
 }
+
+/**
+ * Deep-link target used to open the Notes & suggestions drawer directly to a specific
+ * anchored thread, message, suggestion, or form anchor.
+ */
+export interface RecordCommentDeepLink {
+    ConversationID?: string;
+    ConversationDetailID?: string;
+    AnchorType?: string;
+    AnchorKey?: string;
+    SuggestionID?: string;
+}
+
+const INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION = `
+mutation InvokeAgentInCommentThread(
+  $conversationId: String!
+  $commentBody: String!
+  $agentId: String
+  $agentHandle: String
+  $agentMode: String
+  $linkedEntityName: String
+  $linkedRecordId: String
+  $anchorType: String
+  $anchorKey: String
+  $quotedText: String
+) {
+  InvokeAgentInCommentThread(
+    conversationId: $conversationId
+    commentBody: $commentBody
+    agentId: $agentId
+    agentHandle: $agentHandle
+    agentMode: $agentMode
+    linkedEntityName: $linkedEntityName
+    linkedRecordId: $linkedRecordId
+    anchorType: $anchorType
+    anchorKey: $anchorKey
+    quotedText: $quotedText
+  ) {
+    Success
+    SessionID
+    ConversationID
+    AgentID
+    AgentName
+    Status
+    ErrorMessage
+  }
+}
+`;
 
 const EMPTY_ROLLUP: AnchoredCommentRollup = {
     TotalOpenCount: 0,
@@ -120,6 +179,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
     private _popoverTypeFilter = 'all';
     private _drawerTargetFilter: FormCommentAnchorTarget | null = null;
     private _activePopoverTarget: FormCommentAnchorTarget | null = null;
+    private _activeThreadID: string | null = null;
+    private _activeMessageID: string | null = null;
+    private _pendingDeepLink: RecordCommentDeepLink | null = null;
+    private readonly _workingAgentByConversationId = new Map<string, string>();
 
     public get Record(): BaseEntity | null {
         return this._record;
@@ -185,6 +248,26 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         return this._activePopoverTarget;
     }
 
+    /** Currently highlighted deep-linked conversation thread ID inside the drawer. */
+    public get ActiveThreadID(): string | null {
+        return this._activeThreadID;
+    }
+
+    /** Currently highlighted deep-linked message (`MJ: Conversation Details.ID`) inside the drawer. */
+    public get ActiveMessageID(): string | null {
+        return this._activeMessageID;
+    }
+
+    /** Active `@Agent` display names keyed by normalized conversation ID while working. */
+    public get WorkingAgentByConversationId(): ReadonlyMap<string, string> {
+        return this._workingAgentByConversationId;
+    }
+
+    /** Returns the display name of the agent currently working in `conversationId`, if any. */
+    public GetWorkingAgentName(conversationId: string): string | null {
+        return this._workingAgentByConversationId.get(NormalizeUUID(conversationId)) ?? null;
+    }
+
     public get CurrentUser(): UserInfo | null {
         return this._provider?.CurrentUser ?? null;
     }
@@ -228,6 +311,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             this._drawerTargetFilter = null;
             this._drawerTypeFilter = 'all';
             this._popoverTypeFilter = 'all';
+            this._activeThreadID = null;
+            this._activeMessageID = null;
+            this._pendingDeepLink = null;
+            this._workingAgentByConversationId.clear();
             this.notifyChanged();
         }
     }
@@ -342,6 +429,11 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                 this._commentTypeCodeByConversationId
             );
             this._isLoaded = true;
+            if (this._pendingDeepLink) {
+                const pending = this._pendingDeepLink;
+                this._pendingDeepLink = null;
+                this.applyDeepLinkVisibilityAndScroll(pending);
+            }
         } catch (error) {
             LogError(
                 `FormRecordCommentsCoordinatorService.LoadForRecord failed: ${
@@ -919,6 +1011,178 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         );
         this.recomputeRollup();
         this.notifyChanged();
+    }
+
+    /**
+     * Opens the Notes & suggestions drawer and focuses a deep-linked conversation thread,
+     * message, suggestion, or anchor — automatically clearing restrictive status/type/target
+     * filters so the target thread is guaranteed to be visible.
+     */
+    public OpenAndFocusDeepLink(link: RecordCommentDeepLink): void {
+        if (!link) {
+            return;
+        }
+        this._isDrawerOpen = true;
+        this._activePopoverTarget = null;
+        this._popoverTypeFilter = 'all';
+        this._drawerTargetFilter = null;
+
+        this.applyDeepLinkVisibilityAndScroll(link);
+
+        if (!this._isLoaded && !this._isLoading) {
+            this._pendingDeepLink = link;
+            void this.LoadForRecord();
+        } else if (this._isLoading) {
+            this._pendingDeepLink = link;
+        }
+        this.notifyChanged();
+    }
+
+    /** Clears the deep-link highlight state on the drawer. */
+    public ClearDeepLinkHighlight(): void {
+        if (!this._activeThreadID && !this._activeMessageID) {
+            return;
+        }
+        this._activeThreadID = null;
+        this._activeMessageID = null;
+        this.notifyChanged();
+    }
+
+    /**
+     * Marks an AI agent as actively working in `conversationId` and triggers the
+     * `InvokeAgentInCommentThread` GraphQL mutation when running against a `GraphQLDataProvider`.
+     * Gracefully degrades without throwing when the provider is non-GraphQL or the mutation
+     * is unavailable.
+     */
+    public async InvokeAgentInThread(params: {
+        ConversationID: string;
+        MessageDetailID?: string | null;
+        AgentID: string;
+        AgentName: string;
+        Prompt: string;
+        Mode: CommentAgentMode;
+    }): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const normConvId = NormalizeUUID(params.ConversationID);
+        this._workingAgentByConversationId.set(normConvId, params.AgentName || 'AI Agent');
+        this.notifyChanged();
+
+        try {
+            const provider = this._provider;
+            if (!isGraphQLCapableProvider(provider)) {
+                return { Success: false };
+            }
+            const conv = this._conversations.find((c) => UUIDsEqual(c.ID, params.ConversationID));
+            const convMeta = conv
+                ? ParseConversationAnchorMetadata(conv.AnchorMetadataObject ?? conv.AnchorMetadata)
+                : null;
+            const response = await provider.ExecuteGQL(INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION, {
+                conversationId: params.ConversationID,
+                commentBody: params.Prompt,
+                agentId: params.AgentID,
+                agentHandle: params.AgentName,
+                agentMode: params.Mode,
+                linkedEntityName: this._record?.EntityInfo?.Name ?? null,
+                linkedRecordId: this.getSerializedRecordId(this._record),
+                anchorType: conv?.AnchorType ?? null,
+                anchorKey: conv?.AnchorKey ?? null,
+                quotedText: convMeta?.quotedValue ?? null
+            }) as {
+                InvokeAgentInCommentThread?: {
+                    Success?: boolean;
+                    Status?: string;
+                    ErrorMessage?: string;
+                };
+            } | null;
+
+            const result = response?.InvokeAgentInCommentThread;
+            if (result && result.Success === false) {
+                return {
+                    Success: false,
+                    ErrorMessage: result.ErrorMessage || 'Failed to invoke AI agent in this thread.'
+                };
+            }
+            return { Success: true };
+        } catch (error) {
+            LogError(
+                `FormRecordCommentsCoordinatorService.InvokeAgentInThread failed: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return {
+                Success: false,
+                ErrorMessage: error instanceof Error ? error.message : String(error)
+            };
+        } finally {
+            this._workingAgentByConversationId.delete(normConvId);
+            this.notifyChanged();
+        }
+    }
+
+    private applyDeepLinkVisibilityAndScroll(link: RecordCommentDeepLink): void {
+        const targetConv = this.resolveDeepLinkConversation(link);
+        const resolvedConvId = targetConv?.ID ?? link.ConversationID ?? null;
+        this._activeThreadID = resolvedConvId ? resolvedConvId : null;
+        this._activeMessageID = link.ConversationDetailID ?? null;
+
+        if (targetConv) {
+            if (targetConv.IsResolved && this._drawerStatusFilter === 'open') {
+                this._drawerStatusFilter = 'all';
+            }
+            const typeCode = this.GetCommentTypeCodeForConversation(targetConv.ID);
+            if (this._drawerTypeFilter !== 'all' && this._drawerTypeFilter.toUpperCase() !== typeCode.toUpperCase()) {
+                this._drawerTypeFilter = 'all';
+            }
+        } else if (link.SuggestionID) {
+            if (this._drawerTypeFilter !== 'all' && this._drawerTypeFilter !== COMMENT_TYPE_CODES.FIELD_SUGGESTION) {
+                this._drawerTypeFilter = 'all';
+            }
+        }
+
+        const anchorType = (targetConv?.AnchorType ?? (link.AnchorType as ConversationAnchorType | undefined) ?? 'Record');
+        const anchorKey = targetConv?.AnchorKey ?? link.AnchorKey ?? null;
+        if (anchorKey || resolvedConvId) {
+            const meta = targetConv
+                ? ParseConversationAnchorMetadata(targetConv.AnchorMetadataObject ?? targetConv.AnchorMetadata)
+                : null;
+            this._navigateToAnchor$.next({
+                AnchorType: anchorType,
+                AnchorKey: anchorKey,
+                SectionKey: meta?.sectionKey ?? (anchorType === 'Section' ? anchorKey : null),
+                GroupKey: meta?.groupKey ?? (anchorType === 'Group' ? anchorKey : null),
+                ConversationID: resolvedConvId,
+                ConversationDetailID: link.ConversationDetailID ?? null
+            });
+        }
+    }
+
+    private resolveDeepLinkConversation(link: RecordCommentDeepLink): MJConversationEntity | null {
+        if (link.ConversationID) {
+            const byId = this._conversations.find((c) => UUIDsEqual(c.ID, link.ConversationID));
+            if (byId) {
+                return byId;
+            }
+        }
+        if (link.SuggestionID) {
+            for (const [convNormId, suggestion] of this._suggestionsByConversationId.entries()) {
+                if (UUIDsEqual(suggestion.ID, link.SuggestionID)) {
+                    const match = this._conversations.find((c) => NormalizeUUID(c.ID) === convNormId);
+                    if (match) {
+                        return match;
+                    }
+                }
+            }
+        }
+        if (link.AnchorKey) {
+            const keyLower = link.AnchorKey.trim().toLowerCase();
+            return (
+                this._conversations.find(
+                    (c) =>
+                        (!link.AnchorType || c.AnchorType?.toLowerCase() === link.AnchorType.toLowerCase()) &&
+                        (c.AnchorKey ?? '').trim().toLowerCase() === keyLower
+                ) ?? null
+            );
+        }
+        return null;
     }
 
     /**

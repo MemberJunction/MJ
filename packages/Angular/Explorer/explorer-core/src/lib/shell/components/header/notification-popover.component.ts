@@ -18,7 +18,7 @@ import { takeUntil } from 'rxjs/operators';
 import { IMetadataProvider } from '@memberjunction/core';
 import { MJUserNotificationEntity, MJUserNotificationTypeEntity } from '@memberjunction/core-entities';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
-import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJNotificationService, OSNotificationPermissionBannerComponent } from '@memberjunction/ng-notifications';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ClassifyNotificationMessage } from '../../../user-notifications/user-notifications.component';
@@ -54,7 +54,7 @@ const MAX_POPOVER_ITEMS = 20;
 @Component({
   standalone: true,
   selector: 'mj-notification-popover',
-  imports: [CommonModule],
+  imports: [CommonModule, OSNotificationPermissionBannerComponent],
   templateUrl: './notification-popover.component.html',
   styleUrls: ['./notification-popover.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,

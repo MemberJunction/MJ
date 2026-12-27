@@ -29,7 +29,7 @@ import { BuildHistoryAgentContext, ResolveRowByIDOrName } from './bulk-operation
     standalone: false,
     selector: 'mj-bulk-operations-run-history',
     template: `<div class="bo-host"><mj-record-process-history #history [Provider]="ProviderToUse" [SelectedRunID]="SelectedRunID" (OpenRunIDChange)="OnOpenRunIDChanged($event)"></mj-record-process-history></div>`,
-    styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box}`],
+    styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box} @media (max-width: 768px){.bo-host{padding:var(--mj-space-3) var(--mj-space-3) calc(96px + env(safe-area-inset-bottom, 0px))}}`],
 })
 export class BulkOperationsRunHistoryComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.bulkOperations.history.prefs.v1';

@@ -124,6 +124,16 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Needs a database login with VIEW DEFINITION (db_owner/sa) to read catalog definitions; a least-privilege login cannot.'
     },
     {
+        CheckId: 'layered-base-views.LBV7',
+        Gate: 'not-applicable',
+        Reason: 'spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.'
+    },
+    {
+        CheckId: 'layered-base-views.LBV8',
+        Gate: 'not-applicable',
+        Reason: 'PostgreSQL view reloptions (security_invoker/security_barrier) do not exist on SQL Server.'
+    },
+    {
         CheckId: 'ai-vendor-effort.AVE1',
         Gate: 'credentials',
         Reason: 'Calls real models: needs a credential for an effort-capable model (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>).'
@@ -325,6 +335,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     // allows that without an entry. The nightly arms the tier, the check runs, and it then skips for
     // a reason of its own — which is what these entries cover. See the asymmetry note in the header.
     {
+        CheckId: 'credential-usage-stamps.CUS1',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS2',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS3',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS4',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS5',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
         CheckId: 'server-cache.S30',
         Gate: 'pending-ruling',
         Reason: 'Cross-entity denormalization invalidation is not implemented: RunView cache invalidation keys on the '
@@ -418,6 +458,21 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         CheckId: 'open-app-local-source.OLS11',
         Gate: 'credentials',
         Reason: 'Creates and drops an Open App schema, so it needs a login that can (db_owner, or CREATE on the database on PostgreSQL). CI runs the tier as sa; a least-privilege local login skips it.'
+    },
+    {
+        CheckId: 'task-graph-execution.TX28',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX29',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX30',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
     },
 ];
 

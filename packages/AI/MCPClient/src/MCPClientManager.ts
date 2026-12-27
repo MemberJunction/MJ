@@ -97,6 +97,12 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     /** Active connections */
     private readonly connections: Map<string, MCPActiveConnection> = new Map();
 
+    /** Per-connection serialized operation queue preventing concurrent connect/replace races */
+    private readonly connectionQueues: Map<string, Promise<void>> = new Map();
+
+    /** Tracks the base (default) SubstrateActorTarget from persisted config per active connection */
+    private readonly connectionDefaultTargets: Map<string, string | undefined> = new Map();
+
     /** Rate limiters per connection */
     private readonly rateLimiters: RateLimiterRegistry = new RateLimiterRegistry();
 
@@ -242,30 +248,69 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         connectionId: string,
         options: MCPConnectOptions
     ): Promise<MCPActiveConnection> {
-        const { contextUser, forceReconnect = false, skipAutoSync = false } = options;
         if (!IsValidUUID(connectionId)) {
             throw new Error('Connection ID must be a UUID');
         }
+        return this.enqueueConnectionOperation(connectionId, () => this.connectSerialized(connectionId, options));
+    }
 
-        // Check for existing connection
-        if (this.connections.has(connectionId) && !forceReconnect) {
-            return this.connections.get(connectionId)!;
+    /** Serializes connect/replacement operations for a given connectionId so competing callers never leak transports. */
+    private enqueueConnectionOperation<T>(connectionId: string, operation: () => Promise<T>): Promise<T> {
+        const previous = this.connectionQueues.get(connectionId) ?? Promise.resolve();
+        const resultPromise = previous.catch(() => undefined).then(operation);
+        const tail = resultPromise.then(
+            () => undefined,
+            () => undefined
+        );
+        this.connectionQueues.set(connectionId, tail);
+        void tail.finally(() => {
+            if (this.connectionQueues.get(connectionId) === tail) {
+                this.connectionQueues.delete(connectionId);
+            }
+        });
+        return resultPromise;
+    }
+
+    private async connectSerialized(
+        connectionId: string,
+        options: MCPConnectOptions
+    ): Promise<MCPActiveConnection> {
+        const { contextUser, forceReconnect = false, skipAutoSync = false } = options;
+
+        const hasExplicitRuntimeTarget = options.SubstrateActorTarget !== undefined;
+        const explicitRuntimeTarget = options.SubstrateActorTarget?.trim() || undefined;
+        const existingConnection = this.connections.get(connectionId);
+        const existingDefaultTarget = this.connectionDefaultTargets.get(connectionId);
+        const desiredTargetForExisting = hasExplicitRuntimeTarget ? explicitRuntimeTarget : existingDefaultTarget;
+        const substrateTargetChanged =
+            existingConnection !== undefined &&
+            existingConnection.connectionConfig.SubstrateActorTarget !== desiredTargetForExisting;
+
+        // Reuse existing connection only when neither forced nor changing the effective Substrate target
+        if (existingConnection && !forceReconnect && !substrateTargetChanged) {
+            return existingConnection;
         }
 
-        // Disconnect existing if forcing reconnect
-        if (this.connections.has(connectionId) && forceReconnect) {
-            await this.disconnect(connectionId, { contextUser, force: true });
+        // Disconnect existing if forcing reconnect or switching effective Substrate actor target
+        if (existingConnection && (forceReconnect || substrateTargetChanged)) {
+            await this.disconnectInternal(connectionId, { contextUser, force: true });
         }
 
         // Held outside the try so the catch can release them if the connect never completes
         let pendingTransport: Transport | undefined;
         let pendingClient: Client | undefined;
         try {
-            // Load connection configuration
-            const connectionConfig = await this.loadConnectionConfig(connectionId, contextUser);
-            if (!connectionConfig) {
+            // Load connection configuration without mutating the loaded object
+            const loadedConfig = await this.loadConnectionConfig(connectionId, contextUser);
+            if (!loadedConfig) {
                 throw new Error(`Connection not found: ${connectionId}`);
             }
+            const baseDefaultTarget = loadedConfig.SubstrateActorTarget?.trim() || undefined;
+            const effectiveTarget = hasExplicitRuntimeTarget ? explicitRuntimeTarget : baseDefaultTarget;
+            const connectionConfig: MCPConnectionConfig = {
+                ...loadedConfig,
+                SubstrateActorTarget: effectiveTarget
+            };
 
             // Check permissions
             if (!options.skipPermissionCheck) {
@@ -333,6 +378,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
             // Store connection
             this.connections.set(connectionId, activeConnection);
+            this.connectionDefaultTargets.set(connectionId, baseDefaultTarget);
 
             // Set up rate limiter
             this.rateLimiters.getOrCreate(connectionId, {
@@ -427,6 +473,15 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         connectionId: string,
         options: MCPDisconnectOptions
     ): Promise<void> {
+        return this.enqueueConnectionOperation(connectionId, () =>
+            this.disconnectInternal(connectionId, options)
+        );
+    }
+
+    private async disconnectInternal(
+        connectionId: string,
+        options: MCPDisconnectOptions
+    ): Promise<void> {
         const connection = this.connections.get(connectionId);
         if (!connection) {
             return; // Already disconnected
@@ -439,6 +494,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
             // Remove from active connections
             this.connections.delete(connectionId);
+            this.connectionDefaultTargets.delete(connectionId);
 
             // Clean up rate limiter
             this.rateLimiters.remove(connectionId);
@@ -459,6 +515,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             if (options.force) {
                 // Force remove even on error
                 this.connections.delete(connectionId);
+            this.connectionDefaultTargets.delete(connectionId);
                 this.rateLimiters.remove(connectionId);
             }
             throw error;
@@ -2082,10 +2139,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('ServerURL is required for StreamableHTTP transport');
         }
 
-        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName) ?? {};
+        const substrateActorTarget = connectionConfig.SubstrateActorTarget?.trim();
+        if (substrateActorTarget) {
+            headers['ate-target-actor'] = substrateActorTarget;
+        }
 
         return new StreamableHTTPClientTransport(new URL(serverConfig.ServerURL), {
-            requestInit: headers ? { headers } : undefined
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined
         });
     }
 
@@ -2102,10 +2163,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('ServerURL is required for SSE transport');
         }
 
-        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const authHeaders = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const headers: Record<string, string> = { ...(authHeaders ?? {}) };
+        if (connectionConfig.SubstrateActorTarget?.trim()) {
+            headers['ate-target-actor'] = connectionConfig.SubstrateActorTarget.trim();
+        }
 
         return new SSEClientTransport(new URL(serverConfig.ServerURL), {
-            requestInit: headers ? { headers } : undefined
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined
         });
     }
 
@@ -2117,6 +2182,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         connectionConfig: MCPConnectionConfig,
         credentials?: MCPCredentialData
     ): Transport {
+        if (connectionConfig.SubstrateActorTarget?.trim()) {
+            throw new Error('SubstrateActorTarget routing is only supported for StreamableHTTP and SSE transports (not Stdio)');
+        }
         if (!serverConfig.Command) {
             throw new Error('Command is required for Stdio transport');
         }

@@ -9,7 +9,7 @@
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { CompositeKey, Metadata, RunView, RunViewParams, RunViewResult, LogError } from '@memberjunction/core';
-import { ResourceData, MJVectorDatabaseEntity, MJVectorIndexEntity, MJEntityDocumentEntity, MJCredentialEntity, KnowledgeHubMetadataEngine, MJSearchScopeEntity } from '@memberjunction/core-entities';
+import { ResourceData, MJVectorDatabaseEntity, MJVectorIndexEntity, MJEntityDocumentEntity, MJCredentialEntity, KnowledgeHubMetadataEngine, MJSearchScopeEntity, MJRedactionModeEntity } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual, UUIDMap, IndexByUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -73,6 +73,12 @@ interface EmbeddingModelRecord {
     ID: string;
     Name: string;
 }
+
+/** Platform-wide PII redaction mode catalog record (`MJ: Redaction Modes`) */
+type RedactionModeRecord = Pick<
+    MJRedactionModeEntity,
+    'ID' | 'Name' | 'Description' | 'DriverClass' | 'IsReversible' | 'IconClass' | 'Status'
+>;
 
 /** Full-text searchable entity */
 interface FTSEntityRecord {
@@ -167,6 +173,9 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     // --- Credentials (for vector DB provider binding) ---
     public AvailableCredentials: { ID: string; Name: string }[] = [];
     public IsSavingCredential = false;
+
+    // --- PII Redaction Modes (platform catalog) ---
+    public RedactionModes: RedactionModeRecord[] = [];
 
     // --- Entity Documents (for persisting thresholds) ---
     private entityDocuments: MJEntityDocumentEntity[] = [];
@@ -1199,16 +1208,26 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
             this.loadVectorDBProvidersFromEngine(AIEngineBase.Instance.VectorDatabases);
             this.loadVectorIndexesFromEngine(AIEngineBase.Instance.VectorIndexes);
-            this.loadEntityDocumentsAndThresholds(engine.GetActiveEntityDocuments());
+            this.loadEntityDocumentsAndThresholds(engine.GetVectorBackedEntityDocuments());
 
-            // AI Models and Credentials come from different domains — fetch via RunView
+            // AI Models, Credentials, and Redaction Modes come from different domains — fetch in one batched RunViews call
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [modelsResult, credentialsResult] = await rv.RunViews([
+            const [modelsResult, credentialsResult, redactionModesResult] = await rv.RunViews([
                 { EntityName: 'MJ: AI Models', ResultType: 'simple' },
-                KnowledgeConfigResourceComponent.credentialsView
+                KnowledgeConfigResourceComponent.credentialsView,
+                {
+                    EntityName: 'MJ: Redaction Modes',
+                    Fields: ['ID', 'Name', 'Description', 'DriverClass', 'IsReversible', 'IconClass', 'DisplayOrder', 'Status'],
+                    ExtraFilter: "Status = 'Active'",
+                    OrderBy: 'DisplayOrder ASC, Name ASC',
+                    ResultType: 'simple'
+                }
             ]);
             this.loadEmbeddingModels(modelsResult.Success ? modelsResult.Results : []);
             this.AvailableCredentials = KnowledgeConfigResourceComponent.toCredentialOptions(credentialsResult);
+            this.RedactionModes = redactionModesResult.Success
+                ? (redactionModesResult.Results as RedactionModeRecord[])
+                : [];
         } catch (error) {
             console.error('[KnowledgeConfig] Error loading configuration:', error);
         } finally {

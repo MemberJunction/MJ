@@ -20,7 +20,7 @@ import {
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
 import type { MJConfirmOptions } from '@memberjunction/ng-ui-components';
-import { DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent, RemovePartConfirmOptions } from '@memberjunction/ng-dashboard-viewer';
+import { DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent, RemovePartConfirmOptions, WidgetNamespaceBrowserComponent } from '@memberjunction/ng-dashboard-viewer';
 import type {
   DashboardConfigChangedEvent,
   DashboardProperty,
@@ -336,7 +336,7 @@ function editorModule(viewers: ViewerDouble[], capture: CaptureScreenshot = asyn
     favorites,
     create,
     module: {
-      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent, DashboardLayerBarComponent],
+      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent, DashboardLayerBarComponent, WidgetNamespaceBrowserComponent],
       declarations: [DashboardEditorComponent, DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent],
       providers: [
         { provide: DashboardViewerFactory, useValue: { Create: create } },
@@ -436,7 +436,7 @@ async function startEditing(fixture: ComponentFixture<DashboardEditorComponent>)
 async function openAddPartViaGallery(fixture: ComponentFixture<DashboardEditorComponent>, partType: 'View' | 'Query' | 'Artifact' | 'WebURL' = 'View'): Promise<void> {
   Click(fixture, ADD_PART);
   await settle(fixture);
-  Click(fixture, `.gallery-card[data-part-type="${partType}"] .gallery-add-btn`);
+  Click(fixture, `article.wnb-card[data-part-type="${partType}"] .wnb-add-btn`);
   await settle(fixture);
 }
 
@@ -480,7 +480,7 @@ describe('DashboardEditorComponent header (DOM)', () => {
     await startEditing(fixture);
     expect(Text(fixture, 'mj-stat-badge.dashboard-editor-badge')).toBe('Editing');
     expect(nameField(fixture)).toBe('Revenue Board');
-    expect(QueryAll(fixture, '.dashboard-editor-actions > button').map((b) => b.textContent?.trim())).toEqual(['Add part', 'Properties', 'Save', 'Cancel']);
+    expect(QueryAll(fixture, '.dashboard-editor-actions > button').map((b) => b.textContent?.trim())).toEqual(['Palette', 'Add part', 'Properties', 'Save', 'Cancel']);
     expect(Query(fixture, '.dashboard-editor-actions > .dashboard-editor-divider')).not.toBeNull();
     expect(viewer.IsEditing).toBe(true);
     expect(editing).toEqual([true]);
@@ -490,7 +490,7 @@ describe('DashboardEditorComponent header (DOM)', () => {
     const { fixture } = await renderEditor();
     await startEditing(fixture);
     const order = QueryAll(fixture, '.dashboard-editor-actions > *').map((e) => (e.classList.contains('dashboard-editor-divider') ? '|' : e.textContent?.trim()));
-    expect(order).toEqual(['Add part', 'Properties', '|', 'Save', 'Cancel']);
+    expect(order).toEqual(['Palette', 'Add part', 'Properties', '|', 'Save', 'Cancel']);
     expect(HasClass(fixture, SAVE, 'mj-btn--primary')).toBe(true);
     expect(Query(fixture, `${SAVE} i.fa-solid.fa-check`)).not.toBeNull();
     expect(HasClass(fixture, CANCEL, 'mj-btn--flat')).toBe(true);
@@ -786,10 +786,10 @@ describe('DashboardEditorComponent parts (DOM)', () => {
     expect(viewer.IsEditing).toBe(true);
     expect(Query(fixture, '.dashboard-editor-gallery')).not.toBeNull();
     // Matches the 2 configured Data & Views part types ([VIEW_TYPE, QUERY_TYPE]) in the viewer
-    expect(QueryAll(fixture, '.gallery-card[data-part-kind="data-view"]')).toHaveLength(2);
+    expect(QueryAll(fixture, 'article.wnb-card[data-part-kind="data-view"]')).toHaveLength(2);
 
     // Picking a Data & Views card routes cleanly into <mj-dashboard-part-dialog Mode="add">
-    Click(fixture, '.gallery-card[data-part-type="View"] .gallery-add-btn');
+    Click(fixture, 'article.wnb-card[data-part-type="View"] .wnb-add-btn');
     await settle(fixture);
     expect(Query(fixture, PART_DIALOG)).not.toBeNull();
     expect(partDialog(fixture).Mode).toBe('add');
@@ -847,7 +847,7 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
     await settle(fixture);
 
     expect(Query(fixture, '.dashboard-editor-gallery')).not.toBeNull();
-    Click(fixture, '.gallery-card[data-part-type="Query"] .gallery-add-btn');
+    Click(fixture, 'article.wnb-card[data-part-type="Query"] .wnb-add-btn');
     await settle(fixture);
     expect(Query(fixture, `${PART_DIALOG} .part-dialog`)).not.toBeNull();
     expect(tileLabels(fixture, '.part-dialog__type--selected')).toEqual(['Query']);

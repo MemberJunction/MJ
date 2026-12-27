@@ -100,8 +100,8 @@ export interface DBAutoDocConfig {
   seedContext?: SeedContextConfig;
   groundTruth?: GroundTruthConfig;
   /**
-   * Plugins to run. Built-in plugins run by default unless listed here with `Enabled: false`;
-   * external plugins are listed with a `Module` (npm package or file path) to load.
+   * Plugins to run. IndexAdvisor runs by default. PIISecurityAdvisor requires an explicit entry.
+   * External plugins are listed with a `Module` (npm package or file path) to load.
    */
   plugins?: AutoDocPluginConfigEntry[];
 }

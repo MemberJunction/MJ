@@ -110,6 +110,31 @@ function readString(bag: JSONObject, key: string): string | undefined {
  * ### Lifetime
  * Open components are live-only: they are not persisted with the session and are not restored on resume.
  */
+/** Name of the canonical `MJ: Templates` record holding the `InteractiveComponents` channel instructions. */
+export const INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS_TEMPLATE_NAME =
+    'Realtime Channel - Interactive Components Instructions';
+
+/**
+ * Built-in fallback instructions matching
+ * `metadata/templates/templates/realtime-channel-interactive-component-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS =
+    'Shows the user an interactive component (a dashboard, report, chart or form) built as an artifact, next to the conversation. ' +
+    'Open one with action "open" and an artifactId (its latest version) or an artifactVersionId. The result lists the actions THAT component supports ' +
+    'and the events it reports; use them as actions of this channel. Several components can be open: pass the instance id to say which, ' +
+    'otherwise the one the user is looking at is used. You can open components other agents built (they come back as artifacts). ' +
+    'You are told what the user is looking at and what they do in it; do not narrate routine changes.';
+
+/**
+ * Resolves `InteractiveComponentChannel` descriptor instructions, preferring a non-empty
+ * server-loaded template override and falling back to {@link FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS}.
+ */
+export function ResolveInteractiveComponentChannelInstructions(override?: string | null): string {
+    const trimmed = override?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS;
+}
+
 @RegisterClass(BaseRealtimeChannelClient, INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS)
 export class InteractiveComponentChannel extends BaseRealtimeChannelClient<RealtimeInteractiveComponentSurfaceComponent> {
     /** The components that are open. */
@@ -126,6 +151,7 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
     private artifactSource: IComponentArtifactSource | null = null;
     private surface: RealtimeInteractiveComponentSurfaceComponent | null = null;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
+    private instructionsTemplateOverride: string | null = null;
 
     public get ChannelName(): string {
         return INTERACTIVE_COMPONENT_CHANNEL_KEY;
@@ -160,6 +186,14 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
         this.artifactSource = source;
     }
 
+    /**
+     * Applies a server-resolved `Realtime Channel - Interactive Components Instructions` template override.
+     * Passing `null` or whitespace restores {@link FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS}.
+     */
+    public SetInstructionsTemplate(override: string | null): void {
+        this.instructionsTemplateOverride = override;
+    }
+
     // ── Contract: descriptor ───────────────────────────────────────────────────
 
     /**
@@ -172,12 +206,7 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
             Version: REALTIME_CHANNEL_CONTRACT_VERSION,
             DisplayName: 'Interactive Components',
             OwningPackage: '@memberjunction/ng-conversations',
-            Instructions:
-                'Shows the user an interactive component (a dashboard, report, chart or form) built as an artifact, next to the conversation. ' +
-                'Open one with action "open" and an artifactId (its latest version) or an artifactVersionId. The result lists the actions THAT component supports ' +
-                'and the events it reports; use them as actions of this channel. Several components can be open: pass the instance id to say which, ' +
-                'otherwise the one the user is looking at is used. You can open components other agents built (they come back as artifacts). ' +
-                'You are told what the user is looking at and what they do in it; do not narrate routine changes.',
+            Instructions: ResolveInteractiveComponentChannelInstructions(this.instructionsTemplateOverride),
             Nouns: [
                 {
                     Name: 'components',

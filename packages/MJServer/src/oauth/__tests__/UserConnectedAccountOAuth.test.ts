@@ -26,8 +26,17 @@ import {
     SealSignedLaunchTicket,
     SealSignedOAuthState,
 } from '../connectedAccountStateCrypto.js';
-import { ConnectedAccountOAuthError } from '../UserConnectedAccountOAuthHelpers.js';
-import { CreateConnectedAccountCorsMiddleware } from '../connectedAccountOrigins.js';
+import {
+    CANONICAL_PROVIDER_SCOPE_ALLOWLIST,
+    ConnectedAccountOAuthError,
+    ResolveIncrementalOAuthScopes,
+    ResolveRequestedOAuthScopes,
+} from '../UserConnectedAccountOAuthHelpers.js';
+import { CONNECTED_ACCOUNT_PROVIDER_CATALOG } from '../connectedAccountCatalog.js';
+import {
+    CreateConnectedAccountCorsMiddleware,
+    ResolveAllowedConnectedAccountOrigin,
+} from '../connectedAccountOrigins.js';
 import { CreateUserConnectedAccountOAuthRouters } from '../UserConnectedAccountOAuthRoutes.js';
 import { DefaultUserConnectedAccountOAuthStore } from '../UserConnectedAccountOAuthStore.js';
 
@@ -1152,6 +1161,205 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
         } finally {
             wildcardServer.close();
             prodServer.close();
+        }
+    });
+
+    it('AllowAnyLoopbackOrigin accepts arbitrary http loopback dev ports, rejects non-loopback/https/prod, logs throttled warning, and terminates rejected OPTIONS before downstream wildcard cors()', async () => {
+        const warnSpy = vi.spyOn(await import('@memberjunction/core'), 'LogWarning').mockImplementation(() => undefined);
+
+        // Unit-level ResolveAllowedConnectedAccountOrigin matrix
+        expect(ResolveAllowedConnectedAccountOrigin('http://localhost:4285', [], { AllowAnyLoopbackOrigin: true })).toBe(
+            'http://localhost:4285'
+        );
+        expect(ResolveAllowedConnectedAccountOrigin('http://127.0.0.1:4300', [], { AllowAnyLoopbackOrigin: true })).toBe(
+            'http://127.0.0.1:4300'
+        );
+        expect(ResolveAllowedConnectedAccountOrigin('http://[::1]:4285', [], { AllowAnyLoopbackOrigin: true })).toBe(
+            'http://[::1]:4285'
+        );
+        expect(
+            ResolveAllowedConnectedAccountOrigin('https://evil.example.com', [], { AllowAnyLoopbackOrigin: true })
+        ).toBeNull();
+        expect(
+            ResolveAllowedConnectedAccountOrigin('http://evil.localhost:4285', [], { AllowAnyLoopbackOrigin: true })
+        ).toBeNull();
+        expect(
+            ResolveAllowedConnectedAccountOrigin('https://localhost:4285', [], { AllowAnyLoopbackOrigin: true })
+        ).toBeNull();
+        expect(
+            ResolveAllowedConnectedAccountOrigin('http://localhost:4285', ['http://localhost:4201'], {
+                AllowAnyLoopbackOrigin: false,
+            })
+        ).toBeNull();
+
+        // Express app with downstream wildcard cors() simulating GraphQL mount at '/'
+        const corsLib = (await import('cors')).default;
+        const devApp = express();
+        devApp.use((_req, res, next) => {
+            res.setHeader('Vary', 'Accept-Encoding');
+            next();
+        });
+        devApp.use(
+            '/oauth/connected-accounts',
+            CreateConnectedAccountCorsMiddleware([], { AllowAnyLoopbackOrigin: true })
+        );
+        devApp.post('/oauth/connected-accounts/google/start', (_req, res) => res.json({ ok: true }));
+        devApp.use(corsLib()); // Simulates GraphQL wildcard CORS fallback
+
+        const prodApp = express();
+        prodApp.use(
+            '/oauth/connected-accounts',
+            CreateConnectedAccountCorsMiddleware(['https://explorer.example.com'], { AllowAnyLoopbackOrigin: false })
+        );
+        prodApp.use(corsLib());
+
+        const devServer = devApp.listen(0, '127.0.0.1');
+        const prodServer = prodApp.listen(0, '127.0.0.1');
+        try {
+            await Promise.all([
+                new Promise<void>((resolve) => devServer.once('listening', () => resolve())),
+                new Promise<void>((resolve) => prodServer.once('listening', () => resolve())),
+            ]);
+            const devPort = (devServer.address() as AddressInfo).port;
+            const prodPort = (prodServer.address() as AddressInfo).port;
+
+            for (const loopbackOrigin of ['http://localhost:4285', 'http://127.0.0.1:4300', 'http://[::1]:4285']) {
+                const preflight = await fetch(`http://127.0.0.1:${devPort}/oauth/connected-accounts/google/start`, {
+                    method: 'OPTIONS',
+                    headers: { Origin: loopbackOrigin, 'Access-Control-Request-Method': 'POST' },
+                });
+                expect(preflight.status).toBe(204);
+                expect(preflight.headers.get('access-control-allow-origin')).toBe(loopbackOrigin);
+                expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+            }
+
+            // Non-loopback origin MUST be terminated cleanly (403, no ACAO: *) and preserve existing Vary headers
+            const evilPreflight1 = await fetch(`http://127.0.0.1:${devPort}/oauth/connected-accounts/google/start`, {
+                method: 'OPTIONS',
+                headers: { Origin: 'https://evil.example.com', 'Access-Control-Request-Method': 'POST' },
+            });
+            expect(evilPreflight1.status).toBe(403);
+            expect(evilPreflight1.headers.get('access-control-allow-origin')).toBeNull();
+            expect(evilPreflight1.headers.get('access-control-allow-credentials')).toBeNull();
+            expect(evilPreflight1.headers.get('vary')).toContain('Accept-Encoding');
+            expect(evilPreflight1.headers.get('vary')).toContain('Origin');
+
+            // Repeated AND varied unauthenticated evil origins within the 60s window MUST be globally throttled to 1 warning
+            for (let i = 0; i < 20; i++) {
+                const floodRes = await fetch(`http://127.0.0.1:${devPort}/oauth/connected-accounts/google/start`, {
+                    method: 'OPTIONS',
+                    headers: { Origin: `https://evil-${i}.example.com`, 'Access-Control-Request-Method': 'POST' },
+                });
+                expect(floodRes.status).toBe(403);
+                expect(floodRes.headers.get('access-control-allow-origin')).toBeNull();
+            }
+            const matchingWarnings = warnSpy.mock.calls.filter(([msg]) =>
+                String(msg).includes('[UserConnectedAccountOAuth] Rejected cross-origin CORS request')
+            );
+            expect(matchingWarnings).toHaveLength(1);
+            expect(String(matchingWarnings[0][0])).toContain('https://evil.example.com');
+            expect(String(matchingWarnings[0][0])).toContain('MJ_EXPLORER_URL');
+            expect(String(matchingWarnings[0][0])).toContain('cors.allowedOrigins');
+
+            // Production / explicit allowlist still rejects unallowlisted localhost ports without falling through to '*'
+            const prodLocalhost = await fetch(`http://127.0.0.1:${prodPort}/oauth/connected-accounts/google/start`, {
+                method: 'OPTIONS',
+                headers: { Origin: 'http://localhost:4285', 'Access-Control-Request-Method': 'POST' },
+            });
+            expect(prodLocalhost.status).toBe(403);
+            expect(prodLocalhost.headers.get('access-control-allow-origin')).toBeNull();
+            expect(prodLocalhost.headers.get('access-control-allow-credentials')).toBeNull();
+        } finally {
+            devServer.close();
+            prodServer.close();
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('threads AllowAnyLoopbackOrigin consistently through /start, /callback postMessage TargetOrigin, and /complete', async () => {
+        const { store } = buildMockStore();
+        const mockFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url === 'https://oauth2.googleapis.com/token') {
+                return new Response(
+                    JSON.stringify({ access_token: 'loop-tok', refresh_token: 'loop-ref', expires_in: 3600 }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://www.googleapis.com/oauth2/v2/userinfo') {
+                return new Response(
+                    JSON.stringify({ id: 'goog-loop-1', email: 'alice@gmail.com', verified_email: true }),
+                    { status: 200 }
+                );
+            }
+            return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: mockFetch,
+            HmacSecret: TEST_HMAC_SECRET,
+            ResolveRedirectUri: (code) => `http://127.0.0.1/oauth/connected-accounts/${code}/callback`,
+        });
+        const routers = CreateUserConnectedAccountOAuthRouters({
+            Service: service,
+            AllowedFrontendOrigins: [],
+            AllowAnyLoopbackOrigin: true,
+            RateLimits: { Callback: { enabled: false }, Authenticated: { enabled: false } },
+        });
+        const app = express();
+        app.use(express.json());
+        app.use('/oauth/connected-accounts', routers.PublicRouter);
+        app.use(
+            '/oauth/connected-accounts',
+            (req: Request, _res: Response, next: NextFunction) => {
+                (req as Request & { mjUser?: UserInfo }).mjUser = aliceUser;
+                next();
+            },
+            routers.AuthenticatedRouter
+        );
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const { port } = server.address() as AddressInfo;
+            const base = `http://127.0.0.1:${port}/oauth/connected-accounts`;
+
+            // Non-loopback origin rejected at /start even with AllowAnyLoopbackOrigin: true
+            const evilStart = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example.com' },
+                body: JSON.stringify({ origin: 'https://evil.example.com' }),
+            });
+            expect(evilStart.status).toBe(400);
+
+            // Arbitrary loopback dev port succeeds end-to-end across /start -> /callback -> /complete
+            const startRes = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4285' },
+                body: JSON.stringify({ origin: 'http://localhost:4285' }),
+            });
+            expect(startRes.status).toBe(200);
+            const cookiePair = extractCookiePair(startRes);
+            const startJson = (await startRes.json()) as { authorizeUrl: string };
+            const state = new URL(startJson.authorizeUrl).searchParams.get('state') ?? '';
+
+            const cbRes = await fetch(`${base}/google/callback?code=loop-code&state=${encodeURIComponent(state)}`, {
+                headers: { Cookie: cookiePair },
+            });
+            expect(cbRes.status).toBe(200);
+            const cbHtml = await cbRes.text();
+            expect(cbHtml).toContain('pending_completion');
+            expect(cbHtml).toContain('var targetOrigin = "http:\\u002f\\u002flocalhost:4285"');
+
+            const completeRes = await fetch(`${base}/google/complete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4285' },
+                body: JSON.stringify({ code: 'loop-code', state }),
+            });
+            expect(completeRes.status).toBe(200);
+            expect(((await completeRes.json()) as { success: boolean }).success).toBe(true);
+        } finally {
+            server.close();
         }
     });
 });
@@ -2841,6 +3049,8 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         const utilityAvailability = await utilityService.ListProviderAvailability();
         const m365Utility = utilityAvailability.find((item) => item.Code === 'microsoft365');
         expect(m365Utility?.EnabledForOrg).toBe(true);
+        expect(m365Utility?.PolicyAllowed).toBe(true);
+        expect(m365Utility?.PolicyBlockedReason).toBeNull();
         expect(m365Utility?.Available).toBe(true);
         const utilityAvailScopes = (m365Utility?.AvailableScopes ?? []).map((s) => s.scope);
         expect(utilityAvailScopes).toEqual(['User.Read', 'Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read']);
@@ -2848,12 +3058,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         expect(utilityAvailScopes).not.toContain('Calendars.ReadWrite');
         expect(m365Utility?.DefaultScopes).toBe('openid profile email offline_access User.Read');
 
-        // 2. Hard org disable (AllowUserDelegatedOAuth = false / Status !== 'Active'): denied even with non-mailbox scopes
+        // 2. Hard org policy disable (AllowUserDelegatedOAuth = false): preserves EnabledForOrg=true on the connector row
+        // while marking PolicyAllowed=false, Available=false, and surfacing the sanitized PolicyBlockedReason.
         const disabledStore = buildMockStore({
             ListAccountTypes: vi.fn(async () => [m365WithTeams]),
             ValidateConnectPolicy: vi.fn(async () => ({
                 Allowed: false,
                 ErrorCode: 'provider_unavailable',
+                ErrorMessage: "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'.",
             })),
         }).store;
         const disabledService = new UserConnectedAccountOAuthService({
@@ -2862,8 +3074,77 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         });
         const disabledAvailability = await disabledService.ListProviderAvailability();
         const m365Disabled = disabledAvailability.find((item) => item.Code === 'microsoft365');
-        expect(m365Disabled?.EnabledForOrg).toBe(false);
+        expect(m365Disabled?.EnabledForOrg).toBe(true);
+        expect(m365Disabled?.PolicyAllowed).toBe(false);
         expect(m365Disabled?.Available).toBe(false);
+        expect(m365Disabled?.PolicyBlockedReason).toContain(
+            "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'."
+        );
+
+        // Verify GET /providers HTTP endpoint exposes enabledForOrg, policyAllowed, available, and policyBlockedReason cleanly
+        const routers = CreateUserConnectedAccountOAuthRouters({
+            Service: disabledService,
+            AllowedFrontendOrigins: ['http://localhost:4285'],
+            RateLimits: { Callback: { enabled: false }, Authenticated: { enabled: false } },
+        });
+        const app = express();
+        app.use(
+            '/oauth/connected-accounts',
+            (req: Request, _res: Response, next: NextFunction) => {
+                (req as Request & { mjUser?: UserInfo }).mjUser = aliceUser;
+                next();
+            },
+            routers.AuthenticatedRouter
+        );
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const { port } = server.address() as AddressInfo;
+            const res = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/providers`);
+            expect(res.status).toBe(200);
+            const payload = (await res.json()) as {
+                providers: Array<{
+                    code: string;
+                    enabledForOrg: boolean;
+                    policyAllowed: boolean;
+                    policyBlockedReason: string | null;
+                    available: boolean;
+                }>;
+            };
+            const m365Row = payload.providers.find((p) => p.code === 'microsoft365');
+            expect(m365Row).toMatchObject({
+                code: 'microsoft365',
+                enabledForOrg: true,
+                policyAllowed: false,
+                available: false,
+            });
+            expect(m365Row?.policyBlockedReason).toContain(
+                "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'."
+            );
+        } finally {
+            server.close();
+        }
+
+        // 2b. Connector disabled at org level (IsEnabledForOrg = false) reports PolicyAllowed = true, PolicyBlockedReason = null,
+        // and Available = false so enabling it never falsely flashes a communication-provider policy block.
+        const orgOffStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [{ ...m365WithTeams, IsEnabledForOrg: false }]),
+            ValidateConnectPolicy: vi.fn(async () => ({
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+                ErrorMessage: 'This connected account type is not enabled for your organization.',
+            })),
+        }).store;
+        const orgOffService = new UserConnectedAccountOAuthService({
+            Store: orgOffStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const orgOffAvailability = await orgOffService.ListProviderAvailability();
+        const m365OrgOff = orgOffAvailability.find((item) => item.Code === 'microsoft365');
+        expect(m365OrgOff?.EnabledForOrg).toBe(false);
+        expect(m365OrgOff?.PolicyAllowed).toBe(true);
+        expect(m365OrgOff?.PolicyBlockedReason).toBeNull();
+        expect(m365OrgOff?.Available).toBe(false);
 
         // 3. Inactive account type row (Status !== 'Active') is excluded completely
         const inactiveStore = buildMockStore({
@@ -2875,5 +3156,57 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             HmacSecret: TEST_HMAC_SECRET,
         });
         expect(await inactiveService.ListProviderAvailability()).toHaveLength(0);
+    });
+
+    it('includes User.ReadBasic.All, shared-mailbox, and Teams delegated scopes in Microsoft 365 OAuth catalog, canonical scope allowlist, incremental consent, and UtilityMailboxesOnly non-mailbox filter', () => {
+        const m365Catalog = CONNECTED_ACCOUNT_PROVIDER_CATALOG.find((item) => item.Slug === 'microsoft365');
+        expect(m365Catalog?.DefaultScopes.split(' ')).toContain('User.ReadBasic.All');
+        const expectedScopes = [
+            'User.ReadBasic.All',
+            'Mail.ReadWrite.Shared',
+            'Mail.Send.Shared',
+            'ChannelMessage.Send',
+            'Chat.ReadWrite',
+            'ChatMessage.Send',
+        ];
+        for (const scope of expectedScopes) {
+            expect(m365Catalog?.AvailableScopes).toContain(scope);
+            expect(CANONICAL_PROVIDER_SCOPE_ALLOWLIST['microsoft365']).toContain(scope);
+        }
+
+        const incremental = ResolveIncrementalOAuthScopes({
+            TypeCode: 'microsoft365',
+            DefaultScopes: m365Catalog?.DefaultScopes,
+            ExistingGrantedScopes: 'openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Chat.Read',
+            RequestedScopes: ['ChatMessage.Send', 'Chat.ReadWrite', 'ChannelMessage.Send', 'Mail.ReadWrite.Shared', 'Mail.Send.Shared'],
+        });
+        const incrementalTokens = incremental.split(' ');
+        for (const scope of expectedScopes) {
+            expect(incrementalTokens).toContain(scope);
+        }
+
+        const requested = ResolveRequestedOAuthScopes(
+            {
+                TypeCode: 'microsoft365',
+                DefaultScopes: m365Catalog?.DefaultScopes,
+            },
+            'openid profile email offline_access User.Read User.ReadBasic.All Chat.Read Chat.ReadWrite ChatMessage.Send ChannelMessage.Send'
+        );
+        expect(requested.split(' ')).toContain('ChatMessage.Send');
+        expect(requested.split(' ')).toContain('User.ReadBasic.All');
+        expect(
+            AreScopesNonMailboxOnly([
+                'openid',
+                'profile',
+                'User.Read',
+                'User.ReadBasic.All',
+                'Chat.Read',
+                'Chat.ReadWrite',
+                'ChatMessage.Send',
+                'ChannelMessage.Send',
+            ])
+        ).toBe(true);
+        expect(AreScopesNonMailboxOnly(['User.Read', 'Mail.ReadWrite.Shared'])).toBe(false);
+        expect(AreScopesNonMailboxOnly(['User.Read', 'Mail.Send.Shared'])).toBe(false);
     });
 });

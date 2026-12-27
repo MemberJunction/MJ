@@ -18,6 +18,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Company Integration Runs&Name=AnalyticsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.464Z",
+            "checksum": "b2b1c432d849224aa639c67efb4120905c952f8f4825b5267c8d5adb0ebfd1b4"
           }
         }
       ]

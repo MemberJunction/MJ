@@ -409,6 +409,35 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Run Observations Section (read-only; server-authorized telemetry) -->
+    <mj-collapsible-panel
+        SectionKey="mJSplitTestRunObservations"
+        SectionName="Run Observations"
+        Icon="fa-solid fa-chart-line"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSplitTestRunObservations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div data-testid="st-form-run-observations">
+            <mj-explorer-entity-data-grid
+                [Provider]="ProviderToUse"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Run Observations','SplitTestID')"
+                [AllowLoad]="IsSectionExpanded('mJSplitTestRunObservations')"
+                [ShowToolbar]="true"
+                [ShowNewButton]="false"
+                [ShowDeleteButton]="false"
+                [ShowMergeButton]="false"
+                [ShowDuplicateSearchButton]="false"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSplitTestRunObservations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
 }

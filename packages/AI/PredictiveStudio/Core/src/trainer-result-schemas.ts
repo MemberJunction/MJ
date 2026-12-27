@@ -31,6 +31,7 @@ import type { ListsEveryMember } from './json-value';
 export const METRIC_KEYS = [
   'log-loss', 'brier', 'multiclass-log-loss', 'rmse', 'mae', 'poisson-deviance', 'tweedie-deviance', 'mase',
   'auc', 'accuracy', 'f1', 'precision', 'recall', 'r2', 'calibration-slope',
+  'pinball-loss', 'crps', 'p10-p90-coverage', 'quantile-crossing-rate', 'ece', 'citl',
 ] as const satisfies readonly MetricKey[];
 
 /** Every stage a trainer run can fail at; `satisfies` refuses a value that is not one. */
@@ -39,7 +40,7 @@ const FAILURE_STAGES = [
 ] as const satisfies readonly TrainerFailureStage[];
 
 /** Every calibration method kind; `satisfies` refuses a value that is not one. */
-const CALIBRATION_KINDS = ['platt', 'isotonic', 'auto', 'not-applicable'] as const satisfies readonly CalibrationMethod['kind'][];
+const CALIBRATION_KINDS = ['platt', 'isotonic', 'auto', 'cqr', 'not-applicable'] as const satisfies readonly CalibrationMethod['kind'][];
 
 /** Compile-time completeness: a metric key, failure stage or calibration kind added without listing it here breaks the build. */
 const metricKeysComplete: ListsEveryMember<MetricKey, (typeof METRIC_KEYS)[number]> = true;
@@ -58,11 +59,11 @@ const int = z.number().int();
 const interval = z.object({ level: z.number(), lower: z.number(), upper: z.number() }).strict();
 const metricWithInterval = z.object({ metric: z.enum(METRIC_KEYS), value: z.number(), interval, n: int }).strict();
 
-const dummyBaseline = z.object({ kind: z.literal('dummy'), name: z.enum(['base-rate', 'mean', 'training-window-mean']) }).strict();
+const dummyBaseline = z.object({ kind: z.literal('dummy'), name: z.enum(['base-rate', 'mean', 'training-window-mean', 'empirical-quantiles']) }).strict();
 const oneFeatureBaseline = z.object({ kind: z.literal('one-feature'), selection: z.literal('best-single-feature-inner-cv') }).strict();
 const glmBaseline = z.object({
   kind: z.literal('glm'),
-  family: z.enum(['logistic', 'multinomial', 'gaussian', 'poisson', 'tweedie']),
+  family: z.enum(['logistic', 'multinomial', 'gaussian', 'poisson', 'tweedie', 'quantile']),
   penalty: z.literal('l2'),
 }).strict();
 const naiveBaseline = z.object({ kind: z.literal('naive') }).strict();
@@ -124,6 +125,10 @@ const reliabilityRow = z.object({
 }).strict();
 const calibrationReport = z.object({
   method: z.enum(CALIBRATION_KINDS), intercept: z.number(), slope: z.number(), reliability: z.array(reliabilityRow),
+  ece: z.number().finite().nullish(),
+  citl: z.number().finite().nullish(),
+  cqrOffset: z.number().finite().nullish(),
+  p10P90Coverage: z.number().min(0).max(1).nullish(),
 }).strict();
 const outOfTimeSlice = z.object({ kind: z.literal('out-of-time'), period: isoDate }).strict();
 const subgroupSlice = z.object({ kind: z.literal('subgroup'), field: z.string(), value: z.string() }).strict();

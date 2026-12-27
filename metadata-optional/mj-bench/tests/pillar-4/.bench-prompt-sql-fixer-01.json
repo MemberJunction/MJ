@@ -1,0 +1,111 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — SQL Query Fixer — 01 GROUP BY Repair",
+    "Description": "Fixes a classic T-SQL missing GROUP BY column error while preserving original intent.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-sql-query-fixer",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "_SQL_DIALECT_NAME": "SQL Server (T-SQL)",
+        "_SQL_DIALECT_RULES": "Every non-aggregated SELECT column must appear in GROUP BY.",
+        "userQuestion": "Count runs by SuiteName and Status.",
+        "description": "Run counts per suite and status.",
+        "technicalDescription": "Fix the GROUP BY clause.",
+        "originalSQL": "SELECT SuiteName, Status, COUNT(*) AS RunCount FROM __mj.vwTestRuns GROUP BY SuiteName;",
+        "errorMessage": "Column '__mj.vwTestRuns.Status' is invalid in the select list because it is not contained in either an aggregate function or the GROUP BY clause.",
+        "entities": [
+          {
+            "name": "MJ: Test Runs",
+            "schemaName": "__mj",
+            "baseView": "vwTestRuns",
+            "fields": [
+              {
+                "name": "SuiteName",
+                "type": "nvarchar",
+                "description": "Suite name"
+              },
+              {
+                "name": "Status",
+                "type": "nvarchar",
+                "description": "Run status"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Adds Status to the GROUP BY clause so both SuiteName and Status are grouped correctly",
+          "weight": 2
+        },
+        {
+          "criterion": "Returns valid JSON preserving SELECT COUNT(*) AS RunCount intent",
+          "weight": 1
+        }
+      ],
+      "responsePatterns": [
+        "GROUP BY",
+        "SuiteName",
+        "Status"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-sql-query-fixer",
+      "promptId": "@lookup:MJ: AI Prompts.Name=SQL Query Fixer",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.35,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.35,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.35,
+        "decision-judge": 0.35,
+        "llm-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "7C87365A-ACF1-443D-8827-607CFDC94F44"
+  }
+}

@@ -15,6 +15,7 @@ import {
   XlsxOpenXmlAdapter,
 } from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
+import { FormatArtifactWorkspaceToolDocs, RenderArtifactWorkspaceToolDocs } from './helpers/agent-doc-templates';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIRerankerRunner } from '@memberjunction/ai-reranker';
@@ -714,55 +715,13 @@ export class ArtifactToolManager {
 
   /** Markdown tool documentation grouped by artifact type and workspace capabilities */
   GetToolDocumentation(): string {
+    return this.IsWorkspaceEnabled() ? FormatArtifactWorkspaceToolDocs(this.artifacts.values()) : '';
+  }
+
+  /** Renders artifact tool documentation from metadata when loaded, falling back to {@link GetToolDocumentation}. */
+  async GetToolDocumentationAsync(contextUser?: UserInfo): Promise<string> {
     if (!this.IsWorkspaceEnabled()) return '';
-
-    // Collect unique type → library pairs
-    const typeLibraries = new Map<string, BaseArtifactToolLibrary>();
-    for (const entry of this.artifacts.values()) {
-      if (!typeLibraries.has(entry.typeName)) {
-        typeLibraries.set(entry.typeName, entry.library);
-      }
-    }
-
-    const sections: string[] = [];
-    for (const [typeName, library] of typeLibraries) {
-      const tools = library.GetToolList();
-      if (tools.length === 0) continue;
-
-      sections.push(`## ${typeName} Artifact Tools`);
-      for (const tool of tools) {
-        const schemaProps = tool.inputSchema.properties;
-        const propObj = schemaProps !== null && typeof schemaProps === 'object' && !Array.isArray(schemaProps)
-          ? (schemaProps as ArtifactToolArgs)
-          : {};
-        const params = Object.keys(propObj).join(', ');
-        sections.push(`- **${tool.name}**(artifactId${params ? ', ' + params : ''}) — ${tool.description}`);
-      }
-      sections.push(
-        `- **reload_artifact**(artifactId) — Reloads the latest persisted version of the artifact from the database to recover after a concurrent modification conflict.`,
-      );
-      sections.push('');
-    }
-
-    sections.push('## Workspace & Cross-Artifact Tools');
-    sections.push(
-      '- **create_artifact**(title, artifactType, description?, content?, sheetNames?, initialOperations?, collectionId?) — Creates and persists a new governed artifact (`"Excel Spreadsheet"`, `"Markdown Document"`, or `"Presentation"`), optionally applying an array of initial `{ tool, input }` domain operations atomically before saving v1 (or registers it in this session with its alpha ID `A`, `B`, ... so you can call domain tools like `upsert_live_table`, `write_cells`, `insert_block_after`, `add_slide`), and streams live edits to connected viewers.',
-    );
-    sections.push(
-      '- **open_artifact**(artifactId) — Opens an existing governed artifact by UUID (checking Read permission and hydrating from any active live collaboration room), registers it in this session, and returns its alpha ID plus available domain tools.',
-    );
-    sections.push(
-      '- **list_workspace_artifacts**(collectionId?, typeFilter?, search?) — Lists readable artifacts in the current workspace (and optionally inside a Collection) along with summaries and Spreadsheet ChartID/range references.',
-    );
-    sections.push(
-      '- **create_synthesized_artifact**(title, targetKind, goal?, sourceArtifactIds?, content?, description?, collectionId?, linkChartsAndRanges?) — Creates and persists a new synthesized governed artifact (`targetKind`: `"presentation"` | `"document"` | `"spreadsheet"`) from multiple source artifacts while enforcing permissions and stripping unauthorized references.',
-    );
-    sections.push(
-      '- **refresh_and_snapshot_artifact**(targetArtifactId, mode?, versionComment?, skipIfUnchanged?, forceRefreshFrozen?) — Refreshes live blocks and `=MJ.*` formulas under Edit permissions (`mode`: `"live_refresh"`; block freezing is disabled for agents and requires a direct human action in the UI), reconciles live collaboration state, preserves `.xlsx` File-mode binaries, and persists a new version when changed.',
-    );
-    sections.push('');
-
-    return sections.join('\n');
+    return (await RenderArtifactWorkspaceToolDocs(this.artifacts.values(), contextUser ?? this.contextUser ?? undefined)) ?? this.GetToolDocumentation();
   }
 
   /**

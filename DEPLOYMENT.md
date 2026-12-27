@@ -834,6 +834,19 @@ On the release PR:
    - `changes.yml` — validates migration filenames, version patterns, schema placeholder usage. **This is the only workflow that triggers on the release PR itself** (it's the one workflow listening on PRs into `main`).
 
      > **Because it listens on PRs into `main` only, it has never seen any migration that merged to `next`** — and it diffs the release PR against `main`, so it inspects *every* migration in the release at once, not just the ones prep added. A migration authored weeks ago can therefore fail here for the first time. v6.1.0-edge.2 hit exactly this: `Retire_Workflows_Application` had hard-coded `[__mj]` in all eight statements since it merged to `next`. **Do not assume a failure here is yours.** A file not yet on `main` has not shipped, so its Flyway checksum is not load-bearing and correcting it in the release branch is safe; a file already on `main` is immutable and needs a forward fix instead.
+     >
+     > **Pre-clear the `changes.yml` migration gates before cutting the release branch** (also swept in report-only mode by `.github/workflows/migration-gates-audit.yml`):
+     >
+     > ```bash
+     > BASE=$(git rev-parse origin/main); HEAD=$(git rev-parse origin/next)
+     > node .github/scripts/check-migration-entityfield-sequence.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-migration-no-prune.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-codegen-tail.mjs
+     > .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD"
+     > ./.github/scripts/validate-migration-filenames.sh
+     > ```
+     >
+     > Check each command's real exit code directly — piping these to `tail` masks failures because `EXIT=$?` after a pipe is `tail`'s status, not the script's.
    - Everything else you see on the PR is **surfaced from the run on the same head SHA** — `test.yml` (unit tests), `integration.yml` ("Integration Tier", deterministic suite), `build.yml`, and `migrations.yml` / `pg-migrations.yml` when migrations changed. If any of those are missing rather than green, that commit never got a clean run — go back to Step 1.
 
    > Two traps in this list: the hardcoded-UUID scan for migrations is now an **advisory, non-blocking** step *inside* `changes.yml` (the old `claude.yml` workflow was deleted) — it posts a sticky PR comment plus a `::warning` and **never fails the job**, so you must read it, not just wait for green. And `dependency-check.yml` only triggers on PRs into `next`, so it will not appear on this PR at all.
@@ -1049,7 +1062,7 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `changes.yml` | PR to `next` or `main` | Validate migration naming & changesets |
 | `publish.yml` (Edge path) | Push to `main`, or dispatch from `main` with `confirm_branch: main` | Version (pre-mode aware), grammar guard, build, publish to npm on the channel dist-tag, GitHub Release, merge-back |
 | `publish.yml` (LTS path) | Manual dispatch **from `next`** with `line_branch: lts/N` + `confirm_branch: lts/N` | Line patch release: the job checks out the line itself, then version → build → publish `--tag lts-<line>` → tag + GitHub Release (never latest). Auto-detects npm (`lts/5`) vs pnpm (6.x-era lines) |
-| `backport.yml` | `backport lts/*` label on a merged `next` PR | Opens the cherry-pick PR against the line branch (conflicts → draft PR) |
+| `backport.yml` | `backport lts/*` label on a merged `next` PR, or manual dispatch with the PR number | Opens the cherry-pick PR against the line branch (conflicts → draft PR). The label trigger needs a repository setting, see [Backport workflow setting](#backport-workflow-setting) |
 | `release-lines-guard.yml` | PRs touching, and pushes changing, `release-lines.json` | Status-transition legality; direct pushes may change mechanical fields only |
 | `release-test.yml` | Manual dispatch | Release validation suite against a chosen branch |
 | `docker.yml` | After `publish.yml` | Build & push Docker images |
@@ -1057,6 +1070,28 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `docs-site-ci.yml` | PR touching a docs source | Fast (~2 min) "does the docs site still build" check |
 | `generate-release-notes.yml` | PR to `main` | Auto-generate PR description |
 | `integration.yml` | PR to `next` + push to `next` | Deterministic integration tier against a fresh SQL Server |
+
+### Backport workflow setting
+
+GitHub blocks the `pull_request_target` event on public repositories by default. `backport.yml` needs it, because backports are often labeled after the merge. A repository admin allows it for that one workflow with an Actions policy (**Settings → Actions → Policies**, or the command below). Keep the policy limited to that file, so no other workflow is allowed to use the event.
+
+```bash
+gh api -X POST repos/MemberJunction/MJ/actions/policies --input - <<'JSON'
+{
+  "name": "Allow label-driven backports",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/backport.yml"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": { "allowed_events": ["pull_request_target", "workflow_dispatch"] }
+    }
+  ]
+}
+JSON
+```
+
+If the policy is missing, every label-driven run ends in `startup_failure` and no backport PR is opened. To backport a PR in the meantime, run `backport.yml` from the Actions tab with its number.
 
 ### Where release information lives
 

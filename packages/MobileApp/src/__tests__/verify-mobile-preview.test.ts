@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    BUNDLE_SIZE_FAIL_BYTES,
+    BUNDLE_SIZE_TARGET_BYTES,
     DEFAULT_METRO_PORT,
     FormatPreviewVerificationText,
     ParseCliArgs,
@@ -12,6 +14,7 @@ import {
     ProbeMetroReadiness,
     RunCli,
     ValidateExpoConfig,
+    ValidateHermesBundleSizes,
     ValidateMetroConfig,
     ValidateReactNativePrimitivesImports,
     VerifyMobilePreview,
@@ -40,7 +43,7 @@ function seedValidMobileFixture(rootDir: string, expoOverrides: ExpoConfigInput 
     const baseExpo: ExpoConfigInput = {
         name: 'MJ Mobile Fixture',
         slug: 'mj-mobile-fixture',
-        scheme: 'mjmobile',
+        scheme: 'memberjunction',
         version: '0.1.0',
         ios: { bundleIdentifier: 'org.memberjunction.mobile.fixture' },
         android: { package: 'org.memberjunction.mobile.fixture' },
@@ -107,7 +110,7 @@ describe('verify-mobile-preview', () => {
             expect(result.passed).toBe(true);
             expect(result.appName).toBe('MJ Mobile Fixture');
             expect(result.slug).toBe('mj-mobile-fixture');
-            expect(result.scheme).toBe('mjmobile');
+            expect(result.scheme).toBe('memberjunction');
             expect(result.bundleIdentifier).toBe('org.memberjunction.mobile.fixture');
             expect(result.androidPackage).toBe('org.memberjunction.mobile.fixture');
             expect(result.hasExpoRouterPlugin).toBe(true);
@@ -339,6 +342,64 @@ describe('verify-mobile-preview', () => {
             expect(passCode).toBe(0);
             const passJson = JSON.parse(passOut[0]);
             expect(passJson.ok).toBe(true);
+        });
+    });
+
+    describe('ValidateHermesBundleSizes (ADR-3 budget gate)', () => {
+        it('returns non-blocking not-exported when dist/ is absent unless requireBundle is true', () => {
+            const optional = ValidateHermesBundleSizes(tempRoot);
+            expect(optional.passed).toBe(true);
+            expect(optional.status).toBe('not-exported');
+
+            const required = ValidateHermesBundleSizes(tempRoot, { requireBundle: true });
+            expect(required.passed).toBe(false);
+            expect(required.status).toBe('missing');
+            expect(required.errors[0]).toMatch(/No exported Hermes \.hbc bundles/);
+        });
+
+        it('passes under 12 MB, warns between 12 MB and 15 MB, and fails at >= 15 MB', () => {
+            const writeBundle = (plat: 'ios' | 'android', bytes: number) => {
+                const fullPath = path.join(tempRoot, 'dist', '_expo', 'static', 'js', plat, 'entry-test.hbc');
+                fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+                fs.writeFileSync(fullPath, Buffer.alloc(bytes));
+            };
+
+            // Pass (< 12 MB)
+            writeBundle('ios', 100);
+            writeBundle('android', 120);
+            const passRes = ValidateHermesBundleSizes(tempRoot, {
+                targetBytes: 200,
+                failBytes: 300,
+                requireBundle: true,
+            });
+            expect(passRes.passed).toBe(true);
+            expect(passRes.status).toBe('pass');
+            expect(passRes.warnings).toEqual([]);
+            expect(passRes.errors).toEqual([]);
+
+            // Warn (>= target, < fail)
+            writeBundle('ios', 250);
+            const warnRes = ValidateHermesBundleSizes(tempRoot, {
+                targetBytes: 200,
+                failBytes: 300,
+            });
+            expect(warnRes.passed).toBe(true);
+            expect(warnRes.status).toBe('warn');
+            expect(warnRes.warnings).toHaveLength(1);
+
+            // Fail (>= fail)
+            writeBundle('android', 350);
+            const failRes = ValidateHermesBundleSizes(tempRoot, {
+                targetBytes: 200,
+                failBytes: 300,
+            });
+            expect(failRes.passed).toBe(false);
+            expect(failRes.status).toBe('fail');
+            expect(failRes.errors[0]).toMatch(/android Hermes bundle/);
+
+            // Verify ADR-3 default thresholds
+            expect(BUNDLE_SIZE_TARGET_BYTES).toBe(12_000_000);
+            expect(BUNDLE_SIZE_FAIL_BYTES).toBe(15_000_000);
         });
     });
 });

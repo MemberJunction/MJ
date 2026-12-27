@@ -137,3 +137,18 @@ Every agent always runs under **your own user identity** — it can never read o
 - **Personal Cost & Iteration Ceilings:** Set tighter per-run or daily spending limits than your organization's defaults (note: you can always tighten limits further, never raise them above your organization's ceilings).
 
 You can adjust these settings in the **Governance** page of the Chief of Staff app or simply ask your personal agent directly (for example: *"Update my policy so you always ask for my approval before sending external emails"*).
+
+---
+
+## Related Guides & Package References
+
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — How administrators govern agent instances, security policies, and budgets
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Personal instances, prototype inheritance, and policy overrides
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — How your agent remembers preferences, notes, and examples
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — Using slash-command skills and approving agent plans
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Setting up scheduled and recurring personal agent tasks
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Using the Chief of Staff personal assistant
+- [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — Configuring multi-step business workflows without code
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Collaborating with agents on documents, notes, and comments
+- [`@memberjunction/ng-conversations` README](../packages/Angular/Generic/conversations/README.md) — Conversation workspace UI components
+- [`@memberjunction/ai-agents-client` README](../packages/AI/AgentsClient/README.md) — Client-side agent execution and streaming helpers

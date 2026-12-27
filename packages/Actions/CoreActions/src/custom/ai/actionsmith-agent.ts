@@ -6,7 +6,10 @@ import {
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended
 } from '@memberjunction/ai-core-plus';
-import { BaseAgent } from '@memberjunction/ai-agents';
+import { BaseAgent, RenderMetadataPromptTemplate } from '@memberjunction/ai-agents';
+
+/** Seeded `MJ: AI Prompts` name for ActionSmith missing-fields retry instructions. */
+export const ACTIONSMITH_MISSING_FIELDS_RETRY_PROMPT_NAME = 'ActionSmith - Missing Fields Retry Instructions';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 
@@ -278,16 +281,19 @@ export class ActionSmithAgent extends BaseAgent {
         // 2. Structured completeness check with specific retry guidance.
         const missing = this.checkRequiredFields(payload);
         if (missing.length > 0) {
+            const missingFields = missing.join(', ');
+            const retryInstructions =
+                RenderMetadataPromptTemplate(ACTIONSMITH_MISSING_FIELDS_RETRY_PROMPT_NAME, { missingFields }) ??
+                (`You returned Success but your payload is missing required fields: [${missingFields}]. ` +
+                    `Complete the pipeline in order: define the contract → delegate to Codesmith (the generated code auto-merges into your payload's \`code\` field) → ` +
+                    `invoke Test Runtime Action with that code and confirm \`AllPassed=true\` → then invoke Create Runtime Action. ` +
+                    `Do NOT return Success until \`actionId\` is populated in your payload.`);
             return {
                 ...base,
                 step: 'Retry',
                 terminate: false,
                 retryReason: 'Incomplete payload',
-                retryInstructions:
-                    `You returned Success but your payload is missing required fields: [${missing.join(', ')}]. ` +
-                    `Complete the pipeline in order: define the contract → delegate to Codesmith (the generated code auto-merges into your payload's \`code\` field) → ` +
-                    `invoke Test Runtime Action with that code and confirm \`AllPassed=true\` → then invoke Create Runtime Action. ` +
-                    `Do NOT return Success until \`actionId\` is populated in your payload.`,
+                retryInstructions,
                 newPayload: payload as P
             };
         }

@@ -229,3 +229,13 @@ These readers use it:
   ```bash
   pnpm mj test run "IT101 - Binary Fields and Vector Columns"
   ```
+
+---
+
+## Related Guides & Package References
+
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Excluding heavy binary columns from default list views
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Restricting access to sensitive binary payloads
+- [Lazy Loading Guide](LAZY_LOADING_GUIDE.md) — Deferring expensive payloads until explicitly requested
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Core entity field metadata and serialization
+- [`packages/GenericDatabaseProvider/README.md`](../packages/GenericDatabaseProvider/README.md) — Database-level binary column handling

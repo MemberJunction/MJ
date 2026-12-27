@@ -77,10 +77,16 @@ export interface DesktopTrayControllerOptions {
     readonly TrayHost: ElectronTrayHost;
     readonly WindowFactory: ElectronBrowserWindowFactory;
     readonly ScreenHost: ElectronScreenHost;
+    /** Active brand display name used in tray tooltip, context menu labels, and popover window title. */
+    readonly AppName?: string;
     readonly PreloadScriptPath?: string;
     readonly PopoverUrl?: string;
     readonly Widgets?: readonly TrayWidgetPlacement[];
     readonly OnOpenMainShell?: () => void;
+    readonly OnOpenInbox?: () => void;
+    readonly OnQuickSummon?: () => void;
+    readonly OnStartVoiceCall?: () => void;
+    readonly OnQuitApp?: () => void;
     readonly OnRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 }
 
@@ -171,24 +177,41 @@ export class DesktopTrayController {
     private readonly trayHost: ElectronTrayHost;
     private readonly windowFactory: ElectronBrowserWindowFactory;
     private readonly screenHost: ElectronScreenHost;
+    private readonly appName: string;
     private readonly preloadScriptPath?: string;
     private readonly popoverUrl: string;
     private readonly widgets: TrayWidgetPlacement[];
     private readonly onOpenMainShell?: () => void;
+    private readonly onOpenInbox?: () => void;
+    private readonly onQuickSummon?: () => void;
+    private readonly onStartVoiceCall?: () => void;
+    private readonly onQuitApp?: () => void;
     private readonly onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 
     private popoverWindow: ElectronBrowserWindow | null = null;
     private readonly unsubscribers: Array<() => void> = [];
+    private inboxAvailable = true;
+    private initialized = false;
 
     constructor(options: DesktopTrayControllerOptions) {
         this.trayHost = options.TrayHost;
         this.windowFactory = options.WindowFactory;
         this.screenHost = options.ScreenHost;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
         this.preloadScriptPath = options.PreloadScriptPath;
         this.popoverUrl = options.PopoverUrl ?? 'app://mj-shell/tray.html';
         this.widgets = [...(options.Widgets ?? DEFAULT_TRAY_WIDGET_PLACEMENTS)];
         this.onOpenMainShell = options.OnOpenMainShell;
+        this.onOpenInbox = options.OnOpenInbox;
+        this.onQuickSummon = options.OnQuickSummon;
+        this.onStartVoiceCall = options.OnStartVoiceCall;
+        this.onQuitApp = options.OnQuitApp;
         this.onRecordOpenRequested = options.OnRecordOpenRequested;
+    }
+
+    /** Returns the live tray popover window handle, if created and not destroyed. */
+    public get PopoverWindow(): ElectronBrowserWindow | null {
+        return this.popoverWindow && !this.popoverWindow.IsDestroyed() ? this.popoverWindow : null;
     }
 
     /** Returns the configured Tray Card Grid widget placements. */
@@ -203,25 +226,80 @@ export class DesktopTrayController {
 
     /** Initializes the OS tray tooltip, context menu, and click-to-toggle handler. */
     public Initialize(): void {
-        this.trayHost.SetToolTip('MemberJunction');
-        const menuItems: ElectronTrayMenuItem[] = [
-            {
-                Id: 'tray-toggle-popover',
-                Label: 'Open Quick Widgets',
-                OnClick: () => void this.TogglePopover(),
-            },
-            {
-                Id: 'tray-open-main',
-                Label: 'Open MemberJunction Window',
-                OnClick: () => this.onOpenMainShell?.(),
-            },
-        ];
-        this.trayHost.SetContextMenu(menuItems);
+        this.initialized = true;
+        this.trayHost.SetToolTip(this.appName);
+        this.trayHost.SetContextMenu(this.buildContextMenuItems());
         this.unsubscribers.push(
             this.trayHost.OnClick((bounds) => {
                 void this.TogglePopover(bounds);
             })
         );
+    }
+
+    /**
+     * Shows or hides the "Open Inbox" tray context-menu entry based on whether the connected
+     * workspace exposes the Unified Inbox application (`/app/inbox`).
+     */
+    public SetInboxAvailable(available: boolean): void {
+        if (this.inboxAvailable === available) {
+            return;
+        }
+        this.inboxAvailable = available;
+        if (this.initialized) {
+            this.trayHost.SetContextMenu(this.buildContextMenuItems());
+        }
+    }
+
+    private buildContextMenuItems(): ElectronTrayMenuItem[] {
+        return [
+            ...(this.onStartVoiceCall
+                ? [
+                      {
+                          Id: 'tray-talk-to-agent',
+                          Label: 'Talk to Agent',
+                          OnClick: () => this.onStartVoiceCall?.(),
+                      },
+                  ]
+                : []),
+            ...(this.onQuickSummon
+                ? [
+                      {
+                          Id: 'tray-quick-summon',
+                          Label: 'Quick Summon',
+                          OnClick: () => this.onQuickSummon?.(),
+                      },
+                  ]
+                : []),
+            ...(this.onOpenInbox && this.inboxAvailable
+                ? [
+                      {
+                          Id: 'tray-open-inbox',
+                          Label: 'Open Inbox',
+                          OnClick: () => this.onOpenInbox?.(),
+                      },
+                  ]
+                : []),
+            {
+                Id: 'tray-toggle-popover',
+                Label: 'Open Companion Popover',
+                OnClick: () => void this.TogglePopover(),
+            },
+            {
+                Id: 'tray-open-main',
+                Label: `Open ${this.appName} Window`,
+                OnClick: () => this.onOpenMainShell?.(),
+            },
+            ...(this.onQuitApp
+                ? [
+                      { Id: 'tray-sep-quit', Label: '', Type: 'separator' as const },
+                      {
+                          Id: 'tray-quit',
+                          Label: `Quit ${this.appName}`,
+                          OnClick: () => this.onQuitApp?.(),
+                      },
+                  ]
+                : []),
+        ];
     }
 
     /** Opens or hides the tray popover anchored near the tray icon bounds. */
@@ -241,7 +319,7 @@ export class DesktopTrayController {
 
         if (!this.popoverWindow || this.popoverWindow.IsDestroyed()) {
             this.popoverWindow = this.windowFactory.CreateWindow({
-                Title: 'MemberJunction Tray',
+                Title: `${this.appName} Tray`,
                 Width: targetBounds.Width,
                 Height: targetBounds.Height,
                 X: targetBounds.X,
@@ -349,6 +427,7 @@ export class PinnedDesktopWidgetsManager {
     private readonly onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 
     private readonly widgetsByPlacementId = new Map<string, LivePinnedWidgetEntry>();
+    private readonly changeListeners = new Set<(placementId: string, event: 'pinned' | 'unpinned' | 'closed') => void>();
 
     constructor(options: PinnedDesktopWidgetsManagerOptions) {
         this.windowFactory = options.WindowFactory;
@@ -368,6 +447,16 @@ export class PinnedDesktopWidgetsManager {
     /** Returns a single pinned widget entry by `placementId`, if mounted. */
     public GetPinnedWidget(placementId: string): LivePinnedWidgetEntry | undefined {
         return this.widgetsByPlacementId.get(placementId);
+    }
+
+    /** Subscribes to pinned widget lifecycle changes (`'pinned'`, `'unpinned'`, `'closed'`). */
+    public OnWidgetChanged(
+        listener: (placementId: string, event: 'pinned' | 'unpinned' | 'closed') => void
+    ): () => void {
+        this.changeListeners.add(listener);
+        return () => {
+            this.changeListeners.delete(listener);
+        };
     }
 
     /**
@@ -418,16 +507,19 @@ export class PinnedDesktopWidgetsManager {
             void this.syncWindowBounds(normalizedConfig.PlacementId);
         });
         win.On('closed', () => {
-            this.widgetsByPlacementId.delete(normalizedConfig.PlacementId);
+            if (this.widgetsByPlacementId.delete(normalizedConfig.PlacementId)) {
+                this.emitWidgetChanged(normalizedConfig.PlacementId, 'closed');
+            }
         });
 
-        const widgetUrl = `${this.widgetBaseUrl}?placementId=${encodeURIComponent(normalizedConfig.PlacementId)}&surface=desktop-widget`;
+        const widgetUrl = `${this.widgetBaseUrl}#/widget/${encodeURIComponent(normalizedConfig.PlacementId)}`;
         await win.LoadURL(widgetUrl);
         win.Show();
 
         const entry: LivePinnedWidgetEntry = { Config: normalizedConfig, Window: win };
         this.widgetsByPlacementId.set(normalizedConfig.PlacementId, entry);
         await this.PersistPinnedWidgets();
+        this.emitWidgetChanged(normalizedConfig.PlacementId, 'pinned');
         return entry;
     }
 
@@ -457,6 +549,7 @@ export class PinnedDesktopWidgetsManager {
             entry.Window.Destroy();
         }
         await this.PersistPinnedWidgets();
+        this.emitWidgetChanged(placementId, 'unpinned');
         return true;
     }
 
@@ -496,6 +589,13 @@ export class PinnedDesktopWidgetsManager {
             }
         }
         this.widgetsByPlacementId.clear();
+        this.changeListeners.clear();
+    }
+
+    private emitWidgetChanged(placementId: string, event: 'pinned' | 'unpinned' | 'closed'): void {
+        for (const listener of this.changeListeners) {
+            listener(placementId, event);
+        }
     }
 
     private async syncWindowBounds(placementId: string): Promise<void> {

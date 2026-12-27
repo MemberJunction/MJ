@@ -102,3 +102,8 @@ node packages/AI/Clustering/benchmarks/stage-timings.mjs
 ```
 
 See the [Vector Clustering, Deterministic Seeding, and Silhouette Evaluation Guide](../../../guides/CLUSTERING_GUIDE.md) for detailed architecture, persistence semantics, and streaming API examples.
+
+## Related Guides
+
+- [Clustering Guide](../../../guides/CLUSTERING_GUIDE.md)
+- [Duplicate Management Guide](../../../guides/DUPLICATE_MANAGEMENT_GUIDE.md)

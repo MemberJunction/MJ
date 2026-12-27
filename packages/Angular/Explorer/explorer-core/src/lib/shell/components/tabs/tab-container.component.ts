@@ -41,7 +41,8 @@ import { RecordOriginCrumbComponent } from '../record-open/record-origin-crumb.c
 import { RecordSwitcherService } from '../record-open/record-switcher.service';
 import { RecordSwitcherEntry } from '../record-open/record-switcher-sheet.component';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { BaseEntity, DatasetResultType, LogError, Metadata } from '@memberjunction/core';
+import { DesktopBridgeService } from '@memberjunction/ng-auth-services';
+import { BaseEntity, DatasetResultType, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, LogError, Metadata, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM } from '@memberjunction/core';
 import { ComponentCacheManager, CachedComponentInfo } from './component-cache-manager';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -147,6 +148,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   private navigationService = inject(NavigationService);
   private tabService = inject(TabService);
   private recordSwitcher = inject(RecordSwitcherService);
+  private readonly desktopBridge = inject(DesktopBridgeService, { optional: true });
   private subscriptions: Subscription[] = [];
   private layoutInitRetryCount = 0;
   private readonly MAX_LAYOUT_INIT_RETRIES = 5;
@@ -1890,6 +1892,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       // loading overlay. Without this, single-tab mode navigation to a cached resource
       // leaves the overlay blocking all user interaction.
       this.emitFirstLoadCompleteOnce();
+      if (cachedInstance.LoadComplete) {
+        this.notifyResourceLoaded(activeTab.id, resourceData, driverClass, activeTab.applicationId);
+      }
 
       return;
     }
@@ -1933,6 +1938,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Wire up events
     instance.LoadCompleteEvent = () => {
       this.emitFirstLoadCompleteOnce();
+      this.notifyResourceLoaded(activeTab.id, resourceData, driverClass, activeTab.applicationId);
     };
 
     // Wire up display name change for single-resource mode.
@@ -2543,6 +2549,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         if (instance.LoadComplete) {
           this.updateTabTitleFromResource(tabId, instance, resourceData);
           this.emitFirstLoadCompleteOnce();
+          this.notifyResourceLoaded(tabId, resourceData, driverClass, tab.applicationId);
         }
 
         return;
@@ -2599,6 +2606,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         // Tab content loaded - update tab title with resource display name
         this.updateTabTitleFromResource(tabId, instance, resourceData);
         this.emitFirstLoadCompleteOnce();
+        this.notifyResourceLoaded(tabId, resourceData, driverClass, tab.applicationId);
       };
 
       instance.ResourceRecordSavedEvent = (entity: BaseEntity) => {
@@ -3511,6 +3519,257 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }, 0);
   }
 
+  /** True when running inside the MemberJunction Desktop Electron shell. */
+  public get IsDesktopHost(): boolean {
+    return this.desktopBridge?.IsElectron === true;
+  }
+
+  /**
+   * Open the context-menu tab in a new torn-off desktop window.
+   */
+  public async OnContextMenuTearOff(): Promise<void> {
+    const tabId = this.ContextMenuTabId;
+    this.HideContextMenu(false);
+    if (!tabId || !this.IsDesktopHost || !this.desktopBridge) {
+      return;
+    }
+
+    const tab = this.workspaceManager.GetTab(tabId);
+    if (!tab) {
+      return;
+    }
+
+    const relativePath = this.normalizeRelativeTearOffPath(await this.buildTearOffRelativePath(tab));
+    if (!relativePath) {
+      return;
+    }
+
+    const title = this.resolveTabTitle(tab) || tab.title;
+    try {
+      await this.desktopBridge.TearOffUrl(relativePath, title);
+    } catch (error) {
+      console.warn(`Failed to tear off tab "${title}" to desktop window:`, error);
+    }
+  }
+
+  /**
+   * Build the Explorer relative URL for a tab to open in a torn-off desktop window.
+   */
+  private async buildTearOffRelativePath(tab: WorkspaceTab): Promise<string | null> {
+    const config = tab.configuration || {};
+    const appName = typeof config['appName'] === 'string' ? config['appName'] : undefined;
+    const navItemName = typeof config['navItemName'] === 'string' ? config['navItemName'] : undefined;
+    const isAppDefault = config['isAppDefault'] === true;
+    const queryParams = this.extractStringQueryParams(config['queryParams']);
+
+    if (appName && navItemName) {
+      const appPath = this.resolveAppUrlPath(appName) || appName;
+      return this.appendQueryParams(`/app/${encodeURIComponent(appPath)}/${encodeURIComponent(navItemName)}`, queryParams);
+    }
+
+    if (isAppDefault && appName) {
+      const appPath = this.resolveAppUrlPath(appName) || appName;
+      return this.appendQueryParams(`/app/${encodeURIComponent(appPath)}`, queryParams);
+    }
+
+    const navItemPath = await this.resolveTabNavItemUrl(tab, queryParams);
+    if (navItemPath) {
+      return navItemPath;
+    }
+
+    return this.buildOrphanResourceUrl(tab, queryParams);
+  }
+
+  /**
+   * Match a non-system application tab back to its app nav item or default app route.
+   */
+  private async resolveTabNavItemUrl(tab: WorkspaceTab, queryParams?: Record<string, string>): Promise<string | null> {
+    const tabAppId = tab.applicationId;
+    if (!tabAppId || tabAppId === '__explorer') {
+      return null;
+    }
+
+    const app = this.appManager.GetAppById(tabAppId);
+    if (!app) {
+      return null;
+    }
+
+    const appPath = app.Path || app.Name;
+    const config = tab.configuration || {};
+    const resourceType = typeof config['resourceType'] === 'string' ? config['resourceType'].toLowerCase() : undefined;
+    const driverClass = typeof config['driverClass'] === 'string' ? config['driverClass'] : undefined;
+    const navItems = await app.GetNavItems();
+    const staticNavItems = navItems.filter(item => !(item as { isDynamic?: boolean }).isDynamic);
+
+    if (staticNavItems.length > 0) {
+      const matched = staticNavItems.find(item => {
+        if (item.ResourceType === 'Custom' && item.DriverClass && driverClass) {
+          return item.DriverClass === driverClass;
+        }
+        if (item.ResourceType && item.RecordID) {
+          return item.ResourceType.toLowerCase() === resourceType && UUIDsEqual(item.RecordID, tab.resourceRecordId);
+        }
+        return false;
+      });
+      if (matched) {
+        return this.appendQueryParams(`/app/${encodeURIComponent(appPath)}/${encodeURIComponent(matched.Label)}`, queryParams);
+      }
+      return null;
+    }
+
+    if (!resourceType || resourceType === 'custom') {
+      return this.appendQueryParams(`/app/${encodeURIComponent(appPath)}`, queryParams);
+    }
+    return null;
+  }
+
+  /**
+   * Build an app-scoped or legacy resource URL for tabs not backed by a static nav item.
+   */
+  private buildOrphanResourceUrl(tab: WorkspaceTab, queryParams?: Record<string, string>): string | null {
+    const config = tab.configuration || {};
+    const resourceType = typeof config['resourceType'] === 'string' ? config['resourceType'].toLowerCase() : undefined;
+    const recordId = tab.resourceRecordId;
+    const entityName = (typeof config['Entity'] === 'string' ? config['Entity'] : typeof config['entity'] === 'string' ? config['entity'] : undefined);
+    const appPath = this.resolveOrphanAppPath(tab.applicationId);
+    const prefix = appPath ? `/app/${encodeURIComponent(appPath)}` : '/resource';
+
+    switch (resourceType) {
+      case 'records':
+        return this.buildRecordResourceUrl(prefix, entityName, recordId, config, queryParams);
+      case 'user views':
+      case 'mj: user views':
+        return this.buildViewResourceUrl(prefix, entityName, recordId, config, queryParams);
+      case 'dashboards':
+        return recordId ? this.appendQueryParams(`${prefix}/dashboard/${encodeURIComponent(recordId)}`, queryParams) : null;
+      case 'artifacts':
+        return recordId ? this.appendQueryParams(`${prefix}/artifact/${encodeURIComponent(recordId)}`, queryParams) : null;
+      case 'queries':
+        return recordId ? this.appendQueryParams(`${prefix}/query/${encodeURIComponent(recordId)}`, queryParams) : null;
+      case 'search results': {
+        const searchInput = typeof config['SearchInput'] === 'string' ? config['SearchInput'] : undefined;
+        if (appPath && searchInput) {
+          const extra: Record<string, string> = entityName ? { Entity: entityName } : {};
+          return this.appendQueryParams(`${prefix}/search/${encodeURIComponent(searchInput)}`, queryParams, extra);
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  private buildRecordResourceUrl(
+    prefix: string,
+    entityName: string | undefined,
+    recordId: string | undefined,
+    config: Record<string, unknown>,
+    queryParams?: Record<string, string>,
+  ): string | null {
+    if (!entityName) {
+      return null;
+    }
+    const isNewRecord = config['isNew'] === true || IsNewEntityRecordUrlId(recordId);
+    const idSeg = isNewRecord ? NEW_ENTITY_RECORD_URL_ID : recordId;
+    if (!idSeg) {
+      return null;
+    }
+    const encodedNewValues = isNewRecord ? EncodeNewRecordValuesForURL(config['NewRecordValues']) : undefined;
+    const extra = encodedNewValues ? { [NEW_RECORD_VALUES_QUERY_PARAM]: encodedNewValues } : undefined;
+    return this.appendQueryParams(
+      `${prefix}/record/${encodeURIComponent(entityName)}/${encodeURIComponent(idSeg)}`,
+      queryParams,
+      extra,
+    );
+  }
+
+  private buildViewResourceUrl(
+    prefix: string,
+    entityName: string | undefined,
+    recordId: string | undefined,
+    config: Record<string, unknown>,
+    queryParams?: Record<string, string>,
+  ): string | null {
+    const isDynamic = config['isDynamic'] === true || recordId === 'dynamic';
+    if (isDynamic) {
+      if (!entityName) {
+        return null;
+      }
+      const extra: Record<string, string> = {};
+      const extraFilter = typeof config['ExtraFilter'] === 'string'
+        ? config['ExtraFilter']
+        : typeof config['extraFilter'] === 'string'
+          ? config['extraFilter']
+          : undefined;
+      if (extraFilter) {
+        extra['ExtraFilter'] = extraFilter;
+      }
+      const abv = typeof config['AlternateBaseView'] === 'string'
+        ? config['AlternateBaseView']
+        : typeof config['alternateBaseView'] === 'string'
+          ? config['alternateBaseView']
+          : undefined;
+      if (abv) {
+        extra['abv'] = abv;
+      }
+      return this.appendQueryParams(`${prefix}/view/dynamic/${encodeURIComponent(entityName)}`, queryParams, extra);
+    }
+    return recordId ? this.appendQueryParams(`${prefix}/view/${encodeURIComponent(recordId)}`, queryParams) : null;
+  }
+
+  private resolveAppUrlPath(appIdOrName: string): string | null {
+    const app = this.appManager.GetAppById(appIdOrName) ?? this.appManager.GetAppByName(appIdOrName);
+    return app ? (app.Path || app.Name) : null;
+  }
+
+  private resolveOrphanAppPath(tabAppId: string | undefined): string | null {
+    if (tabAppId && tabAppId !== '__explorer') {
+      const app = this.appManager.GetAppById(tabAppId);
+      if (app) {
+        return app.Path || app.Name;
+      }
+    }
+    const homeApp = this.appManager.GetAppByName('Home');
+    return homeApp ? (homeApp.Path || homeApp.Name) : null;
+  }
+
+  private extractStringQueryParams(raw: unknown): Record<string, string> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return undefined;
+    }
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'string') {
+        result[key] = value;
+      }
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+  }
+
+  private appendQueryParams(
+    url: string,
+    queryParams?: Record<string, string>,
+    extra?: Record<string, string>,
+  ): string {
+    const combined: Record<string, string> = { ...(queryParams ?? {}), ...(extra ?? {}) };
+    if (Object.keys(combined).length === 0) {
+      return url;
+    }
+    const separator = url.includes('?') ? '&' : '?';
+    return `${url}${separator}${new URLSearchParams(combined).toString()}`;
+  }
+
+  private normalizeRelativeTearOffPath(rawPath: string | null): string | null {
+    if (!rawPath) {
+      return null;
+    }
+    const trimmed = rawPath.trim();
+    if (!trimmed || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+      return null;
+    }
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
+
   /**
    * Toggle pin from context menu
    */
@@ -3724,6 +3983,17 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   private emitFirstLoadCompleteOnce(): void {
     this.FirstResourceLoadComplete.emit(); // do this each time to be sure we don't suppress messages
+  }
+
+  /** Emits per-tab resource load completion on NavigationService for Guided Tours and observers. */
+  private notifyResourceLoaded(tabId: string, resourceData: ResourceData, driverClass: string, appId: string): void {
+    this.navigationService.NotifyResourceLoaded({
+      TabId: tabId,
+      ResourceType: resourceData.ResourceType,
+      DriverClass: driverClass,
+      RecordId: resourceData.ResourceRecordID || undefined,
+      AppId: appId
+    });
   }
 
   /**

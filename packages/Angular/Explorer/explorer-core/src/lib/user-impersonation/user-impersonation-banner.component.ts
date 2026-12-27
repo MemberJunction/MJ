@@ -43,6 +43,13 @@ import type { MJImpersonationState } from './user-impersonation.types';
                         <span class="impersonation-banner-mode-pill">
                             {{ State.readOnly ? '[Read-Only]' : '[Write Mode Enabled]' }}
                         </span>
+                        @if (State.scopeMode === 'targetWithinActor') {
+                            <span
+                                class="impersonation-banner-mode-pill"
+                                title="Results are intersected with your own access scope">
+                                [Bounded to Your Scope]
+                            </span>
+                        }
                         @if (State.actorIdentity?.email) {
                             <span class="impersonation-banner-actor">
                                 · Real session: {{ State.actorIdentity?.email }}

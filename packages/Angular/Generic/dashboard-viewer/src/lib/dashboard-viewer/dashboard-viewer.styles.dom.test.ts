@@ -223,7 +223,6 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
         const newSelectors = [
             '.card-grid-move-pill',
-            '.card-grid-sr-only',
             '.card-grid-drop-blueprint',
             '.card-grid-drop-blueprint__pill',
             '.card-grid-drop-blueprint__size',
@@ -256,7 +255,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         }
     });
 
-    it('sizes .card-grid-move-pill >= 24px on desktop and >= 44px on mobile/coarse pointers, and visually hides .card-grid-sr-only', () => {
+    it('sizes .card-grid-move-pill >= 24px on desktop and >= 44px on mobile/coarse pointers', () => {
         const desktopWidth = Number.parseFloat(declared('.card-grid-move-pill', 'width')?.Value ?? '0');
         const desktopHeight = Number.parseFloat(declared('.card-grid-move-pill', 'height')?.Value ?? '0');
         expect(desktopWidth).toBeGreaterThanOrEqual(24);
@@ -286,10 +285,5 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         expect(declaredInMedia('pointer: coarse', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
         expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'width')).toBeGreaterThanOrEqual(44);
         expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
-
-        expect(declared('.card-grid-sr-only', 'position')?.Value).toBe('absolute');
-        expect(declared('.card-grid-sr-only', 'width')?.Value).toBe('1px');
-        expect(declared('.card-grid-sr-only', 'height')?.Value).toBe('1px');
-        expect(declared('.card-grid-sr-only', 'overflow')?.Value).toBe('hidden');
     });
 });

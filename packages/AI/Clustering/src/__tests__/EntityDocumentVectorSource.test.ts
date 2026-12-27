@@ -392,6 +392,38 @@ describe('EntityDocumentVectorSource — caller values in filters', () => {
     });
 });
 
+describe('EntityDocumentVectorSource — default document for an entity', () => {
+    const mockUser = new UserInfo(null, { ID: 'user-default-1', Name: 'Default Tester', Email: 'default@example.com', Type: 'User', IsActive: true });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('uses the document that has a vector index, not an older one without', async () => {
+        const documents = [
+            { ID: DOC_1, Name: 'Context', AIModelID: null, VectorIndexID: null, __mj_CreatedAt: new Date('2026-01-01T00:00:00Z') },
+            { ID: DOC_2, Name: 'Search', AIModelID: 'embed-model-1', VectorIndexID: 'index-1', __mj_CreatedAt: new Date('2026-06-01T00:00:00Z') },
+        ];
+        const counted: string[] = [];
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            const filter = String(params.ExtraFilter);
+            const isDocumentRead = params.EntityName === 'MJ: Entity Documents';
+            if (!isDocumentRead) counted.push(filter);
+            // Honors an ID filter and MaxRows, as the database does.
+            const rows = isDocumentRead
+                ? documents.filter((d) => !filter.includes('ID IN (') || filter.includes(d.ID)).slice(0, params.MaxRows ?? documents.length)
+                : [];
+            return { Success: true, Results: rows as unknown as MJEntityDocumentEntity[], RowCount: rows.length, TotalRowCount: 7, ExecutionTime: 1, ErrorMessage: '' };
+        });
+
+        const total = await new EntityDocumentVectorSource(mockUser).CountVectors({ EntityID: 'bbbbbbbb-0000-0000-0000-000000000001' });
+
+        expect(total).toBe(7);
+        expect(counted).toHaveLength(1);
+        expect(counted[0]).toContain(DOC_2);
+    });
+});
+
 describe('EntityDocumentVectorSource — CountVectors', () => {
     const mockUser = new UserInfo(null, {
         ID: 'user-count-1',

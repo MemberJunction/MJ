@@ -364,6 +364,71 @@ describe('ResourceResolver.Resolve on app/:appName/record/:param1/:param2 (route
                 Configuration: expect.objectContaining({
                     Entity: 'MJ_BizApps_Common: People',
                     recordId: 'ID|4FF5A9B0-008A-57E4-9DF6-002290210A26',
+                    appName: 'Data Explorer',
+                }),
+            })
+        );
+    });
+
+    it('passes the application display Name (not raw lowercase URL slug) for /app/:appName/:navItemName', async () => {
+        const resolver = Object.create(ResourceResolver.prototype) as ResourceResolver;
+        const openTab = vi.fn();
+
+        const open = resolver as unknown as Record<string, unknown>;
+        open['loggedInPromise'] = Promise.resolve();
+        open['processedUrls'] = new Map<string, number>();
+        open['URL_DEBOUNCE_MS'] = 100;
+        open['tabService'] = {
+            ShouldSuppressResolve: () => false,
+            ClearSuppressFlag: vi.fn(),
+            OpenTab: openTab,
+        };
+        open['appManager'] = {
+            CheckAppAccess: () => ({ status: 'accessible' }),
+            GetAppByPath: () => ({ ID: 'app-data-explorer', Name: 'Data Explorer', Path: 'data-explorer' }),
+            GetAppByName: () => null,
+        };
+        open['_provider'] = {
+            Applications: [
+                {
+                    ID: 'app-data-explorer',
+                    Name: 'Data Explorer',
+                    Path: 'data-explorer',
+                    DefaultNavItems: JSON.stringify([
+                        {
+                            Label: 'Data',
+                            Route: 'data',
+                            ResourceType: 'Custom',
+                            DriverClass: 'DataExplorerResource',
+                        },
+                    ]),
+                },
+            ],
+        };
+
+        const route = {
+            params: {
+                appName: 'data-explorer',
+                navItemName: 'Data',
+            },
+            data: {},
+            queryParams: {},
+            url: [],
+        } as unknown as ActivatedRouteSnapshot;
+        const state = {
+            url: '/app/data-explorer/Data',
+        } as unknown as RouterStateSnapshot;
+
+        await resolver.Resolve(route, state);
+
+        expect(openTab).toHaveBeenCalledTimes(1);
+        expect(openTab).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ApplicationId: 'app-data-explorer',
+                Title: 'Data',
+                Configuration: expect.objectContaining({
+                    appName: 'Data Explorer',
+                    navItemName: 'Data',
                 }),
             })
         );

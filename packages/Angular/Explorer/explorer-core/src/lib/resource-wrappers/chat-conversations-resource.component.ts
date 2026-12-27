@@ -1,4 +1,4 @@
-import { Component, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
 import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
@@ -7,17 +7,19 @@ import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
 import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget, AgentPreviewDataService, type AgentPreviewActionEvent } from '@memberjunction/ng-conversations';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
-import { MentionAutocompleteService } from '@memberjunction/ng-conversations';
+import { MentionAutocompleteService, LibraryPrefetchService } from '@memberjunction/ng-conversations';
+import { MJAuthBase } from '@memberjunction/ng-auth-services';
+import { ScheduleLibraryWarmup } from './library-warmup';
 import { ComposeEmailCommand, MJAIAgentEntityExtended, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { firstValueFrom, Subject, takeUntil } from 'rxjs';
-import { debounceTime, filter } from 'rxjs/operators';
+import { debounceTime, filter, take } from 'rxjs/operators';
 /**
  * Chat Conversations Resource - wraps the conversation chat area for tab-based display
  * Extends BaseResourceComponent to work with the resource type system
@@ -105,6 +107,7 @@ import { debounceTime, filter } from 'rxjs/operators';
               (pendingMessageRequested)="onPendingMessageRequested($event)"
               (artifactLinkClicked)="onArtifactLinkClicked($event)"
               (openEntityRecord)="onOpenEntityRecord($event)"
+              (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
               (navigationRequest)="onNavigationRequest($event)"
               [composerAgentMention]="pendingComposerAgentMention"
               (composerAgentMentionConsumed)="onComposerAgentMentionConsumed()">
@@ -132,6 +135,26 @@ import { debounceTime, filter } from 'rxjs/operators';
 
     <!-- Toast notifications container -->
     <mj-toast></mj-toast>
+
+    <!-- Access & Bindings slide-in drawer launched from inline @Agent hover preview cards -->
+    @if (ActiveBindingsAgent; as bindingsAgent) {
+      <mj-slide-panel
+        [Visible]="true"
+        Mode="slide"
+        [Title]="'Access & Bindings — ' + bindingsAgent.AgentName"
+        [WidthPx]="600"
+        [MinWidthPx]="420"
+        (Closed)="OnAgentBindingsDrawerClosed()">
+        <div class="chat-agent-bindings-drawer-body" data-testid="chat-agent-bindings-drawer">
+          <mj-agent-connected-accounts-panel
+            [AgentID]="bindingsAgent.AgentID"
+            [AgentName]="bindingsAgent.AgentName"
+            [Provider]="ProviderToUse"
+            (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsApp()">
+          </mj-agent-connected-accounts-panel>
+        </div>
+      </mj-slide-panel>
+    }
     `,
   styles: [`
     :host {
@@ -225,6 +248,14 @@ import { debounceTime, filter } from 'rxjs/operators';
       width: 100%;
       height: 100%;
       flex: 1;
+    }
+
+    .chat-agent-bindings-drawer-body {
+      padding: 16px 20px;
+      height: 100%;
+      box-sizing: border-box;
+      overflow-y: auto;
+      background: var(--mj-bg-page);
     }
 
     /* Mobile: sidebar slides over the chat instead of squishing it.
@@ -517,6 +548,12 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   public DefaultChatAgentId: string | null = null;
 
   private engine = ConversationEngine.Instance;
+  private readonly libraryPrefetch = inject(LibraryPrefetchService);
+  private readonly auth = inject(MJAuthBase);
+  private readonly agentPreviewData = inject(AgentPreviewDataService, { optional: true });
+
+  /** Active agent whose connected-account bindings slide-in drawer is currently open over Chat. */
+  public ActiveBindingsAgent: AgentPreviewActionEvent | null = null;
 
   /** Deep link written into conversation exports for each artifact; opens it in this resource. */
   public readonly ExportArtifactLink = (target: ExportArtifactLinkTarget): string | null =>
@@ -604,6 +641,14 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
     // Update URL to reflect current state
     this.updateUrl();
+
+    // Defer the first Library page until Conversations is usable. Never stall this tab on Library I/O.
+    const idle = ScheduleLibraryWarmup(md, () => {
+      if (this.ProviderToUse !== md || this.navigationService.IsResourceDetached(this)
+          || this.auth.GetSessionScope()?.restrictedToApplicationId) return null;
+      return this.navigationService.AppManager.GetActiveApp();
+    }, environmentId => this.libraryPrefetch.Prewarm(md, environmentId));
+    this.destroy$.pipe(take(1)).subscribe(() => idle.unsubscribe());
 
     // Notify load complete after user is set
     setTimeout(() => {
@@ -1715,6 +1760,38 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
   }
 
+  /**
+   * Opens the `#8304` Access & Bindings slide-in drawer pre-focused on the hovered agent
+   * right over Chat without navigating away from the active conversation.
+   */
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    if (!event?.AgentID) {
+      return;
+    }
+    this.ActiveBindingsAgent = event;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the agent bindings slide-in drawer and invalidates the hover preview cache for that agent. */
+  public OnAgentBindingsDrawerClosed(): void {
+    const closedAgent = this.ActiveBindingsAgent;
+    this.ActiveBindingsAgent = null;
+    if (closedAgent?.AgentID) {
+      this.agentPreviewData?.InvalidateAgent(closedAgent.AgentID, this.ProviderToUse);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the full My Connected Accounts app when requested from inside the agent bindings slide-in. */
+  public OnOpenConnectedAccountsApp(): void {
+    this.OnAgentBindingsDrawerClosed();
+    void this.navigateToDriverClassOrFallback(
+      ['ConnectedAccountsResource'],
+      'Connected Accounts',
+      {},
+    );
+  }
+
   // ========================================
   // CROSS-ENTITY SEARCH PANEL
   // ========================================
@@ -1914,10 +1991,26 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const resolvedNavName = appId && event.navItemName
       ? (this.resolveNavItemLabelInApp(appId, event.navItemName) ?? event.navItemName)
       : event.navItemName;
-    const tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
-      queryParams: event.queryParams
+    let canceled = false;
+    const cancelSub = this.navigationService.BeforeNavigate$?.subscribe((navEvent) => {
+      if (
+        navEvent.Cancel &&
+        navEvent.Target.Kind === 'nav-item-by-name' &&
+        (!appId || UUIDsEqual(navEvent.Target.AppId, appId)) &&
+        navEvent.Target.NavItemName === resolvedNavName
+      ) {
+        canceled = true;
+      }
     });
-    if (!tabId && appId) {
+    let tabId: string | null;
+    try {
+      tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
+        queryParams: event.queryParams
+      });
+    } finally {
+      cancelSub?.unsubscribe();
+    }
+    if (!tabId && !canceled && appId) {
       await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
     }
   }

@@ -8,6 +8,9 @@ import type { RealtimeToolCall } from '@memberjunction/ai';
 import {
     RealtimeToolBroker,
     INVOKE_TARGET_AGENT_TOOL_NAME,
+    REALTIME_APP_CONTROL_GUIDANCE,
+    REALTIME_DESKTOP_CONTROL_GUIDANCE,
+    BuildRealtimeAppControlGuidance,
     type DelegateToTargetRequest,
     type DelegatedResult,
     type ToolExecutionResult,
@@ -279,5 +282,22 @@ describe('RealtimeToolBroker', () => {
 
         resolvers[1]({ CallID: 'c2', Success: false, Output: 'cancelled' });
         await second;
+    });
+});
+
+describe('BuildRealtimeAppControlGuidance', () => {
+    it('omits ControlDesktop instructions by default for browser, extension, and remote hosts', () => {
+        expect(REALTIME_APP_CONTROL_GUIDANCE).not.toContain('ControlDesktop');
+        expect(BuildRealtimeAppControlGuidance()).not.toContain('ControlDesktop');
+        expect(BuildRealtimeAppControlGuidance(false)).not.toContain('ControlDesktop');
+        expect(BuildRealtimeAppControlGuidance(false)).toBe(REALTIME_APP_CONTROL_GUIDANCE);
+    });
+
+    it('includes ControlDesktop instructions only when explicitly opted in by the host context', () => {
+        const guidance = BuildRealtimeAppControlGuidance(true);
+        expect(guidance).toContain('ControlDesktop');
+        expect(guidance).toContain(REALTIME_DESKTOP_CONTROL_GUIDANCE);
+        expect(guidance).toContain("Use 'ControlSharedSurface'");
+        expect(guidance).toContain('Never use screen control to bypass a denial');
     });
 });

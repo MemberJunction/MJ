@@ -36,6 +36,7 @@ const KNOWN_CSS_PREFIXES = ['styles-'];
 const SW_INFRASTRUCTURE_FILES = new Set([
   'ngsw-worker.js',
   'ngsw.json',
+  'mj-push-sw.js',
   'safety-worker.js',
   'worker-basic.min.js',
 ]);

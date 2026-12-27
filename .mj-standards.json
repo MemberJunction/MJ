@@ -9,6 +9,13 @@
       ],
       "Options": {
         "requireDeclaredIn": [
+          "packages/Angular",
+          "packages/UI"
+        ],
+        "requireConsumerIn": [
+          "packages/UI"
+        ],
+        "requireControllerConsumerIn": [
           "packages/Angular"
         ]
       }
@@ -130,6 +137,30 @@
           "packages/AI/Agents/src/RunawayCheckpointManager.ts": 1029,
           "packages/AI/Agents/src/artifact-tools/DataSnapshotToolLibrary.ts": 1008
         }
+      }
+    },
+    "tour-anchors": {
+      "Severity": "error",
+      "Roots": [
+        "metadata",
+        "packages"
+      ],
+      "Options": {
+        "allowedPrefixes": [
+          "core.",
+          "admin.",
+          "builder.",
+          "ai.",
+          "kh.",
+          "testing.",
+          "ps.",
+          "video.",
+          "lists.",
+          "actions.",
+          "workflows.",
+          "scheduling.",
+          "comm."
+        ]
       }
     }
   }

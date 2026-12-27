@@ -98,8 +98,9 @@ GitHub withholds secrets from `pull_request` runs originating in forks, so exter
 get a local cache only. This is correct and expected — the preflight passes with no token
 precisely so it never reds an external contribution.
 
-No MJ workflow uses `pull_request_target` or `issue_comment`, so fork-authored code never executes
-with these credentials in scope. **Keep it that way.** Adding either trigger to a workflow holding
+No workflow that holds these credentials uses `pull_request_target` or `issue_comment`, so fork-authored
+code never executes with them in scope. (`backport.yml` uses `pull_request_target`, but holds no Turbo
+credentials and never runs pull request code.) **Keep it that way.** Adding either trigger to a workflow holding
 `TURBO_TOKEN` would hand a cache-write credential to unreviewed code.
 
 ---
@@ -205,7 +206,11 @@ catch this, because the variable is still *set*; only a live round-trip would re
 
 ---
 
-## Related
+## Related Guides & Package References
 
 - **[Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md)** — the publish path this cache accelerates.
+- **[Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md)** — CI workflows and rulesets for Open App repositories.
+- **[Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md)** — Renovate automation and dependency pinning governance.
+- **[Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md)** — deterministic and live-model integration verification.
 - **[Caching & Pub/Sub](CACHING_AND_PUBSUB_GUIDE.md)** — MJ's *runtime data* caching. Unrelated to the build cache; named similarly enough to be worth disambiguating.
+- **[`@memberjunction/open-app` README](../packages/OpenApp/README.md)** — Open App repository structure and packaging.

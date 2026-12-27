@@ -199,4 +199,29 @@ describe('ReplayQueue', () => {
         expect(second).toEqual({ synced: 0, failed: 0 });
         expect(count()).toBe(0);
     });
+
+    describe('P1-3 user-scoped offline mutation isolation', () => {
+        it('refuses to replay a user-scoped mutation when unauthenticated (no active user)', async () => {
+            enqueue(mutation({ primaryKey: 'r-user-a', UserID: 'user-a' }));
+            state.behaviors = ['ok'];
+
+            const result = await ReplayQueue(undefined);
+
+            expect(result).toEqual({ synced: 0, failed: 0 });
+            expect(state.saved).toHaveLength(0);
+            expect(count()).toBe(1);
+        });
+
+        it('drops cross-user mutations rather than replaying User A edits under User B credentials', async () => {
+            enqueue(mutation({ primaryKey: 'r-user-a', UserID: 'user-a' }));
+            enqueue(mutation({ primaryKey: 'r-user-b', UserID: 'USER-B' }));
+            state.behaviors = ['ok'];
+
+            const result = await ReplayQueue('user-b');
+
+            expect(result).toEqual({ synced: 1, failed: 1 });
+            expect(state.saved.map((s) => s.pk)).toEqual(['r-user-b']);
+            expect(count()).toBe(0);
+        });
+    });
 });

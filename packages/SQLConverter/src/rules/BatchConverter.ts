@@ -12,9 +12,8 @@ import { dirname } from 'node:path';
 import { ClassifyBatch, SP_REFRESHVIEW_CALL, DescribeRefreshView } from './StatementClassifier.js';
 import { SubSplitCompoundBatch } from './SubSplitter.js';
 import { InlineScalarSelectVariables } from './ScalarVariableInliner.js';
-import { StripComments } from './ExpressionHelpers.js';
+import { AdvanceSqlScanState, StripComments, FindBracketIdentifiersInDollarBlocks, type SqlScanState } from './ExpressionHelpers.js';
 import { PostProcess } from './PostProcessor.js';
-import { FindBracketIdentifiersInDollarBlocks } from './ExpressionHelpers.js';
 import { GetHeaderBuilder } from './DialectHeaderBuilder.js';
 import { CollectTSQLBitColumns, MergeTableColumns } from './BitColumnRegistry.js';
 import type { TableColumnRegistry } from './BitColumnRegistry.js';
@@ -346,9 +345,9 @@ function appendMissingSavesMarker(source: string, output: string): string {
 }
 
 /**
- * Saves the converter kept: a `-- Save` line whose following lines, past blanks and other
- * comments, reach a `DO $mj$` block (ExecBlockRule keeps a block's leading comments above it).
- * Another `-- Save` line first means this one has no block.
+ * Saves the converter kept: a `-- Save` line whose following lines, past blanks and comments
+ * (including closed block comments), reach a `DO $mj$` block (ExecBlockRule keeps a block's
+ * leading comments above it). Another `-- Save` line first means this one has no block.
  */
 function countConvertedSaves(output: string): number {
   const lines = output.split('\n');
@@ -356,39 +355,74 @@ function countConvertedSaves(output: string): number {
   for (let i = 0; i < lines.length; i++) {
     if (!SAVE_MARKER.test(lines[i])) continue;
     let next = i + 1;
-    while (next < lines.length && !SAVE_MARKER.test(lines[next]) && isBlankOrComment(lines[next])) next++;
-    if (lines[next]?.trim() === 'DO $mj$') kept++;
+    let inBlockComment = false;
+    while (next < lines.length && (inBlockComment || !SAVE_MARKER.test(lines[next]))) {
+      const comment = stepCommentLine(lines[next], inBlockComment);
+      if (!comment.isBlankOrComment) break;
+      inBlockComment = comment.inBlockComment;
+      next++;
+    }
+    if (!inBlockComment && lines[next]?.trim() === 'DO $mj$') kept++;
   }
   return kept;
 }
 
-function isBlankOrComment(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed === '' || trimmed.startsWith('--');
+/** Step one line as blank, `--` comment, or part of a `/* ... *\/` block comment. */
+function stepCommentLine(line: string, inBlockComment: boolean): { isBlankOrComment: boolean; inBlockComment: boolean } {
+  let rest = line;
+  let inBlock = inBlockComment;
+  while (rest.length > 0) {
+    if (inBlock) {
+      const close = rest.indexOf('*/');
+      if (close < 0) return { isBlankOrComment: true, inBlockComment: true };
+      rest = rest.slice(close + 2);
+      inBlock = false;
+      continue;
+    }
+    rest = rest.trimStart();
+    if (rest === '' || rest.startsWith('--')) return { isBlankOrComment: true, inBlockComment: false };
+    if (rest.startsWith('/*')) {
+      rest = rest.slice(2);
+      inBlock = true;
+      continue;
+    }
+    return { isBlankOrComment: false, inBlockComment: false };
+  }
+  return { isBlankOrComment: true, inBlockComment: inBlock };
 }
 
 function countSkippedExecBlocks(output: string): number {
   return output.split('\n').filter(line => line.startsWith(GAP_MARKER_EXEC_SKIPPED)).length;
 }
 
-/** True when `lines` hold only blanks and comments, the last comment being a `-- Save` line. */
+/** True when `lines` hold only blanks and closed comments, the last `--` comment being a `-- Save` line. */
 function endsWithSaveAnnouncement(lines: string[]): boolean {
-  if (!lines.every(isBlankOrComment)) return false;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i].trim() !== '') return SAVE_MARKER.test(lines[i]);
+  let inBlockComment = false;
+  let lastLineComment = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!inBlockComment && trimmed.startsWith('--')) lastLineComment = line;
+    const stepped = stepCommentLine(line, inBlockComment);
+    if (!stepped.isBlankOrComment) return false;
+    inBlockComment = stepped.inBlockComment;
   }
-  return false;
+  return !inBlockComment && SAVE_MARKER.test(lastLineComment);
 }
 
-/** Split SQL on GO batch separators */
+/** Split SQL on GO batch separators outside string literals and block comments */
 function splitOnGo(sql: string): string[] {
   const batches: string[] = [];
   const lines = sql.split('\n');
   let currentBatch: string[] = [];
+  let state: SqlScanState = { InString: false, InBlockComment: false };
 
   for (const line of lines) {
     const stripped = line.trim().toUpperCase();
-    if (stripped === 'GO' || /^GO\s*(--.*)?$/i.test(stripped)) {
+    const isGo =
+      !state.InString &&
+      !state.InBlockComment &&
+      (stripped === 'GO' || /^GO\s*(--.*)?$/i.test(stripped));
+    if (isGo) {
       // Older mj-sync logs put a `GO` between a `-- Save` line and its block. Keep that
       // comment-only batch with the next one, so the save stays above the block it announces.
       if (endsWithSaveAnnouncement(currentBatch)) continue;
@@ -397,6 +431,7 @@ function splitOnGo(sql: string): string[] {
       currentBatch = [];
     } else {
       currentBatch.push(line);
+      state = AdvanceSqlScanState(line, state);
     }
   }
 

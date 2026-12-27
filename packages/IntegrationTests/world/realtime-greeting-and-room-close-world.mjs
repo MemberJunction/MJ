@@ -1,3 +1,4 @@
+// @world-module core-mj/realtime-greeting-and-room-close
 /**
  * Deterministic multi-entity domain seed fixtures for Realtime Greeting Audio Suppression &
  * LiveKit Room-Close Self-Termination cross-stack integration checks.

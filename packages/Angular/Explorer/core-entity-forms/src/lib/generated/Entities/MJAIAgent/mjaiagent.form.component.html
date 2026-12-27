@@ -469,6 +469,25 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="RedactionModeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
@@ -1726,6 +1745,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Tours Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTours"
+        SectionName="Tours"
+        Icon="fa-solid fa-map"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTours')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tours','GuideAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Tours','GuideAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJTours')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTours', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Meeting Chat Messages Section -->
     <mj-collapsible-panel
         SectionKey="mJMeetingChatMessages"
@@ -1795,6 +1839,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJMessagingAppAgents', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Agent Extensions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxAgentExtensions"
+        SectionName="Inbox Agent Extensions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxAgentExtensions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Agent Extensions','AIAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Agent Extensions','AIAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxAgentExtensions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxAgentExtensions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

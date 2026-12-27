@@ -222,7 +222,7 @@ function forbidden(detail: string): string {
 class ExpressionScreen {
     private readonly scopes: ReadonlySet<string>[] = [];
 
-    constructor(private readonly contextKeys: ReadonlySet<string> | null) {}
+    constructor(private readonly contextKeys: ReadonlySet<string> | null, private readonly extraCallables: ReadonlySet<string> | null = null) {}
 
     public Check(node: Node): string | null {
         switch (node.type) {
@@ -363,7 +363,7 @@ class ExpressionScreen {
 
         if (callee.type === 'Identifier') {
             const name = (callee as Identifier).name;
-            if (this.isBoundParameter(name) || !SAFE_GLOBAL_CALLABLES.has(name)) {
+            if (this.isBoundParameter(name) || (!SAFE_GLOBAL_CALLABLES.has(name) && !this.extraCallables?.has(name))) {
                 return forbidden(`calling "${name}" — only safe methods and approved global functions may be invoked`);
             }
             return this.checkCallArguments(node, null, null);
@@ -656,7 +656,7 @@ export class SafeExpressionEvaluator {
      *        globals used as values, callbacks that are not inline arrows, and every structural rule
      *        are still enforced.
      */
-    public static ScreenExpression(expression: string, allowedIdentifiers: Iterable<string> | null): string | null {
+    public static ScreenExpression(expression: string, allowedIdentifiers: Iterable<string> | null, extraCallables?: Iterable<string>): string | null {
         if (!expression || typeof expression !== 'string') {
             return 'Expression must be a non-empty string';
         }
@@ -688,7 +688,8 @@ export class SafeExpressionEvaluator {
         }
 
         const keys = allowedIdentifiers === null ? null : new Set(allowedIdentifiers);
-        return new ExpressionScreen(keys).Check((program.body[0] as ExpressionStatement).expression);
+        const callables = extraCallables ? new Set(extraCallables) : null;
+        return new ExpressionScreen(keys, callables).Check((program.body[0] as ExpressionStatement).expression);
     }
 
     /** Counts parentheses textually; used only to word the error for an expression that failed to parse. @private */

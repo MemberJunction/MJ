@@ -231,9 +231,10 @@ export async function AssertRunRow(ctx: IntegrationCheckContext, result: AIDecis
     return row!;
 }
 
-/** The first of Jev and LLM Decision the runner has a credential for: what Default Decision selects. */
+/** The first bound (`prompt-model`) candidate the runner has a credential for: what the prompt selects. */
 export function ExpectedSelection(probe: DecisionRunnerProbe, candidates: ModelVendorCandidate[], prompt: MJAIPromptEntityExtended, params: AIDecisionParams): string {
-    const first = candidates.slice(0, 2).find(c => probe.HasCredentials(c, prompt, params));
+    const bound = candidates.filter(c => c.source === 'prompt-model');
+    const first = bound.find(c => probe.HasCredentials(c, prompt, params));
     return first ? first.model.Name : 'none';
 }
 
@@ -258,8 +259,8 @@ export interface FailoverTarget {
 }
 
 /**
- * With every decision driver but `target`'s unavailable (the scripted `decider` stands in for that one),
- * asserts `Default Decision` fails over to `target`: each credentialed candidate ahead of it fails as
+ * With every decision driver but `target`'s unavailable (the scripted `decider` stands in for that one,
+ * and answers only the target's model, since two models can share a driver class), asserts `Default Decision` fails over to `target`: each credentialed candidate ahead of it fails as
  * `ServiceUnavailable`, LLM Decision among them, and `decider` answers once.
  */
 export async function AssertDefaultDecisionFailsOverTo(probe: DecisionRunnerProbe, params: AIDecisionParams, fixtures: DecisionFixtures, decider: ScriptedDecision, target: FailoverTarget, label: string): Promise<void> {
@@ -272,10 +273,17 @@ export async function AssertDefaultDecisionFailsOverTo(probe: DecisionRunnerProb
     const restores = unavailable.map(name => RegisterDecisionStandIn(name, UnavailableDecision));
     const callsBefore = decider.Calls.length;
     const attemptsBefore = probe.Attempts.length;
+    decider.AnswerOnlyModel = candidates[index].apiName;
+    // The prompt's default allows 3 attempts, and a Google key puts two Gemini candidates ahead of LLM
+    // Decision, so the walk to a power-matched target needs as many attempts as there are candidates.
+    const maxAttempts = prompt.FailoverMaxAttempts;
+    prompt.FailoverMaxAttempts = index + 1;
     try {
         const result = await RunDecision(probe, params, fixtures);
         AssertAnsweredBy(result, target.ModelName, target.VendorName, target.DriverClass, label);
     } finally {
+        decider.AnswerOnlyModel = undefined;
+        prompt.FailoverMaxAttempts = maxAttempts;
         for (const restore of restores.reverse()) {
             restore();
         }

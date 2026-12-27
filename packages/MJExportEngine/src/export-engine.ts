@@ -3,12 +3,14 @@ import {
   ExportResult,
   ExportFormat,
   ExportData,
-  SheetDefinition,
-  WorkbookMetadata
-} from './types';
-import { BaseExporter } from './base-exporter';
-import { CSVExporter } from './csv-exporter';
-import { JSONExporter } from './json-exporter';
+  SheetDefinition
+} from './types.js';
+import { BaseExporter } from './base-exporter.js';
+import { CSVExporter } from './csv-exporter.js';
+import { JSONExporter } from './json-exporter.js';
+
+type WorkbookOptions = Pick<ExportOptions,
+  'fileName' | 'metadata' | 'defaultDateFormat' | 'defaultNumberFormat' | 'calcOnSave' | 'piiPolicy'>;
 
 /**
  * Main export engine class
@@ -110,39 +112,15 @@ export class ExportEngine {
    */
   static async ToExcelMultiSheet(
     sheets: SheetDefinition[],
-    options: {
-      fileName?: string;
-      metadata?: WorkbookMetadata;
-      defaultDateFormat?: string;
-      defaultNumberFormat?: string;
-      calcOnSave?: boolean;
-    } = {}
+    options: WorkbookOptions = {}
   ): Promise<ExportResult> {
-    const { ExcelExporter } = await import('./excel-exporter');
-    const exporter = new ExcelExporter({
-      format: 'excel',
-      sheets,
-      fileName: options.fileName,
-      metadata: options.metadata,
-      defaultDateFormat: options.defaultDateFormat,
-      defaultNumberFormat: options.defaultNumberFormat,
-      calcOnSave: options.calcOnSave
-    });
-
-    // Pass empty array since data comes from sheets
-    return exporter.export([]);
+    return this.ToExcel([], { ...options, sheets });
   }
 
   /** @deprecated Use {@link ToExcelMultiSheet}. */
   static async toExcelMultiSheet(
     sheets: SheetDefinition[],
-    options: {
-      fileName?: string;
-      metadata?: WorkbookMetadata;
-      defaultDateFormat?: string;
-      defaultNumberFormat?: string;
-      calcOnSave?: boolean;
-    } = {}
+    options: WorkbookOptions = {}
   ): Promise<ExportResult> {
     return this.ToExcelMultiSheet(sheets, options);
   }
@@ -153,7 +131,7 @@ export class ExportEngine {
   static async CreateExporterAsync(format: ExportFormat, options: Partial<ExportOptions> = {}): Promise<BaseExporter> {
     switch (format) {
       case 'excel': {
-        const { ExcelExporter } = await import('./excel-exporter');
+        const { ExcelExporter } = await import('./excel-exporter.js');
         return new ExcelExporter(options);
       }
       case 'csv':

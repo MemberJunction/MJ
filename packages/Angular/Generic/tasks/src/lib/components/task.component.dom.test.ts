@@ -1,16 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
+import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskComponent } from './task.component';
 
-/**
- * DOM-level spec for <mj-task> — the compound component that hosts the header/view-toggle
- * and switches between the Simple and Gantt viewers.
- *
- * We test ONLY in the default 'simple' viewMode. Switching to 'gantt' renders
- * <mj-gantt-task-viewer>, which boots the dhtmlx-gantt canvas library in ngAfterViewInit
- * (not jsdom-friendly) — that path is deferred. So we assert the toggle's wiring via the
- * "List" button (which keeps viewMode === 'simple') and the @Output, never by rendering gantt.
- */
+function makeTask(partial: Partial<MJTaskEntity> & { ID: string; Name: string }): MJTaskEntity {
+  return {
+    Status: 'In Progress',
+    PercentComplete: 40,
+    StartedAt: new Date(2026, 5, 1),
+    DueAt: new Date(2026, 5, 6),
+    ParentID: null,
+    User: 'Ada Lovelace',
+    ...partial,
+  } as unknown as MJTaskEntity;
+}
+
 describe('TaskComponent (DOM)', () => {
   it('renders the header with title and description when showHeader is true', () => {
     const f = renderComponentFixture(TaskComponent, {
@@ -40,7 +44,6 @@ describe('TaskComponent (DOM)', () => {
     const buttons = queryAll(f, '.toggle-btn');
     expect(buttons.length).toBe(2);
     const [ganttBtn, listBtn] = buttons;
-    // default viewMode === 'simple' → List active, Gantt not
     expect(listBtn.classList.contains('active')).toBe(true);
     expect(ganttBtn.classList.contains('active')).toBe(false);
   });
@@ -56,11 +59,28 @@ describe('TaskComponent (DOM)', () => {
     expect(query(f, 'mj-gantt-task-viewer')).toBeNull();
   });
 
-  it('emits viewModeChanged when the (already-active) List toggle is clicked, staying in simple mode', () => {
+  it('switches to pure MJ <mj-gantt-chart> without dhtmlx when clicking Gantt toggle', () => {
+    const task = makeTask({ ID: 't-1', Name: 'Ship Pure Gantt' });
+    const f = renderComponentFixture(TaskComponent, {
+      inputs: { Tasks: [task] },
+    });
+    const changed = capture(f.componentInstance.ViewModeChanged);
+
+    const ganttBtn = queryAll(f, '.toggle-btn')[0] as HTMLButtonElement;
+    ganttBtn.click();
+    f.detectChanges();
+
+    expect(changed).toEqual(['gantt']);
+    expect(query(f, 'mj-gantt-task-viewer')).not.toBeNull();
+    expect(query(f, 'mj-gantt-chart')).not.toBeNull();
+    expect(query(f, '[data-testid="mj-gantt-svg"]')).not.toBeNull();
+    expect(text(f, '[data-testid="mj-gantt-treegrid"]')).toContain('Ship Pure Gantt');
+  });
+
+  it('emits viewModeChanged when the List toggle is clicked', () => {
     const f = renderComponentFixture(TaskComponent, { inputs: { tasks: [] } });
     const changed = capture(f.componentInstance.viewModeChanged);
 
-    // second toggle button is "List" → setViewMode('simple'); keeps us out of the gantt render path
     const listBtn = queryAll(f, '.toggle-btn')[1] as HTMLButtonElement;
     listBtn.click();
     f.detectChanges();

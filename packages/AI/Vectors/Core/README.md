@@ -460,3 +460,9 @@ npm run test:watch
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Search Overview](../../../../guides/SEARCH_OVERVIEW_GUIDE.md)
+- [Search Scopes & RAG Guide](../../../../guides/SEARCH_SCOPES_AND_RAG_GUIDE.md)
+- [Entity Search Guide](../../../../guides/ENTITY_SEARCH_GUIDE.md)

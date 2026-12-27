@@ -74,12 +74,24 @@ export interface ArtifactSynthesisSourceDigest {
     CharCount: number;
 }
 
+/**
+ * Canonical `MJ: AI Prompts.Name` for multi-artifact synthesis (stored in `metadata/prompts/.artifact-synthesis-prompt.json`).
+ */
+export const ARTIFACT_SYNTHESIS_PROMPT_NAME = 'Multi-Artifact Synthesis';
+
+/**
+ * Canonical `MJ: AI Prompt Categories.Name` for {@link ARTIFACT_SYNTHESIS_PROMPT_NAME}.
+ */
+export const ARTIFACT_SYNTHESIS_PROMPT_CATEGORY = 'MJ: System';
+
 export interface BuildSynthesisPromptOptions {
     Digests: ArtifactSynthesisSourceDigest[];
     TargetKind: ArtifactSynthesisTargetKind;
     Goal: string;
     Title?: string;
     LinkChartsAndRanges?: boolean;
+    /** Optional pre-rendered system prompt loaded from `MJ: AI Prompts` (`Multi-Artifact Synthesis`). */
+    SystemPrompt?: string;
 }
 
 export interface SynthesisPromptPair {
@@ -257,7 +269,11 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
     }
 
     /**
-     * Constructs the system & user prompt pair for multi-artifact synthesis.
+     * Constructs the user prompt (and optional system-prompt passthrough) for multi-artifact synthesis.
+     *
+     * The governed system prompt lives in `metadata/prompts/.artifact-synthesis-prompt.json`
+     * (`Multi-Artifact Synthesis`) and is rendered/executed server-side via `AIPromptRunner`
+     * so `@memberjunction/core-entities` remains isomorphic and browser-safe.
      */
     public BuildSynthesisPrompts(options: BuildSynthesisPromptOptions): SynthesisPromptPair {
         const linkCharts = options.LinkChartsAndRanges !== false;
@@ -268,18 +284,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             }
         }
 
-        const schemaGuidance = this.buildSchemaGuidanceForTarget(
-            options.TargetKind,
-            linkCharts ? chartCatalog : [],
-        );
-
-        const systemPrompt = [
-            'You are MemberJunction Multi-Artifact Synthesis AI.',
-            'Your task is to combine facts, metrics, and insights across multiple governed source artifacts into one cohesive, executive-ready target artifact.',
-            'Respond ONLY with a single valid JSON object matching the target schema below (no prose preamble or trailing explanation outside JSON).',
-            'Never fabricate metrics or ArtifactIDs. Cite only verified values from the provided source digests.',
-            schemaGuidance,
-        ].join('\n\n');
+        const systemPrompt = (options.SystemPrompt ?? '').trim();
 
         const sourceBlocks = options.Digests.map((d, index) => {
             const verLabel = d.VersionNumber != null ? ` v${d.VersionNumber}` : '';
@@ -870,48 +875,6 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
     // -------------------------------------------------------------------------
     // Prompt & Output Helpers
     // -------------------------------------------------------------------------
-
-    private buildSchemaGuidanceForTarget(
-        targetKind: ArtifactSynthesisTargetKind,
-        charts: ReadonlyArray<ArtifactSynthesisChartRef>,
-    ): string {
-        if (targetKind === 'presentation') {
-            const chartHint =
-                charts.length > 0
-                    ? `For live charts, emit a slide with Layout="ChartAndText" and include a region {"RegionID":"chart","Label":"Chart","Kind":"mj-block","BlockSpec":{"BlockID":"chart-blk-1","Kind":"Artifact","Mode":"Live","EmbedMode":"Inline","ArtifactID":"<verified source ArtifactID>","ArtifactType":"Excel Spreadsheet","SheetID":"<WorksheetName>","SheetChartID":"<ChartID>","SheetRange":"<RangeAddress>","Title":"<ChartTitle>"}}.`
-                    : '';
-            return [
-                'Return JSON with shape:',
-                '{"title": string, "description": string, "slides": [{"Title": string, "Subtitle"?: string, "Layout": "Title"|"SectionHeader"|"TitleAndBody"|"TwoColumn"|"BigNumber"|"ChartAndText"|"Comparison"|"Quote", "Regions": [{"RegionID": string, "Label": string, "Kind": "rich-text"|"big-number"|"callout"|"quote"|"mj-block", "MarkdownContent": string, "BigNumberValue"?: string, "BigNumberLabel"?: string, "BigNumberDelta"?: string, "BlockSpec"?: object}], "SpeakerNotes": string}]}',
-                'Create 4 to 8 crisp, executive slides starting with a Title slide.',
-                chartHint,
-            ]
-                .filter(Boolean)
-                .join('\n');
-        }
-
-        if (targetKind === 'spreadsheet') {
-            return [
-                'Return JSON with shape:',
-                '{"title": string, "description": string, "worksheets": [{"Name": string, "Headers": string[], "Rows": Array<Array<string|number|boolean|null>>}]}',
-                'Create 1 to 4 clean worksheets (max 31 chars per Name). Use real Excel formulas (e.g. "=SUM(B2:B10)") in summary rows where numeric totals make sense.',
-            ].join('\n');
-        }
-
-        const docChartHint =
-            charts.length > 0
-                ? 'To embed a live source chart in Markdown, place a directive block:\n:::mj-block\n{"BlockID":"chart-1","Kind":"Artifact","Mode":"Live","EmbedMode":"Inline","ArtifactID":"<verified ArtifactID>","ArtifactType":"Excel Spreadsheet","SheetID":"<WorksheetName>","SheetChartID":"<ChartID>","SheetRange":"<RangeAddress>","Title":"<ChartTitle>"}\n:::'
-                : '';
-
-        return [
-            'Return JSON with shape:',
-            '{"title": string, "description": string, "markdown": string}',
-            'Use clean Markdown headings (# Title, ## Section), concise bullet insights, and summary tables.',
-            docChartHint,
-        ]
-            .filter(Boolean)
-            .join('\n');
-    }
 
     private normalizePresentationResult(
         parsedObj: JsonRecord | null,

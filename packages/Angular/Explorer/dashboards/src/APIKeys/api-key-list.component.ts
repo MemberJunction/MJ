@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, inject } from '@angular/core';
 import { RunView } from '@memberjunction/core';
 import { MJAPIKeyEntity, MJAPIKeyScopeEntity, MJAPIScopeEntity } from '@memberjunction/core-entities';
 import { APIKeysEngineBase, parseAPIScopeUIConfig } from '@memberjunction/api-keys-base';
@@ -76,6 +76,7 @@ export class APIKeyListComponent extends BaseAngularComponent implements OnInit,
 
     // Dynamic category UI config built from root scopes
     private categoryUIConfigs = new Map<string, { icon: string; color: string }>();
+    private readonly cdr = inject(ChangeDetectorRef);
 
     async ngOnInit(): Promise<void> {
         await this.LoadKeys();
@@ -92,6 +93,7 @@ export class APIKeyListComponent extends BaseAngularComponent implements OnInit,
      */
     public async LoadKeys(): Promise<void> {
         this.IsLoading = true;
+        this.cdr.markForCheck();
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const base = APIKeysEngineBase.Instance;
@@ -178,6 +180,7 @@ export class APIKeyListComponent extends BaseAngularComponent implements OnInit,
             console.error('Error loading API keys:', error);
         } finally {
             this.IsLoading = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -311,6 +314,7 @@ export class APIKeyListComponent extends BaseAngularComponent implements OnInit,
 
         this.FilteredKeys = filtered;
         this.CurrentPage = 1;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ApplyFilters}. */

@@ -2,6 +2,7 @@ import { Resolver, Query, Arg, Ctx, ObjectType, Field, InputType, Float, Int } f
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RunView, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJCountryEntity, MJStateProvinceEntity } from '@memberjunction/core-entities';
 
 // ---------------------------------------------------------------------------
@@ -138,14 +139,20 @@ export class GeoResolver extends ResolverBase {
     ): Promise<GeoResolveResult> {
         try {
             const user = this.GetUserFromPayload(userPayload);
+            if (!user) {
+                return { Success: false, ErrorMessage: 'User is not authenticated' };
+            }
+            const normalized = input?.trim().toLowerCase() ?? '';
+            if (!normalized) {
+                return { Success: false, ErrorMessage: 'Country input is required' };
+            }
             const countries = await this.getCountries(user);
-            const normalized = input.trim().toLowerCase();
 
             // 1. Exact match on Name, ISO2, ISO3
             const exact = countries.find(c =>
-                c.Name.toLowerCase() === normalized ||
-                c.ISO2.toLowerCase() === normalized ||
-                c.ISO3.toLowerCase() === normalized
+                c.Name?.toLowerCase() === normalized ||
+                c.ISO2?.toLowerCase() === normalized ||
+                c.ISO3?.toLowerCase() === normalized
             );
             if (exact) {
                 return {
@@ -197,6 +204,13 @@ export class GeoResolver extends ResolverBase {
     ): Promise<GeoResolveResult> {
         try {
             const user = this.GetUserFromPayload(userPayload);
+            if (!user) {
+                return { Success: false, ErrorMessage: 'User is not authenticated' };
+            }
+            const normalized = stateInput?.trim().toLowerCase() ?? '';
+            if (!normalized) {
+                return { Success: false, ErrorMessage: 'State/province input is required' };
+            }
 
             // First resolve country
             const countryResult = await this.ResolveCountry(countryInput, { userPayload } as AppContext);
@@ -205,14 +219,13 @@ export class GeoResolver extends ResolverBase {
             }
 
             const states = await this.getStates(user);
-            const countryStates = states.filter(s => s.CountryID === countryResult.CountryID);
-            const normalized = stateInput.trim().toLowerCase();
+            const countryStates = states.filter(s => UUIDsEqual(s.CountryID, countryResult.CountryID));
 
             // 1. Exact match on Name, Code, ISO3166_2
             const exact = countryStates.find(s =>
-                s.Name.toLowerCase() === normalized ||
-                s.Code.toLowerCase() === normalized ||
-                s.ISO3166_2.toLowerCase() === normalized
+                s.Name?.toLowerCase() === normalized ||
+                s.Code?.toLowerCase() === normalized ||
+                s.ISO3166_2?.toLowerCase() === normalized
             );
             if (exact) {
                 return {

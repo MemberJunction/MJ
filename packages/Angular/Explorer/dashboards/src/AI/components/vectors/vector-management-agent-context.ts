@@ -86,6 +86,23 @@ export function ResolveSyncRow<T extends VectorSyncRowCandidate>(
     return { ok: false, error: BuildVectorNotFoundError(input, rows.map(r => r.EntityName)) };
 }
 
+/** A sync row that also says whether its document can be synced (it names a vector index). */
+export interface VectorSyncTargetCandidate extends VectorSyncRowCandidate {
+    CanSync: boolean;
+}
+
+/**
+ * Resolve an agent-supplied reference to a row to SYNC. An entity can have a document that cannot be
+ * synced beside one that can (a `Canon` document beside its `Search` one), so rows that can be synced
+ * are matched first; when only others match, the error says what is missing.
+ */
+export function ResolveSyncTarget<T extends VectorSyncTargetCandidate>(input: string, rows: readonly T[]): VectorResolveResult<T> {
+    const target = ResolveSyncRow(input, rows.filter(r => r.CanSync));
+    const match = target.ok ? target : ResolveSyncRow(input, rows);
+    if (!match.ok || match.value.CanSync) return match;
+    return { ok: false, error: `"${match.value.DocumentName}" has no vector index, so it cannot be synced from here.` };
+}
+
 /** @deprecated Use {@link ResolveSyncRow}. */
 export function resolveSyncRow<T extends VectorSyncRowCandidate>(
     input: string,

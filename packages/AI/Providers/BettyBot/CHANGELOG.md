@@ -1,5 +1,40 @@
 # Change Log - @memberjunction/ai-betty-bot
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [567e89a]
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 2e1e780: Disable the hardcoded core `Betty` agent (including `ExposeAsAction: false`) and `Betty` action in MJ metadata (preserving their stable UUIDs so existing run history and foreign keys remain intact), refuse inactive agents up front in `Execute Agent` (`AGENT_NOT_ACTIVE`), decouple `Knowledge Base Research Agent` onto `Scoped Search`, and mark `@memberjunction/ai-betty`, `@memberjunction/ai-betty-bot`, and `BettyAction` as `@deprecated` for removal in MemberJunction 7.x.
+
+  **Upgrade note:** Installations that use Betty should install the standalone Betty Local Open App (`mj app install https://github.com/BlueCypress/betty-open-app`) when upgrading.
+
+### Patch Changes
+
+- Updated dependencies [e8f3172]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/network-utils@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

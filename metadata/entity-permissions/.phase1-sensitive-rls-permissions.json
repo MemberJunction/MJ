@@ -65,6 +65,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Action Execution Logs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:24.993Z",
+      "checksum": "7686a715f12df197684fa5889141928db475bc76cd10f77f7e704c23f90cab9a"
     }
   },
   {

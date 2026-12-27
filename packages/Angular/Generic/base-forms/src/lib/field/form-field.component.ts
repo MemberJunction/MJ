@@ -22,6 +22,8 @@ import {
 } from '../preview-popover/record-preview-popover.component';
 import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
 import { FormRecordCommentsCoordinatorService } from '../comments/form-record-comments-coordinator.service';
+import type { CoalescedFieldSuggestionGroup } from '../comments/field-suggestion-coalescing';
+import type { MJFieldSuggestionEntity } from '@memberjunction/core-entities';
 import {
   ApplyQuickEditToHostRecord,
   ResolveRecordLinkTarget
@@ -441,6 +443,140 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       this.IsFieldReadableByUser &&
       this.FieldName
     );
+  }
+
+  /** Busy state for quick inline accept/reject buttons on the field suggestion chip. */
+  public InlineSuggestionAction: 'accept' | 'reject' | null = null;
+
+  /** Coalesced pending `MJ: Field Suggestions` group targeting this field, if any. */
+  public get PendingSuggestionGroup(): CoalescedFieldSuggestionGroup | null {
+    if (!this.commentsCoordinator || !this.FieldName || typeof this.commentsCoordinator.GetCoalescedPendingSuggestionsForField !== 'function') {
+      return null;
+    }
+    return this.commentsCoordinator.GetCoalescedPendingSuggestionsForField(this.FieldName);
+  }
+
+  /** Highest-ranked pending suggestion targeting this field, if any. */
+  public get PrimaryPendingSuggestion(): MJFieldSuggestionEntity | null {
+    const group = this.PendingSuggestionGroup;
+    return group && group.Options.length > 0 ? group.Options[0].PrimarySuggestion : null;
+  }
+
+  /** Number of additional corroborating or competing pending suggestions beyond the primary one. */
+  public get InlineSuggestionAdditionalCount(): number {
+    const group = this.PendingSuggestionGroup;
+    return group && group.TotalPendingCount > 1 ? group.TotalPendingCount - 1 : 0;
+  }
+
+  /** Formatted confidence percentage (e.g. `92%`) for the primary pending suggestion. */
+  public get InlineSuggestionConfidenceLabel(): string | null {
+    const group = this.PendingSuggestionGroup;
+    const conf = group?.Options[0]?.HighestConfidence ?? this.PrimaryPendingSuggestion?.Confidence;
+    if (conf === null || conf === undefined || !Number.isFinite(conf)) {
+      return null;
+    }
+    const pct = conf <= 1 ? Math.round(conf * 100) : Math.round(conf);
+    return `${Math.max(0, Math.min(100, pct))}%`;
+  }
+
+  /** Display text for the field's current live value shown in the inline diff chip. */
+  public get InlineSuggestionCurrentDisplay(): string {
+    const isProtected = Boolean(this.FieldInfo?.HasFieldPermissions || this.FieldInfo?.Encrypt);
+    if (isProtected) {
+      return '(protected)';
+    }
+    const val = this.FormatValue();
+    return val && val.trim().length > 0 ? val.trim() : '(empty)';
+  }
+
+  /** Display text for the proposed suggested value shown in the inline diff chip. */
+  public get InlineSuggestionProposedDisplay(): string {
+    const raw = this.PrimaryPendingSuggestion?.SuggestedValue;
+    if (raw === null || raw === undefined || String(raw).trim() === '') {
+      return '(clear value)';
+    }
+    return String(raw).trim();
+  }
+
+  /** Whether the active user can quick-accept/reject the inline pending suggestion. */
+  public get CanQuickActOnInlineSuggestion(): boolean {
+    if (!this.PrimaryPendingSuggestion?.ID || !this.commentsCoordinator) {
+      return false;
+    }
+    const entityInfo = this.Record?.EntityInfo;
+    if (!entityInfo) {
+      return true;
+    }
+    if (entityInfo.AllowUpdateAPI === false) {
+      return false;
+    }
+    const user = this.commentsCoordinator.CurrentUser ?? this.ProviderToUse?.CurrentUser ?? null;
+    if (!user) {
+      return true;
+    }
+    if (typeof entityInfo.GetUserPermisions === 'function') {
+      const perms = entityInfo.GetUserPermisions(user);
+      if (perms && perms.CanUpdate === false) {
+        return false;
+      }
+    }
+    if (this.FieldName && typeof entityInfo.IsFieldUpdatableByUser === 'function') {
+      return entityInfo.IsFieldUpdatableByUser(this.FieldName, user);
+    }
+    return true;
+  }
+
+  /** Opens the anchored popover focused on `FIELD_SUGGESTION` threads for this field. */
+  public OnReviewInlineSuggestion(event: MouseEvent): void {
+    this.OnOpenFieldComments(event, 'FIELD_SUGGESTION');
+  }
+
+  /** Applies the primary pending suggestion for this field directly from the inline preview chip. */
+  public async OnQuickAcceptInlineSuggestion(event: MouseEvent): Promise<void> {
+    event.stopPropagation();
+    event.preventDefault();
+    const suggestionId = this.PrimaryPendingSuggestion?.ID;
+    if (!suggestionId || !this.commentsCoordinator || !this.CanQuickActOnInlineSuggestion || this.InlineSuggestionAction) {
+      return;
+    }
+    this.InlineSuggestionAction = 'accept';
+    this.cdr.markForCheck();
+    try {
+      await this.commentsCoordinator.AcceptFieldSuggestion(suggestionId);
+    } catch (error) {
+      LogError(
+        `MjFormFieldComponent.OnQuickAcceptInlineSuggestion failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    } finally {
+      this.InlineSuggestionAction = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Rejects the primary pending suggestion for this field directly from the inline preview chip. */
+  public async OnQuickRejectInlineSuggestion(event: MouseEvent): Promise<void> {
+    event.stopPropagation();
+    event.preventDefault();
+    const suggestionId = this.PrimaryPendingSuggestion?.ID;
+    if (!suggestionId || !this.commentsCoordinator || !this.CanQuickActOnInlineSuggestion || this.InlineSuggestionAction) {
+      return;
+    }
+    this.InlineSuggestionAction = 'reject';
+    this.cdr.markForCheck();
+    try {
+      await this.commentsCoordinator.RejectFieldSuggestion(suggestionId);
+    } catch (error) {
+      LogError(
+        `MjFormFieldComponent.OnQuickRejectInlineSuggestion failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    } finally {
+      this.InlineSuggestionAction = null;
+      this.cdr.markForCheck();
+    }
   }
 
   /** Opens the inline anchored comment popover (or drawer) targeted at this field. */

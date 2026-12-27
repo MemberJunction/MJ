@@ -40,7 +40,7 @@ import {
     GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
     GRAPH_METRIC_TRIGGERS_ENTITY,
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
     MJActionEntity,
     MJGraphEntity,
     MJGraphMetricTriggerEntity,
@@ -791,7 +791,7 @@ async function resolveReadableRecipientIds(
 
     let permissions: readonly NormalizedPermission[];
     try {
-        const permProvider = new GraphPermissionProvider();
+        const permProvider = GetGraphPermissionProvider();
         permissions = await permProvider.GetResourcePermissions('Graphs', graphId, provider);
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);

@@ -144,6 +144,12 @@ export interface IRealtimeFrameSampler {
 
     /** Stops taking frames and releases what the sampler holds. Never stops the stream's tracks. */
     Stop(): void;
+
+    /**
+     * OPTIONAL: immediately captures and emits one frame through `OnFrame` without waiting for the
+     * next scheduled interval tick. Returns `true` if a frame was emitted.
+     */
+    CaptureNow?(): boolean;
 }
 
 /**

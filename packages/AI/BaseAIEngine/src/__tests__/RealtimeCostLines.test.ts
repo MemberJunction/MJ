@@ -15,8 +15,10 @@ import {
     ExcludeAudioTokens,
     ExcludeAvatarVideoTokens,
     MoveCachedInputTokens,
+    NormalizeLiveDurationBreakdown,
     PriceAudioTokens,
     PriceAvatarVideoOutput,
+    PriceLiveDurationBreakdown,
     ReadCostLines,
     RoundCost,
     UncachedInputAudioTokens,
@@ -343,5 +345,91 @@ describe('BuildCostLines with audio', () => {
         const written = WriteCostLines(null, BuildCostLines({ CostRowID: 'row-1', Measure: 'Tokens', Usage: { input: 1, output: 1 }, Cost: 1, Blended: false }, null));
         expect(JSON.parse(written ?? '{}').CostLines[0]).not.toHaveProperty('Blended');
         expect(ReadCostLines(JSON.stringify({ CostLines: [{ Cost: 1, Blended: 'yes' }] }))[0]).not.toHaveProperty('Blended');
+    });
+});
+
+
+describe('GPT-Live 1.2 duration billing (video surcharge & standby)', () => {
+    const LIVE_CONFIG: AIModelConfiguration = {
+        Realtime: {
+            Pricing: {
+                VideoInput: { Price: 0.02, Unit: 'Per Minute', Currency: 'USD' },
+                Standby: { Price: 0.02, Unit: 'Per Minute', Currency: 'USD' },
+            },
+        },
+    };
+
+    it('returns null when neither ActiveVideoSeconds nor StandbySeconds is present', () => {
+        expect(PriceLiveDurationBreakdown('cost-1', 120, 0.05, { DurationSeconds: 120 }, LIVE_CONFIG, 'USD')).toBeNull();
+    });
+
+    it('prices OpenAI docs example: 2-minute active call with 1 minute of video = $0.12', () => {
+        const result = PriceLiveDurationBreakdown(
+            'cost-1',
+            120,
+            0.05,
+            { DurationSeconds: 120, ActiveVideoSeconds: 60 },
+            LIVE_CONFIG,
+            'USD'
+        );
+        expect(result).not.toBeNull();
+        expect(result!.Breakdown).toEqual({
+            TotalSeconds: 120,
+            ActiveAudioOnlySeconds: 60,
+            ActiveVideoSeconds: 60,
+            StandbySeconds: 0,
+        });
+        expect(result!.ActiveAudioCost).toBe(0.1);
+        expect(result!.VideoSurchargeCost).toBe(0.02);
+        expect(result!.StandbyCost).toBe(0);
+        expect(result!.TotalCost).toBe(0.12);
+        expect(result!.Lines).toEqual([
+            { Modality: null, CostRowID: 'cost-1', Measure: 'Seconds', Input: 120, Output: 0, Cost: 0.1 },
+            { Modality: 'VideoInput', CostRowID: null, Measure: 'Seconds', Input: 60, Output: 0, Cost: 0.02 },
+        ]);
+    });
+
+    it('prices mixed call: 60s audio-only + 60s audio+video + 30s standby = $0.13', () => {
+        const result = PriceLiveDurationBreakdown(
+            'cost-1',
+            150,
+            0.05,
+            { DurationSeconds: 150, ActiveVideoSeconds: 60, StandbySeconds: 30 },
+            LIVE_CONFIG,
+            'USD'
+        );
+        expect(result!.TotalCost).toBe(0.13);
+        expect(result!.ActiveAudioCost).toBe(0.1);
+        expect(result!.VideoSurchargeCost).toBe(0.02);
+        expect(result!.StandbyCost).toBe(0.01);
+        expect(result!.Lines.map((l) => [l.Modality, l.Input, l.Cost])).toEqual([
+            [null, 120, 0.1],
+            ['VideoInput', 60, 0.02],
+            ['Standby', 30, 0.01],
+        ]);
+    });
+
+    it('clamps overlapping standby and video seconds within total duration', () => {
+        expect(NormalizeLiveDurationBreakdown(90, 120, 40)).toEqual({
+            TotalSeconds: 90,
+            ActiveAudioOnlySeconds: 0,
+            ActiveVideoSeconds: 50,
+            StandbySeconds: 40,
+        });
+    });
+
+    it('keeps standby seconds on the default active line when no usable Standby price is configured', () => {
+        const result = PriceLiveDurationBreakdown(
+            'cost-1',
+            90,
+            0.05,
+            { DurationSeconds: 90, StandbySeconds: 30 },
+            { Realtime: { Pricing: { Standby: { Price: 0.02, Unit: 'Per Minute', Currency: 'EUR' } } } },
+            'USD'
+        );
+        expect(result!.TotalCost).toBe(0.075);
+        expect(result!.Lines).toEqual([
+            { Modality: null, CostRowID: 'cost-1', Measure: 'Seconds', Input: 90, Output: 0, Cost: 0.075 },
+        ]);
     });
 });

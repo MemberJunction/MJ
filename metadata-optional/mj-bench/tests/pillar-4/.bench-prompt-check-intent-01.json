@@ -1,0 +1,80 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Check Sage Intent — 01 Clear Continuation (YES)",
+    "Description": "Detects an iterative refinement of the previous agent output as `YES`.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-check-sage-intent",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "conversationMessages": [
+        {
+          "role": "user",
+          "content": "Previous Agent: Query Builder (writes SQL queries and analyzes query results).\nConversation History:\n- User: Show revenue by region for Q1.\n- Query Builder: Here is the Q1 revenue-by-region query and chart.\nLatest User Message: Great, can you break that down by month instead?"
+        }
+      ],
+      "templateData": {
+        "conversationManagerName": "Sage",
+        "hasPriorArtifact": false
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns valid JSON with continuesWith set to \"YES\" and concise reasoning explaining iterative refinement",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"continuesWith\"",
+        "\"YES\""
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-check-sage-intent",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Check Sage Intent",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "E777730A-1A61-4D03-8405-C082E9052B4F"
+  }
+}

@@ -74,6 +74,9 @@ import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
   IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+  IsConversationAllowedDuringImpersonation,
+  IsConversationDetailChildEntity,
+  IsConversationDirectChildEntity,
   IsEntityForbiddenDuringImpersonation,
 } from '../auth/impersonationGuard.js';
 import sql from 'mssql';
@@ -90,6 +93,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } f
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { CanMemoizeMappedView, MappedViewBody, PrepareMappedWireView } from './columnarWireFormat.js';
+import { ClientSafeViewFailure, ClientSafeViewResult } from './viewQueryFailure.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { Subscription } from 'rxjs';
 
@@ -453,22 +457,47 @@ export class ResolverBase {
       }
       if (entityName === 'MJ: Conversations') {
         if (
-          !dataObject.AnchorType &&
-          (!dataObject.UserID || !UUIDsEqual(dataObject.UserID, impersonationSession.targetUserId))
+          !IsConversationAllowedDuringImpersonation(
+            { UserID: dataObject.UserID, AnchorType: dataObject.AnchorType },
+            impersonationSession.targetUserId
+          )
         ) {
           return false;
         }
-      } else if (entityName === 'MJ: Conversation Details') {
-        const convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
-        if (!IsValidUUID(convId)) {
-          return false;
-        }
+      } else if (
+        IsConversationDirectChildEntity(entityName) ||
+        IsConversationDetailChildEntity(entityName)
+      ) {
         const aclProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
         const systemUser = UserCache.Instance.GetSystemUser();
         if (!aclProvider || !systemUser) {
           return false;
         }
         const rv = RunView.FromMetadataProvider(aclProvider);
+        let convId = '';
+        if (IsConversationDirectChildEntity(entityName)) {
+          convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
+        } else {
+          const detailId = typeof dataObject.ConversationDetailID === 'string' ? dataObject.ConversationDetailID.trim() : '';
+          if (!IsValidUUID(detailId)) {
+            return false;
+          }
+          const detailRes = await rv.RunView<{ ID: string; ConversationID?: string | null }>(
+            {
+              EntityName: 'MJ: Conversation Details',
+              ExtraFilter: `ID='${EscapeSQLString(detailId)}'`,
+              Fields: ['ID', 'ConversationID'],
+              SkipTotalRowCount: true,
+              ResultType: 'simple',
+            },
+            systemUser
+          );
+          const parentDetail = detailRes.Success ? detailRes.Results?.[0] : undefined;
+          convId = typeof parentDetail?.ConversationID === 'string' ? parentDetail.ConversationID.trim() : '';
+        }
+        if (!IsValidUUID(convId)) {
+          return false;
+        }
         const convRes = await rv.RunView<{ ID: string; UserID?: string | null; AnchorType?: string | null }>(
           {
             EntityName: 'MJ: Conversations',
@@ -481,9 +510,7 @@ export class ResolverBase {
         );
         const parentConv = convRes.Success ? convRes.Results?.[0] : undefined;
         if (
-          !parentConv ||
-          (!parentConv.AnchorType &&
-            (!parentConv.UserID || !UUIDsEqual(parentConv.UserID, impersonationSession.targetUserId)))
+          !IsConversationAllowedDuringImpersonation(parentConv, impersonationSession.targetUserId)
         ) {
           return false;
         }
@@ -802,7 +829,11 @@ export class ResolverBase {
       if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
         return [];
       }
-      if (entityName === 'MJ: Conversations' || entityName === 'MJ: Conversation Details') {
+      if (
+        entityName === 'MJ: Conversations' ||
+        IsConversationDirectChildEntity(entityName) ||
+        IsConversationDetailChildEntity(entityName)
+      ) {
         const permittedRows: typeof dataObjectArray = [];
         for (let i = 0; i < dataObjectArray.length; i++) {
           if (await this.canMapEntityRecordForUser(entityName, dataObjectArray[i], contextUser, provider)) {
@@ -1841,7 +1872,9 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`);
     }
     if (!result.IsValid || !result.Reads) {
-      throw new Error(`Invalid ${label}: not a safe read-only statement — refusing under uncertainty`);
+      const reason = result.Reason?.trim();
+      const fallback = `Invalid ${label}: not a safe read-only statement — refusing under uncertainty`;
+      throw new Error(reason ? `${fallback} (${reason})` : fallback);
     }
     return result.Reads;
   }
@@ -2024,7 +2057,8 @@ export class ResolverBase {
           ReadOnlyColumnarResult: prepareWire && this.canReuseViewRows(entityInfo),
         },
         user
-      );
+      ).catch((err: unknown) => ClientSafeViewFailure(err, viewInfo.Entity));
+      result = ClientSafeViewResult(result, viewInfo.Entity);
 
       // A refresh can replace the metadata while RunView is awaiting the database.
       // Check the current policy, just as ArrayFilterEncryptedFieldsForAPI does.
@@ -2229,12 +2263,15 @@ export class ResolverBase {
       }
 
       // Fix #4: Run only the validated views in a single batch through RunViews
-      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
+      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser).catch((err: unknown) => {
+        const failed = ClientSafeViewFailure(err);
+        return runViewParams.map(() => failed);
+      });
 
       // Process results and stitch them back into their original batch slots
       for (let j = 0; j < validIndices.length; j++) {
         const origIndex = validIndices[j];
-        const runViewResult = runViewResults[j];
+        const runViewResult = ClientSafeViewResult(runViewResults[j], params[origIndex]?.viewInfo?.Entity);
         if (runViewResult?.Success && runViewResult.Results?.length) {
           const entityName = params[origIndex]?.viewInfo?.Entity;
           if (entityName && wireInputs?.[origIndex]) {

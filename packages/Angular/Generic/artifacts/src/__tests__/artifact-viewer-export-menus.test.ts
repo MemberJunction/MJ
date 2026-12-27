@@ -19,6 +19,7 @@ import { HtmlArtifactViewerComponent } from '../lib/components/plugins/html-arti
 import { JsonArtifactViewerComponent } from '../lib/components/plugins/json-artifact-viewer.component';
 import { CodeArtifactViewerComponent } from '../lib/components/plugins/code-artifact-viewer.component';
 import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
+import type { StandaloneHtmlExportPackage } from '../lib/services/slide-deck-export.service';
 
 interface ExportMenu {
     GetExportOptions(): ArtifactExportOption[];
@@ -112,15 +113,20 @@ describe('Sheets export menu', () => {
 });
 
 describe('Slides export menu', () => {
-    it('offers PowerPoint and a printable PDF, through the existing exports', async () => {
+    it('offers PowerPoint, offline HTML, and printable PDF through the existing exports', async () => {
         const viewer = bareViewer(SlideDeckArtifactViewerComponent);
         const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as SlideDeckPptxPackage);
+        const offlineHtml = vi
+            .spyOn(viewer, 'OnExportOfflineHtml')
+            .mockResolvedValue(Object.create(null) as StandaloneHtmlExportPackage);
         const pdf = vi.spyOn(viewer, 'OnExportPdf').mockReturnValue('');
 
-        expect(keysOf(viewer)).toEqual(['pptx', 'pdf-print']);
+        expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print']);
         await viewer.RunExport('pptx');
+        await viewer.RunExport('html-offline');
         await viewer.RunExport('pdf-print');
         expect(pptx).toHaveBeenCalledTimes(1);
+        expect(offlineHtml).toHaveBeenCalledTimes(1);
         expect(pdf).toHaveBeenCalledTimes(1);
     });
 });

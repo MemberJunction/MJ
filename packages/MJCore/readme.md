@@ -402,7 +402,7 @@ const ancestors = await category.GetAncestors();
 const children = await category.GetChildren();
 ```
 
-All three methods execute a single optimized `RunView` query using the view's computed `Root<Field>`, `<Field>Depth`, `<Field>Path`, and `<Field>IsLeaf` columns. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
+`GetDescendants()` follows visible parent links one level at a time, batching parent keys. Depth is relative to the starting record, even in the middle of a tree. A leaf returns an empty array. A failed or incomplete lookup throws so the caller can distinguish a query problem from an empty subtree. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
 
 #### State Tracking and Events
 
@@ -2182,3 +2182,11 @@ For detailed guides on specific topics, see the [docs/](./docs/) folder:
 ## Support
 
 For support, documentation, and examples, visit [MemberJunction.com](https://www.memberjunction.com).
+
+## Related Guides
+
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [Keyset Pagination Guide](../../guides/KEYSET_PAGINATION_GUIDE.md)
+- [Remote Operations Guide](../../guides/REMOTE_OPERATIONS_GUIDE.md)
+- [Unified Permissions Guide](../../guides/UNIFIED_PERMISSIONS_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)

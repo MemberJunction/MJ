@@ -179,6 +179,12 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
      * count after it mounts via `FormComponent.SetSectionRowCount(key, n)`.
      */
     count?: FormContributionCountSpec | false;
+    /**
+     * Whether this form contribution may be embedded inside a Grid Master-Detail row.
+     * Defaults to `true`. Panels tightly coupled to a custom `*Extended` host form class
+     * should set `detailEligible: false` so they are excluded from detail-row pickers.
+     */
+    detailEligible?: boolean;
 }
 
 /** Record state a contribution applies to. See {@link FormPanelRegistrationMetadata.visibleWhen}. */

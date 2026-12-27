@@ -12,6 +12,7 @@
  */
 
 import { RegisterClass, SafeExpressionEvaluator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { SelectOutgoingEdges, type ConditionHold, type IConditionEvaluator } from '@memberjunction/graph';
 import {
     CollectDecisionStepKeys,
     DecisionHoldReason,
@@ -20,14 +21,11 @@ import {
     ReadFlowDecisionStepConfiguration,
     ResolveDecisionState,
     ResolveDecisionStepAnswers,
-    SelectOutgoingEdges,
     type AgentDecisionAnswerSummary,
-    type ConditionHold,
     type DecisionStepAnswers,
     type FlowCompileResult,
     type FlowDecisionStepConfiguration,
     type GraphDecisions,
-    type IConditionEvaluator,
     type TaskGraphSpec,
 } from '@memberjunction/ai-core-plus';
 import { AIEngineGraphRepository, SafeConditionEvaluator } from './flow-graph-adapters';

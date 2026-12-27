@@ -1777,3 +1777,17 @@ pnpm run truth:load-c1     # with MJAPI running: the C1 corpus, then the truth s
 **Package READMEs**: [Core (types)](../packages/AI/PredictiveStudio/Core/README.md) · [Sidecar (`MLSidecar`)](../packages/AI/PredictiveStudio/Sidecar/README.md) · [Engine (assembly/training/registry/scoring/monitoring/experiments/ops/actions)](../packages/AI/PredictiveStudio/Engine/README.md).
 
 For the authoritative, dependency-ordered task list, see [`plans/predictive-studio.md` §14](../plans/predictive-studio.md).
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Exposing predictive models and actions to AI agents
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Monitoring model usage and compute cost
+- [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — Orchestrating training and scoring pipelines with Task Graphs
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Verifying end-to-end ML and platform integrations
+- [`@memberjunction/predictive-studio` README](../packages/AI/PredictiveStudio/README.md) — Top-level Predictive Studio package overview
+- [`@memberjunction/predictive-studio-core` README](../packages/AI/PredictiveStudio/Core/README.md) — Shared types and contracts
+- [`@memberjunction/predictive-studio-engine` README](../packages/AI/PredictiveStudio/Engine/README.md) — Training, scoring, registry, and monitoring engine
+- [`@memberjunction/predictive-studio-sidecar` README](../packages/AI/PredictiveStudio/Sidecar/README.md) — Python `MLSidecar` service
+- [`@memberjunction/predictive-studio-truthsuite` README](../packages/AI/PredictiveStudio/TruthSuite/README.md) — Benchmark and evaluation suite

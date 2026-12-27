@@ -294,7 +294,7 @@
     gap: 10px;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 768px) {
     .lz-summary { grid-template-columns: 1fr; }
     .lz-summary-stats { display: grid; grid-template-columns: repeat(3, 1fr); }
     .lz-grid { grid-template-columns: 1fr; padding: 12px 14px; }

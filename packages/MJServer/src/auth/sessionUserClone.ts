@@ -49,6 +49,7 @@ export function CloneUserForSessionContext(user: UserInfo): UserInfo {
   clone.APIKeyActingContext = user.APIKeyActingContext;
   clone.APIKeyRowFilters = user.APIKeyRowFilters;
   clone.ImpersonationContext = user.ImpersonationContext;
+  clone.ImpersonationActorUser = user.ImpersonationActorUser;
   CopyImpersonationSessionToClone(user, clone);
   return clone;
 }

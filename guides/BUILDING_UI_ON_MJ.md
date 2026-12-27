@@ -470,3 +470,18 @@ The rules above without the argument. Treat each one as a hard constraint.
 21. Search for an existing widget, panel slot or engine **before** generating a new one. Regenerating a one-off is the failure this framework exists to prevent.
 22. If Explorer or a shared widget falls short, propose an improvement to the shell or the library. Don't fork around it.
 23. Run `mj standards check` and `npm run check:ui` before declaring UI work done.
+
+---
+
+## Related Guides & Package References
+
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L0 → L1 → L2 → L3 dependency boundaries for every MJ UI package
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic `--mj-*` design tokens and dark mode rules
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Wiring client tools so AI agents can drive Explorer surfaces safely
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Instant UI feedback for entity saves
+- [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — DOM/unit testing standards and CI coverage gates
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Building L3 Explorer dashboards and resource components
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — `NavigationService` and query-param round-trips
+- [`packages/Angular/CLAUDE.md`](../packages/Angular/CLAUDE.md) — Angular monorepo conventions
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — Shared widgets and button/panel primitives
+- [`packages/Angular/Generic/shared/THEMING.md`](../packages/Angular/Generic/shared/THEMING.md) — ThemeService and design tokens

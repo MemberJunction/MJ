@@ -144,9 +144,19 @@ function sumUsage(results: DecisionResult[]): ModelUsage | undefined {
     }
     const promptTokens = usages.reduce((total, u) => total + (u.promptTokens ?? 0), 0);
     const completionTokens = usages.reduce((total, u) => total + (u.completionTokens ?? 0), 0);
+    let thinkingTokens: number | undefined;
+    for (const u of usages) {
+        if (typeof u.thinkingTokens === 'number' && Number.isFinite(u.thinkingTokens)) {
+            thinkingTokens = (thinkingTokens ?? 0) + u.thinkingTokens;
+        }
+    }
     const everyCost = usages.length === results.length && usages.every(u => typeof u.cost === 'number');
     const cost = everyCost ? usages.reduce((total, u) => total + (u.cost ?? 0), 0) : undefined;
-    return new ModelUsage(promptTokens, completionTokens, cost, usages.find(u => u.costCurrency)?.costCurrency);
+    const merged = new ModelUsage(promptTokens, completionTokens, cost, usages.find(u => u.costCurrency)?.costCurrency);
+    if (thinkingTokens !== undefined) {
+        merged.thinkingTokens = thinkingTokens;
+    }
+    return merged;
 }
 
 /** Whether a declared positive limit is exceeded. */

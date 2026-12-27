@@ -58,7 +58,7 @@ const LEGAL = agent('E1000000-0000-4000-8000-000000000005', 'Legal Agent');
 /** Four discoverable agents: over an option cap of 3, and still at production's floor of 3 once narrowed. */
 const WIDE = [...RUNNABLE, LEGAL];
 
-const PROMPT = { ID: 'prompt-1', Name: 'Default Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
+const PROMPT = { ID: 'prompt-1', Name: 'Calibrated Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
 
 /** Moves the faked clock on, as if `ms` passed. Only `Date` is faked (see the timeout tests). */
 function takes(ms: number): void {
@@ -260,7 +260,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
             const { result } = await run({ config: { modelId: PINNED_MODEL } });
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Default Decision',
+                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Calibrated Decision',
                 ChosenAgentId: BILLING.ID, ChosenAgentName: 'Billing Agent', Confidence: 0.9, AnyApplies: 0.9,
                 // The raw answers are recorded; production judges them calibrated for the answering
                 // model, and Jev's calibrated confidence for a raw 0.9 is about 0.81.
@@ -338,14 +338,17 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('records an answer that came after the timeout as not injected, with why, though the call alone was quick enough', async () => {
-            const { result } = await timed(900, 700);
+            const searchMs = DECISION_DISCOVERY_TIMEOUT_MS - 600;
+            const callMs = 700;
+            const totalMs = searchMs + callMs;
+            const { result } = await timed(searchMs, callMs);
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                LatencyMs: 700, DiscoveryLatencyMs: 1600, WithinProductionTimeout: false, WouldInject: false,
+                LatencyMs: callMs, DiscoveryLatencyMs: totalMs, WithinProductionTimeout: false, WouldInject: false,
                 // The answer is still recorded, for calibration and top-1.
                 ChosenAgentId: BILLING.ID, Confidence: 0.99, AnyApplies: 0.9
             });
-            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(1600));
+            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(totalMs));
             expect(actual.VerdictReason).toMatch(/^timed out/);
             expect(result.status).toBe('Passed');
         });
@@ -356,7 +359,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('passes a none label when the suggestion would have come too late', async () => {
-            const { result } = await timed(1000, 1000, NONE_LABEL);
+            const { result } = await timed(DECISION_DISCOVERY_TIMEOUT_MS, 500, NONE_LABEL);
             expect(actualOf(result).WouldInject).toBe(false);
             expect(result.status).toBe('Passed');
         });

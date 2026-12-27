@@ -400,9 +400,23 @@ describe('calibration against MJ core entity field names', () => {
         //
         // Raised to 92 for `MJ: Messaging Apps.RoutingMode` (matches `routing`); not a secret,
         // counted here rather than exempted.
+        //
+        // Raised to 93 for `MJ: Tours.RunInAuthenticatedHosts` (matches `auth` inside `Authenticated`:
+        // a boolean flag governing whether a guided tour runs in MJ-authenticated hosts, not a credential).
+        //
+        // Raised to 95 for `MJ: Split Test Run Observations.ConfigurationHash` and
+        // `MJ: Split Test Run Scores.ScorerHash` (both matching `hash`).
+        //
+        // Raised to 99 for Unified Inbox schema columns: `MJ: Inbox Messages.AudienceHash`
+        // (matches `hash`: HMAC-SHA-256 TOCTOU audience verification digest, appropriately
+        // refused from vector embeddings), `MJ: Inbox Channel Types.AuthMode` (matches `auth`:
+        // channel authentication mode value-list, not a secret), and
+        // `MJ: Inbox Messages.SendAuthorizedByUserID` / `SendAuthorizedByUser` (both match
+        // `auth` inside `Authorized`: audit FK/name of the user who authorized an outbound
+        // send, not credentials; counted here rather than exempted).
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(92);
+        expect(refused.length).toBeLessThanOrEqual(99);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

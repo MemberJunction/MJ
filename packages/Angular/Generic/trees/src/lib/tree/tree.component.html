@@ -1,11 +1,11 @@
-<!-- Tree Component Template -->
+<!-- Tree Component Template (L3A MJ entity loader delegating pure tree presentation to L1A <mj-tree-view>) -->
 <div [ngClass]="getContainerClasses()" tabindex="0">
 
   <!-- Loading State -->
   @if (IsLoading && ShowLoading) {
     <div class="tree-loading">
       <div class="tree-loading__spinner">
-        <i class="fa-solid fa-spinner fa-spin"></i>
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
       </div>
       <span class="tree-loading__text">Loading...</span>
     </div>
@@ -14,10 +14,10 @@
   <!-- Error State -->
   @if (ErrorMessage && !IsLoading) {
     <div class="tree-error">
-      <i class="fa-solid fa-exclamation-triangle tree-error__icon"></i>
+      <i class="fa-solid fa-exclamation-triangle tree-error__icon" aria-hidden="true"></i>
       <span class="tree-error__message">{{ ErrorMessage }}</span>
-      <button class="tree-error__retry" (click)="Refresh()">
-        <i class="fa-solid fa-refresh"></i>
+      <button type="button" mjButton variant="outline" size="sm" class="tree-error__retry" (click)="Refresh()">
+        <i class="fa-solid fa-refresh" aria-hidden="true"></i>
         Retry
       </button>
     </div>
@@ -27,16 +27,18 @@
   @if (ShowExpandCollapseAll && Nodes.length > 0 && !IsLoading) {
     <div class="tree-toolbar">
       <button
+        type="button"
         class="tree-toolbar__btn"
         (click)="ExpandAll()"
         title="Expand All">
-        <i class="fa-solid fa-plus-square"></i>
+        <i class="fa-solid fa-plus-square" aria-hidden="true"></i>
       </button>
       <button
+        type="button"
         class="tree-toolbar__btn"
         (click)="CollapseAll()"
         title="Collapse All">
-        <i class="fa-solid fa-minus-square"></i>
+        <i class="fa-solid fa-minus-square" aria-hidden="true"></i>
       </button>
     </div>
   }
@@ -47,112 +49,82 @@
       [Icon]="EmptyIcon" [Title]="EmptyMessage" />
   }
 
-  <!-- Tree Content -->
+  <!-- Pure L1A Tree Presentation (<mj-tree-view> -> MJTreeController) -->
   @if (Nodes.length > 0 && !IsLoading) {
     <div class="tree-content">
-      @for (node of Nodes; track trackNode($index, node)) {
-        @if (node.Visible) {
-          <ng-container *ngTemplateOutlet="nodeTemplate; context: { node: node }"></ng-container>
-        }
-      }
+      <mj-tree-view
+        #treeView
+        [Nodes]="ViewNodes"
+        [SelectedIDs]="EffectiveSelectedViewIDs"
+        [ExpandedIDs]="EffectiveExpandedViewIDs"
+        [DefaultExpansion]="DefaultExpansion"
+        [SelectionMode]="SelectionMode"
+        [SelectableTypes]="SelectableTypes"
+        [ShowExpandCollapseAll]="false"
+        [EnableKeyboardNavigation]="EnableKeyboardNavigation"
+        [IndentSize]="IndentSize"
+        [ShowIcons]="ShowIcons"
+        [ShowDescriptions]="ShowDescriptions"
+        [ShowBadges]="ShowBadges"
+        [AnimateExpandCollapse]="AnimateExpandCollapse"
+        [NodeTemplate]="mjTreeNodeTpl"
+        [AriaLabel]="ResolvedAriaLabel"
+        (BeforeNodeExpand)="OnViewBeforeNodeExpand($event)"
+        (AfterNodeExpand)="OnViewAfterNodeExpand($event)"
+        (BeforeNodeCollapse)="OnViewBeforeNodeCollapse($event)"
+        (AfterNodeCollapse)="OnViewAfterNodeCollapse($event)"
+        (BeforeNodeSelect)="OnViewBeforeNodeSelect($event)"
+        (AfterNodeSelect)="OnViewAfterNodeSelect($event)"
+        (BeforeNodeDeselect)="OnViewBeforeNodeDeselect($event)"
+        (AfterNodeDeselect)="OnViewAfterNodeDeselect($event)"
+        (SelectionChange)="OnViewSelectionChange($event)">
+      </mj-tree-view>
     </div>
   }
 </div>
 
-<!-- Recursive Node Template -->
-<ng-template #nodeTemplate let-node="node">
-  <div
-    [ngClass]="getNodeClasses(node)"
-    [style.padding-left]="getNodePadding(node)"
-    [attr.data-node-id]="node.ID"
-    [attr.data-node-type]="node.Type"
-    [attr.aria-expanded]="node.Type === 'branch' ? node.Expanded : null"
-    [attr.aria-selected]="node.Selected"
-    role="treeitem"
-    (click)="onNodeClick(node, $event)"
-    (dblclick)="onNodeDoubleClick(node, $event)">
+<!-- Node Content Slot projected into <mj-tree-view> / MJTreeController -->
+<ng-template #mjTreeNodeTpl let-viewNode>
+  @if (ResolveTreeNodeByViewId(viewNode.ID); as node) {
+    <div
+      [ngClass]="GetNodeClasses(node)"
+      [attr.data-node-id]="node.ID"
+      [attr.data-node-type]="node.Type"
+      [attr.aria-expanded]="node.Type === 'branch' ? node.Expanded : null"
+      [attr.aria-selected]="node.Selected"
+      (click)="OnNodeTemplateClick(node, $event)"
+      (dblclick)="OnNodeTemplateDoubleClick(node, $event)">
 
-    <!-- Toggle Button (for branches with children) -->
-    @if (node.Type === 'branch') {
-      <span
-        class="tree-node-toggle"
-        (click)="onToggleClick(node, $event)">
-        @if (node.Children.length > 0) {
-          <i
-            class="fa-solid tree-node-toggle__icon"
-                [ngClass]="{
-                    'fa-chevron-right': !node.Expanded,
-                    'fa-chevron-down': node.Expanded
-                }">
-          </i>
-        }
-        @if (node.Children.length === 0) {
-          <span
-            class="tree-node-toggle__spacer">
-          </span>
-        }
-      </span>
-    }
-
-    <!-- Leaf Spacer (to align with branches, only when not at root level) -->
-    @if (node.Type === 'leaf' && node.Level > 0) {
-      <span
-        class="tree-node-leaf-spacer"
-        >
-      </span>
-    }
-
-    <!-- Icon -->
-    @if (ShowIcons) {
-      <span
-        class="tree-node-icon"
-        [style.color]="node.Color || null">
-        <i [class]="node.Icon"></i>
-      </span>
-    }
-
-    <!-- Content -->
-    <span class="tree-node-content">
-      <!-- Label with search highlight -->
-      <span class="tree-node-label" [innerHTML]="getHighlightedLabel(node)"></span>
-
-      <!-- Description -->
-      @if (ShowDescriptions && node.Description) {
+      @if (ShowIcons) {
         <span
-          class="tree-node-description"
-          >
-          {{ node.Description }}
+          class="tree-node-icon"
+          [style.color]="node.Color || null">
+          <i [class]="node.Icon" aria-hidden="true"></i>
         </span>
       }
-    </span>
 
-    <!-- Badge -->
-    @if (ShowBadges && node.Badge) {
-      <span
-        class="tree-node-badge"
-        >
-        {{ node.Badge }}
-      </span>
-    }
-
-    <!-- Selection Indicator -->
-    @if (node.Selected) {
-      <span class="tree-node-selected-indicator">
-        <i class="fa-solid fa-check"></i>
-      </span>
-    }
-  </div>
-
-  <!-- Children (if expanded) -->
-  @if (node.Type === 'branch' && node.Expanded && node.Children.length > 0) {
-    <div
-      class="tree-node-children"
-      [class.tree-node-children--animated]="AnimateExpandCollapse"
-      role="group">
-      @for (child of node.Children; track trackNode($index, child)) {
-        @if (child.Visible) {
-          <ng-container *ngTemplateOutlet="nodeTemplate; context: { node: child }"></ng-container>
+      <div class="tree-node-content">
+        <span
+          class="tree-node-label"
+          [innerHTML]="GetHighlightedLabel(node)">
+        </span>
+        @if (ShowDescriptions && node.Description) {
+          <span class="tree-node-description">
+            {{ node.Description }}
+          </span>
         }
+      </div>
+
+      @if (ShowBadges && node.Badge) {
+        <span class="tree-node-badge">
+          {{ node.Badge }}
+        </span>
+      }
+
+      @if (node.Selected) {
+        <span class="tree-node-selected-indicator">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+        </span>
       }
     </div>
   }
