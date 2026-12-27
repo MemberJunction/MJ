@@ -1,3 +1,4 @@
+import type { PrintReadinessOutcome } from '@memberjunction/artifacts-core/dom';
 /**
  * Thin `@Injectable()` Angular adapter for MJ Slides export (`.pptx`, standalone offline `.html`,
  * and printable `.pdf`). Pure offline asset fetching/sniffing, PPTX raster media augmentation,
@@ -23,7 +24,7 @@ import {
   HasSlideChartConfiguration,
   IndexSlideBlockOccurrences,
   PrepareSlideDeckForExport,
-  ResolveDeckAssetsForPptx,
+  ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings,
   SlideBlockOccurrenceKey,
   SlideBlockResult,
   type SlideDeckAssetOptions,
@@ -47,7 +48,7 @@ import { RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
 import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
 import { DocumentCollaborationService } from './document-collaboration.service';
 
-export type PptxExportPackage = CorePptxExportPackage & { Warnings?: readonly string[] };
+export type PptxExportPackage = CorePptxExportPackage & { Warnings: string[] };
 export type ResolveOfflineAssetsOptions = CoreResolveOfflineAssetsOptions;
 export type StandaloneHtmlExportPackage = CoreStandaloneHtmlExportPackage;
 
@@ -74,6 +75,7 @@ interface FileExportOptions extends ExportAuthorization, SlideDeckAssetOptions {
 export type PptxExportOptions = FileExportOptions;
 
 export interface PrintableDeckExportOptions extends ExportAuthorization {
+  OnReadinessOutcome?: (outcome: PrintReadinessOutcome) => void;
   IncludeSpeakerNotes?: boolean;
 }
 
@@ -116,6 +118,7 @@ export class SlideDeckExportService {
     });
     return {
       Bytes: bytes,
+      Warnings: UnresolvedPptxAssetWarnings(deck, options),
       FrozenDeck: prepared.FrozenDeck,
       SlideCount: slides.length,
       FrozenBlockCount: prepared.FrozenBlockCount,
@@ -273,10 +276,13 @@ export class SlideDeckExportService {
     options?: PrintableDeckExportOptions,
   ): string {
     const parts = this.printableParts(deck, blockResultsByBlockId, includeSpeakerNotes, user, options);
-    PrintHtmlInSandboxedIframe(parts.BodyHtml, {
+    const iframe = PrintHtmlInSandboxedIframe(parts.BodyHtml, {
       Title: parts.Title,
       TrustedPrintCss: parts.Css,
+      AbortOnAssetFailure: true,
+      OnReadinessOutcome: options?.OnReadinessOutcome,
     });
+    if (!iframe) options?.OnReadinessOutcome?.('timeout');
     return AssemblePrintableSlideDeckHtml(parts);
   }
 

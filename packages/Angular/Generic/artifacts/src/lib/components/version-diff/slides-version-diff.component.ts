@@ -19,9 +19,11 @@ import {
   type SlidesVisualDiffResult,
 } from '../../services/artifact-version-diff.service';
 
-interface VersionVerification extends Pick<SlideSceneOptions, 'VerifiedSnapshotKeys' | 'VerifiedBlockIds' | 'DeniedBlockIds'> {
+export interface VersionVerification extends Pick<SlideSceneOptions, 'VerifiedSnapshotKeys' | 'VerifiedBlockIds' | 'DeniedBlockIds'> {
   VersionID: string;
   Revision?: number;
+  /** Guards the interval between a provider/principal change and the next outlet refresh. */
+  IsCurrent?: () => boolean;
 }
 
 @Component({
@@ -52,7 +54,7 @@ interface VersionVerification extends Pick<SlideSceneOptions, 'VerifiedSnapshotK
 
         @if (DiffResult.DeckDeltas.length > 0) {
           <div class="mj-slides-vdiff__deck-deltas">
-            <strong><i class="fa-solid fa-palette"></i> Deck & Theme Changes:</strong>
+            <strong><i class="fa-solid fa-palette"></i> Presentation changes</strong>
             @for (d of DiffResult.DeckDeltas; track d.Label) {
               <span class="mj-slides-vdiff__deck-delta-pill">
                 {{ d.Label }}: <del>{{ d.OldValue }}</del> → <strong>{{ d.NewValue }}</strong>
@@ -152,6 +154,14 @@ interface VersionVerification extends Pick<SlideSceneOptions, 'VerifiedSnapshotK
                   <div class="mj-slides-vdiff__redline-lbl">Slide Title</div>
                   <div class="mj-slides-vdiff__redline-text">@for (sp of sel.TitleRedline; track $index) {@if (sp.Type === 'delete') {<del class="mj-s-del">{{ sp.Text }}</del>} @else if (sp.Type === 'insert') {<ins class="mj-s-ins">{{ sp.Text }}</ins>} @else {{{ sp.Text }}}}</div>
                 </div>
+
+                @for (property of sel.PropertyDeltas ?? []; track property.Label) {
+                  <div class="mj-slides-vdiff__redline-card">
+                    <div class="mj-slides-vdiff__redline-lbl">{{ property.Label }}</div>
+                    <del class="mj-s-del">{{ property.OldValue }}</del> →
+                    <ins class="mj-s-ins">{{ property.NewValue }}</ins>
+                  </div>
+                }
 
                 @for (reg of sel.RegionDeltas; track reg.RegionID) {
                   @if (reg.Status !== 'unchanged') {
@@ -604,7 +614,7 @@ export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer {
     const target = deck === this.DiffResult?.TargetDeck;
     const version = target ? this.targetVersion : this.baseVersion;
     const supplied = target ? this.targetVerification : this.baseVerification;
-    const scoped = supplied && UUIDsEqual(supplied.VersionID, version.ID) ? supplied : undefined;
+    const scoped = supplied && UUIDsEqual(supplied.VersionID, version.ID) && supplied.IsCurrent?.() !== false ? supplied : undefined;
     return BuildSlideRenderPlan(slide, deck, {
       Mode: mode, IncludeHiddenSlides: true, HostArtifactID: version.ArtifactID,
       VerifiedSnapshotKeys: scoped?.VerifiedSnapshotKeys ?? new Set<string>(),

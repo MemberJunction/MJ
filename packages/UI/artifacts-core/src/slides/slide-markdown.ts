@@ -23,6 +23,8 @@ export type SlideMarkdownNode =
 export interface SlideMarkdownOptions {
     StrictOffline?: boolean;
     NumericColumns?: readonly string[];
+    /** Give contenteditable cells stable source coordinates without embedding raw Markdown. */
+    TrackTableCells?: boolean;
     /** Only a trusted viewer-projection adapter may provide markup for governed blocks. */
     RenderBlock?: (block: DocumentBlockSpec) => string;
 }
@@ -34,6 +36,7 @@ export interface SlideMarkdownParagraph {
     Ordinal?: number;
     Heading?: number;
     Quote?: boolean;
+    Attribution?: boolean;
     TableRow?: string[];
     Header?: boolean;
 }
@@ -158,14 +161,15 @@ function numericColumn(rows: SlideMarkdownRun[][][], index: number): boolean {
 function renderTable(node: Extract<SlideMarkdownNode, { Type: 'table' }>, options: SlideMarkdownOptions): string {
     const numeric = node.Header.map((cell, index) =>
         options.NumericColumns?.includes(plainText(cell).trim()) || numericColumn(node.Rows, index));
-    const cells = (row: SlideMarkdownRun[][], tag: 'th' | 'td') => row.map((cell, index) =>
-        `<${tag}${numeric[index] ? ' data-numeric="true"' : ''}>${renderRuns(cell, options)}</${tag}>`
-    ).join('');
-    const rows = node.Rows.map(row => {
+    const cells = (row: SlideMarkdownRun[][], tag: 'th' | 'td', rowIndex: number) => row.map((cell, index) => {
+        const coordinates = options.TrackTableCells ? ` data-md-row="${rowIndex}" data-md-col="${index}"` : '';
+        return `<${tag}${coordinates}${numeric[index] ? ' data-numeric="true"' : ''}>${renderRuns(cell, options)}</${tag}>`;
+    }).join('');
+    const rows = node.Rows.map((row, index) => {
         const total = /\b(?:sub[ -]?)?totals?\b/i.test(plainText(row[0] ?? []));
-        return `<tr${total ? ' data-total="true"' : ''}>${cells(row, 'td')}</tr>`;
+        return `<tr${total ? ' data-total="true"' : ''}>${cells(row, 'td', index + 1)}</tr>`;
     });
-    return `<table class="mj-financial-table"><thead><tr>${cells(node.Header, 'th')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    return `<table class="mj-financial-table"><thead><tr>${cells(node.Header, 'th', 0)}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
 function renderNode(node: SlideMarkdownNode, options: SlideMarkdownOptions): string {
@@ -226,6 +230,81 @@ export function ExtractSlideMarkdownParagraphsForPptx(markdown: string | readonl
     return paragraphs(typeof markdown === 'string' ? ParseSlideMarkdown(markdown) : markdown, 0);
 }
 
+type PaginationBlock =
+    | Extract<SlideMarkdownNode, { Type: 'table' }>
+    | { Type: 'code'; Text: string; Language: string }
+    | { Type: 'text'; Source: string; Visible?: string };
+
+/** Serialize a safe run to standalone inline Markdown, with no dependency on reference definitions. */
+function markdownRun(run: SlideMarkdownRun): string {
+    let source = run.Text.replace(/([\\`*_~<>[\]])/g, '\\$1');
+    if (run.Code) {
+        const fence = '`'.repeat(1 + Math.max(0, ...Array.from(run.Text.matchAll(/`+/g), m => m[0].length)));
+        source = fence + ' ' + run.Text + ' ' + fence;
+    }
+    if (run.Bold) source = '**' + source + '**';
+    if (run.Italic) source = '*' + source + '*';
+    if (run.Strike) source = '~~' + source + '~~';
+    if (run.Href) source = '[' + source + '](<' + run.Href.replace(/([\\<>])/g, '\\$1') + '>)';
+    return source;
+}
+
+/** Keep the parsed rows self-contained so a continuation can be rendered independently. */
+export function SerializeSlideTableRow(row: SlideMarkdownRun[][]): string {
+    return '| ' + row.map(cell => cell.map(markdownRun).join('').replace(/\|/g, '\\|')).join(' | ') + ' |';
+}
+
+// Replace links in their actual token positions only. Code samples, escaped brackets,
+// list markers and hierarchy stay literal when a definition falls on a different page.
+function resolvePaginationLinks(raw: string, tokens: readonly Token[]): string {
+    let source = '';
+    let cursor = 0;
+    for (const token of tokens) {
+        if (!isPresentationToken(token)) continue;
+        const start = raw.indexOf(token.raw, cursor);
+        if (start < 0) continue;
+        source += raw.slice(cursor, start);
+        if (token.type === 'link') source += inlineRuns([token]).map(markdownRun).join('');
+        else if (token.type === 'list') {
+            source += token.items.map(item => resolvePaginationLinks(item.raw, item.tokens)).join('');
+        } else if ('tokens' in token && token.tokens) source += resolvePaginationLinks(token.raw, token.tokens);
+        else source += token.raw;
+        cursor = start + token.raw.length;
+    }
+    return source + raw.slice(cursor);
+}
+
+/** Lex the whole segment once so references resolve before any pagination boundaries are chosen. */
+export function ParseSlidePaginationBlocks(source: string): PaginationBlock[] {
+    const tokens = parser.ParseToTokens(source);
+    const hasReferences = Object.keys(tokens.links).length > 0;
+    const blocks: PaginationBlock[] = [];
+    for (const token of tokens) {
+        if (!isPresentationToken(token)) continue;
+        if (token.type === 'code') {
+            blocks.push({ Type: 'code', Text: token.text, Language: token.lang ?? '' });
+        } else if (/^[ \t]*:::mj-block(?:\s|$)/m.test(token.raw)) {
+            // A malformed directive must not become prose when fragments are re-parsed.
+            blocks.push({ Type: 'text', Source: 'Data unavailable' });
+            break;
+        } else if (token.type === 'table') {
+            const [node] = blockNodes([token]);
+            if (node?.Type === 'table') blocks.push(node);
+        } else if (token.type === 'list') {
+            for (const item of token.items) {
+                const content = paragraphs(blockNodes(item.tokens), 0).map(p => plainText(p.Runs));
+                const itemSource = hasReferences ? resolvePaginationLinks(item.raw, item.tokens) : item.raw;
+                blocks.push({ Type: 'text', Source: itemSource, Visible: content.join('\n') });
+            }
+        } else if (hasReferences && 'tokens' in token && token.tokens) {
+            blocks.push({ Type: 'text', Source: resolvePaginationLinks(token.raw, token.tokens) });
+        } else {
+            blocks.push({ Type: 'text', Source: token.raw });
+        }
+    }
+    return blocks;
+}
+
 /** Return original-source offsets at complete blocks or top-level list items. */
 export function GetSlideMarkdownBreaks(markdown: string): number[] {
     const normalized = markdown.replace(/\r\n?/g, '\n');
@@ -246,6 +325,10 @@ export function GetSlideMarkdownBreaks(markdown: string): number[] {
         }
         position += token.raw.length;
     }
+    return originalLineOffsets(markdown, offsets);
+}
+
+function originalLineOffsets(markdown: string, offsets: number[]): number[] {
     if (!markdown.includes('\r\n')) return offsets;
     let delta = 0;
     let cursor = 0;
@@ -255,5 +338,45 @@ export function GetSlideMarkdownBreaks(markdown: string): number[] {
             cursor++;
         }
         return offset + delta;
+    });
+}
+
+/** The parsed cell text loses original escapes. Recover source only inside recognized table tokens. */
+function tableSourceRow(line: string): string[] {
+    const cells: string[] = [];
+    let start = 0;
+    let escaped = false;
+    for (let index = 0; index < line.length; index++) {
+        const char = line[index];
+        if (char === '|' && !escaped) {
+            const cell = line.slice(start, index).trim();
+            if (cell || start) cells.push(cell);
+            start = index + 1;
+        }
+        escaped = char === '\\' && !escaped;
+    }
+    const last = line.slice(start).trim();
+    if (last) cells.push(last);
+    return cells;
+}
+
+/** Ordered original Markdown and cell spellings for editing rendered GFM tables. */
+export function GetSlideMarkdownTableSources(markdown: string) {
+    const normalized = markdown.replace(/\r\n?/g, '\n');
+    let cursor = 0;
+    const boundaries: number[] = [];
+    for (const token of parser.ParseToTokens(normalized)) {
+        // Consume every token, including fences, so an identical literal example cannot be edited by accident.
+        const start = normalized.indexOf(token.raw, cursor);
+        if (start < 0) break;
+        cursor = start + token.raw.length;
+        if (token.type === 'table') boundaries.push(start, start + token.raw.trimEnd().length);
+    }
+    const offsets = originalLineOffsets(markdown, boundaries);
+    return offsets.flatMap((Start, index) => {
+        if (index % 2) return [];
+        const Source = markdown.slice(Start, offsets[index + 1]);
+        const [header, Separator, ...rows] = Source.split(/\r\n?|\n/);
+        return [{ Start, Source, Separator, Cells: [header, ...rows].map(tableSourceRow) }];
     });
 }

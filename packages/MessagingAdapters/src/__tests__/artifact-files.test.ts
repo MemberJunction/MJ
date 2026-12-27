@@ -541,6 +541,26 @@ describe('presentations', () => {
         useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
     });
 
+    it('M03 embeds photos from approved origins and reports omitted assets in the attachment', async () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
+        deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
+        deck.Theme.LogoVariants = { ForLightSurface: 'https://other.example/logo' };
+        useArtifact('type-slides', JSON.stringify(deck), 'Report');
+        const load = vi.fn(async () => new Response(new Uint8Array([137,80,78,71,13,10,26,10,1])));
+        vi.stubEnv('MJ_SLIDES_ASSET_ORIGINS', 'https://cdn.example');
+        vi.stubGlobal('fetch', load);
+        try {
+            const file = await BuildArtifactFile('art-1', 'pptx', sender);
+            expect(load).toHaveBeenCalledTimes(1);
+            expect(zipEntryText(file!.Data, 'ppt/slides/slide1.xml')).toContain('<p:pic>');
+            expect(file?.Description).toContain('logo');
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('offers PowerPoint and PDF, in the order of the MJ Explorer Export menu', async () => {
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
             { Key: 'pptx', Name: 'PowerPoint' },
@@ -685,12 +705,29 @@ describe('presentations', () => {
             ...deck.Slides[2],
             Regions: [{ RegionID: 'frozen', Label: 'Members Snapshot', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenBlock }],
         };
+        // The Slides host requires a bound signature before projecting even readable fields.
         useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
-
         state.printedHtml.length = 0;
         await BuildArtifactFile('art-1', 'pdf', restrictedUser);
-        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('Visible Alice');
         expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+
+        vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', 'test-hmac-secret-at-least-32-bytes-long-012345');
+        try {
+            const snapshot = { ...frozenBlock.FrozenSnapshot!, Binding: BuildBlockIdentityBinding(frozenBlock, 'art-1') };
+            frozenBlock.FrozenSnapshot = { ...snapshot, SnapshotContentHash: ComputeFrozenSnapshotHash(snapshot) };
+            useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
+            state.printedHtml.length = 0;
+            await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+            expect(state.printedHtml[0]).toContain('Visible Alice');
+            expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+            const pptx = await BuildArtifactFile('art-1', 'pptx', restrictedUser);
+            const xml = zipEntryText(pptx!.Data, 'ppt/slides/slide3.xml');
+            expect(xml).toContain('Visible Alice');
+            expect(xml).not.toContain('TOP-SECRET-99');
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 });
 

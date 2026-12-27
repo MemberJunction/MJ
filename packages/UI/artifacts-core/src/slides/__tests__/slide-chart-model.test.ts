@@ -85,3 +85,52 @@ it('H08 honors a signed chart view without unsigned chart hints', () => {
     expect(chart?.ChartType).toBe('area');
     expect(chart?.Series[0].Values).toEqual([12, 14]);
 });
+
+it('H10 honors signed monthly aggregation', () => {
+    const b = block();
+    const snap = b.FrozenSnapshot!;
+    snap.DisplayState = { categoryField: 'Market', dateBucket: 'month', valueField: 'Revenue', op: 'sum' };
+    snap.Rows = [{ Market: '2026-01-05', Revenue: 4 }, { Market: '2026-01-15', Revenue: 6 }];
+    expect(BuildSlideChartModel(b, '')?.Series[0].Values).toEqual([10]);
+});
+
+it('H10 averages a secondary rate by default and preserves missing observations', () => {
+    const b = block();
+    const snap = b.FrozenSnapshot!;
+    snap.Columns.push({ Name: 'Rate', DisplayName: 'Rate (%)', Type: 'number' });
+    snap.DisplayState = { categoryField: 'Market', valueField: 'Revenue', op: 'sum', secondaryValueField: 'Rate' };
+    snap.Rows = [{ Market: 'A', Revenue: 4, Rate: 12 }, { Market: 'A', Revenue: 6, Rate: 50 }, { Market: 'B', Revenue: null }];
+    expect(BuildSlideChartModel(b, '')?.Series.map(s => s.Values)).toEqual([[10, null], [31, null]]);
+});
+
+it('H10 sorts categories by primary values and groups omitted rows without conflating a real Other', () => {
+    const b = block();
+    const snap = b.FrozenSnapshot!;
+    snap.DisplayState = { categoryField: 'Market', valueField: 'Revenue', op: 'avg', sortBy: 'value_desc', maxCategories: 1 };
+    snap.Rows = [{ Market: 'B', Revenue: 2 }, { Market: 'Other', Revenue: 99 },
+        { Market: 'A', Revenue: 4 }, { Market: 'A', Revenue: 6 }];
+    const chart = BuildSlideChartModel(b, '')!;
+    expect(chart.Categories).toEqual(['Other', 'Other']);
+    expect(chart.Series[0].Values).toEqual([99, 4]);
+});
+
+it.each([['day', '2026-01-01'], ['week', '2025-12-29'], ['quarter', '2026-Q1'], ['year', '2026']])(
+    'H10 groups by calendar %s with Monday weeks', (dateBucket, expected) => {
+        const b = block();
+        const snap = b.FrozenSnapshot!;
+        snap.DisplayState = { categoryField: 'Market', dateBucket, op: 'count' };
+        snap.Rows = [{ Market: '2026-01-01T08:15:00Z' }, { Market: '2026-01-01T14:00:00Z' }];
+        expect(BuildSlideChartModel(b, '')?.Categories).toEqual([expected]);
+        expect(BuildSlideChartModel(b, '')?.Series[0].Values).toEqual([2]);
+    }
+);
+
+it('H10 honors a hidden automatic combo-series label when grouping and truncating', () => {
+    const b = block();
+    const snap = b.FrozenSnapshot!;
+    snap.DisplayState = { categoryField: 'Market', valueField: 'Revenue', op: 'sum', secondaryValueField: 'Budget',
+        chartType: 'combo', hiddenSeries: ['AVG(Budget)'], topN: 1, sortBy: 'value_asc', groupOther: false };
+    const chart = BuildSlideChartModel(b, '')!;
+    expect(chart.Categories).toEqual(['US']);
+    expect(chart.Series).toEqual([{ Name: 'Revenue', Values: [12] }]);
+});

@@ -1008,8 +1008,9 @@ export class SlideDeckEngine {
         deck: SlideDeckSpec,
         options?: StandaloneHtmlDeckOptions
     ): StandaloneHtmlDeckResult {
-        deck = ExpandSlidesForOverflowSafeOutput(deck, { ...options, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() });
         const strictOffline = options?.StrictOffline !== false;
+        const sceneOptions = { ...options, StrictOffline: strictOffline, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() };
+        deck = ExpandSlidesForOverflowSafeOutput(deck, sceneOptions);
         const includeHidden = options?.IncludeHiddenSlides === true;
         const includeSpeakerNotes = options?.IncludeSpeakerNotes !== false;
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
@@ -1034,7 +1035,6 @@ export class SlideDeckEngine {
 
         const logos = new Set<string>();
         let embeddedImageCount = 0;
-        const sceneOptions = { ...options, StrictOffline: strictOffline, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() };
         const slideMetaPayload: Array<{ Index: number; SlideID: string; Title: string; Layout: SlideLayoutKind; SpeakerNotes: string }> = [];
         const slideSectionsHtml: string[] = [];
 
@@ -2118,15 +2118,47 @@ export class SlideDeckEngine {
         };
     }
 
+    /** Replace only content-bearing fields, preserving slot identity, presentation and access controls. */
+    private emptyRegionContent(region: SlideRegionSpec): SlideRegionSpec {
+        const { RegionID, Label, Visual, Locked, LockedByUserID, AllowEditors, RevealStep } = region;
+        return { RegionID, Label, Visual, Locked, LockedByUserID, AllowEditors, RevealStep, Kind: 'rich-text', MarkdownContent: '' };
+    }
+
+    /** A secondary directive is independent of the region's structured primary block. */
+    private mergeRegionPatch(current: SlideRegionSpec, regionPatch: Partial<SlideRegionSpec>): SlideRegionSpec {
+        const patch: Partial<SlideRegionSpec> = Object.fromEntries(
+            Object.entries(regionPatch).filter(([, value]) => value !== undefined)
+        );
+        if (patch.Visual) patch.Visual = NormalizeSlideRegionVisual(patch.Visual);
+        if (patch.ImageUrl !== undefined) patch.ImageUrl = this.SanitizeImageUrl(patch.ImageUrl);
+        const merged: SlideRegionSpec = { ...current, ...patch, RegionID: current.RegionID };
+        if (patch.BlockSpec) {
+            const next = patch.BlockSpec;
+            const previous = patch.MarkdownContent === undefined ? current.BlockSpec : undefined;
+            const occurrences = ParseDocumentBlocks(merged.MarkdownContent).filter(segment => segment.BlockSpec?.BlockID === next.BlockID);
+            if (occurrences.length > 1) throw new Error('Cannot update an ambiguous block ID: ' + next.BlockID);
+            const target = occurrences.length ? next.BlockID : previous?.BlockID ?? next.BlockID;
+            if (previous && previous.BlockID !== target) merged.BlockSpec = previous;
+            const replacement = ReplaceDocumentBlock(merged.MarkdownContent, target, next);
+            if (replacement.Found) merged.MarkdownContent = replacement.Markdown;
+            else if (!merged.MarkdownContent) merged.MarkdownContent = SerializeDocumentBlock(next);
+        } else if (merged.Kind === 'mj-block' && !merged.BlockSpec) {
+            merged.BlockSpec = this.parseFirstBlockFromMarkdown(merged.MarkdownContent) ?? undefined;
+        }
+        return merged;
+    }
+
     /**
      * Updates or inserts a single region (`regionId`) on a target slide (`slideId`) without
      * touching any other slide or region in the deck (`Accept #3`).
+     * Sparse updates ignore undefined values. Set ReplaceContent to clear previous payload fields first.
      */
     public UpsertSlideRegion(
         deck: SlideDeckSpec,
         slideId: string,
         regionPatch: Partial<SlideRegionSpec> & { RegionID: string },
-        lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean }
+        lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean },
+        options?: { ReplaceContent?: boolean }
     ): { Deck: SlideDeckSpec; UpdatedRegion: SlideRegionSpec | null } {
         let updatedRegion: SlideRegionSpec | null = null;
 
@@ -2163,24 +2195,8 @@ export class SlideDeckEngine {
                         throw new Error(regionCheck.Reason);
                     }
                 }
-                const patch: Partial<SlideRegionSpec> = Object.fromEntries(
-                    Object.entries(regionPatch).filter(([, value]) => value !== undefined)
-                );
-                if (patch.Visual) patch.Visual = NormalizeSlideRegionVisual(patch.Visual);
-                if (patch.ImageUrl !== undefined) patch.ImageUrl = this.SanitizeImageUrl(patch.ImageUrl);
-                const merged: SlideRegionSpec = { ...current, ...patch, RegionID: current.RegionID };
-                if (patch.BlockSpec) {
-                    const previous = patch.MarkdownContent === undefined ? current.BlockSpec : undefined;
-                    const id = previous?.BlockID ?? patch.BlockSpec.BlockID;
-                    const replacement = ReplaceDocumentBlock(merged.MarkdownContent, id, patch.BlockSpec);
-                    if (replacement.Found) merged.MarkdownContent = replacement.Markdown;
-                    else if (!merged.MarkdownContent) merged.MarkdownContent = SerializeDocumentBlock(patch.BlockSpec);
-                } else if (merged.Kind === 'mj-block' && !merged.BlockSpec) {
-                    const firstBlock = this.parseFirstBlockFromMarkdown(merged.MarkdownContent);
-                    if (firstBlock) {
-                        merged.BlockSpec = firstBlock;
-                    }
-                }
+                const base = options?.ReplaceContent ? this.emptyRegionContent(current) : current;
+                const merged = this.mergeRegionPatch(base, regionPatch);
                 nextRegions[existingIndex] = merged;
                 updatedRegion = merged;
             } else {
@@ -2515,11 +2531,11 @@ export class SlideDeckEngine {
                     return projected;
                 }
                 if (!result?.Success || result.Mode !== 'Live') return block;
-                const resolvedEntityName = (result.EntityName ?? block.EntityName ?? '').trim() || undefined;
-                const resolvedViewId = (result.ViewID ?? block.ViewID ?? '').trim() || undefined;
-                const resolvedViewName = (result.ViewName ?? block.ViewName ?? '').trim() || undefined;
-                const resolvedViewTypeId = (result.ViewTypeID ?? block.ViewTypeID ?? '').trim() || undefined;
-                const resolvedViewTypeName = (result.ViewTypeName ?? block.ViewTypeName ?? '').trim() || undefined;
+                const resolvedEntityName = sanitizeOptionalString(result.EntityName) ?? sanitizeOptionalString(block.EntityName);
+                const resolvedViewId = sanitizeOptionalString(result.ViewID) ?? sanitizeOptionalString(block.ViewID);
+                const resolvedViewName = sanitizeOptionalString(result.ViewName) ?? sanitizeOptionalString(block.ViewName);
+                const resolvedViewTypeId = sanitizeOptionalString(result.ViewTypeID) ?? sanitizeOptionalString(block.ViewTypeID);
+                const resolvedViewTypeName = sanitizeOptionalString(result.ViewTypeName) ?? sanitizeOptionalString(block.ViewTypeName);
                 const resolvedViewTypeOverride =
                     result.ViewTypeOverride !== undefined ? result.ViewTypeOverride : block.ViewTypeOverride;
                 const resolvedDisplayState =
@@ -2620,7 +2636,9 @@ export class SlideDeckEngine {
         deck: SlideDeckSpec,
         options?: PptxPatchOptions
     ): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
-        return GetDefaultPptxPatchAdapter().PatchPptxBytes(originalPptxBytes, deck, options);
+        return GetDefaultPptxPatchAdapter().PatchPptxBytes(originalPptxBytes, deck, {
+            ...options, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter()
+        });
     }
 
     /**
@@ -2780,7 +2798,7 @@ export class SlideDeckEngine {
             return next;
         };
 
-        return MapSlideRegionBlocks(region, block => ({ ...block, BlockID: mintBlockId() }));
+        return MapSlideRegionBlocks(structuredClone(region), block => ({ ...block, BlockID: mintBlockId() }));
     }
 
     private renumberSlides(slides: SlideSpec[]): SlideSpec[] {
@@ -2810,7 +2828,7 @@ export class SlideDeckEngine {
                           ? r.BlockSpec : (this.parseFirstBlockFromMarkdown(content ?? '') || undefined);
                       return {
                           Visual: NormalizeSlideRegionVisual(r.Visual),
-                          RegionID: scalarText(r.RegionID) || `region-${rIdx + 1}`,
+                          RegionID: sanitizeOptionalString(r.RegionID) || `region-${rIdx + 1}`,
                           Label: scalarText(r.Label) ?? `Region ${rIdx + 1}`,
                           Kind: blockSpec ? ('mj-block' as const) : (choice<SlideRegionKind>(r.Kind, ['rich-text','mj-block','quote','big-number','image','table','callout']) ?? 'rich-text'),
                           MarkdownContent:
@@ -2835,7 +2853,7 @@ export class SlideDeckEngine {
                 : this.BuildRegionsForLayout(layout);
 
             return {
-                SlideID: scalarText(s.SlideID) || `slide-${idx + 1}`,
+                SlideID: sanitizeOptionalString(s.SlideID) || `slide-${idx + 1}`,
                 SlideNumber: idx + 1,
                 Layout: layout,
                 Visual: NormalizeSlideVisual(s.Visual),

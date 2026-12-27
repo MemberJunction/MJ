@@ -1,3 +1,4 @@
+import { SlideBlockInputErrors, SlideIdentityErrors } from '../slides/slide-json-input.js';
 import {
     BuildBlockIdentityBinding, BuildFrozenSnapshotCacheKey, ValidateFrozenBlockSnapshot,
     type DocumentBlockExecutionResult, type DocumentBlockSpec
@@ -18,7 +19,10 @@ export function PrepareSlideDeckForExport(
     options: FrozenBlockExportVerificationOptions & { ExportedBy?: SlideDeckHostUser | null } = {}
 ) {
     const host = options.HostArtifactID?.trim();
+    const identityErrors = SlideIdentityErrors(deck.Slides);
+    if (identityErrors.length) throw new Error(identityErrors.join('. '));
     const counts = IndexSlideBlockOccurrences(deck);
+    const malformed = new Set<string>();
     const fresh = new Set<string>();
     const denied = new Set(options.DeniedBlockIds);
     const restricted = new Set<string>();
@@ -31,6 +35,11 @@ export function PrepareSlideDeckForExport(
     for (const slide of deck.Slides) for (const region of slide.Regions) {
         for (const block of GetSlideRegionBlocks(region)) {
             const id = SlideBlockOccurrenceKey(slide, region, block);
+            if (SlideBlockInputErrors(block, id).length) {
+                malformed.add(id);
+                denied.add(id);
+                continue;
+            }
             const result = SlideBlockResult(results, counts, slide, region, block);
             if (IsSlideResultDenied(result) || IsSlideResultDenied(results.get(block.BlockID))) denied.add(id);
             else if (block.Mode === 'Live' && result?.Success && result.Mode === 'Live') {
@@ -44,6 +53,12 @@ export function PrepareSlideDeckForExport(
     const frozen = GetDefaultSlideDeckEngine().FreezeDeckLiveBlocksForPresentation(deck, results, options.ExportedBy, { ArtifactID: host });
     const project = (slide: SlideDeckSpec['Slides'][number], region: typeof slide.Regions[number], block: DocumentBlockSpec) => {
         const id = SlideBlockOccurrenceKey(slide, region, block);
+        // Preserve the legacy placeholder without passing malformed snapshot data or bindings onward.
+        if (malformed.has(id)) {
+            if (block.FrozenSnapshot) frozenBlockCount++;
+            return { BlockID: block.BlockID, Kind: block.Kind, Mode: 'Frozen' as const,
+                Title: typeof block.Title === 'string' ? block.Title : undefined };
+        }
         if (block.Mode !== 'Frozen' || !block.FrozenSnapshot) return { ...block, FrozenSnapshot: undefined };
         frozenBlockCount++;
         const key = BuildFrozenSnapshotCacheKey(block, host);

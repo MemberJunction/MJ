@@ -160,6 +160,7 @@ export interface SlideVisualDiffItem {
   OldSlideNumber: number | null;
   NewSlideNumber: number | null;
   Reordered: boolean;
+  PropertyDeltas?: PropertyDeltaItem[];
   Title: string;
   Layout: string;
   LayoutChangedFrom: string | null;
@@ -802,14 +803,13 @@ export class ArtifactVersionDiffEngine {
       }
 
       matchedBaseIds.add(baseSlide.SlideID);
-      const visualDeltas: PropertyDeltaItem[] = [];
-      this.pushScalarDelta(visualDeltas, `Slide ${targetSlide.SlideNumber} visual`,
-        JSON.stringify(baseSlide.Visual ?? {}), JSON.stringify(targetSlide.Visual ?? {}));
-      deckDeltas.push(...visualDeltas);
-      const paired = this.buildPairedSlideDiff(baseSlide, targetSlide, sharedVisualChange || visualDeltas.length > 0);
+      const paired = this.buildPairedSlideDiff(baseSlide, targetSlide, sharedVisualChange);
+      for (const delta of paired.PropertyDeltas ?? []) {
+        deckDeltas.push({ ...delta, Label: `Slide ${targetSlide.SlideNumber} · ${delta.Label}` });
+      }
       for (const region of paired.RegionDeltas) {
         for (const delta of region.PropertyDeltas) {
-          if (['Region Visual', 'Image URL', 'Image Alt'].includes(delta.Label)) {
+          if (['Region Visual', 'Image URL', 'Image Alt', 'Region Position', 'Reveal Step', 'Callout Tone'].includes(delta.Label)) {
             deckDeltas.push({ ...delta, Label: `Slide ${targetSlide.SlideNumber} · ${region.RegionID} · ${delta.Label}` });
           }
         }
@@ -1705,11 +1705,17 @@ export class ArtifactVersionDiffEngine {
     const notesChanged = (base.SpeakerNotes ?? '').trim() !== (target.SpeakerNotes ?? '').trim();
     const reordered = base.SlideNumber !== target.SlideNumber;
 
+    const properties: PropertyDeltaItem[] = [];
+    this.pushScalarDelta(properties, 'Position', String(base.SlideNumber), String(target.SlideNumber));
+    this.pushScalarDelta(properties, 'Layout', base.Layout, target.Layout);
+    this.pushScalarDelta(properties, 'Hidden', base.Hidden ? 'Yes' : 'No', target.Hidden ? 'Yes' : 'No');
+    this.pushScalarDelta(properties, 'Transition', base.Transition ?? 'none', target.Transition ?? 'none');
+    this.pushScalarDelta(properties, 'Visual', JSON.stringify(base.Visual ?? {}), JSON.stringify(target.Visual ?? {}));
     const regionDeltas = this.compareSlideRegions(base.Regions, target.Regions);
     const anyRegionChanged = regionDeltas.some((r) => r.Status !== 'unchanged');
 
     const isModified =
-      visualChanged || titleChanged || subChanged || layoutChanged || notesChanged || anyRegionChanged;
+      visualChanged || titleChanged || subChanged || properties.length > 0 || notesChanged || anyRegionChanged;
 
     return {
       SlideID: target.SlideID,
@@ -1718,6 +1724,7 @@ export class ArtifactVersionDiffEngine {
       OldSlideNumber: base.SlideNumber,
       NewSlideNumber: target.SlideNumber,
       Reordered: reordered,
+      PropertyDeltas: properties,
       Title: target.Title || base.Title || `Slide ${target.SlideNumber}`,
       Layout: target.Layout,
       LayoutChangedFrom: layoutChanged ? base.Layout : null,
@@ -1745,14 +1752,13 @@ export class ArtifactVersionDiffEngine {
     baseRegions: SlideRegionSpec[],
     targetRegions: SlideRegionSpec[],
   ): SlideRegionDiffItem[] {
-    const baseById = new Map<string, SlideRegionSpec>();
-    for (const r of baseRegions) baseById.set(r.RegionID, r);
+    const baseById = new Map(baseRegions.map((region, index) => [region.RegionID, { region, position: index + 1 }]));
     const seen = new Set<string>();
     const out: SlideRegionDiffItem[] = [];
 
-    for (const tr of targetRegions) {
-      const br = baseById.get(tr.RegionID);
-      if (!br) {
+    for (const [index, tr] of targetRegions.entries()) {
+      const prior = baseById.get(tr.RegionID);
+      if (!prior) {
         out.push({
           RegionID: tr.RegionID,
           Label: tr.Label,
@@ -1763,9 +1769,13 @@ export class ArtifactVersionDiffEngine {
         });
         continue;
       }
+      const br = prior.region;
       seen.add(br.RegionID);
 
       const propDeltas: PropertyDeltaItem[] = [];
+      this.pushScalarDelta(propDeltas, 'Region Position', String(prior.position), String(index + 1));
+      this.pushScalarDelta(propDeltas, 'Reveal Step', String(br.RevealStep ?? 0), String(tr.RevealStep ?? 0));
+      this.pushScalarDelta(propDeltas, 'Callout Tone', br.CalloutTone ?? '', tr.CalloutTone ?? '');
       this.pushScalarDelta(propDeltas, 'Region Kind', br.Kind, tr.Kind);
       this.pushScalarDelta(propDeltas, 'Region Label', br.Label, tr.Label);
       this.pushScalarDelta(propDeltas, 'Region Visual', JSON.stringify(br.Visual ?? {}), JSON.stringify(tr.Visual ?? {}));
@@ -1777,6 +1787,16 @@ export class ArtifactVersionDiffEngine {
       this.pushScalarDelta(propDeltas, 'Quote Attribution', br.QuoteAttribution ?? '', tr.QuoteAttribution ?? '');
       if (br.BlockSpec && tr.BlockSpec) {
         propDeltas.push(...this.compareDocumentBlockSpecs(br.BlockSpec, tr.BlockSpec));
+        for (const key of ['DisplayMode', 'ChartType', 'XColumn', 'YColumns', 'SheetID', 'SheetRange', 'SheetChartID',
+          'ViewTypeName', 'ViewTypeOverride', 'EmbedDisplayMode', 'HeightPx'] as const) {
+          this.pushScalarDelta(propDeltas, key, String(br.BlockSpec[key] ?? ''), String(tr.BlockSpec[key] ?? ''));
+        }
+        // Never put frozen rows or potentially sensitive parameters into a property delta.
+        if (JSON.stringify(br.BlockSpec) !== JSON.stringify(tr.BlockSpec) && !propDeltas.length) {
+          this.pushScalarDelta(propDeltas, 'Embedded content', 'Original', 'Updated');
+        }
+      } else {
+        this.pushScalarDelta(propDeltas, 'Embedded block', br.BlockSpec?.Kind ?? '', tr.BlockSpec?.Kind ?? '');
       }
 
       const mdChanged = (br.MarkdownContent ?? '').trim() !== (tr.MarkdownContent ?? '').trim();

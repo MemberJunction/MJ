@@ -1,3 +1,7 @@
+import {
+    PptxPageIdentities, ReadPptxMetadata, type CustomPptxMeta, type CustomPptxMetaSlide, type CustomPptxRegion
+} from './slide-pptx-metadata.js';
+import { PlanSlideTextFit } from './slide-text-fit.js';
 import { EstimateSlideTableRowHeight, ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
 import { HasSlideChartConfiguration, ExtractSlideChartDataFromSnapshot, type ExtractedBlockChartData } from './slide-chart-model.js';
 import { ParseColorRgb } from '../brand/brand-kit-theme.js';
@@ -35,10 +39,8 @@ import type {
     SlideMasterSpec,
     SlideDeckSpec,
     SlideDeckThemeSpec,
-    SlideLayoutKind,
     SlideRegionSpec,
-    SlideSpec,
-    SlideTransitionKind
+    SlideSpec
 } from './slide-deck-engine.js';
 
 /**
@@ -49,31 +51,6 @@ export interface SlideDeckPptxExportOptions extends FrozenBlockExportVerificatio
     IncludeHiddenSlides?: boolean;
     /** Function validating image/logo URLs; injected from `SlideDeckEngine.SanitizeImageUrl`. */
     SanitizeImageUrl?: (raw: string | undefined | null) => string | undefined;
-}
-
-interface CustomPptxRegion extends Pick<SlideRegionSpec, 'RegionID' | 'Label' | 'Kind' | 'Visual' | 'ImageAlt' | 'CalloutTone'> {
-    ShapeIds: number[];
-    GeneratedLabelShapeId?: number;
-    ImageRelId?: string;
-}
-
-interface CustomPptxMetaSlide {
-    // Region array order is the semantic slot order, independent of PowerPoint z-order.
-    Regions?: CustomPptxRegion[];
-    EmptyTitle?: boolean;
-    SlideID: string;
-    Layout: SlideLayoutKind;
-    Visual?: SlideSpec['Visual'];
-    Transition?: SlideTransitionKind;
-    Hidden?: boolean;
-}
-
-interface CustomPptxMeta {
-    DeckID?: string;
-    Subtitle?: string;
-    Master?: SlideMasterSpec;
-    Theme?: Partial<SlideDeckThemeSpec>;
-    Slides?: CustomPptxMetaSlide[];
 }
 
 interface PptxRelEntry {
@@ -433,7 +410,8 @@ function buildParagraphXml(paragraph: SlideMarkdownParagraph, options: Paragraph
         : paragraph.Bullet ? '<a:buChar char="•"/>' : '<a:buNone/>';
     const style = {
         ...options,
-        fontSizeHundredthsPt: paragraph.Heading ? LogicalPxToHundredthsPt(24) : options.fontSizeHundredthsPt,
+        fontSizeHundredthsPt: paragraph.Attribution ? LogicalPxToHundredthsPt(19) :
+            paragraph.Heading ? LogicalPxToHundredthsPt(24) : options.fontSizeHundredthsPt,
         bold: options.bold || !!paragraph.Heading || paragraph.Header, italic: options.italic || paragraph.Quote
     };
     // Mixed prose and tables retain row boundaries even when they cannot occupy a separate frame.
@@ -805,6 +783,7 @@ class PptxSlideCanvas {
     public readonly Regions: CustomPptxRegion[];
     private readonly parts: string[] = [];
     private readonly geometry: SlideGeometry;
+    private readonly textFit: ReturnType<typeof PlanSlideTextFit>;
     private readonly tokens: ResolvedSlideTokens;
     private readonly bodyFont: string;
     private readonly headingFont: string;
@@ -822,6 +801,7 @@ class PptxSlideCanvas {
         }));
         this.tokens = ResolveSlideTokens(slide, deck.Theme, deck.Master, { StrictOffline: true });
         this.geometry = ComputeSlideGeometry(slide, deck.AspectRatio, { Motif: this.tokens.Motif });
+        this.textFit = PlanSlideTextFit(slide, deck, this.geometry, !!this.tokens.LogoSource);
         this.bodyFont = primaryFontName(this.tokens.BodyFont, 'Calibri');
         this.headingFont = primaryFontName(this.tokens.HeadingFont, 'Calibri');
     }
@@ -915,16 +895,15 @@ class PptxSlideCanvas {
     private titles(position: SlidePosition): void {
         const { Headline: title, Subtitle: subtitle, Ordinal: ordinal } = this.geometry;
         const heading = { fontFace: this.headingFont, bold: true };
-        const hero = this.slide.Layout === 'Title' || this.slide.Layout === 'SectionHeader';
         if (ordinal) {
             const value = this.slide.Visual?.SectionOrdinal || String(position.Section).padStart(2, '0');
             this.text('mj:decor:SectionOrdinal', ordinal, value, 72, { ...heading, colorHex: hex(this.tokens.Accent) });
         }
         if (title && this.slide.Title) {
-            this.text('Title', title, this.slide.Title, hero ? 56 : 34, { ...heading, placeholderType: 'title' });
+            this.text('Title', title, this.slide.Title, this.textFit.Headline.Size, { ...heading, placeholderType: 'title' });
         }
         if (subtitle && this.slide.Subtitle) {
-            this.text('Subtitle', subtitle, this.slide.Subtitle, hero ? 26 : 18, {
+            this.text('Subtitle', subtitle, this.slide.Subtitle, this.textFit.Subtitle.Size, {
                 placeholderType: 'subTitle', colorHex: hex(this.tokens.MutedText)
             });
         }
@@ -933,18 +912,19 @@ class PptxSlideCanvas {
     private master(position: SlidePosition): void {
         const { Logo: logo, Master: header, Footer: footer } = this.geometry;
         const master = this.deck.Master;
+        const fit = this.textFit.Master;
         const style = { colorHex: hex(this.tokens.MutedText) };
         if (logo) {
             const image = this.writer.Media(this.tokens.LogoSource, true) ??
                 this.writer.Media(this.deck.Theme.LogoDataUri, true) ?? this.writer.Media(master.LogoUrl, true);
             const wordmark = master.OrganizationName || this.deck.Theme.BrandName;
             if (image) this.picture('BrandLogo', image, containRect(logo, image.Aspect));
-            else if (wordmark) this.text('mj:master:wordmark', logo, wordmark, 14, { ...style, bold: true });
+            else if (wordmark) this.text('mj:master:wordmark', { ...logo, Width: fit.WordmarkWidth }, wordmark, fit.Wordmark.Size, { ...style, bold: true });
         }
         if (header && master.HeaderText) {
-            const offset = (logo?.Width ?? 0) + 12;
+            const offset = fit.WordmarkWidth + 12;
             this.text('mj:master:header', { ...header, X: header.X + offset, Width: header.Width - offset },
-                master.HeaderText, 14, { ...style, align: 'r' });
+                master.HeaderText, fit.Header.Size, { ...style, align: 'r' });
         }
         if (!footer) return;
         const bits = [master.FooterText?.trim(), master.LegalFooterText?.trim()].filter((bit): bit is string => !!bit);
@@ -954,7 +934,7 @@ class PptxSlideCanvas {
         if (master.ShowSlideNumbers) {
             bits.push([position.Index, position.Count].map(n => String(n).padStart(2, '0')).join(' / '));
         }
-        if (bits.length) this.text('mj:footer:line', footer, [...new Set(bits)].join('   •   '), 13, { ...style, align: 'r' });
+        if (bits.length) this.text('mj:footer:line', footer, [...new Set(bits)].join('   •   '), fit.Footer.Size, { ...style, align: 'r' });
     }
 
     private picture(name: string, image: MediaPart, bounds: SlideRect): string {
@@ -995,7 +975,7 @@ class PptxSlideCanvas {
             this.renderImage(region, frames.Image, index);
             return this.caption(region, frames.Caption);
         }
-        if (!region.BlockSpec && region.Kind === 'big-number') return this.renderMetric(region, bounds);
+        if (!region.BlockSpec && region.Kind === 'big-number') return this.renderMetric(region, bounds, index);
         const groups = GroupPptxRegionContent(region);
         // Inline data and its surrounding prose each own a distinct slice of the same logical region.
         const weights = groups.map((group, part) => this.contentHeight(region, group, part, groups.length, bounds));
@@ -1058,21 +1038,22 @@ class PptxSlideCanvas {
         });
     }
 
-    private renderMetric(region: SlideRegionSpec, bounds: SlideRect): void {
+    private renderMetric(region: SlideRegionSpec, bounds: SlideRect, index: number): void {
+        const fit = this.textFit.Metrics[index]!;
         const focal = this.slide.Layout === 'BigNumber';
         const key = region.RegionID;
         const label = region.BigNumberLabel || region.Label;
         const frames = ComputeMetricFrames(this.slide.Layout, bounds, this.slide.Regions.length);
-        this.text(`MetricLabel-${key}`, frames.Label, label, focal ? 24 : 16, {
+        this.text(`MetricLabel-${key}`, frames.Label, label, fit.Label.Size, {
             bold: true, colorHex: hex(this.tokens.MutedText)
         });
-        this.text(`MetricValue-${key}`, frames.Value, region.BigNumberValue ?? '', frames.ValuePx, {
+        this.text(`MetricValue-${key}`, frames.Value, region.BigNumberValue ?? '', fit.Value.Size, {
             bold: true, fontFace: this.headingFont, colorHex: hex(this.tokens.MetricInk)
         });
         const pill = frames.Delta;
         if (region.BigNumberDelta) {
             const color = /^[-−↓]/.test(region.BigNumberDelta) ? this.tokens.Warning : this.tokens.Positive;
-            this.text(`MetricDelta-${key}`, { ...pill, Width: Math.min(180, pill.Width) }, region.BigNumberDelta, 16, {
+            this.text(`MetricDelta-${key}`, { ...pill, Width: Math.min(180, pill.Width) }, region.BigNumberDelta, fit.Delta.Size, {
                 fillHex: hex(this.tokens.SurfaceMuted), colorHex: hex(color), align: 'ctr', geometry: 'roundRect'
             });
         }
@@ -1120,7 +1101,7 @@ export function ExportDeckToPptxBytesInternal(
     deck: SlideDeckSpec,
     options?: SlideDeckPptxExportOptions
 ): Uint8Array {
-    deck = ExpandSlidesForOverflowSafeOutput(deck, options);
+    deck = ExpandSlidesForOverflowSafeOutput(deck, { ...options, StrictOffline: true });
     const encoder = new TextEncoder();
     const isFourByThree = deck.AspectRatio === '4:3';
     const slideW = isFourByThree ? SLIDE_W_4_3 : SLIDE_W_16_9;
@@ -1324,6 +1305,7 @@ export function ExportDeckToPptxBytesInternal(
         const media = writer.Media(url, true);
         return media ? `ppt/media/${media.Path}` : options?.SanitizeImageUrl?.(url);
     };
+    const identities = PptxPageIdentities(slidesToExport);
     const customMeta: CustomPptxMeta = {
         DeckID: deck.DeckID,
         Subtitle: deck.Subtitle,
@@ -1346,6 +1328,7 @@ export function ExportDeckToPptxBytesInternal(
             ...(deck.Theme?.CardElevation ? { CardElevation: deck.Theme.CardElevation } : {})
         },
         Slides: slidesToExport.map((s, i) => ({
+            ...identities[i],
             Regions: mappings[i],
             EmptyTitle: !s.Title,
             SlideID: s.SlideID,
@@ -1444,22 +1427,66 @@ export function ExportDeckToPptxBytesInternal(
 
 type SlideRelationships = ReadonlyMap<string, PptxRelEntry>;
 
+interface ListState {
+    Next: number;
+    Width: number;
+}
+
+/** Indent children to their parent's content column, including multi-digit startAt values. */
+function listPrefix(paragraph: string, levels: ListState[]): string {
+    const properties = /<a:pPr\b[^>]*>/i.exec(paragraph)?.[0] ?? '';
+    const rawLevel = Number(ReadOfficeXmlAttr(properties, 'lvl'));
+    // DrawingML has nine levels. Reject forged levels before allocating any indentation.
+    const level = Number.isInteger(rawLevel) && rawLevel >= 0 && rawLevel <= 8 ? rawLevel : 0;
+    const auto = /<a:buAutoNum\b[^>]*>/i.exec(paragraph)?.[0];
+    if (!auto && !/<a:buChar\b/i.test(paragraph)) {
+        levels.length = 0;
+        return '';
+    }
+    const start = Number(ReadOfficeXmlAttr(auto ?? '', 'startAt'));
+    const current = Number.isInteger(start) && start >= 1 && start <= 32767 ? start : levels[level]?.Next ?? 1;
+    const marker = auto ? `${current}. ` : '- ';
+    levels.length = level;
+    let indent = '';
+    for (let i = 0; i < level; i++) indent += ' '.repeat(levels[i]?.Width ?? 3);
+    levels.push({ Next: auto ? current + 1 : 1, Width: marker.length });
+    return indent + marker;
+}
+
+function escapeNativeMarkdown(text: string): string {
+    return text.replace(/[\\*_`~<>[\]]/g, '\\$&');
+}
+
+/** A heading/list marker may straddle multiple styled runs. Escape the complete line once. */
+function escapeNativeLineStarts(text: string): string {
+    return text.replace(/^(\s*)(#{1,6}|[-+])(?=\s|$)/gm, '$1\\$2')
+        .replace(/^(\s*)([-=])(?=\2+\s*$)/gm, '$1\\$2')
+        .replace(/^(\s*\d+)([.)])(?=\s)/gm, '$1\\$2');
+}
+
+function paragraphText(xml: string, rels?: SlideRelationships): string {
+    const chunks: string[] = [];
+    for (const run of xml.matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
+        const raw = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(run[1])?.[1] ?? '');
+        const text = rels ? escapeNativeMarkdown(raw) : raw;
+        const link = /<a:hlinkClick\b[^>]*\br:id="([^"]+)"/i.exec(run[1] ?? '')?.[1];
+        const rel = link ? rels?.get(link) : undefined;
+        if (rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)) {
+            const target = rel.Target.replace(/[()]/g, '\\$&');
+            chunks.push(`[${text}](${target})`);
+        } else chunks.push(text);
+    }
+    const text = chunks.join('');
+    return rels ? escapeNativeLineStarts(text) : text;
+}
+
 function extractParagraphsFromXmlBlock(xmlFragment: string, rels?: SlideRelationships): string {
     const paragraphs: string[] = [];
+    const levels: ListState[] = [];
     for (const p of xmlFragment.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
-        const chunks: string[] = [];
-        for (const run of p[1].matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
-            const text = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(run[1])?.[1] ?? '');
-            const link = /<a:hlinkClick\b[^>]*\br:id="([^"]+)"/i.exec(run[1] ?? '')?.[1];
-            const rel = link ? rels?.get(link) : undefined;
-            if (rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)) {
-                const label = text.replace(/[\\[\]]/g, '\\$&');
-                const target = rel.Target.replace(/\(/g, '%28').replace(/\)/g, '%29');
-                chunks.push(`[${label}](${target})`);
-            } else chunks.push(text);
-        }
-        const joined = chunks.join('');
-        paragraphs.push(/<a:buChar\b/i.test(p[1]) && joined.trim() ? `- ${joined}` : joined);
+        const joined = paragraphText(p[1], rels);
+        const prefix = rels && joined.trim() ? listPrefix(p[1], levels) : '';
+        paragraphs.push(prefix + joined);
     }
     return paragraphs.join('\n').trim();
 }
@@ -1518,7 +1545,8 @@ function importedTable(body: string, rels: SlideRelationships): string {
         const cells = Array.from(row[1].matchAll(/<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/gi),
             match => extractParagraphsFromXmlBlock(match[1], rels));
         if (!cells.length) continue;
-        lines.push(markdownRow(cells));
+        // Native runs have already been escaped. Only delimit cells here.
+        lines.push('| ' + cells.map(cell => cell.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|')).join(' | ') + ' |');
         if (lines.length === 1) lines.push(markdownRow(cells.map(() => '---')));
     }
     return lines.join('\n');
@@ -1628,7 +1656,9 @@ function importShapes(slideXml: string, context: ImportContext, index: number) {
         } else {
             if (/^(?:mj:(?:decor|footer|master):|TimelineNode-|MasterHeader$|SectionOrdinal$|BrandWordmark$|Footer$)/.test(name)) continue;
             const ph = /<p:ph\b[^>]*\btype="([^"]*)"/i.exec(body)?.[1];
-            const text = extractParagraphsFromXmlBlock(body, context.Relationships);
+            const plain = ph === 'title' || ph === 'ctrTitle' || ph === 'subTitle' || name === 'Title' ||
+                name === 'Subtitle' || /^Metric(Label|Value|Delta)-/.test(name);
+            const text = extractParagraphsFromXmlBlock(body, plain ? undefined : context.Relationships);
             if (ph === 'title' || ph === 'ctrTitle' || name === 'Title') slideTitle = text;
             else if (ph === 'subTitle' || name === 'Subtitle') slideSubtitle = text;
             else if (text) {
@@ -1640,7 +1670,7 @@ function importShapes(slideXml: string, context: ImportContext, index: number) {
                 } else {
                     const region = mapped ?? extra(name);
                     const label = region.Visual?.Role || region.Label;
-                    const prefix = label + '\n';
+                    const prefix = escapeNativeLineStarts(escapeNativeMarkdown(label)) + '\n';
                     appendStaticText(region, labels.has(shapeId) && text.startsWith(prefix) ? text.slice(prefix.length) : text);
                 }
             }
@@ -1685,22 +1715,14 @@ export function ImportDeckFromPptxBytesInternal(
         return bytes ? decoder.decode(bytes) : null;
     };
 
-    // Parse optional MJ custom metadata
-    let customMeta: CustomPptxMeta = {};
-    const customXml = readText('docProps/custom.xml');
-    if (customXml) {
-        const metaMatch = /name="MJSlideDeckMeta"[\s\S]*?<vt:lpwstr>([\s\S]*?)<\/vt:lpwstr>/i.exec(customXml);
-        if (metaMatch) {
-            try {
-                const parsed = JSON.parse(unescapePptxXml(metaMatch[1])) as CustomPptxMeta;
-                if (parsed && typeof parsed === 'object') {
-                    customMeta = parsed;
-                }
-            } catch {
-                customMeta = {};
-            }
-        }
-    }
+    const customMeta = ReadPptxMetadata(readText('docProps/custom.xml') ?? '');
+    const metadataByPart = new Map<string, CustomPptxMetaSlide>();
+    customMeta.Slides?.forEach((slide, index) => {
+        // Legacy MJ packages wrote slideN.xml in original metadata order, even after native reorder.
+        if (typeof slide?.SlideID !== 'string') return;
+        const path = slide.PartPath ?? `ppt/slides/slide${index + 1}.xml`;
+        metadataByPart.set(path, slide);
+    });
 
     // Parse core title
     const coreXml = readText('docProps/core.xml') ?? '';
@@ -1804,8 +1826,8 @@ export function ImportDeckFromPptxBytesInternal(
             slideRelById.set(r.Id, r);
         }
 
-        const showZero = /<p:sld\b[^>]*\bshow="0"/i.test(slideXml);
-        const metaSlide = customMeta.Slides?.[idx];
+        const showZero = /<p:sld\b[^>]*\bshow\s*=\s*["'](?:0|false)["']/i.test(slideXml);
+        const metaSlide = metadataByPart.get(slidePath);
 
         const { slideTitle, slideSubtitle, regions } = importShapes(slideXml, {
             Files: files, Directory: slideDir, Metadata: metaSlide, Relationships: slideRelById
@@ -1835,7 +1857,7 @@ export function ImportDeckFromPptxBytesInternal(
                     : [{ RegionID: 'main', Label: 'Content', Kind: 'rich-text', MarkdownContent: '' }],
             SpeakerNotes: speakerNotes,
             Transition: metaSlide?.Transition || 'fade',
-            Hidden: metaSlide?.Hidden ?? showZero
+            Hidden: showZero
         };
     });
 

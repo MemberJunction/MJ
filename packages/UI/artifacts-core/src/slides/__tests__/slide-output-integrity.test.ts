@@ -219,3 +219,96 @@ describe('output integrity', () => {
         expect(photo.Regions[0].ImageUrl).toBe('https://cdn.example/3');
     });
 });
+
+describe('C04 non-body text preflight', () => {
+    it('refuses a locked headline that cannot fit', () => {
+        const d = fixture();
+        Object.assign(d.Slides[0], { Locked: true, Title: 'A\nB\nC\nD' });
+        d.Slides[0].Regions[0].MarkdownContent = 'Body';
+        expect(() => engine.BuildStandaloneHtmlDeck(d)).toThrow(/headline/i);
+        expect(() => engine.RenderPrintHtml(d)).toThrow(/headline/i);
+        expect(() => engine.ExportDeckToPptxBytes(d)).toThrow(/headline/i);
+    });
+
+    it('borrows available space for an unlocked headline and subtitle before paginating', () => {
+        const d = fixture();
+        const slide = d.Slides[0];
+        slide.Title = 'A\nB\nC\nD';
+        slide.Subtitle = 'First\nSecond';
+        slide.Regions[0].MarkdownContent = 'Body';
+        const geometry = BuildSlideRenderPlan(slide, d).Geometry;
+        expect(geometry.Headline!.Height).toBeGreaterThanOrEqual(4 * 34 * 1.14);
+        expect(geometry.Subtitle!.Height).toBeGreaterThanOrEqual(2 * 17 * 1.4);
+        expect(geometry.Subtitle!.Y).toBeGreaterThanOrEqual(geometry.Headline!.Y + geometry.Headline!.Height);
+        expect(geometry.Regions[0].Bounds.Y).toBeGreaterThanOrEqual(geometry.Subtitle!.Y + geometry.Subtitle!.Height);
+        expect(engine.BuildStandaloneHtmlDeck(d).SlideCount).toBe(1);
+    });
+
+    it.each(['subtitle', 'metric value', 'metric label', 'metric delta', 'attribution', 'master header', 'master footer', 'master wordmark'])(
+        'identifies an indivisible overflowing %s', slot => {
+            const d = fixture();
+            const slide = engine.CreateSlide(slot === 'attribution' ? 'Quote' : 'BigNumber');
+            d.Slides = [slide];
+            const region = slide.Regions[0];
+            const long = 'Long '.repeat(400);
+            switch (slot) {
+                case 'subtitle': slide.Subtitle = long; break;
+                case 'metric value': region.BigNumberValue = long; break;
+                case 'metric label': region.BigNumberLabel = long; break;
+                case 'metric delta': region.BigNumberDelta = long; break;
+                case 'attribution': region.QuoteAttribution = long; break;
+                case 'master header': d.Master.HeaderText = long; break;
+                case 'master footer': d.Master.LegalFooterText = long; break;
+                case 'master wordmark': d.Master.OrganizationName = long; break;
+            }
+            expect(() => engine.BuildStandaloneHtmlDeck(d)).toThrow(new RegExp(slot, 'i'));
+        }
+    );
+});
+
+describe('H07 semantic continuation pages', () => {
+    it('preserves reference-linked continuation tables', () => {
+        const d = fixture();
+        d.Slides[0].Regions[0].MarkdownContent =
+            '|Q|URL|\n|---|---|\n' + '|[X][url]|42|\n'.repeat(42) + '\n[url]: https://example.org';
+        const pages = pptxSlides(d);
+        expect(pages.length).toBeGreaterThan(1);
+        expect(pages.every(p => p.includes('<a:tbl>'))).toBe(true);
+        expect(pages.every(p => p.includes('hlinkClick'))).toBe(true);
+        expect(engine.RenderPrintHtml(d).match(/href="https:\/\/example.org"/g)).toHaveLength(42);
+    });
+
+    it('keeps fences closed on each page and preserves literal code and indentation', () => {
+        const d = fixture();
+        const lines = Array.from({ length: 45 }, (_, i) => '    **line ' + i + '**');
+        d.Slides[0].Regions[0].MarkdownContent = ['~~~ts', ...lines, '~~~'].join('\n');
+        const html = engine.RenderPrintHtml(d);
+        const fences = [...html.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g)];
+        expect(fences.length).toBeGreaterThan(1);
+        expect(fences.flatMap(match => match[1].split('<br>'))).toEqual(lines);
+    });
+});
+
+it('C04 uses empty cover space to fit a four-line title above a subtitle', () => {
+    const d = fixture();
+    const slide = engine.CreateSlide('Title');
+    d.Slides = [slide];
+    slide.Title = 'A\nB\nC\nD';
+    slide.Subtitle = 'Report';
+    const g = BuildSlideRenderPlan(slide, d).Geometry;
+    expect(g.Headline!.Height).toBeGreaterThanOrEqual(4 * 56 * 1.08);
+    expect(g.Headline!.Y).toBeGreaterThan(g.Master!.Y + g.Master!.Height);
+    expect(g.Headline!.Y + g.Headline!.Height).toBeLessThan(g.Subtitle!.Y);
+    expect(engine.BuildStandaloneHtmlDeck(d).SlideCount).toBe(1);
+});
+
+it('H07 keeps adjacent tables with identical headers distinct and preserves surrounding references', () => {
+    const d = fixture();
+    const table = '|Q|URL|\n|---|---|\n';
+    d.Slides[0].Regions[0].MarkdownContent = [
+        '- [Source][url]', table + '|X|42|', table + '|[Y][url]|43|\n'.repeat(30), '[url]: https://example.org/a(b)'
+    ].join('\n\n');
+    const html = engine.RenderPrintHtml(d);
+    expect(html.match(/href="https:\/\/example.org\/a\(b\)"/g)).toHaveLength(31);
+    expect(html.match(/<table class="mj-financial-table">/g)?.length).toBeGreaterThan(pptxSlides(d).length);
+});

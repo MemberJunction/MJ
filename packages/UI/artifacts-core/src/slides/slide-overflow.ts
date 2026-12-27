@@ -1,16 +1,17 @@
+import { PlanSlideTextFit } from './slide-text-fit.js';
+import { ResolveSlideTokens } from './slide-visual-tokens.js';
 import { RegisterOutputPage } from './slide-block-occurrences.js';
 import { ParseDocumentBlocks, SerializeDocumentBlock, type DocumentBlockSpec } from '../docs/document-blocks.js';
-import { EscapeMarkdownTableCell } from '../office/office-zip-util.js';
 import { HasSlideChartConfiguration } from './slide-chart-model.js';
-import { VerifyAndProjectFrozenBlockForExport, type FrozenBlockExportVerificationOptions, type SlideDeckSpec, type SlideRegionSpec, type SlideSpec } from './slide-deck-engine.js';
-import { ComputeImageFrames, ComputeMetricFrames, ComputeSlideGeometry, GetSlideRegionHeading, type SlideRect } from './slide-geometry.js';
-import { GetSlideMarkdownBreaks, ParseSlideMarkdown } from './slide-markdown.js';
+import { VerifyAndProjectFrozenBlockForExport, type FrozenBlockExportVerificationOptions, type SlideDeckSpec, type SlideRegionSpec, type SlideSpec, type StandaloneHtmlDeckOptions } from './slide-deck-engine.js';
+import { EstimateSlideTextLines as lines, ComputeImageFrames, ComputeMetricFrames, ComputeSlideGeometry, GetSlideRegionHeading, type SlideRect } from './slide-geometry.js';
+import { ParseSlidePaginationBlocks, SerializeSlideTableRow, type SlideMarkdownNode } from './slide-markdown.js';
 
 interface Piece {
     Source: string;
     Height: number;
-    Header?: string;
-    HeaderHeight?: number;
+    /** Shared by one table only. Distinct tables can have identical headings. */
+    Header?: { Source: string; Height: number };
 }
 
 // Corresponds to 14px at 1.25 line spacing, 6px padding per side and a 1–2px rule.
@@ -18,41 +19,24 @@ const tableLine = Math.ceil(14 * 1.25);
 const tablePadding = 2 * 6 + 2;
 const proseGap = 13; // .65em between sibling paragraphs at 20px
 
-function lines(text: string, width: number, size: number) {
-    // Reserve a full em for wide Unicode glyphs and 0.65em for Latin prose.
-    return text.split('\n').reduce((sum, line) => {
-        const length = Array.from(line).reduce((w, c) => w + (c.codePointAt(0)! > 255 ? 1 : 0.65), 0);
-        return sum + Math.max(1, Math.ceil(length * size / Math.max(1, width)));
-    }, 0);
-}
-
 /** Match the scene and native table row budgets, including wrapped cells. */
 export function EstimateSlideTableRowHeight(cells: string[], width: number): number {
     const cellWidth = width / Math.max(1, cells.length) - 20;
     return tablePadding + tableLine * Math.max(1, ...cells.map(cell => lines(cell, cellWidth, 14)));
 }
 
-function tablePieces(source: string, width: number): Piece[] | undefined {
-    if (!source.includes('|')) return;
-    const [node] = ParseSlideMarkdown(source);
-    if (node?.Type !== 'table') return;
-    const raw = source.trim().split(/\r?\n/);
-    if (raw.length !== node.Rows.length + 2) return;
-    const header = raw.slice(0, 2).join('\n');
+function tablePieces(node: Extract<SlideMarkdownNode, { Type: 'table' }>, width: number): Piece[] {
+    const header = SerializeSlideTableRow(node.Header) + '\n| ' + node.Header.map(() => '---').join(' | ') + ' |';
     const height = (row: typeof node.Header) => EstimateSlideTableRowHeight(
         row.map(cell => cell.map(run => run.Text).join('')), width);
-    const headerHeight = height(node.Header);
-    if (!node.Rows.length) return [{ Source: header, Height: headerHeight }];
-    return node.Rows.map((row, i) => ({
-        Header: header, HeaderHeight: headerHeight, Source: raw[i + 2], Height: height(row)
-    }));
+    const heading = { Source: header, Height: height(node.Header) };
+    if (!node.Rows.length) return [heading];
+    return node.Rows.map(row => ({ Header: heading, Source: SerializeSlideTableRow(row), Height: height(row) }));
 }
 
-function textPieces(source: string, frame: SlideRect, font: number): Piece[] {
+function textPieces(source: string, frame: SlideRect, font: number, visible?: string): Piece[] {
     const text = source.trim();
     if (!text) return [];
-    const table = tablePieces(text, frame.Width);
-    if (table) return table;
     const bullet = /^\s*(?:[-+*]|\d+[.)])\s+/.test(text);
     const heading = /^#{1,6}\s/.test(text);
     const width = frame.Width - (bullet ? 36 : 0);
@@ -60,7 +44,8 @@ function textPieces(source: string, frame: SlideRect, font: number): Piece[] {
     const line = Math.ceil(size * 1.4);
     const spacing = bullet ? 12 : heading ? 14 : 0;
     const height = (value: string) => lines(value, width, size) * line + spacing;
-    if (height(text) <= frame.Height) return [{ Source: text, Height: height(text) }];
+    const measured = height(visible || text);
+    if (measured <= frame.Height) return [{ Source: text, Height: measured }];
     // A single long paragraph can exceed a complete slide. Prefer sentence ends, then word boundaries.
     const parts = text.split(/(?<=[.!?])(?=\s)|(?<=\n)/u);
     const pieces: Piece[] = [];
@@ -82,9 +67,37 @@ function textPieces(source: string, frame: SlideRect, font: number): Piece[] {
     return pieces;
 }
 
+function codePieces(text: string, language: string, frame: SlideRect, font: number): Piece[] {
+    // Re-open the fence after a page break. Choose a delimiter longer than any
+    // embedded run so even literal examples of fenced blocks stay inert.
+    const fence = '~'.repeat(Math.max(3, ...Array.from(text.matchAll(/~+/g), match => match[0].length + 1)));
+    const pieces: Piece[] = [];
+    const buffer: string[] = [];
+    let height = 0;
+    const flush = () => {
+        pieces.push({ Source: [fence + language, ...buffer, fence].join('\n'), Height: height });
+        height = 0;
+        buffer.length = 0;
+    };
+    for (const line of text.split('\n')) {
+        const cost = lines(line, frame.Width - 8, font) * Math.ceil(font * 1.4);
+        if (cost > frame.Height) throw new Error('A code line cannot fit. Widen the region or split the line.');
+        if (height + cost > frame.Height) flush();
+        buffer.push(line);
+        height += cost;
+    }
+    flush();
+    return pieces;
+}
+
 function prosePieces(source: string, frame: SlideRect, font: number) {
-    const breaks = [0, ...GetSlideMarkdownBreaks(source), source.length];
-    return breaks.slice(1).flatMap((end, i) => textPieces(source.slice(breaks[i], end), frame, font));
+    return ParseSlidePaginationBlocks(source).flatMap(block => {
+        switch (block.Type) {
+            case 'table': return tablePieces(block, frame.Width);
+            case 'code': return codePieces(block.Text, block.Language, frame, font);
+            case 'text': return textPieces(block.Source, frame, font, block.Visible);
+        }
+    });
 }
 
 function blockPiece(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBlockSpec,
@@ -97,13 +110,13 @@ function blockPiece(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBl
     }
     // Materialize *only* the viewer's projected rows for a static continuation table.
     // Never slice a signed payload and then treat the changed payload as verified.
-    const row = (cells: string[]) => '| ' + cells.map(cell =>
-        EscapeMarkdownTableCell(cell.replace(/[\r\n]+/g, ' ')).replace(/([*_`~<>[\]])/g, '\\$1')).join(' | ') + ' |';
-    const table = [row(snapshot.Columns.map(c => c.DisplayName || c.Name)), row(snapshot.Columns.map(() => '---')),
-        ...snapshot.Rows.map(item => row(snapshot.Columns.map(c => String(item[c.Name] ?? ''))))].join('\n');
-    const pieces = tablePieces(table, frame.Width);
-    if (!pieces) throw new Error(`Cannot paginate table in region ${region.RegionID}. Check the column headings.`);
-    const height = 43 + (pieces[0]?.HeaderHeight ?? 0) + pieces.reduce((sum, part) => sum + part.Height, 0);
+    const cell = (text: string) => [{ Text: text.replace(/[\r\n]+/g, ' ') }];
+    const pieces = tablePieces({
+        Type: 'table',
+        Header: snapshot.Columns.map(column => cell(column.DisplayName || column.Name)),
+        Rows: snapshot.Rows.map(item => snapshot.Columns.map(column => cell(String(item[column.Name] ?? ''))))
+    }, frame.Width);
+    const height = 43 + (pieces[0]?.Header?.Height ?? 0) + pieces.reduce((sum, part) => sum + part.Height, 0);
     if (height <= frame.Height && !region.MarkdownContent.replace(source, '').trim()) {
         return [{ Source: source, Height: height }];
     }
@@ -129,14 +142,14 @@ function regionPieces(slide: SlideSpec, region: SlideRegionSpec, frame: SlideRec
 function paginate(pieces: Piece[], frame: SlideRect, region: SlideRegionSpec): string[] {
     const pages: string[] = [];
     let used = 0;
-    let header: string | undefined;
+    let header: Piece['Header'];
     let source = '';
     for (const part of pieces) {
-        if (part.Header && part.Height + (part.HeaderHeight ?? 0) > frame.Height) {
+        if (part.Header && part.Height + (part.Header?.Height ?? 0) > frame.Height) {
             throw new Error(`A table row and header cannot fit in region "${region.RegionID}". Widen the region or divide the row.`);
         }
         const sameTable = part.Header && part.Header === header;
-        const cost = part.Height + (sameTable ? 0 : (part.HeaderHeight ?? 0) + (source ? proseGap : 0));
+        const cost = part.Height + (sameTable ? 0 : (part.Header?.Height ?? 0) + (source ? proseGap : 0));
         if (source && used + cost > frame.Height) {
             pages.push(source);
             source = '';
@@ -146,8 +159,8 @@ function paginate(pieces: Piece[], frame: SlideRect, region: SlideRegionSpec): s
         const continuation = part.Header && part.Header === header;
         if (!continuation && source) { source += '\n\n'; used += proseGap; }
         if (part.Header && !continuation) {
-            source += part.Header;
-            used += part.HeaderHeight ?? 0;
+            source += part.Header.Source;
+            used += part.Header?.Height ?? 0;
         }
         source += (part.Header ? '\n' : '') + part.Source;
         used += part.Height;
@@ -164,7 +177,12 @@ function pageRegion(slide: SlideSpec, region: SlideRegionSpec, bounds: SlideRect
     const label = GetSlideRegionHeading(slide.Layout, region);
     if (label) frame = { ...frame, Height: frame.Height - 14 - 29 * lines(label, frame.Width, 24) };
     if (region.Kind === 'quote' && region.QuoteAttribution) {
-        frame = { ...frame, Height: frame.Height - (slide.Layout === 'Quote' ? 32 : 12) - 27 * lines(region.QuoteAttribution, frame.Width, 19) };
+        const required = (slide.Layout === 'Quote' ? 32 : 12) + 27 * lines('— ' + region.QuoteAttribution, frame.Width, 19);
+        const firstLine = region.MarkdownContent?.trim() ? (slide.Layout === 'Quote' ? 56 : 28) : 0;
+        if (required + firstLine > frame.Height) {
+            throw new Error(`Quote attribution cannot fit in region "${region.RegionID}". Shorten the attribution or enlarge the region.`);
+        }
+        frame = { ...frame, Height: frame.Height - required };
     }
     if (region.Kind === 'callout') frame = { ...frame, Height: frame.Height - 36, Width: frame.Width - 36 };
     const pieces = regionPieces(slide, region, frame, options);
@@ -179,10 +197,30 @@ function pageRegion(slide: SlideSpec, region: SlideRegionSpec, bounds: SlideRect
     }));
 }
 
-function expandSlide(slide: SlideSpec, deck: SlideDeckSpec, options?: FrozenBlockExportVerificationOptions) {
-    const geometry = ComputeSlideGeometry(slide, deck.AspectRatio, { SingleLineHeadline: false });
-    const regions = slide.Regions.map((region, index) => pageRegion(slide, region, geometry.Regions[index].ContentBounds, options));
-    const count = Math.max(1, ...regions.map(parts => parts.length));
+function checkTextFrames(slide: SlideSpec, deck: SlideDeckSpec, options?: StandaloneHtmlDeckOptions) {
+    const geometry = ComputeSlideGeometry(slide, deck.AspectRatio);
+    const tokens = ResolveSlideTokens(slide, deck.Theme, deck.Master, options);
+    const fit = PlanSlideTextFit(slide, deck, geometry, !!tokens.LogoSource, options?.PresentationDateLabel);
+    if (fit.Overflow) {
+        throw new Error(`Slide "${slide.SlideID}" ${fit.Overflow} cannot fit at readable size. Shorten the text or choose a roomier layout.`);
+    }
+}
+
+function expandSlide(slide: SlideSpec, deck: SlideDeckSpec, options?: StandaloneHtmlDeckOptions) {
+    checkTextFrames(slide, deck, options);
+    // Budget for the widest continuation suffix. Recompute when another digit is needed,
+    // since the suffix itself can consume another line and reduce the available body height.
+    let anticipated = 1;
+    let regions: SlideRegionSpec[][];
+    let count: number;
+    do {
+        const longest = anticipated === 1 ? slide : { ...slide, Title: `${slide.Title} (cont. ${anticipated}/${anticipated})` };
+        const geometry = ComputeSlideGeometry(longest, deck.AspectRatio, { SingleLineHeadline: false });
+        regions = slide.Regions.map((region, index) => pageRegion(slide, region, geometry.Regions[index].ContentBounds, options));
+        count = Math.max(1, ...regions.map(parts => parts.length));
+        if (count <= anticipated || (anticipated > 1 && String(count).length === String(anticipated).length)) break;
+        anticipated = count;
+    } while (true);
     if (count === 1) return [slide];
     return Array.from({ length: count }, (_, page) => ({
         ...slide,
@@ -196,7 +234,7 @@ function expandSlide(slide: SlideSpec, deck: SlideDeckSpec, options?: FrozenBloc
 }
 
 /** Output-only pagination. Authored locks, IDs, notes and the original deck remain untouched. */
-export function ExpandSlidesForOverflowSafeOutput(deck: SlideDeckSpec, options?: FrozenBlockExportVerificationOptions & { IncludeHiddenSlides?: boolean }): SlideDeckSpec {
+export function ExpandSlidesForOverflowSafeOutput(deck: SlideDeckSpec, options?: StandaloneHtmlDeckOptions): SlideDeckSpec {
     const ids = new Set(deck.Slides.map(s => s.SlideID.toLowerCase()));
     const slides: SlideSpec[] = [];
     for (const slide of deck.Slides) {
@@ -212,5 +250,9 @@ export function ExpandSlidesForOverflowSafeOutput(deck: SlideDeckSpec, options?:
             slides.push(page);
         });
     }
-    return { ...deck, Slides: slides };
+    const expanded = { ...deck, Slides: slides };
+    for (const page of slides) {
+        if (!page.Hidden || options?.IncludeHiddenSlides) checkTextFrames(page, expanded, options);
+    }
+    return expanded;
 }

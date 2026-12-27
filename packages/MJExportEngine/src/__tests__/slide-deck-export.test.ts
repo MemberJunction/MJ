@@ -11,7 +11,7 @@ import {
   type SlideDeckSpec,
   type SlideRegionSpec,
 } from '@memberjunction/core-entities';
-import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx } from '../slide-deck-export';
+import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx, BuildSlideDeckPptxAsync } from '../slide-deck-export';
 
 const LIVE_NOTE = 'Open the presentation in MJ Explorer to see live data.';
 
@@ -334,4 +334,27 @@ describe('prepared export decisions', () => {
     expect(BuildPrintableSlideDeckHtml(deck, results)).not.toContain('HOST_SENTINEL');
     expect(JSON.stringify(BuildSlideDeckPptx(deck, results).FrozenDeck)).not.toContain('HOST_SENTINEL');
   });
+});
+
+it('M03 reports unresolved remote assets in synchronous exports', () => {
+  const deck = buildDeck();
+  deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
+  deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
+  deck.Theme.LogoVariants = { ForDarkSurface: 'https://cdn.example/logo' };
+  expect(BuildSlideDeckPptx(deck, noResults).Warnings).toHaveLength(2);
+});
+
+it('M03 resolves approved photos and logo variants and reports denied assets', async () => {
+  const deck = buildDeck();
+  deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
+  deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
+  deck.Theme.LogoVariants = { ForDarkSurface: 'https://cdn.example/logo', ForLightSurface: 'https://other.example/logo' };
+  const load = vi.fn(async () => new Response(new Uint8Array([137,80,78,71,13,10,26,10,1])));
+  const result = await BuildSlideDeckPptxAsync(deck, noResults, {
+    ApproveAssetUrl: url => new URL(url).origin === 'https://cdn.example', AssetFetchImpl: load,
+  });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(result.Warnings).toHaveLength(1);
+  expect(result.FrozenDeck.Theme.LogoVariants?.ForDarkSurface).toMatch(/^data:image/);
+  expect(slideXml(result.Bytes, 1)).toContain('<p:pic>');
 });

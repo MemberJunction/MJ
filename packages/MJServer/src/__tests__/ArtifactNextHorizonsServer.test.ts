@@ -51,6 +51,7 @@ import {
 import {
     CreateGuestShareLinkServerOperation,
     LoadArtifactGuestShareOperations,
+    InspectFrozenGuestShareContent,
 } from '../operations/ArtifactGuestShareServerOperations.js';
 import { configInfo } from '../config.js';
 import { MagicLinkKeyManager, MagicLinkService } from '../auth/magicLink/index.js';
@@ -443,6 +444,29 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         vi.restoreAllMocks();
     });
 
+    it('C01 keeps malformed legacy decks intact instead of collapsing duplicate identities into maps', async () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Duplicate');
+        deck.Slides[1].SlideID = deck.Slides[0].SlideID;
+        const content = JSON.stringify(deck);
+        versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
+        const room = await ArtifactCollaborationServer.Instance.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
+        expect(room!.Doc.getMap('slidesById').size).toBe(0);
+        expect(room!.Doc.getText('content').toString()).toBe(content);
+    });
+
+    it('H05 repairs a stale or concatenated legacy text mirror under the server compaction lease', async () => {
+        const server = ArtifactCollaborationServer.Instance;
+        const engine = SlideDeckEngine.Instance;
+        const deck = engine.CreateDefaultDeck('Concurrent Slides');
+        const content = engine.SerializeDeckSpec(deck);
+        versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
+        const room = await server.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
+        const mirror = room!.Doc.getText('content');
+        mirror.insert(mirror.length, content);
+        await server.CompactRoomToArtifactVersion(ARTIFACT_ID, OWNER_USER, { Provider: currentProvider });
+        expect(JSON.parse(mirror.toString())).toEqual(JSON.parse(content));
+    });
+
     it('records compliance audit events and enforces CanRead on Artifact.LogComplianceAudit', async () => {
         const helperRes = await WriteArtifactComplianceAudit(currentProvider, OWNER_USER, {
             AuditLogTypeName: 'Artifact Block Frozen',
@@ -553,6 +577,29 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         );
         expect(editDenied.Success).toBe(false);
         expect(editDenied.ResultCode).toBe('ACCESS_DENIED');
+    });
+
+    it('M01 binds server provenance to each independently signed slide directive', () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        const slide = SlideDeckEngine.Instance.CreateSlide('TitleAndBody');
+        deck.Slides = [slide];
+        const region = slide.Regions[0];
+        region.MarkdownContent = ['a', 'b'].map(BlockID => {
+            const source = { BlockID, Kind: 'EntityView', EntityName: 'MJ: Users' } as const;
+            const snapshot = {
+                FrozenAt: '2026-01-01T00:00:00.000Z', FrozenByUserID: OWNER_ID, FrozenByUserName: 'Owner',
+                Columns: [{ Name: 'Name', DisplayName: 'Name' }], Rows: [{ Name: 'Alice' }], TotalRowCount: 1,
+                SecurityWarningAcknowledged: true, Binding: BuildBlockIdentityBinding(source, ARTIFACT_ID),
+            };
+            return DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective({
+                ...source, Mode: 'Frozen', FrozenSnapshot: { ...snapshot, SnapshotContentHash: ComputeFrozenSnapshotHash(snapshot) },
+            });
+        }).join('\n');
+        const inspected = InspectFrozenGuestShareContent(JSON.stringify(deck), null, 'Text', ARTIFACT_ID);
+        expect(inspected.UnfrozenReason).toBeNull();
+        expect(inspected.FrozenProvenance.map(item => item.TargetID)).toEqual(
+            ['a', 'b'].map(id => [slide.SlideID, region.RegionID, id].join(':'))
+        );
     });
 
     it('issues Frozen-only guest share links, rejects Live blocks, resolves valid tokens, and honors revocation', async () => {

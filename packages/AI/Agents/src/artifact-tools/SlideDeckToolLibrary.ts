@@ -45,7 +45,7 @@ import {
 } from './slide-deck-brand-kit-helper';
 
 import {
-    BuildSlideRegionPatch,
+    BuildSlideRegionPatch, ReadSlideChartRoles, SLIDE_BLOCK_ROLE_FIELDS,
     ValidateSlideToolBlock,
     ExecuteSlideDesignTool,
     PrepareStructuredRegions,
@@ -275,9 +275,9 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional 1-based progressive reveal step for Present mode.'
                         },
                         mjBlock: {
-                            type: 'object',
+                            type: 'object', properties: SLIDE_BLOCK_ROLE_FIELDS,
                             description:
-                                'Optional MJ block descriptor (Kind, Mode, Title, EntityName, ViewID, ViewName, ExtraFilter, Fields, DisplayMode, ChartType, MaxRows, QueryID, QueryName, Parameters, DashboardID, ComponentID, ArtifactID, ArtifactType, VersionID, EmbedMode, SheetID, SheetName, SheetRange/Range, SheetChartID/ChartID).'
+                                'Optional MJ block descriptor (Kind, Mode, Title, EntityName, ViewID, ViewName, ExtraFilter, Fields, DisplayMode, ChartType, XColumn, YColumns, MaxRows, QueryID, QueryName, Parameters, DashboardID, ComponentID, ArtifactID, ArtifactType, VersionID, EmbedMode, SheetID, SheetName, SheetRange/Range, SheetChartID/ChartID).'
                         },
                         expectedRevisionHash: {
                             type: 'string',
@@ -1201,6 +1201,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
 
         if (input.mjBlock && typeof input.mjBlock === 'object' && !Array.isArray(input.mjBlock)) {
             const rawBlock = input.mjBlock as ArtifactToolArgs;
+            const roles = ReadSlideChartRoles(rawBlock);
+            if (typeof roles === 'string') return roles;
             const blockKind = (typeof rawBlock.Kind === 'string' ? rawBlock.Kind : 'EntityView') as DocumentBlockKind;
             let resolvedArtifactId = typeof rawBlock.ArtifactID === 'string' ? rawBlock.ArtifactID : undefined;
             if (blockKind === 'Artifact' || resolvedArtifactId) {
@@ -1265,6 +1267,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                       : undefined;
 
             blockSpec = {
+                ...roles,
                 BlockID:
                     typeof rawBlock.BlockID === 'string' && rawBlock.BlockID.trim()
                         ? rawBlock.BlockID.trim()

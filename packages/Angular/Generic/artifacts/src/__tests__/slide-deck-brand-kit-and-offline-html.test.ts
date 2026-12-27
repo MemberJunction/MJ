@@ -1099,6 +1099,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     const comp = createComponent({ deck });
 
     const asyncSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Warnings: [],
       Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
       FrozenDeck: deck,
       SlideCount: 3,
@@ -1123,7 +1124,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       deck.Slides.push(photo);
     }
     const comp = createComponent({ deck });
-    const pkg = { Bytes: SAMPLE_PNG_BYTES, FrozenDeck: deck, SlideCount: deck.Slides.length, FrozenBlockCount: 0 };
+    const pkg = { Warnings: [], Bytes: SAMPLE_PNG_BYTES, FrozenDeck: deck, SlideCount: deck.Slides.length, FrozenBlockCount: 0 };
     const asyncExport = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue(pkg);
     const syncExport = vi.spyOn(comp, 'OnExportPptx').mockReturnValue(pkg);
     try {
@@ -1240,6 +1241,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     comp.Deck = corruptDeck;
 
     const asyncPptxSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Warnings: [],
       Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
       FrozenDeck: corruptDeck,
       SlideCount: 3,

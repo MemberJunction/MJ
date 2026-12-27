@@ -1,3 +1,6 @@
+import {
+  ValidateSlideToolBlock
+} from '../artifact-tools/slide-deck-design-tools.helper';
 import * as artifactHelpers from '../artifact-tools/artifact-comment-suggestion-helper';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -845,6 +848,74 @@ describe('SlideDeckToolLibrary structured composition and repair', () => {
         expect(copy.BlockSpec?.BlockID).not.toBe(region.BlockSpec?.BlockID);
         expect(copy.MarkdownContent).toContain(copy.BlockSpec?.BlockID);
         expect(copy.MarkdownContent).toMatch(/Before[\s\S]*:::mj-block[\s\S]*After/);
+    });
+
+    it('retains chart roles through structured creation', async () => {
+      const e = SlideDeckEngine.Instance;
+      const result = await lib.InvokeTool('add_slide', {
+        title: 'Sales',
+        regions: [{
+          Kind: 'mj-block',
+          BlockSpec: {
+            Kind: 'SavedQuery', QueryName: 'Sales',
+            DisplayMode: 'chart', ChartType: 'bar',
+            XColumn: 'Market', YColumns: ['Revenue']
+          }
+        }]
+      }, e.SerializeDeckSpec(e.CreateDefaultDeck()));
+
+      const data = result.data as { updatedContent: string };
+      const s = e.ParseDeckSpec(data.updatedContent)
+        .Slides.find(item => item.Title === 'Sales')!;
+
+      expect(s.Regions[0].BlockSpec).toMatchObject({
+        XColumn: 'Market', YColumns: ['Revenue']
+      });
+    });
+
+    it('rejects an unresolved pinned chart', async () => {
+      const error = await ValidateSlideToolBlock({
+        Kind: 'Artifact', Mode: 'Live', BlockID: 'b',
+        ArtifactID: 'book', VersionID: 'v1',
+        SheetID: 'Actual', SheetChartID: 'sales',
+        SheetRange: 'A1:B4'
+      }, {
+        actorUserId: 'editor',
+        ResolveChartRefs: async () => undefined
+      });
+
+      expect(error).not.toBeNull();
+    });
+    it('retains ordered chart roles on upsert and rejects invalid types', async () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = deck.Slides[1];
+        const raw = engine.SerializeDeckSpec(deck);
+        const args = { slideId: slide.SlideID, regionId: slide.Regions[0].RegionID };
+        const mjBlock = { Kind: 'SavedQuery', QueryName: 'Sales', XColumn: 'Market', YColumns: ['Sales', 'Cost'] };
+        const result = await lib.InvokeTool('upsert_slide_element', { ...args, mjBlock }, raw);
+        const data = result.data as { updatedContent: string };
+        expect(engine.ParseDeckSpec(data.updatedContent).Slides[1].Regions[0].BlockSpec).toMatchObject(mjBlock);
+        for (const invalid of [{ XColumn: 42 }, { YColumns: ['Cost', false] }, { YColumns: 'Price' }]) {
+            expect((await lib.InvokeTool('upsert_slide_element', { ...args, mjBlock: { ...mjBlock, ...invalid } }, raw)).success).toBe(false);
+        }
+    });
+
+    it('handles a failed chart resolver and validates ranges independently', async () => {
+        const block = { Kind: 'Artifact', Mode: 'Live', BlockID: 'b', ArtifactID: 'book', VersionID: 'v1',
+            SheetID: 'Actual', SheetRange: 'A1:B4' } as const;
+        const context = { actorUserId: 'editor', ResolveChartRefs: async () => { throw new Error('offline'); } };
+        expect(await ValidateSlideToolBlock({ ...block, SheetChartID: 'sales' }, context)).toMatch(/catalog/i);
+        expect(await ValidateSlideToolBlock(block, context)).toBeNull();
+    });
+
+    it('H12 never masks a resolver failure with a previously loaded catalog', async () => {
+        const chart = { ArtifactID: 'book', ArtifactName: 'Book', WorksheetName: 'Plan', ChartID: 'sales',
+            RangeAddress: 'A1:B4', ChartTitle: 'Plan' };
+        const context = { actorUserId: 'editor', AvailableChartRefs: [chart], ResolveChartRefs: async () => undefined };
+        const result = await ValidateSlideToolBlock({ Kind: 'Artifact', Mode: 'Live', BlockID: 'b',
+            ArtifactID: chart.ArtifactID, SheetID: chart.WorksheetName, SheetRange: chart.RangeAddress,
+            SheetChartID: chart.ChartID }, context);
+        expect(result).toMatch(/catalog/i);
     });
 
     it('rejects chart tuples assembled from different catalog entries', async () => {

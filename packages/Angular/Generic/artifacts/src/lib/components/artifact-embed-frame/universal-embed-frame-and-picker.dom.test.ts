@@ -1130,6 +1130,9 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     const mockSlides = Object.create(SlideDeckArtifactViewerComponent.prototype) as SlideDeckArtifactViewerComponent;
     Object.defineProperty(mockSlides, 'IsEditable', { get: () => true });
     Object.assign(mockSlides, {
+      providerIds: new WeakMap(),
+      providerSequence: 0,
+      pageIndexes: new WeakMap(),
       loadedBlockSpecs: new Map(),
       Deck: deck,
       WorkspaceMode: 'edit',
@@ -1254,6 +1257,9 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     Object.defineProperty(mockSlides, 'IsEditable', { get: () => true });
     Object.defineProperty(mockSlides, 'ActiveSlide', { get: () => mockSlides.Deck.Slides[0] });
     Object.assign(mockSlides, {
+      providerIds: new WeakMap(),
+      providerSequence: 0,
+      pageIndexes: new WeakMap(),
       loadedBlockSpecs: new Map(),
       Deck: deck,
       ShowUniversalEmbedPicker: true,

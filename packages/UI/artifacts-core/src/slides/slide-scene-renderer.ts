@@ -6,6 +6,7 @@ import { GetSlideRegionHeading, ComputeImageFrames, ResolveSlideAxisLabels, Comp
 import { ParseSlideRegionMarkdown, RenderSlideMarkdownHtml, type SlideMarkdownNode } from './slide-markdown.js';
 import { ResolveSlideImage, ResolveSlideTokens, type ResolvedSlideTokens } from './slide-visual-tokens.js';
 import { IndexSlideBlockOccurrences } from './slide-block-occurrences.js';
+import { PlanSlideTextFit } from './slide-text-fit.js';
 import { RenderSlideBlock } from './slide-scene-data.js';
 
 export type SlideRenderMode = 'edit' | 'present' | 'preview' | 'thumbnail' | 'print' | 'offline';
@@ -21,6 +22,7 @@ export interface SlideRenderPlan {
     Geometry: SlideGeometry;
     Tokens: ResolvedSlideTokens;
     Density: SlideDensityReport;
+    TextFit: ReturnType<typeof PlanSlideTextFit>;
     Markdown: SlideMarkdownNode[][];
     Master: SlideMasterSpec;
     Organization: string;
@@ -47,6 +49,7 @@ export function BuildSlideRenderPlan(slide: SlideSpec, deck: SlideDeckSpec, opti
     }));
     return {
         SlideID: slide.SlideID, Slide: slide, Layout: slide.Layout, Geometry: geometry, Tokens: tokens, Markdown: markdown,
+        TextFit: PlanSlideTextFit(slide, deck, geometry, !!tokens.LogoSource, config.PresentationDateLabel),
         Density: AnalyzeSlideDensity(slide, { AspectRatio: aspect, Geometry: geometry, Markdown: markdown }),
         Master: deck.Master, Organization: deck.Master.OrganizationName || deck.Theme.BrandName || '',
         PageNumber: index + 1, PageCount: slides.length, SectionOrdinal: slide.Visual?.SectionOrdinal || numberLabel(ordinal || 1),
@@ -60,10 +63,19 @@ function bounds(box: SlideRect) {
 }
 function groupStyle(plan: SlideRenderPlan, key: string): string {
     if (plan.Slide.Visual?.FitPolicy === 'fixed') return ';--fit:1';
-    const measured = plan.Options.MeasuredFitByGroup?.[key];
-    if (measured != null && Number.isFinite(measured) && measured > 0 && measured <= 1) return `;--fit:${measured}`;
-    // Before the first measurement, only a group's own density warnings affect its type.
+    const slots = plan.TextFit;
     let fit = 1;
+    if (key === 'headline') fit = slots.Headline.Scale;
+    if (key === 'premise') fit = slots.Subtitle.Scale;
+    if (key === 'master') fit = Math.min(slots.Master.Header.Scale, slots.Master.Wordmark.Scale);
+    if (key === 'footer') fit = slots.Master.Footer.Scale;
+    plan.Geometry.Regions.forEach((placement, index) => {
+        const metric = slots.Metrics[index];
+        if (metric && placement.FitGroup === key) fit = Math.min(fit, metric.Label.Scale, metric.Value.Scale, metric.Delta.Scale);
+    });
+    const measured = plan.Options.MeasuredFitByGroup?.[key];
+    if (measured != null && Number.isFinite(measured) && measured > 0 && measured <= 1) return `;--fit:${Math.min(fit, measured)}`;
+    // Before the first measurement, only a group's own density warnings affect its type.
     for (const issue of plan.Density.Issues) {
         const group = issue.RegionID
             ? plan.Geometry.Regions.find(region => region.RegionID === issue.RegionID)?.FitGroup
@@ -217,6 +229,7 @@ export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> =
 .mj-slide-scene :is(.mj-accent-rail,.mj-rule,.mj-timeline-track){background:var(--accent)}
 .mj-slide-scene .mj-rule.mj-hairline{background:var(--rule);opacity:.3}
 .mj-slide-scene .mj-master,.mj-slide-scene .mj-footer{display:flex;align-items:center;justify-content:space-between;gap:24px;color:var(--muted);font-size:max(11px,calc(12px * var(--fit,1)));font-weight:500;font-variant-numeric:tabular-nums}
+.mj-slide-scene :is(.mj-master,.mj-footer,.mj-premise,.mj-metric-label,.mj-delta,cite){white-space:pre-line}
 .mj-slide-scene .deck-master-logo{object-fit:contain;object-position:left center}
 .mj-slide-scene :is(.mj-wordmark,.mj-kicker,.mj-metric-label){font-weight:750;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
 .mj-slide-scene .mj-kicker{display:flex;align-items:center;gap:12px;color:var(--accent-text)}

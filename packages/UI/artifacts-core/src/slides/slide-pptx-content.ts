@@ -23,7 +23,7 @@ export function PptxProseParagraphs(slide: SlideSpec, region: SlideRegionSpec, n
         paragraphs.unshift({ Heading: 3, Level: 0, Runs: [{ Text: label }] });
     }
     if (region.Kind === 'quote' && last && region.QuoteAttribution) {
-        paragraphs.push({ Level: 0, Runs: [{ Text: `— ${region.QuoteAttribution}` }] });
+        paragraphs.push({ Level: 0, Attribution: true, Runs: [{ Text: `— ${region.QuoteAttribution}` }] });
     }
     return { paragraphs, generatedLabel };
 }

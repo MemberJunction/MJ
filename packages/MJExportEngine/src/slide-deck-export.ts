@@ -13,6 +13,7 @@ import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagr
 import {
   AugmentPptxWithRasterMedia,
   PrepareSlideDeckForExport,
+  ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings, type SlideDeckAssetOptions,
   IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockResult,
   ExpandSlidesForOverflowSafeOutput,
   BuildPrintableSlideDeckParts as BuildScenePrintParts,
@@ -25,7 +26,7 @@ export interface SlideDeckExportUser {
 }
 
 /** Options for a `.pptx` export of a slide deck. */
-export interface SlideDeckPptxOptions {
+export interface SlideDeckPptxOptions extends SlideDeckAssetOptions {
   /** Pre-rendered PNG bytes keyed by `DocumentBlockSpec.BlockID` for charts and whiteboards. */
   RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
   /** When `true`, includes slides marked `Hidden: true` with OpenXML `show="0"`. Hidden slides are skipped by default. */
@@ -51,6 +52,8 @@ export interface SlideDeckPptxOptions {
 export interface SlideDeckPptxPackage {
   /** Raw PKZIP `.pptx` archive bytes (`PK\x03\x04...`). */
   Bytes: Uint8Array;
+  /** Assets omitted during packaging. */
+  Warnings: string[];
   /** The frozen copy of the deck used to produce the export. */
   FrozenDeck: SlideDeckSpec;
   /** Count of slides written into `ppt/slides/slide1..N.xml`. */
@@ -97,6 +100,28 @@ export function BuildSlideDeckPptx(
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   options?: SlideDeckPptxOptions,
 ): SlideDeckPptxPackage {
+  const warnings = UnresolvedPptxAssetWarnings(deck, options);
+  return packageSlides(deck, blockResultsByBlockId, warnings, options);
+}
+
+/** Only the host can approve a remote origin. Never follow a redirect outside that decision. */
+export async function BuildSlideDeckPptxAsync(
+  deck: SlideDeckSpec,
+  blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+  options: SlideDeckPptxOptions = {},
+): Promise<SlideDeckPptxPackage> {
+  const { Deck, Warnings } = await ResolveDeckAssetsForPptx(deck, {
+    ...options,
+    ApproveAssetUrl: url => options.ApproveAssetUrl?.(url) === true,
+    AssetFetchImpl: (url, init) => (options.AssetFetchImpl ?? fetch)(url, { ...init, redirect: 'error', credentials: 'omit' }),
+  });
+  return packageSlides(Deck, blockResultsByBlockId, Warnings, options);
+}
+
+function packageSlides(
+  deck: SlideDeckSpec, blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+  warnings: string[], options?: SlideDeckPptxOptions,
+): SlideDeckPptxPackage {
   const { frozenDeck, frozenBlockCount, verification } = prepareExport(deck, blockResultsByBlockId, options);
   const includeHidden = Boolean(options?.IncludeHiddenSlides);
   const expanded = ExpandSlidesForOverflowSafeOutput(frozenDeck, { ...verification, IncludeHiddenSlides: includeHidden });
@@ -111,7 +136,7 @@ export function BuildSlideDeckPptx(
     RasterizeVisualBlock: (block, theme, result) =>
       IsVisualDiagramOrChartBlock(block) ? RasterizeBlockDiagramToPng(block, theme, result) : null,
   });
-  return { Bytes: bytes, FrozenDeck: frozenDeck, SlideCount: slides.length, FrozenBlockCount: frozenBlockCount };
+  return { Bytes: bytes, Warnings: warnings, FrozenDeck: frozenDeck, SlideCount: slides.length, FrozenBlockCount: frozenBlockCount };
 }
 
 /** Freeze once and share the same viewer and provenance with every export path. */

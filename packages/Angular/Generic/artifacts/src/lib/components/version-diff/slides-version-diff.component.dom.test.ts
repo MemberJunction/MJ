@@ -101,6 +101,7 @@ describe('SlidesVersionDiffComponent DOM', () => {
       'Deck v2',
     );
     targetDeck.Theme.PrimaryColor = '#ff5500';
+    targetDeck.Slides[0].Transition = 'zoom';
     targetDeck.Slides[0].SpeakerNotes = 'Updated executive note';
     targetDeck.Slides[0].Regions[1].MarkdownContent = 'Revenue accelerated 24%';
 
@@ -114,7 +115,9 @@ describe('SlidesVersionDiffComponent DOM', () => {
     f.detectChanges();
 
     const hostText = text(f, '[data-testid="slides-visual-version-diff"]');
-    expect(hostText).toContain('Deck & Theme Changes');
+    expect(hostText).toContain('Presentation changes');
+    expect(hostText).toContain('Transition');
+    expect(hostText).toContain('zoom');
     expect(hostText).toContain('Speaker Notes');
     expect(query(f, '.mj-slides-vdiff__slide-card img[alt="Hero chart"]')).not.toBeNull();
     expect(hostText).toContain('CFO');

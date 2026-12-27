@@ -166,6 +166,7 @@ export function BuildSandboxedHtmlDocument(options: {
   TrustedPrintCss?: string;
   ScriptNonce?: string;
   TrustedPrintId?: string;
+  AbortOnAssetFailure?: boolean;
 }): string {
   const escapedTitle = EscapeHtml(options.Title);
   const safeCss = options.TrustedPrintCss ? `<style>${options.TrustedPrintCss}</style>` : '';
@@ -200,6 +201,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   ]);
   clearTimeout(timer);
   parent.postMessage({ type: 'mj-print-readiness', id: ${serializeJsonForInlineScript(options.TrustedPrintId)}, outcome }, '*');
+  if (${options.AbortOnAssetFailure === true} && outcome !== 'ready') return;
   window.focus();
   window.print();
 }, { once: true });
@@ -262,6 +264,7 @@ export function PrintHtmlInSandboxedIframe(
     TrustedPrintCss?: string;
     AlreadyPlainText?: boolean;
     DocumentRef?: Document;
+    AbortOnAssetFailure?: boolean;
     OnReadinessOutcome?: (outcome: PrintReadinessOutcome) => void;
   },
 ): HTMLIFrameElement | null {
@@ -285,6 +288,7 @@ export function PrintHtmlInSandboxedIframe(
       'body { font-family: sans-serif; padding: 20px; } pre { background: #f5f5f5; padding: 10px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }',
     ScriptNonce: nonce,
     TrustedPrintId: printId,
+    AbortOnAssetFailure: options?.AbortOnAssetFailure,
   });
 
   const iframe = doc.createElement('iframe');
@@ -312,6 +316,7 @@ export function PrintHtmlInSandboxedIframe(
     if (!reported && payload.type === 'mj-print-readiness' &&
       (payload.outcome === 'ready' || payload.outcome === 'partial-asset-failure' || payload.outcome === 'timeout')) {
       reported = true;
+      if (options?.AbortOnAssetFailure && payload.outcome !== 'ready') cleanup();
       options?.OnReadinessOutcome?.(payload.outcome);
     }
     if (payload.type === 'mj-print-done') {
@@ -339,7 +344,10 @@ export function PrintHtmlInSandboxedIframe(
   if (hostWindow) {
     hostWindow.addEventListener('message', onMessage);
   }
-  fallbackTimer = setTimeout(cleanup, 60_000);
+  fallbackTimer = setTimeout(() => {
+    cleanup();
+    if (!reported) options?.OnReadinessOutcome?.('timeout');
+  }, 60_000);
 
   iframe.srcdoc = srcdoc;
   doc.body.appendChild(iframe);

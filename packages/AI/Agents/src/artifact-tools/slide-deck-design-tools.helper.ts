@@ -5,6 +5,7 @@ import {
     AnalyzeSlideDensity,
     NormalizeSlideRegionVisual,
     PlanSlideRepairs,
+    ParseRangeAddress,
     type SlideDeckSpec,
     type SlideRegionSpec,
 } from '@memberjunction/artifacts-core';
@@ -19,21 +20,53 @@ export interface SlideDeckToolContext extends ArtifactToolExecutionContext {
     ResolveChartRefs?: (artifactId: string, versionId?: string | null) => Promise<readonly ArtifactSynthesisChartRef[] | undefined>;
 }
 
+export const SLIDE_BLOCK_ROLE_FIELDS = {
+    XColumn: { type: 'string', minLength: 1 },
+    YColumns: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+};
+
+/** Validate before canonicalization so malformed roles cannot silently fall back to inferred fields. */
+export function ReadSlideChartRoles(input: ArtifactToolArgs | DocumentBlockSpec): Pick<DocumentBlockSpec, 'XColumn' | 'YColumns'> | string {
+    const { XColumn, YColumns } = input;
+    if (XColumn !== undefined && (typeof XColumn !== 'string' || !XColumn.trim())) return 'XColumn must be a non-empty field name.';
+    const roles: Pick<DocumentBlockSpec, 'XColumn' | 'YColumns'> = {};
+    if (typeof XColumn === 'string') roles.XColumn = XColumn;
+    if (YColumns === undefined) return roles;
+    if (!Array.isArray(YColumns) || !YColumns.length) return 'YColumns must be a non-empty array.';
+    roles.YColumns = [];
+    for (const name of YColumns) {
+        if (typeof name !== 'string' || !name.trim()) return 'YColumns must contain field names.';
+        roles.YColumns.push(name);
+    }
+    return roles;
+}
+
 /** Validate a canonicalized block after host access and short-ID resolution. */
 export async function ValidateSlideToolBlock(block: DocumentBlockSpec, context?: SlideDeckToolContext): Promise<string | null> {
+    const roles = ReadSlideChartRoles(block);
+    if (typeof roles === 'string') return roles;
     const error = ValidateSlideBlockSource(block);
     if (error) return error;
     if (block.FrozenSnapshot || (block.Mode && block.Mode !== 'Live')) return 'New blocks must be live.';
     if (block.Kind !== 'Artifact' || !block.ArtifactID) return null;
     if (block.SheetID == null && block.SheetChartID == null && block.SheetRange == null) return null;
-    if (block.SheetChartID && (!block.SheetID || !block.SheetRange)) {
-        return 'A chart requires SheetID, SheetChartID and SheetRange.';
+    if (typeof block.SheetID !== 'string' || !block.SheetID.trim() ||
+        typeof block.SheetRange !== 'string' || !ParseRangeAddress(block.SheetRange)) {
+        return 'A worksheet reference requires SheetID and a valid SheetRange.';
     }
-    const catalog = context?.AvailableChartRefs ?? await context?.ResolveChartRefs?.(block.ArtifactID, block.VersionID);
-    if (catalog && !FindVerifiedSlideChart(block, catalog)) {
-        return 'Unverified chart or range. Copy the artifact, worksheet, chart and range from one catalog entry.';
+    if (block.SheetChartID == null) return null;
+    if (typeof block.SheetChartID !== 'string' || !block.SheetChartID.trim()) return 'Invalid SheetChartID.';
+    try {
+        // Only a resolver scoped to the requested version can attest a pinned chart.
+        const catalog = context?.ResolveChartRefs
+            ? await context.ResolveChartRefs(block.ArtifactID, block.VersionID)
+            : block.VersionID ? undefined : context?.AvailableChartRefs;
+        if (!Array.isArray(catalog)) return 'Chart catalog unavailable for this workbook version.';
+        if (FindVerifiedSlideChart(block, catalog)) return null;
+    } catch {
+        return 'Could not resolve the chart catalog for this workbook version.';
     }
-    return null;
+    return 'Unverified chart or range. Copy the artifact, worksheet, chart and range from one catalog entry.';
 }
 
 /** Omitted tool arguments must never clear fields on an existing slide. */
@@ -74,7 +107,7 @@ const regionFields = {
     ImageUrl: { type: 'string' },
     ImageAlt: { type: 'string' },
     RevealStep: { type: 'integer', minimum: 0 },
-    BlockSpec: { type: 'object', description: 'Use the same live block descriptor as upsert_slide_element.mjBlock.' },
+    BlockSpec: { type: 'object', properties: SLIDE_BLOCK_ROLE_FIELDS, description: 'Use the same live block descriptor as upsert_slide_element.mjBlock.' },
     Visual: {
         type: 'object',
         properties: {

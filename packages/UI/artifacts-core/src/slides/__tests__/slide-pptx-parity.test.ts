@@ -432,3 +432,67 @@ describe('Native PowerPoint editing and static re-import', () => {
         expect(xml(bytes)).toContain('<c:chart');
     });
 });
+
+describe('H09 native slide order and visibility', () => {
+    it('preserves slide identity after PowerPoint reorder', () => {
+        const d = engine.CreateDefaultDeck();
+        d.Slides = [engine.CreateSlide('TitleAndBody'), engine.CreateSlide('BigNumber')];
+        d.Slides[0].Title = 'Source';
+        d.Slides[1].Title = 'Profit';
+        const files = ExtractSafeZipArchive(engine.ExportDeckToPptxBytes(d));
+        const k = 'ppt/presentation.xml';
+        const xml = new TextDecoder().decode(files.get(k));
+        files.set(k, new TextEncoder().encode(xml.replace(
+            /(<p:sldId [^>]+\/>)(<p:sldId [^>]+\/>)/, '$2$1'
+        )));
+        const bytes = BuildSafeZipArchive([...files].map(([Name, Data]) => ({ Name, Data })));
+        const imported = engine.ImportDeckFromPptxBytes(bytes);
+        expect(imported.Slides[0].SlideID).toBe(d.Slides[1].SlideID);
+        expect(imported.Slides[0].Layout).toBe('BigNumber');
+        d.Slides[0].Title = 'Source edit';
+        const patched = engine.PatchDeckPptxBytes(bytes, d);
+        expect(engine.ImportDeckFromPptxBytes(patched.Bytes).Slides.map(s => s.Title)).toEqual(['Profit', 'Source edit']);
+    });
+
+    it('reads native show="0" and synchronizes visibility metadata in both directions', () => {
+        const d = engine.CreateDefaultDeck();
+        d.Slides = [engine.CreateSlide('TitleAndBody')];
+        const original = engine.ExportDeckToPptxBytes(d);
+        d.Slides[0].Hidden = true;
+        const patched = engine.PatchDeckPptxBytes(original, d, { IncludeHiddenSlides: true });
+        expect(engine.ImportDeckFromPptxBytes(patched.Bytes).Slides[0].Hidden).toBe(true);
+        const files = ExtractSafeZipArchive(patched.Bytes);
+        expect(new TextDecoder().decode(files.get('docProps/custom.xml'))).toMatch(/Hidden(?:&quot;|"):true/);
+        const k = 'ppt/slides/slide1.xml';
+        files.set(k, new TextEncoder().encode(new TextDecoder().decode(files.get(k)).replace(' show="0"', '')));
+        const shown = BuildSafeZipArchive([...files].map(([Name, Data]) => ({ Name, Data })));
+        expect(engine.ImportDeckFromPptxBytes(shown).Slides[0].Hidden).toBe(false);
+    });
+});
+
+describe('M05 native list import', () => {
+    it.each(['1. one\n2. two\n   - child\n3. three', '7. seven\n8. eight\n   - child\n9. nine',
+        '\\*literal\\* and \\[no link\\]'])('retains Markdown hierarchy and literal text in %s', source => {
+        const d = engine.CreateDefaultDeck();
+        d.Slides = [engine.CreateSlide('TitleAndBody')];
+        d.Slides[0].Regions[0].MarkdownContent = source;
+        const imported = engine.ImportDeckFromPptxBytes(engine.ExportDeckToPptxBytes(d));
+        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe(source);
+    });
+});
+
+describe('M05 native automatic numbering', () => {
+    it('continues missing startAt after nested bullets and escapes a heading-like native run', () => {
+        const d = engine.CreateDefaultDeck();
+        d.Slides = [engine.CreateSlide('TitleAndBody')];
+        const source = '10. ten\n    - child\n11. eleven\n\n\\## literal';
+        d.Slides[0].Regions[0].MarkdownContent = source;
+        const files = ExtractSafeZipArchive(engine.ExportDeckToPptxBytes(d));
+        const k = 'ppt/slides/slide1.xml';
+        const xml = new TextDecoder().decode(files.get(k)).replace(' startAt="11"', '');
+        files.set(k, new TextEncoder().encode(xml));
+        const bytes = BuildSafeZipArchive([...files].map(([Name, Data]) => ({ Name, Data })));
+        const imported = engine.ImportDeckFromPptxBytes(bytes);
+        expect(imported.Slides[0].Regions[0].MarkdownContent).toBe(source.replace('\n\n', '\n'));
+    });
+});

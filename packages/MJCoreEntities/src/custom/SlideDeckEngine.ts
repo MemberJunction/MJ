@@ -15,6 +15,7 @@ import {
     SLIDE_DECK_THEME_PRESETS as CORE_SLIDE_DECK_THEME_PRESETS,
     SLIDE_LAYOUT_CATALOG as CORE_SLIDE_LAYOUT_CATALOG,
     SlideDeckEngine as CoreSlideDeckEngine,
+    SlideIdentityErrors,
     VerifyAndProjectFrozenBlockForExport as CoreVerifyAndProjectFrozenBlockForExport,
     type DocumentBlockExecutionResult,
     type DocumentBlockSpec,
@@ -144,6 +145,12 @@ export class SlideDeckEngine extends CoreSlideDeckEngine {
             return instance;
         }
         return new SlideDeckEngine();
+    }
+
+    /** Guard both hydration and serialization of identity-keyed collaboration maps. */
+    public AssertUniqueSlideIdentities(slides: readonly SlideSpec[]): void {
+        const errors = SlideIdentityErrors(slides);
+        if (errors.length) throw new Error(errors.join('. '));
     }
 
     public override RenderPrintHtml(

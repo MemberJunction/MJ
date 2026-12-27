@@ -120,11 +120,11 @@ import {
 import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
-  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, PrepareSlideDeckForExport,
+  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, MapSlideRegionBlocks, PrepareSlideDeckForExport,
   SlideBlockOccurrenceKey, ResolveSlideAxisLabels, ComputeImageFrames, type SlideSceneOptions,
   BuildSlideRenderPlan, BuildSlideChartModel, ComputeMetricFrames, PlanSlideRepairs,
   RenderSlideChartHtml, RenderSlideDecoration, RenderSlideMarkdownHtml, SlideCssTokens,
-  EscapeMarkdownTableCell, GetSlideMarkdownBreaks, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
+  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
 } from '@memberjunction/artifacts-core';
 import { FitSlideSceneGroups, ObserveStage, ToLogicalCoordinates, type SlideFitResult } from '@memberjunction/artifacts-core/dom';
 import { EnsureSlideSceneStyles } from '../slides/slide-miniature.component';
@@ -147,9 +147,16 @@ import {
   type SlidesContextMenuZone,
 } from './context-menus/slides-context-menu.helper';
 
-/**
- * Workspace mode for the MJ Slides (`Presentation`) artifact editor (`§ 5`).
- */
+type EditableTableSource = ReturnType<typeof GetSlideMarkdownTableSources>[number] & { Rendered: HTMLTableElement };
+
+interface SlideInlineEdit {
+  SlideID: string;
+  Field: 'Title' | 'Subtitle' | 'MarkdownContent' | 'BigNumberValue' | 'BigNumberLabel' | 'BigNumberDelta' | 'QuoteAttribution';
+  RegionID?: string;
+  Editor: HTMLElement;
+}
+
+/** Workspace mode for the MJ Slides (`Presentation`) artifact editor. */
 export type SlideWorkspaceMode = 'edit' | 'present' | 'presenter' | 'source' | 'diff';
 
 /**
@@ -718,7 +725,7 @@ export interface ResolvedSlidesToolbarItem {
         </div>
         @if (ShowDriftComparePopover) {
           <div class="mj-slides-drift-popover" data-testid="slides-nw1-drift-popover">
-            @for (item of ActiveSlideDriftSummaries; track item.BlockID) {
+            @for (item of ActiveSlideDriftSummaries; track item.RegionID + ':' + item.BlockID) {
               <div class="mj-slides-drift-row" [attr.data-has-drift]="item.HasDrift ? 'true' : 'false'">
                 <div class="mj-slides-drift-row-title">
                   <strong>{{ item.BlockTitle }}</strong>
@@ -1045,7 +1052,7 @@ export interface ResolvedSlidesToolbarItem {
                           [class.mj-bleed]="IsBleed"
                           [attr.data-slide-id]="plan.SlideID" [attr.data-regions]="plan.Slide.Regions.length"
                           [attr.data-mode]="WorkspaceMode" [style]="SceneStyle"
-                          (compositionstart)="Composing = true" (compositionend)="OnCompositionEnd()"
+                          (compositionstart)="OnCompositionStart($event)" (compositionend)="OnCompositionEnd()"
                           (focusout)="ScheduleFit()"
                           [attr.data-layout]="DisplayedSlide.Layout"
                           [attr.data-aspect-ratio]="ActiveDeckForDisplay.AspectRatio"
@@ -1127,7 +1134,7 @@ export interface ResolvedSlidesToolbarItem {
                                 class="mj-slide-title-editable"
                                 [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
                                 (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'title')"
-                                (input)="OnSlideContentEditableInput($event)"
+                                data-slide-field="Title" (input)="OnSlideContentEditableInput($event)"
                                 (blur)="OnInlineSlideTitleBlur($event, DisplayedSlide.SlideID)"
                                 (keydown.enter)="OnInlineHeadingEnter($event)"
                                 data-placeholder="Slide Title"
@@ -1143,7 +1150,7 @@ export interface ResolvedSlidesToolbarItem {
                                 [attr.data-fit-box]="geometry.Subtitle ? 'subtitle' : null"
                                 [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
                                 (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'subtitle')"
-                                (input)="OnSlideContentEditableInput($event)"
+                                data-slide-field="Subtitle" (input)="OnSlideContentEditableInput($event)"
                                 (blur)="OnInlineSlideSubtitleBlur($event, DisplayedSlide.SlideID)"
                                 (keydown.enter)="OnInlineHeadingEnter($event)"
                                 data-placeholder="Add slide subtitle..."
@@ -1496,7 +1503,7 @@ export interface ResolvedSlidesToolbarItem {
                                       class="mj-placed mj-value mj-slide-big-number-value" data-fit-box="value"
                                       [style]="Bounds(metric.Value, placement.Bounds)" [style.--value-size]="metric.ValuePx + 'px'"
                                       [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                      (input)="OnSlideContentEditableInput($event)"
+                                      data-slide-field="BigNumberValue" (input)="OnSlideContentEditableInput($event)"
                                       (blur)="OnBigNumberFieldBlur(region, 'value', $event, DisplayedSlide.SlideID)"
                                       data-placeholder="0%"
                                       [attr.data-testid]="'editable-big-number-value-' + region.RegionID"
@@ -1505,7 +1512,7 @@ export interface ResolvedSlidesToolbarItem {
                                       class="mj-placed mj-metric-label mj-slide-big-number-label" data-fit-box="label"
                                       [style]="Bounds(metric.Label, placement.Bounds)"
                                       [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                      (input)="OnSlideContentEditableInput($event)"
+                                      data-slide-field="BigNumberLabel" (input)="OnSlideContentEditableInput($event)"
                                       (blur)="OnBigNumberFieldBlur(region, 'label', $event, DisplayedSlide.SlideID)"
                                       data-placeholder="Key Performance Indicator"
                                     >{{ region.BigNumberLabel || (CanEditRegion(region) ? '' : region.Label) }}</div>
@@ -1513,7 +1520,7 @@ export interface ResolvedSlidesToolbarItem {
                                       <div class="mj-placed mj-trend" data-fit-box="delta" [style]="Bounds(metric.Delta, placement.Bounds)">
                                       <span class="mj-delta mj-slide-big-number-delta" [class.mj-down]="IsNegative(region.BigNumberDelta)"
                                         [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                        (input)="OnSlideContentEditableInput($event)"
+                                        data-slide-field="BigNumberDelta" (input)="OnSlideContentEditableInput($event)"
                                         (blur)="OnBigNumberFieldBlur(region, 'delta', $event, DisplayedSlide.SlideID)"
                                         data-placeholder="+0% YoY"
                                       >{{ region.BigNumberDelta || '' }}</span></div>
@@ -1523,7 +1530,7 @@ export interface ResolvedSlidesToolbarItem {
                                       (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
                                       [attr.contenteditable]="CanEditRegion(region)" [innerHTML]="RegionHtml[idx]"
                                       [attr.data-testid]="'editable-region-content-' + region.RegionID"
-                                      (input)="OnSlideContentEditableInput($event, region.RegionID)" (blur)="OnInlineRegionContentBlur(region, $event, plan.SlideID)"></div>
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)" (blur)="OnInlineRegionContentBlur(region, $event, plan.SlideID)"></div>
                                   </div>
                                 } @else if (region.Kind === 'quote') {
                                   <blockquote class="mj-slide-quote-region">
@@ -1531,7 +1538,7 @@ export interface ResolvedSlidesToolbarItem {
                                       (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
                                       class="mj-slide-quote-text deck-markdown" [innerHTML]="RegionHtml[idx]"
                                       [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                      (input)="OnSlideContentEditableInput($event, region.RegionID)"
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)"
                                       (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
                                       data-placeholder="Enter executive quote..."
                                       [attr.data-testid]="'editable-region-content-' + region.RegionID"
@@ -1539,7 +1546,7 @@ export interface ResolvedSlidesToolbarItem {
                                     <cite
                                       class="mj-slide-quote-cite"
                                       [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                      (input)="OnSlideContentEditableInput($event)"
+                                      data-slide-field="QuoteAttribution" (input)="OnSlideContentEditableInput($event)"
                                       (blur)="OnQuoteAttributionBlur(region, $event, DisplayedSlide.SlideID)"
                                       data-placeholder="Executive Sponsor"
                                     >{{ region.QuoteAttribution || '' }}</cite>
@@ -1634,7 +1641,7 @@ export interface ResolvedSlidesToolbarItem {
                                       [class.callout-box]="region.Kind === 'callout'"
                                       [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
                                       (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
-                                      (input)="OnSlideContentEditableInput($event, region.RegionID)"
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)"
                                       (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
                                       [innerHTML]="RegionHtml[idx]"
                                       data-placeholder="Click to add slide content..."
@@ -4573,7 +4580,7 @@ export class SlideDeckArtifactViewerComponent
     this.markupSlideID = plan.SlideID;
     this.regionMarkup = [];
     this.RegionHtml = plan.Markdown.map((nodes, i) => {
-      const html = RenderSlideMarkdownHtml(nodes, { NumericColumns: slide.Regions[i].Visual?.NumericColumns });
+      const html = RenderSlideMarkdownHtml(nodes, { NumericColumns: slide.Regions[i].Visual?.NumericColumns, TrackTableCells: true });
       this.regionMarkup.push(html);
       // Preserve the selection when a remote note or unrelated slide changes during typing.
       if (previousMarkup[i] === html) return this.RegionHtml[i];
@@ -4716,7 +4723,6 @@ export class SlideDeckArtifactViewerComponent
     this.fitFrame = undefined;
     this.boundStage = undefined;
     this.fittedPlan = undefined;
-    this.Composing = false;
   }
 
   public ScheduleFit(): void {
@@ -4824,12 +4830,7 @@ export class SlideDeckArtifactViewerComponent
     const slides = [...this.Deck.Slides];
     slides.splice(this.ActiveSlideIndex, 1, ...repair.Slides);
     const proposed = { ...this.Deck, Slides: slides.map((slide, index) => ({ ...slide, SlideNumber: index + 1 })) };
-    const violation = this.findDeckLockViolation(this.Deck, proposed);
-    if (violation) {
-      this.StatusBannerMessage = violation;
-      this.cdr.markForCheck();
-      return;
-    }
+    if (!this.canApplyStructure(proposed)) return;
 
     // The session publishes the reconstructed deck synchronously through ContentChanged$.
     // Avoid assigning the proposal here, as another client may have changed unrelated slides.
@@ -5068,39 +5069,59 @@ export class SlideDeckArtifactViewerComponent
   public ShowDriftComparePopover = false;
   public IsCheckingSlideDrift = false;
   private readonly driftLiveResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
-  private hasUncommittedDomInput = false;
-
-  private pendingEditor?: HTMLElement;
+  private readonly pendingEditors = new Map<HTMLElement, SlideInlineEdit>();
   private readonly dirtyRegionIds = new Set<string>();
+  private compositionTarget?: SlideInlineEdit;
   private deferredCollaborationContent?: string;
 
+  private captureEditor(editor: HTMLElement): SlideInlineEdit | undefined {
+    const SlideID = editor.closest<HTMLElement>('[data-slide-id]')?.dataset.slideId ?? this.editingSlideId ?? this.ActiveSlideID;
+    const RegionID = editor.closest<HTMLElement>('[data-region-id]')?.dataset.regionId;
+    const Field = editor.dataset.slideField ?? (editor.dataset.testid === 'editable-slide-title' ? 'Title' : undefined);
+    switch (Field) {
+      case 'Title': case 'Subtitle': case 'MarkdownContent': case 'QuoteAttribution':
+      case 'BigNumberValue': case 'BigNumberLabel': case 'BigNumberDelta':
+        return { SlideID, Field, RegionID, Editor: editor };
+      default: return;
+    }
+  }
+
+  public OnCompositionStart(event: CompositionEvent): void {
+    const editor = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-slide-field]') : null;
+    if (!editor || this.Composing) return;
+    this.compositionTarget = this.captureEditor(editor);
+    this.Composing = !!this.compositionTarget;
+    this.presentationRequest++;
+  }
+
   public OnCompositionEnd(): void {
+    const target = this.compositionTarget;
+    this.compositionTarget = undefined;
     this.Composing = false;
     const deferred = this.deferredCollaborationContent;
     this.deferredCollaborationContent = undefined;
-    if (deferred) {
-      // Rebase on the latest peer state while the finalized editor DOM is still mounted.
-      this.receiveSessionContent(deferred);
-      this.flushPendingEdits();
-    }
+    // Rebase first, but never derive the destination from the new active selection.
+    if (deferred) this.receiveSessionContent(deferred);
+    if (target) this.commitEditor(target);
     this.ScheduleFit();
   }
 
   public OnSlideContentEditableInput(event?: Event, regionId?: string): void {
-    this.pendingEditor = event?.currentTarget instanceof HTMLElement ? event.currentTarget :
-      event?.target instanceof HTMLElement ? event.target : undefined;
-    if (regionId) this.dirtyRegionIds.add(regionId);
-    if (!this.hasUncommittedDomInput) {
-      this.hasUncommittedDomInput = true;
-      this.cdr.markForCheck();
-    }
+    const stage = this.activeStageRef?.nativeElement;
+    const editor = event?.currentTarget instanceof HTMLElement ? event.currentTarget :
+      event?.target instanceof HTMLElement ? event.target :
+      !regionId ? stage?.querySelector<HTMLElement>('[data-testid="editable-slide-title"]') : undefined;
+    const edit = editor && (this.compositionTarget?.Editor === editor ? this.compositionTarget : this.captureEditor(editor));
+    if (edit) this.pendingEditors.set(edit.Editor, edit);
+    else if (regionId) this.dirtyRegionIds.add(regionId);
+    this.cdr.markForCheck();
   }
 
   public get HasUnsavedChanges(): boolean {
     if (this.IsHistoricalVersion) {
       return false;
     }
-    if (this.hasUncommittedDomInput || this.isRawJsonDirty) {
+    if (this.pendingEditors.size || this.dirtyRegionIds.size || this.isRawJsonDirty) {
       return true;
     }
     if (!this.lastSavedComparableDeckJson) {
@@ -5605,7 +5626,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public UndoDeck(): void {
-    if (!this.CanUndo || !this.session) {
+    if (this.Composing || !this.CanUndo || !this.session) {
       return;
     }
     if (this.session.Undo()) {
@@ -5614,7 +5635,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public RedoDeck(): void {
-    if (!this.CanRedo || !this.session) {
+    if (this.Composing || !this.CanRedo || !this.session) {
       return;
     }
     if (this.session.Redo()) {
@@ -5929,7 +5950,7 @@ export class SlideDeckArtifactViewerComponent
         await Promise.all(pending);
         if (this.presentationRequest !== request || this.isComponentDestroyed) return;
       }
-      if (!this.CanDisplay || scope !== this.SceneScope || !this.freezePresentation()) return;
+      if (this.Composing || !this.CanDisplay || scope !== this.SceneScope || !this.freezePresentation()) return;
       this.PresentationRefreshCount = 0;
       this.PresentationFrozenAt = new Date();
       this.CurrentRevealStep = 0;
@@ -5970,6 +5991,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ExitPresentationMode(): void {
+    if (this.Composing) return;
     this.presentationRequest++;
     this.stopPresenterTimer();
     if (this.PresentationFrozenDeck && !this.pageIndex(this.Deck).has(this.ActiveSlideID)) {
@@ -6101,64 +6123,46 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private flushPendingEdits(): void {
-    const hostEl = this.activeStageRef?.nativeElement;
-    if (!hostEl || !this.hasUncommittedDomInput || this.Composing) return;
-    const targetSlideId = this.editingSlideId ?? this.ActiveSlide?.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide || (hostEl.dataset.slideId && hostEl.dataset.slideId !== targetSlideId)) return;
-
-    const activeEl = hostEl.ownerDocument?.activeElement;
-    if (activeEl instanceof HTMLElement && hostEl.contains(activeEl) && activeEl.isContentEditable) {
-      activeEl.blur();
+    if (this.Composing) return;
+    for (const edit of [...this.pendingEditors.values()]) {
+      this.commitEditor(edit);
     }
+  }
 
-    if (!this.IsEditable || this.WorkspaceMode !== 'edit') {
+  private completeBlur(event: FocusEvent, field: SlideInlineEdit['Field'], slideId?: string, regionId?: string): void {
+    if (this.Composing || !(event.target instanceof HTMLElement)) return;
+    const editor = event.target;
+    const edit = this.pendingEditors.get(editor);
+    // Detached programmatic editors can signal input by region ID without a DOM event target.
+    if (edit) this.commitEditor(edit);
+    else if (regionId && this.dirtyRegionIds.delete(regionId)) {
+      this.commitEditor({ Editor: editor, Field: field, SlideID: slideId ?? this.editingSlideId ?? this.ActiveSlideID, RegionID: regionId });
+    }
+  }
+
+  /** Complete bookkeeping even for a no-op, reverted edit or remotely removed destination. */
+  private commitEditor(edit: SlideInlineEdit): void {
+    const { SlideID, Field, RegionID, Editor } = edit;
+    this.pendingEditors.delete(Editor);
+    this.editingSlideId = null;
+    this.cdr.markForCheck();
+    if (!this.IsEditable || this.WorkspaceMode !== 'edit') return;
+    const slide = this.Deck.Slides.find(item => item.SlideID === SlideID);
+    if (!slide) return;
+    const text = (Editor.innerText ?? Editor.textContent ?? '').trim();
+    if (Field === 'Title' || Field === 'Subtitle') {
+      if (text !== (slide[Field] ?? '') && (text || Field === 'Subtitle')) {
+        this.applySingleSlideMetadataPatch(SlideID, { [Field]: text });
+      }
       return;
     }
-
-    // Only serialize the edited node. A rendered table or a formatted metric elsewhere
-    // on the same page must never round-trip through an unrelated title edit.
-    const edited = this.pendingEditor;
-    this.pendingEditor = undefined;
-    const titleEl = hostEl.querySelector<HTMLElement>('[data-testid="editable-slide-title"]');
-    if (titleEl && (!edited || edited === titleEl)) {
-      const nextTitle = (titleEl.innerText ?? titleEl.textContent ?? '').trim();
-      if (nextTitle && nextTitle !== targetSlide.Title) {
-        this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Title: nextTitle });
-      }
+    const region = slide.Regions.find(item => item.RegionID === RegionID);
+    if (!region) return;
+    const value = Field === 'MarkdownContent' ? this.convertEditableRegionDomToMarkdown(Editor, region) :
+      Field === 'QuoteAttribution' ? text.replace(/^—\s*/, '') : text;
+    if (value !== (region[Field] ?? '')) {
+      this.applySingleSlideRegionPatch(SlideID, { RegionID: region.RegionID, [Field]: value });
     }
-
-    const subtitleEl = hostEl.querySelector<HTMLElement>('[data-testid="editable-slide-subtitle"]');
-    if (subtitleEl && (!edited || edited === subtitleEl)) {
-      const nextSub = (subtitleEl.innerText ?? subtitleEl.textContent ?? '').trim();
-      if (nextSub !== (targetSlide.Subtitle ?? '')) {
-        this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Subtitle: nextSub });
-      }
-    }
-
-    for (const region of targetSlide.Regions) {
-      if (region.Kind === 'big-number') {
-        const valEl = hostEl.querySelector<HTMLElement>(
-          `[data-testid="editable-big-number-value-${region.RegionID}"]`,
-        );
-        if (valEl && (!edited || edited === valEl)) {
-          const valText = (valEl.innerText ?? valEl.textContent ?? '').trim();
-          if (valText !== (region.BigNumberValue ?? '')) {
-            this.applySingleSlideRegionPatch(targetSlide.SlideID, {
-              RegionID: region.RegionID,
-              BigNumberValue: valText,
-            });
-          }
-        }
-      }
-      if (this.dirtyRegionIds.has(region.RegionID)) {
-        const editor = Array.from(hostEl.querySelectorAll<HTMLElement>('[data-testid^="editable-region-content-"]'))
-          .find(node => node.dataset.testid === 'editable-region-content-' + region.RegionID);
-        if (editor) this.commitEditableRegion(targetSlideId, region, editor);
-      }
-    }
-    this.hasUncommittedDomInput = false;
-    this.editingSlideId = null;
   }
 
   public PrevSlide(): void {
@@ -6204,6 +6208,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public CycleActiveSlideTransition(): void {
+    if (this.Composing) return;
     const transitions: ReadonlyArray<SlideTransitionKind> = ['none', 'fade', 'slide', 'zoom'];
     const current = this.ActiveSlide.Transition || 'fade';
     const next = transitions[(transitions.indexOf(current) + 1) % transitions.length];
@@ -6301,6 +6306,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ExecuteSlidePaletteCommand(commandId: string): void {
+    if (this.Composing) return;
     if (commandId === 'present') {
       this.SetWorkspaceMode('present');
       return;
@@ -6343,7 +6349,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnPolishActiveSlide(): void {
-    if (!this.IsEditable || !this.CanEditSlideElements) {
+    if (this.Composing || !this.IsEditable || !this.CanEditSlideElements) {
       return;
     }
     this.flushPendingEdits();
@@ -6373,7 +6379,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnChangeActiveSlideTransition(transition: SlideTransitionKind): void {
-    if (!this.CanEditSlideElements) {
+    if (this.Composing || !this.CanEditSlideElements) {
       return;
     }
     this.applySingleSlideMetadataPatch(this.ActiveSlide.SlideID, { Transition: transition });
@@ -6420,49 +6426,11 @@ export class SlideDeckArtifactViewerComponent
    * Adds a new slide right after the currently active slide and syncs via Yjs (`Accept #1`).
    */
   public OnAddSlide(layout: SlideLayoutKind = 'TitleAndBody'): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const insertIdx = this.ActiveSlideIndex + 1;
-    const { Deck: updatedDeck, AddedSlide } = SlideDeckEngine.Instance.AddSlide(this.Deck, {
-      Layout: layout,
-      Title: `Slide ${this.Deck.Slides.length + 1}: Strategic Overview`,
-      Subtitle: 'Click to edit subtitle or choose a layout',
-      InsertAtIndex: insertIdx,
-    });
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = AddedSlide.SlideID;
-    this.FocusedRegionID = AddedSlide.Regions[0]?.RegionID ?? 'main';
-
-    if (this.session) {
-      this.session.UpdateSlideInDeck(AddedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.InsertSlideAfter(layout);
   }
 
   public OnDuplicateActiveSlide(): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const { Deck: updatedDeck, DuplicatedSlide } = SlideDeckEngine.Instance.DuplicateSlide(
-      this.Deck,
-      this.ActiveSlide.SlideID,
-    );
-    if (!DuplicatedSlide) {
-      return;
-    }
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = DuplicatedSlide.SlideID;
-    if (this.session) {
-      this.session.UpdateSlideInDeck(DuplicatedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.DuplicateSlideById(this.ActiveSlide.SlideID);
   }
 
   public OnDeleteActiveSlide(): void {
@@ -6500,14 +6468,18 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnMoveSlide(slideId: string, delta: -1 | 1): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
-    this.Deck = SlideDeckEngine.Instance.MoveSlide(this.Deck, slideId, delta);
-    this.session?.ReorderSlidesInDeck(
-      this.Deck.Slides.map((s) => s.SlideID),
-      this.Deck,
-    );
+    this.flushPendingEdits();
+    this.commitSlideOrder(SlideDeckEngine.Instance.MoveSlide(this.Deck, slideId, delta));
+  }
+
+  private commitSlideOrder(proposed: SlideDeckSpec, focusSlideID?: string): void {
+    if (!this.canApplyStructure(proposed)) return;
+    this.Deck = proposed;
+    if (focusSlideID) this.SelectSlide(focusSlideID);
+    this.session?.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }
@@ -6674,6 +6646,7 @@ export class SlideDeckArtifactViewerComponent
    * Executes a selected context menu command dispatched by `<mj-context-menu>`.
    */
   public OnSlidesContextMenuCommand(command: SlidesContextMenuCommand): void {
+    if (this.Composing) return;
     this.ContextMenuOpen = false;
     this.ContextMenuItems = [];
 
@@ -6876,9 +6849,8 @@ export class SlideDeckArtifactViewerComponent
    * Inserts a new slide immediately after `afterSlideId` (or after the active slide).
    */
   public InsertSlideAfter(layout: SlideLayoutKind = 'TitleAndBody', afterSlideId?: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const afterIdx = afterSlideId
       ? this.Deck.Slides.findIndex((s) => s.SlideID === afterSlideId)
       : this.ActiveSlideIndex;
@@ -6889,15 +6861,16 @@ export class SlideDeckArtifactViewerComponent
       Subtitle: 'Click to edit subtitle or choose a layout',
       InsertAtIndex: insertIdx,
     });
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = AddedSlide.SlideID;
-    this.FocusedRegionID = AddedSlide.Regions[0]?.RegionID ?? 'main';
+    this.commitInsertedSlide(updatedDeck, AddedSlide);
+  }
 
-    if (this.session) {
-      this.session.UpdateSlideInDeck(AddedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
+  private commitInsertedSlide(proposed: SlideDeckSpec, added: SlideSpec): void {
+    if (!this.canApplyStructure(proposed)) return;
+    this.Deck = proposed;
+    this.ActiveSlideID = added.SlideID;
+    this.FocusedRegionID = added.Regions[0]?.RegionID ?? 'main';
+    this.session?.UpdateSlideInDeck(added, proposed);
+    this.session?.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }
@@ -6906,60 +6879,28 @@ export class SlideDeckArtifactViewerComponent
    * Duplicates the specified slide and focuses the copy.
    */
   public DuplicateSlideById(slideId: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const { Deck: updatedDeck, DuplicatedSlide } = SlideDeckEngine.Instance.DuplicateSlide(
       this.Deck,
       slideId,
     );
-    if (!DuplicatedSlide) {
-      return;
-    }
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = DuplicatedSlide.SlideID;
-    this.FocusedRegionID = DuplicatedSlide.Regions[0]?.RegionID ?? 'main';
-    if (this.session) {
-      this.session.UpdateSlideInDeck(DuplicatedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    if (DuplicatedSlide) this.commitInsertedSlide(updatedDeck, DuplicatedSlide);
   }
 
   /**
    * Deletes `slideId` when more than one slide exists and the actor may edit the slide.
    */
   public DeleteSlideById(slideId: string): void {
-    if (!this.IsEditable || this.Deck.Slides.length <= 1) {
-      return;
-    }
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
-    const userId = this.getSafeCurrentUser()?.ID ?? null;
-    const ownerId = this.resolveArtifactOwnerUserId(userId);
-    if (targetSlide) {
-      const check = SlideDeckEngine.Instance.CanActorEditSlide(
-        targetSlide,
-        userId,
-        ownerId,
-        this.IsEditable,
-      );
-      if (!check.Allowed) {
-        this.StatusBannerMessage = check.Reason || 'This slide is locked.';
-        this.cdr.markForCheck();
-        return;
-      }
-    }
-    const targetIdx = this.Deck.Slides.findIndex((s) => s.SlideID === slideId);
-    const { Deck: updatedDeck, Deleted } = SlideDeckEngine.Instance.DeleteSlide(this.Deck, slideId, {
-      ActorUserID: userId,
-      OwnerUserID: ownerId,
-      IsEditor: this.IsEditable,
-    });
-    if (!Deleted) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable || this.Deck.Slides.length <= 1) return;
+    this.flushPendingEdits();
+    const targetIdx = this.Deck.Slides.findIndex(slide => slide.SlideID === slideId);
+    if (targetIdx < 0) return;
+    // Validate before DeleteSlide enforces its narrower slide and region lock contract by throwing.
+    const remaining = this.Deck.Slides.filter((_, index) => index !== targetIdx);
+    if (!this.canApplyStructure({ ...this.Deck, Slides: remaining })) return;
+    const { Deck: updatedDeck, Deleted } = SlideDeckEngine.Instance.DeleteSlide(this.Deck, slideId, this.buildLockContext());
+    if (!Deleted) return;
     this.Deck = updatedDeck;
     if (this.ActiveSlideID === slideId || !this.Deck.Slides.some((s) => s.SlideID === this.ActiveSlideID)) {
       const fallbackIdx = Math.min(Math.max(targetIdx, 0), this.Deck.Slides.length - 1);
@@ -6976,9 +6917,8 @@ export class SlideDeckArtifactViewerComponent
    * Moves `slideId` directly to the beginning (`start`) or end (`end`) of the deck.
    */
   public MoveSlideToEdge(slideId: string, edge: 'start' | 'end'): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const slides = this.Deck.Slides;
     const currentIdx = slides.findIndex((s) => s.SlideID === slideId);
     if (currentIdx < 0) {
@@ -6989,20 +6929,15 @@ export class SlideDeckArtifactViewerComponent
     }
     const remainingIds = slides.filter((s) => s.SlideID !== slideId).map((s) => s.SlideID);
     const orderedSlideIds = edge === 'start' ? [slideId, ...remainingIds] : [...remainingIds, slideId];
-    this.Deck = SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds);
-    this.SelectSlide(slideId);
-    this.session?.ReorderSlidesInDeck(orderedSlideIds, this.Deck);
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.commitSlideOrder(SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds), slideId);
   }
 
   /**
    * Changes the layout of a specific slide (selecting it if not already active).
    */
   public ChangeSlideLayoutById(slideId: string, newLayout: SlideLayoutKind): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const userId = this.getSafeCurrentUser()?.ID ?? null;
     const ownerId = this.resolveArtifactOwnerUserId(userId);
@@ -7047,7 +6982,7 @@ export class SlideDeckArtifactViewerComponent
    * Sets the slide transition (`none`, `fade`, or `slide`) on `slideId`.
    */
   public SetSlideTransition(slideId: string, transition: SlideTransitionKind): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.applySingleSlideMetadataPatch(slideId, { Transition: transition });
@@ -7057,7 +6992,7 @@ export class SlideDeckArtifactViewerComponent
    * Toggles `SlideSpec.Hidden` so the slide shows a skip badge in Studio and is skipped in Presentation Mode.
    */
   public ToggleSlideHidden(slideId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const target = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -7071,6 +7006,7 @@ export class SlideDeckArtifactViewerComponent
    * Toggles the lock state of a specific slide by ID.
    */
   public ToggleSlideLockById(slideId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     this.ToggleCurrentSlideLock();
   }
@@ -7079,6 +7015,7 @@ export class SlideDeckArtifactViewerComponent
    * Selects `slideId` and focuses the speaker notes textarea.
    */
   public FocusSpeakerNotesForSlide(slideId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     this.notesPreference = true;
     const hostEl = this.hostElRef?.nativeElement ?? this.captureHostElementRef?.nativeElement ?? null;
@@ -7127,7 +7064,7 @@ export class SlideDeckArtifactViewerComponent
     regionId: string,
     preset: 'text' | 'bullets' | 'live-view' | 'sheet-chart' | 'whiteboard',
   ): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.SelectSlide(slideId);
@@ -7175,6 +7112,7 @@ export class SlideDeckArtifactViewerComponent
    * Focuses the inline contenteditable surface inside `regionId`.
    */
   public FocusRegionInlineEditor(slideId: string, regionId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     this.FocusedRegionID = regionId;
     this.cdr.detectChanges();
@@ -7203,7 +7141,7 @@ export class SlideDeckArtifactViewerComponent
    * Copies `regionId` into the region clipboard and clears the original region.
    */
   public CutSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -7233,7 +7171,7 @@ export class SlideDeckArtifactViewerComponent
    * Inserts a duplicate copy of `regionId` directly after the source region on `slideId`.
    */
   public DuplicateSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -7263,7 +7201,7 @@ export class SlideDeckArtifactViewerComponent
       duplicatedRegion,
       ...slide.Regions.slice(idx + 1),
     ];
-    this.commitSlideRegionsOrder(slideId, nextRegions);
+    if (!this.commitSlideRegionsOrder(slideId, nextRegions)) return;
     this.FocusedRegionID = duplicatedRegion.RegionID;
     this.cdr.markForCheck();
   }
@@ -7272,7 +7210,7 @@ export class SlideDeckArtifactViewerComponent
    * Pastes `copiedSlideRegionSpec` content into `regionId` on `slideId`.
    */
   public PasteIntoSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable || !this.copiedSlideRegionSpec) {
+    if (this.Composing || !this.IsEditable || !this.copiedSlideRegionSpec) {
       return;
     }
     const copied = this.cloneRegionSpec(this.copiedSlideRegionSpec);
@@ -7288,7 +7226,7 @@ export class SlideDeckArtifactViewerComponent
       CalloutTone: copied.CalloutTone,
       ImageUrl: copied.ImageUrl,
       ImageAlt: copied.ImageAlt,
-    });
+    }, { ReplaceContent: true });
     this.FocusedRegionID = regionId;
   }
 
@@ -7296,7 +7234,7 @@ export class SlideDeckArtifactViewerComponent
    * Swaps `regionId` earlier (`-1`) or later (`+1`) within `slideId.Regions`.
    */
   public SwapSlideRegion(slideId: string, regionId: string, delta: -1 | 1): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -7345,7 +7283,7 @@ export class SlideDeckArtifactViewerComponent
    * Resets `regionId` on `slideId` to an empty `rich-text` region while preserving its slot metadata.
    */
   public ClearSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.oleEditingRegionIds.delete(regionId);
@@ -7353,21 +7291,14 @@ export class SlideDeckArtifactViewerComponent
       RegionID: regionId,
       Kind: 'rich-text',
       MarkdownContent: '',
-      BlockSpec: undefined,
-      BigNumberValue: undefined,
-      BigNumberLabel: undefined,
-      BigNumberDelta: undefined,
-      QuoteAttribution: undefined,
-      CalloutTone: undefined,
-      ImageUrl: undefined,
-      ImageAlt: undefined,
-    });
+    }, { ReplaceContent: true });
   }
 
   /**
    * Toggles the lock state of `regionId` on `slideId`.
    */
   public ToggleRegionLockById(slideId: string, regionId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const region = slide?.Regions.find((r) => r.RegionID === regionId);
@@ -7416,7 +7347,7 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  private commitSlideRegionsOrder(slideId: string, nextRegions: SlideRegionSpec[]): void {
+  private commitSlideRegionsOrder(slideId: string, nextRegions: SlideRegionSpec[]): boolean {
     let updatedSlide: SlideSpec | null = null;
     const nextSlides = this.Deck.Slides.map((s) => {
       if (s.SlideID !== slideId) {
@@ -7426,37 +7357,22 @@ export class SlideDeckArtifactViewerComponent
       return updatedSlide;
     });
     if (!updatedSlide) {
-      return;
+      return false;
     }
-    this.Deck = {
-      ...this.Deck,
-      Slides: nextSlides,
-      UpdatedAt: new Date().toISOString(),
-    };
+    const proposed = { ...this.Deck, Slides: nextSlides, UpdatedAt: new Date().toISOString() };
+    if (!this.canApplyStructure(proposed)) return false;
+    this.Deck = proposed;
     this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
+    return true;
   }
 
   private cloneRegionSpec(region: SlideRegionSpec): SlideRegionSpec {
-    let clonedBlock: DocumentBlockSpec | undefined;
-    if (region.BlockSpec) {
-      const parsed = SafeJSONParse<DocumentBlockSpec>(JSON.stringify(region.BlockSpec));
-      const baseBlock: DocumentBlockSpec = parsed ?? { ...region.BlockSpec };
-      clonedBlock = {
-        ...baseBlock,
-        BlockID: generateSlideBlockUuid(),
-      };
-    }
-    const nextMarkdown =
-      clonedBlock && (region.Kind === 'mj-block' || (region.MarkdownContent ?? '').includes(':::mj-block'))
-        ? DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(clonedBlock)
-        : region.MarkdownContent;
-    return {
-      ...region,
-      MarkdownContent: nextMarkdown,
-      BlockSpec: clonedBlock,
-    };
+    return MapSlideRegionBlocks(structuredClone(region), block => ({
+      ...block,
+      BlockID: generateSlideBlockUuid(),
+    }));
   }
 
   private writeTextToClipboard(text: string, statusBanner: string): void {
@@ -7704,7 +7620,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnSlideDragStart(slideId: string, event: DragEvent): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       event.preventDefault();
       return;
     }
@@ -7739,6 +7655,11 @@ export class SlideDeckArtifactViewerComponent
 
   public OnSlideDrop(targetSlideId: string, event: DragEvent): void {
     event.preventDefault();
+    if (this.Composing) {
+      this.OnSlideDragEnd();
+      return;
+    }
+    this.flushPendingEdits();
     const draggedId = this.DraggingSlideID || event.dataTransfer?.getData('text/plain') || null;
     this.DraggingSlideID = null;
     this.DragOverSlideID = null;
@@ -7756,11 +7677,7 @@ export class SlideDeckArtifactViewerComponent
     const [moved] = slides.splice(fromIdx, 1);
     slides.splice(toIdx, 0, moved);
     const orderedSlideIds = slides.map((s) => s.SlideID);
-    this.Deck = SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds);
-    this.SelectSlide(draggedId);
-    this.session?.ReorderSlidesInDeck(orderedSlideIds, this.Deck);
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.commitSlideOrder(SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds), draggedId);
   }
 
   public OnSlideDragEnd(): void {
@@ -8170,9 +8087,8 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnChangeActiveSlideLayout(newLayout: SlideLayoutKind): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const check = SlideDeckEngine.Instance.CanActorEditSlide(
       this.ActiveSlide,
       this.getSafeCurrentUser()?.ID ?? null,
@@ -8225,37 +8141,11 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnInlineSlideTitleBlur(event: FocusEvent, slideId?: string): void {
-    if (this.Composing || !this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide) {
-      return;
-    }
-    const el = event.target as HTMLElement | null;
-    const nextTitle = (el?.innerText ?? '').trim();
-    if (!nextTitle || nextTitle === targetSlide.Title) {
-      return;
-    }
-    this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Title: nextTitle });
+    this.completeBlur(event, 'Title', slideId);
   }
 
   public OnInlineSlideSubtitleBlur(event: FocusEvent, slideId?: string): void {
-    if (this.Composing || !this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide) {
-      return;
-    }
-    const el = event.target as HTMLElement | null;
-    const nextSubtitle = (el?.innerText ?? '').trim();
-    if (nextSubtitle === (targetSlide.Subtitle ?? '')) {
-      return;
-    }
-    this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Subtitle: nextSubtitle });
+    this.completeBlur(event, 'Subtitle', slideId);
   }
 
   public OnSpeakerNotesChange(notes: string): void {
@@ -8265,22 +8155,8 @@ export class SlideDeckArtifactViewerComponent
     this.applySingleSlideMetadataPatch(this.ActiveSlide.SlideID, { SpeakerNotes: notes });
   }
 
-  public OnInlineRegionContentBlur(
-    region: SlideRegionSpec,
-    event: FocusEvent,
-    slideId?: string,
-  ): void {
-    if (this.Composing || !(event.target instanceof HTMLElement)) return;
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    this.commitEditableRegion(targetSlideId, region, event.target);
-  }
-
-  private commitEditableRegion(slideId: string, region: SlideRegionSpec, editor: HTMLElement): void {
-    if (!this.dirtyRegionIds.delete(region.RegionID) || !this.CanEditRegion(region)) return;
-    const nextMarkdown = this.convertEditableRegionDomToMarkdown(editor, region);
-    if (nextMarkdown !== region.MarkdownContent) {
-      this.applySingleSlideRegionPatch(slideId, { RegionID: region.RegionID, MarkdownContent: nextMarkdown });
-    }
+  public OnInlineRegionContentBlur(region: SlideRegionSpec, event: FocusEvent, slideId?: string): void {
+    this.completeBlur(event, 'MarkdownContent', slideId, region.RegionID);
   }
 
   public OnBigNumberFieldBlur(
@@ -8289,40 +8165,16 @@ export class SlideDeckArtifactViewerComponent
     event: FocusEvent,
     slideId?: string,
   ): void {
-    if (this.Composing || !this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const text = ((event.target as HTMLElement | null)?.innerText ?? '').trim();
-    const patch: Partial<SlideRegionSpec> & { RegionID: string } = { RegionID: region.RegionID };
-    if (field === 'value') {
-      patch.BigNumberValue = text;
-    } else if (field === 'label') {
-      patch.BigNumberLabel = text;
-    } else {
-      patch.BigNumberDelta = text;
-    }
-    this.applySingleSlideRegionPatch(targetSlideId, patch);
+    const fields = { value: 'BigNumberValue', label: 'BigNumberLabel', delta: 'BigNumberDelta' } as const;
+    this.completeBlur(event, fields[field], slideId, region.RegionID);
   }
 
-  public OnQuoteAttributionBlur(
-    region: SlideRegionSpec,
-    event: FocusEvent,
-    slideId?: string,
-  ): void {
-    if (this.Composing || !this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const raw = ((event.target as HTMLElement | null)?.innerText ?? '').replace(/^—\s*/, '').trim();
-    this.applySingleSlideRegionPatch(targetSlideId, {
-      RegionID: region.RegionID,
-      QuoteAttribution: raw,
-    });
+  public OnQuoteAttributionBlur(region: SlideRegionSpec, event: FocusEvent, slideId?: string): void {
+    this.completeBlur(event, 'QuoteAttribution', slideId, region.RegionID);
   }
 
   public OnChangeRegionKind(region: SlideRegionSpec, nextKind: SlideRegionKind): void {
-    if (!this.CanEditRegion(region)) {
+    if (this.Composing || !this.CanEditRegion(region)) {
       return;
     }
     if (nextKind === 'mj-block' && !region.BlockSpec) {
@@ -8354,12 +8206,10 @@ export class SlideDeckArtifactViewerComponent
       ExtraFilter: 'IsActive = 1',
       DisplayMode: 'table',
     };
-    const directive = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockSpec);
     this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, {
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: blockSpec,
-      MarkdownContent: directive,
     });
     void this.ExecuteSlideRegionBlock(region, blockSpec);
   }
@@ -8391,13 +8241,11 @@ export class SlideDeckArtifactViewerComponent
       ArtifactType: 'Whiteboard',
       EmbedMode: 'Inline',
     };
-    const directive = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockSpec);
     this.oleEditingRegionIds.add(region.RegionID);
     this.applySingleSlideRegionPatch(targetSlideId, {
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: blockSpec,
-      MarkdownContent: directive,
     });
     this.cdr.markForCheck();
   }
@@ -8514,6 +8362,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnSlideUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    if (this.Composing) return;
     this.ShowUniversalEmbedPicker = false;
     if (!this.IsEditable || !this.targetUniversalEmbedRegionID) {
       return;
@@ -8736,6 +8585,7 @@ export class SlideDeckArtifactViewerComponent
     const updatedBlock: DocumentBlockSpec = {
       ...block,
       Mode: mode === 'snapshot' ? 'Frozen' : 'Live',
+      FrozenSnapshot: mode === 'snapshot' ? block.FrozenSnapshot : undefined,
       EmbedDisplayMode: mode,
     };
     const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
@@ -9095,6 +8945,8 @@ export class SlideDeckArtifactViewerComponent
     if (!this.CanEditRegion(region)) {
       return;
     }
+    const targetSlideId = this.ActiveSlide.SlideID;
+    const current = this.blockUpdateGuard(targetSlideId, region, block.BlockID);
     const childArtifactId = block.ArtifactID?.trim();
     const provider = this.getSafeProvider();
     const user = this.getSafeCurrentUser();
@@ -9136,6 +8988,7 @@ export class SlideDeckArtifactViewerComponent
         return;
       }
 
+      if (!current()) return;
       this.cacheEmbeddedVersionEntity(childArtifactId, ver);
 
       if (block.VersionID) {
@@ -9143,11 +8996,10 @@ export class SlideDeckArtifactViewerComponent
           ...block,
           VersionID: ver.ID,
         };
-        this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, {
+        this.applySingleSlideRegionPatch(targetSlideId, {
           RegionID: region.RegionID,
           Kind: 'mj-block',
           BlockSpec: updatedBlock,
-          MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(updatedBlock),
         });
       } else {
         this.cdr.markForCheck();
@@ -9376,18 +9228,39 @@ export class SlideDeckArtifactViewerComponent
     return String(value);
   }
 
+  private pendingFreezeSlideID?: string;
+
+  /** Reject stale responses after a version, permission, source or target change. */
+  private blockUpdateGuard(slideID: string, region: SlideRegionSpec, blockID: string): () => boolean {
+    const scope = this.SceneScope;
+    const fingerprint = (candidate: SlideRegionSpec): string => {
+      const matches = GetSlideRegionBlocks(candidate).filter(item => item.BlockID === blockID);
+      // A picker can insert a new frozen block. In that case the whole target slot must remain unchanged.
+      return Canonicalize(matches.length ? matches : candidate);
+    };
+    const original = fingerprint(region);
+    return () => {
+      if (this.isComponentDestroyed || !this.IsEditable || this.SceneScope !== scope) return false;
+      const slide = this.pageIndex(this.Deck).get(slideID)?.Slide;
+      const current = slide?.Regions.find(item => item.RegionID === region.RegionID);
+      return !!current && fingerprint(current) === original;
+    };
+  }
+
   public PromptFreezeSlideRegionBlock(region: SlideRegionSpec, block: DocumentBlockSpec): void {
     if (!this.CanEditRegion(region)) {
       this.StatusBannerMessage = 'Cannot freeze block: slide or region is locked.';
       this.cdr.markForCheck();
       return;
     }
+    this.pendingFreezeSlideID = this.ActiveSlide.SlideID;
     this.PendingFreezeRegion = region;
     this.PendingFreezeBlock = block;
     this.cdr.markForCheck();
   }
 
   public CancelFreezeSlideBlock(): void {
+    this.pendingFreezeSlideID = undefined;
     this.PendingFreezeRegion = null;
     this.PendingFreezeBlock = null;
     this.cdr.markForCheck();
@@ -9407,7 +9280,8 @@ export class SlideDeckArtifactViewerComponent
     if (!map) return null;
     const exact = ResolvePreVerifiedFrozenSnapshotState(map, [id]);
     const legacy = ResolvePreVerifiedFrozenSnapshotState(map, [compound]);
-    if (exact?.Verified === false || legacy?.Verified === false || map[block.BlockID]?.Verified === false) {
+    if (exact?.Verified === false || legacy?.Verified === false || map[block.BlockID]?.Verified === false ||
+        map[slideId]?.Verified === false || map[regionId]?.Verified === false) {
       return { Verified: false };
     }
     const slide = this.pageIndex(this.Deck).get(slideId)?.Slide;
@@ -9459,9 +9333,9 @@ export class SlideDeckArtifactViewerComponent
     }
     const region = this.PendingFreezeRegion;
     const block = this.PendingFreezeBlock;
-    this.PendingFreezeRegion = null;
-    this.PendingFreezeBlock = null;
-    void this.FreezeLiveBlock(region, block);
+    const slideID = this.pendingFreezeSlideID;
+    this.CancelFreezeSlideBlock();
+    if (!slideID || slideID === this.ActiveSlideID) void this.FreezeLiveBlock(region, block);
   }
 
   public async FreezeLiveBlock(region: SlideRegionSpec, block: DocumentBlockSpec): Promise<void> {
@@ -9470,6 +9344,7 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     const targetSlideId = this.ActiveSlide.SlideID;
+    const current = this.blockUpdateGuard(targetSlideId, region, block.BlockID);
     const provider = this.getSafeProvider();
     if (!provider) {
       this.notifyError('Cannot freeze block: metadata provider unavailable.');
@@ -9482,10 +9357,8 @@ export class SlideDeckArtifactViewerComponent
         this.artifactVersion?.ArtifactID,
         provider,
       );
-      if (this.isComponentDestroyed) {
-        return;
-      }
-      if (!serverRes.Success || !serverRes.UpdatedSpec || !serverRes.UpdatedSpec.FrozenSnapshot) {
+      if (!current()) return;
+      if (!serverRes.Success || !serverRes.UpdatedSpec?.FrozenSnapshot || serverRes.UpdatedSpec.BlockID !== block.BlockID) {
         this.notifyError(serverRes.ErrorMessage || 'Failed to freeze live block on server.');
         return;
       }
@@ -9493,9 +9366,6 @@ export class SlideDeckArtifactViewerComponent
         RegionID: region.RegionID,
         Kind: 'mj-block',
         BlockSpec: serverRes.UpdatedSpec,
-        MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(
-          serverRes.UpdatedSpec,
-        ),
       });
       this.refreshDriftSummariesForActiveSlide();
       this.cdr.markForCheck();
@@ -9520,7 +9390,6 @@ export class SlideDeckArtifactViewerComponent
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: liveBlock,
-      MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(liveBlock),
     });
     this.refreshDriftSummariesForActiveSlide();
     void this.ExecuteSlideRegionBlock(region, liveBlock);
@@ -9674,7 +9543,7 @@ export class SlideDeckArtifactViewerComponent
    * Converts the Markdown Document in `MarkdownConversionDraft` into a structured `SlideDeckSpec` (`§ 5.2`).
    */
   public ConvertDraftMarkdownToDeck(): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const lockViolation = this.findDeckLockViolation(this.Deck, null);
@@ -9922,6 +9791,12 @@ export class SlideDeckArtifactViewerComponent
       includeSpeakerNotes,
       this.getCurrentUserSummary(),
       {
+        OnReadinessOutcome: outcome => {
+          if (this.isComponentDestroyed || outcome === 'ready') return;
+          const reason = outcome === 'timeout' ? 'Assets took too long to load' : 'An image or font failed to load';
+          this.StatusBannerMessage = `PDF export stopped. ${reason}. Check asset access and retry Export PDF.`;
+          this.cdr.markForCheck();
+        },
         IncludeSpeakerNotes: includeSpeakerNotes,
         HostArtifactID: verification.HostArtifactId,
         DeniedBlockIds: verification.DeniedBlockIds,
@@ -9938,7 +9813,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public async OnSaveVersionCheckpoint(): Promise<void> {
-    if (!this.IsEditable || this.IsSavingVersion) {
+    if (this.Composing || !this.IsEditable || this.IsSavingVersion) {
       return;
     }
     this.flushPendingEdits();
@@ -10005,7 +9880,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ApplyRawJsonSource(): boolean {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return false;
     }
     const validation = ValidateSlideDeckJsonInput(this.RawDeckJsonText);
@@ -10047,19 +9922,30 @@ export class SlideDeckArtifactViewerComponent
     return true;
   }
 
+  /** Validate the complete proposal before changing selection, local state or shared order. */
+  private canApplyStructure(proposed: SlideDeckSpec): boolean {
+    if (this.Composing || !this.IsEditable) return false;
+    const violation = this.findDeckLockViolation(this.Deck, proposed);
+    if (!violation) return true;
+    this.StatusBannerMessage = violation;
+    this.cdr.markForCheck();
+    return false;
+  }
+
   private findDeckLockViolation(existingDeck: SlideDeckSpec, nextDeck: SlideDeckSpec | null): string | null {
     const userId = this.getSafeCurrentUser()?.ID ?? null;
     const ownerId = this.resolveArtifactOwnerUserId(userId);
-    for (const slide of existingDeck.Slides) {
-      const nextSlide = nextDeck?.Slides.find((s) => s.SlideID === slide.SlideID) ?? null;
+    const nextSlides = new Map(nextDeck?.Slides.map(slide => [slide.SlideID, slide]));
+    for (const [index, slide] of existingDeck.Slides.entries()) {
+      const nextSlide = nextSlides.get(slide.SlideID);
       const slideCheck = SlideDeckEngine.Instance.CanActorEditSlide(slide, userId, ownerId, this.IsEditable);
       if (!slideCheck.Allowed) {
-        if (!nextSlide || JSON.stringify(slide) !== JSON.stringify(nextSlide)) {
+        if (!nextSlide || nextDeck?.Slides[index] !== nextSlide || JSON.stringify(slide) !== JSON.stringify(nextSlide)) {
           return slideCheck.Reason || `Slide ${slide.SlideNumber} (${slide.Title}) is locked.`;
         }
         continue;
       }
-      for (const region of slide.Regions) {
+      for (const [regionIndex, region] of slide.Regions.entries()) {
         const regCheck = SlideDeckEngine.Instance.CanActorEditRegion(
           slide,
           region,
@@ -10068,7 +9954,7 @@ export class SlideDeckArtifactViewerComponent
           this.IsEditable,
         );
         if (!regCheck.Allowed) {
-          const nextRegion = nextSlide?.Regions.find((r) => r.RegionID === region.RegionID) ?? null;
+          const nextRegion = nextSlide?.Regions[regionIndex];
           if (!nextRegion || JSON.stringify(region) !== JSON.stringify(nextRegion)) {
             return regCheck.Reason || `Region "${region.Label}" on Slide ${slide.SlideNumber} is locked.`;
           }
@@ -10693,7 +10579,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public AcceptSlideSuggestion(suggestion: SlideDeckSuggestion): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const targetSlide =
@@ -10882,6 +10768,12 @@ export class SlideDeckArtifactViewerComponent
     return this.ActiveSlideDriftSummaries.some((d) => d.HasDrift);
   }
 
+  private frozenSlideBlocks(slide: SlideSpec) {
+    return slide.Regions.flatMap(region => GetSlideRegionBlocks(region)
+      .filter(block => block.Mode === 'Frozen' && !this.IsInlineOleArtifactBlock(block))
+      .map(block => ({ region, block })));
+  }
+
   private refreshDriftSummariesForActiveSlide(): void {
     const slide = this.DisplayedSlide ?? this.ActiveSlide;
     if (!slide || !this.CanDisplay) {
@@ -10889,9 +10781,8 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     const summaries: SlideRegionDriftSummary[] = [];
-    for (const region of slide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot || this.IsInlineOleArtifactBlock(block)) {
+    for (const { region, block } of this.frozenSlideBlocks(slide)) {
+      if (!block.FrozenSnapshot) {
         continue;
       }
       const verified = this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
@@ -10977,9 +10868,8 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
 
     try {
-      for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot || this.IsInlineOleArtifactBlock(block)) {
+      for (const { region, block } of this.frozenSlideBlocks(slide)) {
+        if (!block.FrozenSnapshot) {
           continue;
         }
         if (!provider || !user) {
@@ -11016,14 +10906,11 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable || !this.ActiveSlide) {
       return;
     }
-    for (const region of this.ActiveSlide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || this.IsInlineOleArtifactBlock(block)) {
-        continue;
-      }
-      if (this.CanEditRegion(region)) {
-        await this.FreezeLiveBlock(region, { ...block, Mode: 'Live' });
-      }
+    const slideID = this.ActiveSlideID;
+    const scope = this.SceneScope;
+    for (const { region, block } of this.frozenSlideBlocks(this.ActiveSlide)) {
+      if (this.ActiveSlideID !== slideID || this.SceneScope !== scope || this.isComponentDestroyed) return;
+      if (this.CanEditRegion(region)) await this.FreezeLiveBlock(region, { ...block, Mode: 'Live' });
     }
     this.driftLiveResultsByBlockId.clear();
     this.refreshDriftSummariesForActiveSlide();
@@ -11034,14 +10921,8 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable || !this.ActiveSlide) {
       return;
     }
-    for (const region of this.ActiveSlide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || this.IsInlineOleArtifactBlock(block)) {
-        continue;
-      }
-      if (this.CanEditRegion(region)) {
-        this.UnfreezeSlideRegionBlock(region, block);
-      }
+    for (const { region, block } of this.frozenSlideBlocks(this.ActiveSlide)) {
+      if (this.CanEditRegion(region)) this.UnfreezeSlideRegionBlock(region, block);
     }
     this.ShowDriftComparePopover = false;
     this.refreshDriftSummariesForActiveSlide();
@@ -11104,8 +10985,9 @@ export class SlideDeckArtifactViewerComponent
 
   private convertEditableRegionDomToMarkdown(el: HTMLElement, region: SlideRegionSpec): string {
     const original = region.MarkdownContent ?? '';
-    const options = { NumericColumns: region.Visual?.NumericColumns };
-    if (el.innerHTML === RenderSlideMarkdownHtml(original, options)) return original;
+    const options = { NumericColumns: region.Visual?.NumericColumns, TrackTableCells: true };
+    const renderedOriginal = RenderSlideMarkdownHtml(original, options);
+    if (el.innerHTML === renderedOriginal) return original;
     if (!el.childNodes || el.childNodes.length === 0) {
       const rawText = (el.innerText ?? el.textContent ?? '').replace(/\r\n/g, '\n').trim();
       return rawText
@@ -11114,17 +10996,27 @@ export class SlideDeckArtifactViewerComponent
         .join('\n');
     }
     // A change to one paragraph must not normalize adjacent source tables, fences or quotations.
+    const tables: EditableTableSource[] = [];
+    if (el.querySelector('table')) {
+      const baseline = el.ownerDocument.createElement('template');
+      baseline.innerHTML = renderedOriginal;
+      const rendered = Array.from(baseline.content.children).filter((item): item is HTMLTableElement => item.tagName === 'TABLE');
+      const sources = GetSlideMarkdownTableSources(original);
+      sources.forEach((source, index) => {
+        if (rendered[index]) tables.push({ ...source, Rendered: rendered[index] });
+      });
+      const patched = this.patchEditedTables(el, original, baseline.content, tables);
+      if (patched !== undefined) return patched;
+    }
     const offsets = [0, ...GetSlideMarkdownBreaks(original), original.length];
     const unchanged = new Map<string, string>();
-    const tableSeparators: string[] = [];
     for (let i = 1; i < offsets.length; i++) {
       const source = original.slice(offsets[i - 1], offsets[i]).trimEnd();
       const rendered = RenderSlideMarkdownHtml(source, options);
       unchanged.set(rendered, source);
-      if (rendered.startsWith('<table')) tableSeparators.push(source.trim().split(/\r?\n/)[1]);
     }
     const lines: string[] = [];
-    this.collectEditableBlockLines(el, lines, unchanged, tableSeparators);
+    this.collectEditableBlockLines(el, lines, unchanged, tables);
     return lines
       .map((line) => line.replace(/^•\s+/, '- ').trimEnd())
       .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
@@ -11132,9 +11024,43 @@ export class SlideDeckArtifactViewerComponent
       .trim();
   }
 
-  private serializeEditableTable(table: HTMLTableElement, separator?: string): string[] {
-    const rows = Array.from(table.rows, row => Array.from(row.cells, cell =>
-      EscapeMarkdownTableCell(this.serializeEditableInlineChildren(cell).trim().replace(/\r?\n/g, ' '))));
+  /** Splice table-only edits into their original source, retaining adjacent reference definitions and whitespace. */
+  private patchEditedTables(
+    editor: HTMLElement, original: string, baseline: DocumentFragment, tables: EditableTableSource[],
+  ): string | undefined {
+    if (editor.childNodes.length !== baseline.childNodes.length || !tables.length) return;
+    let cursor = 0;
+    let result = '';
+    let index = 0;
+    for (const [position, child] of Array.from(editor.childNodes).entries()) {
+      const previous = baseline.childNodes[position];
+      if (!(child instanceof HTMLTableElement)) {
+        if (!child.isEqualNode(previous)) return;
+        continue;
+      }
+      const table = tables[index++];
+      if (!table || table.Rendered !== previous) return;
+      result += original.slice(cursor, table.Start);
+      const newline = table.Source.includes('\r\n') ? '\r\n' : '\n';
+      result += child.isEqualNode(previous) ? table.Source : this.serializeEditableTable(child, table).join(newline);
+      cursor = table.Start + table.Source.length;
+    }
+    return result + original.slice(cursor);
+  }
+
+  private serializeEditableCell(cell: HTMLTableCellElement, source?: EditableTableSource): string {
+    const row = Number(cell.dataset.mdRow);
+    const col = Number(cell.dataset.mdCol);
+    const original = source?.Cells[row]?.[col];
+    const previous = source?.Rendered.rows[row]?.cells[col];
+    // Compare the full inline DOM so a label-preserving URL or formatting edit counts too.
+    if (original !== undefined && previous?.innerHTML === cell.innerHTML) return original;
+    return this.serializeEditableInlineChildren(cell).trim().replace(/\r?\n/g, ' ').replaceAll('|', '\\|');
+  }
+
+  private serializeEditableTable(table: HTMLTableElement, source?: EditableTableSource): string[] {
+    const separator = source?.Separator;
+    const rows = Array.from(table.rows, row => Array.from(row.cells, cell => this.serializeEditableCell(cell, source)));
     if (!rows.length) return [];
     const width = Math.max(...rows.map(row => row.length));
     const format = (row: string[]) => '| ' + Array.from({ length: width }, (_, i) => row[i] ?? '').join(' | ') + ' |';
@@ -11145,7 +11071,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private collectEditableBlockLines(
-    container: Node, outLines: string[], unchanged?: ReadonlyMap<string, string>, tableSeparators: string[] = [],
+    container: Node, outLines: string[], unchanged?: ReadonlyMap<string, string>, tables: EditableTableSource[] = [],
   ): void {
     const blockTags = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'P', 'DIV', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'TABLE', 'HR']);
     let inline = '';
@@ -11163,8 +11089,8 @@ export class SlideDeckArtifactViewerComponent
       if (unchanged && outLines.length) outLines.push('');
       const source = unchanged?.get(child.outerHTML);
       if (child instanceof HTMLTableElement) {
-        const divider = tableSeparators[table++];
-        outLines.push(...(source ? [source] : this.serializeEditableTable(child, divider)));
+        const original = tables[table++];
+        outLines.push(...(source ? [source] : this.serializeEditableTable(child, original)));
       } else if (source) {
         outLines.push(source);
       } else {
@@ -11219,7 +11145,9 @@ export class SlideDeckArtifactViewerComponent
 
   private serializeEditableInlineNode(node: Node): string {
     if (node.nodeType === 3) {
-      return node.textContent ?? '';
+      const text = node.textContent ?? '';
+      if (!node.parentElement?.closest('td, th')) return text;
+      return text.replace(/([\\`*_~<>[\]])/g, '\\$1').replace(/\b(https?|ftp):/gi, '$1\\:');
     }
     if (node.nodeType !== 1) {
       return '';
@@ -11240,7 +11168,10 @@ export class SlideDeckArtifactViewerComponent
     if (tag === 'A') {
       const href = el.getAttribute('href') ?? '';
       const inner = this.serializeEditableInlineChildren(el);
-      return /^(https?:|mailto:|tel:)/i.test(href) ? '[' + inner + '](' + href.replaceAll(')', '%29') + ')' : inner;
+      if (!/^(?:https?:|mailto:|tel:)/i.test(href) || /[\s<>]/.test(href)) return inner;
+      // CommonMark angle destinations support balanced and literal unmatched parentheses.
+      const destination = /[()]/.test(href) ? '<' + href + '>' : href;
+      return '[' + inner + '](' + destination + ')';
     }
     if (tag === 'DEL' || tag === 'S') return '~~' + this.serializeEditableInlineChildren(el) + '~~';
     if (tag === 'CODE') {
@@ -11597,6 +11528,7 @@ export class SlideDeckArtifactViewerComponent
   private applySingleSlideRegionPatch(
     slideId: string,
     regionPatch: Partial<SlideRegionSpec> & { RegionID: string },
+    options?: { ReplaceContent?: boolean },
   ): void {
     const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const targetRegion = targetSlide?.Regions.find((r) => r.RegionID === regionPatch.RegionID);
@@ -11621,6 +11553,7 @@ export class SlideDeckArtifactViewerComponent
       slideId,
       regionPatch,
       this.buildLockContext(),
+      options,
     );
     if (!UpdatedRegion) {
       return;
@@ -11662,7 +11595,9 @@ export class SlideDeckArtifactViewerComponent
     this.deferredCollaborationContent = undefined;
     this.Composing = false;
     if (this.IsPresentationActive) this.ExitPresentationMode();
-    this.pendingEditor = undefined;
+    this.pendingEditors.clear();
+    this.compositionTarget = undefined;
+    this.editingSlideId = null;
     this.authorizedPrincipal = undefined;
     this.AccessRevoked = false;
     this.PermissionVerifyError = false;
@@ -11681,7 +11616,6 @@ export class SlideDeckArtifactViewerComponent
     this.ResolvedPermissions = null;
     this.artifactOwnerUserId = null;
     this.ConnectionStatus = 'local';
-    this.hasUncommittedDomInput = false;
     this.isRawJsonDirty = false;
     this.RawJsonErrorMessage = '';
     this.RawJsonRemoteConflictPending = false;
@@ -11872,6 +11806,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ApplyPendingResetConflictDraft(): void {
+    if (this.Composing) return;
     if (!this.session) {
       this.HasPendingResetConflict = false;
       return;
@@ -12257,7 +12192,9 @@ export class SlideDeckArtifactViewerComponent
     this.IsExportingPptx = this.IsExportingOfflineHtml = false;
     this.dirtyRegionIds.clear();
     this.deferredCollaborationContent = undefined;
-    this.pendingEditor = undefined;
+    this.pendingEditors.clear();
+    this.compositionTarget = undefined;
+    this.editingSlideId = null;
     this.Composing = false;
     this.disposeStage();
     this.ExitPresentationMode();

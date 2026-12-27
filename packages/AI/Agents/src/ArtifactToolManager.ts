@@ -3096,7 +3096,7 @@ export class ArtifactToolManager {
       return ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts;
     }
     // A pinned historical version must not be checked against the current workbook.
-    if (versionId) return undefined;
+    if (versionId) throw new Error('The pinned workbook chart catalog is unavailable.');
     const { source } = await this.loadExternalReadableArtifact(artifactId);
     return source ? ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts : [];
   }

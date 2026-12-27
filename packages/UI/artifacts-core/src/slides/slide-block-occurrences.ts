@@ -8,9 +8,14 @@ export function RegisterOutputPage(page: SlideSpec, source: SlideSpec) {
     pageOrigins.set(page, pageOrigins.get(source) ?? source);
 }
 
+/** Resolve a generated page to its original authored slide without trusting serialized aliases. */
+export function GetOutputPageSource(page: SlideSpec): SlideSpec {
+    return pageOrigins.get(page) ?? page;
+}
+
 /** A continuation cannot turn an ambiguous guest approval into a unique one by splitting the region. */
 export function IsUniqueSlideBlock(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBlockSpec) {
-    const source = pageOrigins.get(slide) ?? slide;
+    const source = GetOutputPageSource(slide);
     const regions = source.Regions.filter(item => item.RegionID === region.RegionID);
     if (regions.length > 1) return false;
     return GetSlideRegionBlocks(regions[0] ?? region).filter(item => item.BlockID === block.BlockID).length <= 1;
@@ -28,7 +33,7 @@ export function GetSlideRegionBlocks(region: SlideRegionSpec): DocumentBlockSpec
 
 /** Guest decisions always identify a particular occurrence, even for inline blocks. */
 export function SlideBlockOccurrenceKey(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBlockSpec): string {
-    return `${(pageOrigins.get(slide) ?? slide).SlideID}:${region.RegionID}:${block.BlockID}`;
+    return `${GetOutputPageSource(slide).SlideID}:${region.RegionID}:${block.BlockID}`;
 }
 
 /** Visit the structured block once and replace only its own serialized copy. */

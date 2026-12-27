@@ -1,5 +1,5 @@
-import { ArtifactPermissionEngine, DocumentLiveBlockEngine, type DocumentBlockExecutionResult } from '@memberjunction/core-entities';
-import { SerializeDocumentBlock } from '@memberjunction/artifacts-core';
+import { MapGuestSnapshotDecisions, ArtifactPermissionEngine, DocumentLiveBlockEngine, type DocumentBlockExecutionResult } from '@memberjunction/core-entities';
+import { GetSlideRegionBlocks, SerializeDocumentBlock } from '@memberjunction/artifacts-core';
 import { SlideMiniatureComponent } from '../slides/slide-miniature.component';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
@@ -1823,6 +1823,29 @@ describe('Slides Studio logical canvas', () => {
 });
 
 describe('Slide edit and repair integrity', () => {
+  it('rejects duplicate slide IDs before writing to Yjs', () => {
+    const v = makeDeckFixture({
+      customDeck: makeThreeSlideDeck()
+    }).componentInstance;
+    const d = structuredClone(v.Deck);
+    d.Slides[1].SlideID = d.Slides[0].SlideID;
+
+    v.OnRawDeckJsonTextChange(JSON.stringify(d));
+
+    expect(v.ApplyRawJsonSource()).toBe(false);
+    expect(v.Deck.Slides).toHaveLength(d.Slides.length);
+  });
+  it('rejects normalized duplicate region IDs before writing to Yjs', () => {
+    const v = makeDeckFixture({ customDeck: makeThreeSlideDeck() }).componentInstance;
+    const d = structuredClone(v.Deck);
+    const regions = d.Slides[0].Regions;
+    regions.push({ ...regions[0], RegionID: ' ' + regions[0].RegionID.toUpperCase() + ' ' });
+    const before = v.CollaborationSession!.GetContent();
+    v.OnRawDeckJsonTextChange(JSON.stringify(d));
+    expect(v.ApplyRawJsonSource()).toBe(false);
+    expect(v.CollaborationSession!.GetContent()).toBe(before);
+  });
+
   function denseDeck(): SlideDeckSpec {
     const deck = makeThreeSlideDeck();
     const source = ['First paragraph. '.repeat(60), 'Second paragraph. '.repeat(60)].join('\n\n').trim();
@@ -1830,6 +1853,262 @@ describe('Slide edit and repair integrity', () => {
     deck.Slides[0].Regions = [{ RegionID: 'detail', Kind: 'rich-text', Label: 'Detail', MarkdownContent: source }];
     return deck;
   }
+
+  it('C02 preserves qualifications when switching back to Live', () => {
+    const { customDeck } = chartFixture();
+    const r = customDeck.Slides[0].Regions[0];
+    r.MarkdownContent = 'Before.\n' + SerializeDocumentBlock(r.BlockSpec!) + '\nAfter.';
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const current = v.ActiveSlide.Regions[0];
+    v.UnfreezeSlideRegionBlock(current, current.BlockSpec!);
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toMatch(/Before\.[\s\S]*After\./);
+    expect(GetSlideRegionBlocks(v.ActiveSlide.Regions[0])[0].Mode).toBe('Live');
+  });
+
+  function annotatedChart() {
+    const fixture = chartFixture();
+    const region = fixture.customDeck.Slides[0].Regions[0];
+    const first = region.BlockSpec!;
+    const second = { ...first, BlockID: 'other' };
+    region.MarkdownContent = ['Before.', SerializeDocumentBlock(first), 'Between.', SerializeDocumentBlock(second), 'After.'].join('\n');
+    return { ...fixture, first, second };
+  }
+
+  it('C02 freezes only the targeted directive and keeps the structured mirror in sync', async () => {
+    const { customDeck, chartProvider, first, second } = annotatedChart();
+    const live: DocumentBlockSpec = { ...second, Mode: 'Live', FrozenSnapshot: undefined };
+    const region = customDeck.Slides[0].Regions[0];
+    const expected = region.MarkdownContent;
+    region.MarkdownContent = expected.replace(SerializeDocumentBlock(second), SerializeDocumentBlock(live));
+    vi.spyOn(DocumentCollaborationService.prototype, 'FreezeLiveBlockOnServer').mockResolvedValue({ Success: true, UpdatedSpec: second });
+    const v = makeDeckFixture({ customDeck, provider: chartProvider }).componentInstance;
+    await v.FreezeLiveBlock(v.ActiveSlide.Regions[0], live);
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe(expected);
+    expect(v.ActiveSlide.Regions[0].BlockSpec?.BlockID).toBe(first.BlockID);
+  });
+
+  it('C02 preserves every directive and qualification with fresh IDs on copy, paste and duplication', () => {
+    const { customDeck } = annotatedChart();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    const region = s.Regions[0];
+    v.CopySlideRegion(s.SlideID, region.RegionID);
+    v.PasteIntoSlideRegion(s.SlideID, s.Regions[1].RegionID);
+    v.DuplicateSlideRegion(s.SlideID, region.RegionID);
+    v.OnDuplicateActiveSlide();
+    const copies = [...v.Deck.Slides[0].Regions.slice(0, 3), ...v.ActiveSlide.Regions.slice(0, 3)];
+    for (const copy of copies) {
+      expect(copy.MarkdownContent).toMatch(/Before\.[\s\S]*Between\.[\s\S]*After\./);
+      expect(GetSlideRegionBlocks(copy)).toHaveLength(2);
+    }
+    expect(new Set(copies.flatMap(GetSlideRegionBlocks).map(block => block.BlockID)).size).toBe(12);
+  });
+
+  it('C02 switches all frozen directives without collapsing their surrounding prose', () => {
+    const { customDeck } = annotatedChart();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    v.SwitchAllFrozenBlocksOnActiveSlideToLive();
+    const result = v.ActiveSlide.Regions[0];
+    expect(GetSlideRegionBlocks(result).map(block => block.Mode)).toEqual(['Live', 'Live']);
+    expect(result.MarkdownContent).toMatch(/Before\.[\s\S]*Between\.[\s\S]*After\./);
+    expect(result.MarkdownContent).not.toContain('FrozenSnapshot');
+  });
+
+  it('C02 ignores an in-flight freeze after clearing the target region', async () => {
+    const { customDeck, chartProvider, first } = annotatedChart();
+    const v = makeDeckFixture({ customDeck, provider: chartProvider }).componentInstance;
+    const region = v.ActiveSlide.Regions[0];
+    vi.spyOn(DocumentCollaborationService.prototype, 'FreezeLiveBlockOnServer').mockResolvedValue({ Success: true, UpdatedSpec: first });
+    const pending = v.FreezeLiveBlock(region, { ...first, Mode: 'Live' });
+    v.ClearSlideRegion(v.ActiveSlideID, region.RegionID);
+    await pending;
+    expect(v.ActiveSlide.Regions[0].BlockSpec).toBeUndefined();
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe('');
+  });
+
+  it('H01 actually removes a cleared frozen block', () => {
+    const { customDeck } = chartFixture();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    v.ClearSlideRegion(s.SlideID, s.Regions[0].RegionID);
+    expect(v.ActiveSlide.Regions[0].BlockSpec).toBeUndefined();
+    expect(v.ActiveSlide.Regions[0].Kind).toBe('rich-text');
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe('');
+  });
+
+  it('H01 replaces all previous content fields on paste while retaining slot identity', () => {
+    const { customDeck } = chartFixture();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    const [target, image, table] = s.Regions;
+    v.CopySlideRegion(s.SlideID, table.RegionID);
+    for (const destination of [target, image]) {
+      v.PasteIntoSlideRegion(s.SlideID, destination.RegionID);
+      const result = v.ActiveSlide.Regions.find(r => r.RegionID === destination.RegionID)!;
+      expect(result.BlockSpec).toBeUndefined();
+      expect(result.ImageUrl).toBeUndefined();
+      expect(result).toMatchObject({ Label: destination.Label, MarkdownContent: table.MarkdownContent, Kind: 'table' });
+    }
+  });
+
+  it('H02 preserves untouched table-cell link destinations', () => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent =
+      '|Claim|Amount|\n|---|---|\n' + '|\\*literal\\* [Market](https://example.org/a(b))|42|';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const html = v.RenderRegionHtml(v.ActiveSlide.Regions[0].MarkdownContent);
+    expect(html).toContain('href="https://example.org/a(b)"');
+    expect(html).not.toContain('<em>literal</em>');
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toContain('\\*literal\\* [Market](https://example.org/a(b))');
+  });
+
+  it('H02 escapes edited literal cell text and keeps balanced destinations on label edits', () => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent = '|Claim|Amount|\n|---|---|\n|[Market](https://example.org/a(b))|42|';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('a')!.textContent = 'Market [today]';
+    el.querySelector('td:last-child')!.textContent = '*new* | [not](https://example.org)';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const html = v.RenderRegionHtml(v.ActiveSlide.Regions[0].MarkdownContent);
+    expect(html).toContain('href="https://example.org/a(b)"');
+    expect(html).toContain('Market [today]');
+    expect(html).toContain('*new* | [not](https://example.org)');
+  });
+
+  it('H02 edits the actual reference-linked table and leaves an identical fenced example untouched', () => {
+    const d = denseDeck();
+    const table = '|Claim|Amount|\n|---|---|\n|[Market][url]|42|';
+    const example = '~~~\n' + table + '\n~~~';
+    d.Slides[0].Regions[0].MarkdownContent = example + '\n\n' + table + '\n\n[url]: https://example.org/a(b)';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const source = v.ActiveSlide.Regions[0].MarkdownContent;
+    expect(source.startsWith(example)).toBe(true);
+    expect(source).toMatch(/\[Market\]\[url\]\s*\|\s*43/);
+    expect(v.RenderRegionHtml(source)).toContain('href="https://example.org/a(b)"');
+  });
+
+  it('H03 rejects deleting a slide with a locked region without publishing or throwing', () => {
+    const d = denseDeck();
+    Object.assign(d.Slides[0].Regions[0], { Locked: true, LockedByUserID: 'other' });
+    const viewer = makeDeckFixture({ customDeck: d }).componentInstance;
+    const before = viewer.Deck;
+    viewer.DeleteSlideById(viewer.ActiveSlideID);
+    expect(viewer.Deck).toBe(before);
+    expect(viewer.StatusBannerMessage).toMatch(/lock/i);
+  });
+
+  it('H03 keeps downstream locked slides in position on insert', () => {
+    const d = makeThreeSlideDeck();
+    d.Slides[1].Locked = true;
+    d.Slides[1].LockedByUserID = 'other';
+    const lockedID = d.Slides[1].SlideID;
+    const v = makeDeckFixture({ customDeck: d }).componentInstance;
+    v.InsertSlideAfter('TitleAndBody');
+    expect(v.Deck.Slides[1].SlideID).toBe(lockedID);
+  });
+
+  const structuralCommands: Record<string, (viewer: SlideDeckArtifactViewerComponent) => void> = {
+    add: v => v.OnAddSlide(),
+    duplicate: v => v.OnDuplicateActiveSlide(),
+    delete: v => v.OnDeleteActiveSlide(),
+    move: v => v.OnMoveSlide(v.ActiveSlideID, 1),
+    edge: v => v.MoveSlideToEdge(v.ActiveSlideID, 'end'),
+    drop: v => {
+      v.DraggingSlideID = v.ActiveSlideID;
+      v.OnSlideDrop(v.Deck.Slides[1].SlideID, new Event('drop') as DragEvent);
+    },
+  };
+
+  it.each(Object.keys(structuralCommands))('H03 rejects %s before shifting a locked slide or changing focus', command => {
+    const deck = makeThreeSlideDeck();
+    Object.assign(deck.Slides[1], { Locked: true, LockedByUserID: 'other' });
+    const v = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const before = v.Deck;
+    const active = v.ActiveSlideID;
+    structuralCommands[command](v);
+    expect(v.ActiveSlideID).toBe(active);
+    expect(v.Deck).toBe(before);
+    expect(v.StatusBannerMessage).toMatch(/lock/i);
+  });
+
+  it('H04 does not relocate a composing title on insert', () => {
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const v = f.componentInstance;
+    const first = v.ActiveSlideID;
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    el.focus();
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.innerText = '東京';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    v.InsertSlideAfter('TitleAndBody');
+    expect(v.ActiveSlideID).toBe(first);
+    for (const command of Object.values(structuralCommands)) command(v);
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京' }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(v.Deck.Slides[0]).toMatchObject({ Title: '東京', SlideID: first });
+    expect(v.Deck.Slides[1].Title).not.toBe('東京');
+  });
+
+  it('H04 commits IME to the original field even after blur and a changed selection', () => {
+    const f = makeDeckFixture({ customDeck: denseDeck() });
+    const v = f.componentInstance;
+    const next = v.Deck.Slides[1];
+    const el = query(f, '[data-testid="editable-slide-subtitle"]') as HTMLElement;
+    el.focus();
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.innerText = '東京';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    v.ActiveSlideID = next.SlideID;
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京' }));
+    expect(v.Deck.Slides[0].Subtitle).toBe('東京');
+    expect(v.Deck.Slides[1].Subtitle).toBe(next.Subtitle);
+  });
+
+  it.each(['.mj-slide-title-editable', '.mj-slide-subtitle-editable', '[data-testid="editable-region-content-detail"]',
+    '.mj-slide-big-number-value', '.mj-slide-big-number-label', '.mj-slide-big-number-delta', '.mj-slide-quote-cite'])(
+    'M07 clears dirty state after restoring %s on blur', selector => {
+      const deck = denseDeck();
+      const region = deck.Slides[0].Regions[0];
+      region.MarkdownContent = 'Original';
+      deck.Slides[0].Subtitle = 'Subtitle';
+      if (selector.includes('big-number')) {
+        deck.Slides[0].Layout = 'BigNumber';
+        Object.assign(region, { Kind: 'big-number', BigNumberLabel: 'Sales', BigNumberValue: '42', BigNumberDelta: '+2' });
+      } else if (selector.includes('quote')) {
+        deck.Slides[0].Layout = 'Quote';
+        Object.assign(region, { Kind: 'quote', QuoteAttribution: 'Sponsor' });
+      }
+      const f = makeDeckFixture({ customDeck: deck });
+      const v = f.componentInstance;
+      const el = query(f, selector) as HTMLElement;
+      expect(v.HasUnsavedChanges).toBe(false);
+      el.focus();
+      const text = el.innerText ?? el.textContent ?? '';
+      const html = el.innerHTML;
+      el.innerText = 'Temporary';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(v.HasUnsavedChanges).toBe(true);
+      el.innerText = text;
+      el.innerHTML = html;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new FocusEvent('blur'));
+      expect(v.HasUnsavedChanges).toBe(false);
+    },
+  );
 
   it('C04 preserves an untouched Markdown table on blur', () => {
     const deck = makeThreeSlideDeck();
@@ -1880,6 +2159,9 @@ describe('Slide edit and repair integrity', () => {
       const updateB = Y.encodeStateAsUpdate(bob.Doc);
       Y.applyUpdate(alice.Doc, updateB, 'remote');
       Y.applyUpdate(bob.Doc, updateA, 'remote');
+      expect(alice.ContentText.toString()).toBe(alice.GetContent());
+      expect(bob.ContentText.toString()).toBe(bob.GetContent());
+      expect(() => JSON.parse(alice.ContentText.toString())).not.toThrow();
       const convergedA = SlideDeckEngine.Instance.ParseDeckSpec(alice.GetContent());
       const convergedB = SlideDeckEngine.Instance.ParseDeckSpec(bob.GetContent());
       expect(convergedA.Slides.find(s => s.SlideID === edited.SlideID)?.Title).toBe(edited.Title);
@@ -2096,6 +2378,31 @@ describe('Slides display boundaries', () => {
       expect(query(f, '.mj-slide-canvas-stage')?.textContent).toMatch(/unverified|restricted/i);
       expect(frame.contentDocument?.querySelector('svg.mj-slide-chart-svg')).toBeNull();
     } finally { frame.remove(); }
+  });
+
+  it('M01 maps public guest provenance to two independent approvals in one region', () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const first = customDeck.Slides[0];
+    const region = first.Regions[0];
+    const blocks = [region.BlockSpec!, { ...region.BlockSpec!, BlockID: 'extra' }];
+    region.MarkdownContent = blocks.map(block => SerializeDocumentBlock(block)).join('\n');
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    viewer.GuestSnapshotMode = true;
+    const provenance = blocks.map(block => ({
+      TargetType: 'SlideRegion' as const, TargetID: region.RegionID, BlockID: block.BlockID,
+      SlideID: first.SlideID, RegionID: region.RegionID, SnapshotVerified: true,
+      FrozenByUserName: 'Alice', FrozenAt: '2026-01-01',
+    }));
+    const keys = blocks.map(block => [first.SlideID, region.RegionID, block.BlockID].join(':'));
+    viewer.PreVerifiedFrozenSnapshots = MapGuestSnapshotDecisions(provenance);
+    const context = () => viewer['collectExportVerificationContext'](viewer.Deck);
+    expect(context().VerifiedBlockIds).toEqual(new Set(keys));
+    viewer.PreVerifiedFrozenSnapshots = MapGuestSnapshotDecisions([...provenance, { ...provenance[1], SnapshotVerified: false }]);
+    expect(context().VerifiedBlockIds).toEqual(new Set([keys[0]]));
+    expect(context().DeniedBlockIds.has(keys[1])).toBe(true);
+    viewer.PreVerifiedFrozenSnapshots = { [first.SlideID + ':' + region.RegionID]: { Verified: true } };
+    expect(context().VerifiedBlockIds.size).toBe(0);
   });
 
   it('C02 confines guest decisions to the approved occurrence and checks all directives', async () => {

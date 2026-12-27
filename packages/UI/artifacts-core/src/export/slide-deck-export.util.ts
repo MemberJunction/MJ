@@ -430,6 +430,29 @@ export interface SlideDeckAssetOptions {
   ApproveAssetUrl?: (url: string) => boolean;
 }
 
+/**
+ * Synchronous export can only embed inline media. Report omissions without disclosing asset URLs.
+ */
+export function UnresolvedPptxAssetWarnings(deck: SlideDeckSpec, options?: SlideDeckAssetOptions): string[] {
+  const warnings: string[] = [];
+  const check = (asset: string | undefined, label: string) => {
+    if (!asset || IsSupportedPptxImageDataUri(asset)) return;
+    const warning = `Could not embed ${label}. Use asynchronous export for approved remote images.`;
+    warnings.push(warning);
+    options?.OnWarning?.(warning);
+  };
+  check(deck.Theme.LogoDataUri || deck.Master.LogoUrl, 'master logo');
+  check(deck.Theme.LogoVariants?.ForLightSurface, 'light-surface logo');
+  check(deck.Theme.LogoVariants?.ForDarkSurface, 'dark-surface logo');
+  for (const slide of deck.Slides) {
+    if (!options?.IncludeHiddenSlides && slide.Hidden) continue;
+    for (const region of slide.Regions) {
+      if (region.Kind === 'image') check(region.ImageUrl, `image on slide ${slide.SlideNumber} (${region.RegionID})`);
+    }
+  }
+  return warnings;
+}
+
 /** Resolve every distinct asset once using the same bounded, MIME-checked fetches as offline HTML. */
 export async function ResolveDeckAssetsForPptx(deck: SlideDeckSpec, options: SlideDeckAssetOptions = {}) {
   const warnings: string[] = [];

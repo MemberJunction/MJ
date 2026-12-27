@@ -2013,7 +2013,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 });
             }
 
-            const currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
+            // Only the compaction lease holder reconciles the legacy presentation mirror.
+            // Read and write synchronously so a newly received slide cannot race the projection.
+            const slidesPresent = room.Doc.getMap('slidesById').size > 0;
+            const currentContent = slidesPresent
+                ? this.extractRoomSerializedContent(room.Doc)
+                : await this.extractRoomSerializedContentIsolated(room.Doc);
+            if (slidesPresent) {
+                const mirror = room.Doc.getText('content');
+                const previous = mirror.toString();
+                if (previous !== currentContent) {
+                    room.Doc.transact(() => this.applyMinimalTextDiff(mirror, previous, currentContent), 'version-meta');
+                    room.DirtyWorkingState = true;
+                }
+            }
             const roomSuggestions = this.readSuggestionsFromDoc(room.Doc);
             const latestSuggestions = latest
                 ? this.readSuggestionsFromVersionConfiguration(latest.Configuration)
@@ -6700,12 +6713,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         try {
             const preDoc = new Y.Doc();
             Y.applyUpdate(preDoc, preBytes);
-            const preText = preDoc.getText('content').toString();
+            const preText = this.extractRoomSerializedContent(preDoc);
             Y.applyUpdate(preDoc, incomingUpdateBytes);
-            const clientIntendedText = preDoc.getText('content').toString();
+            const clientIntendedText = this.extractRoomSerializedContent(preDoc);
             preDoc.destroy();
 
-            const currentRoomText = room.Doc.getText('content').toString();
+            const currentRoomText = this.extractRoomSerializedContent(room.Doc);
             if (clientIntendedText !== preText && clientIntendedText === currentRoomText) {
                 const fullStateB64 = BytesToBase64(Y.encodeStateAsUpdate(room.Doc));
                 this.sendControlFrame(conn.Socket, {
@@ -9701,7 +9714,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (!parsed || !Array.isArray(parsed.Slides) || parsed.Slides.length === 0 || !parsed.Theme) {
                 return;
             }
+            SlideDeckEngine.Instance.AssertUniqueSlideIdentities(parsed.Slides);
             const deck = SlideDeckEngine.Instance.ParseDeckSpec(trimmed);
+            SlideDeckEngine.Instance.AssertUniqueSlideIdentities(deck.Slides);
             const deckMeta = doc.getMap<string>('deckMeta');
             // On a merge, a value the incoming version left as it was in the baseline is not written,
             // so a concurrent live edit to that slide or field survives the reconcile.
@@ -9733,6 +9748,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const nextThemeJson = JSON.stringify(deck.Theme);
             const nextMasterJson = JSON.stringify(deck.Master);
 
+            setDeckMeta('UpdatedAt', deck.UpdatedAt ?? '');
             setDeckMeta('DeckID', nextDeckId);
             setDeckMeta('Title', nextTitle);
             setDeckMeta('Subtitle', nextSubtitle);
@@ -9795,7 +9811,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 slideOrder.insert(0, targetOrder);
             }
         } catch {
-            // Non-SlideDeck JSON content — keep Y.Text('content') only
+            // Unrecognized JSON or ambiguous identities — keep Y.Text('content') only
         }
     }
 
@@ -10509,23 +10525,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         if (slidesById.size > 0) {
             try {
-                let baseDeck: Partial<SlideDeckSpec> = {};
-                const rawText = doc.getText('content').toString().trim();
-                if (rawText.startsWith('{')) {
-                    try {
-                        baseDeck = JSON.parse(rawText) as Partial<SlideDeckSpec>;
-                    } catch {
-                        baseDeck = {};
-                    }
-                }
-
-                let theme = baseDeck.Theme;
+                // The legacy text mirror may predate concurrent slide edits.
+                let theme: SlideDeckSpec['Theme'] | undefined;
                 const rawTheme = deckMeta.get('Theme');
                 if (rawTheme) {
                     theme = JSON.parse(rawTheme) as SlideDeckSpec['Theme'];
                 }
 
-                let master = baseDeck.Master;
+                let master: SlideDeckSpec['Master'] | undefined;
                 const rawMaster = deckMeta.get('Master');
                 if (rawMaster) {
                     master = JSON.parse(rawMaster) as SlideDeckSpec['Master'];
@@ -10550,23 +10557,23 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
 
                 if (slides.length > 0) {
+                    SlideDeckEngine.Instance.AssertUniqueSlideIdentities(slides);
                     const renumbered = slides.map((s, idx) => ({
                         ...s,
                         SlideNumber: idx + 1
                     }));
                     const reconstructed: SlideDeckSpec = SlideDeckEngine.Instance.ParseDeckSpec(
                         JSON.stringify({
-                            ...baseDeck,
+                            UpdatedAt: deckMeta.get('UpdatedAt') || undefined,
                             SchemaVersion: '1.0',
-                            DeckID: deckMeta.get('DeckID') || baseDeck.DeckID || 'deck-1',
-                            Title: deckMeta.get('Title') || baseDeck.Title || 'Presentation',
+                            DeckID: deckMeta.get('DeckID') || 'deck-1',
+                            Title: deckMeta.get('Title') || 'Presentation',
                             Subtitle:
                                 deckMeta.get('Subtitle') !== undefined
                                     ? deckMeta.get('Subtitle')
-                                    : baseDeck.Subtitle,
+                                    : undefined,
                             AspectRatio:
                                 (deckMeta.get('AspectRatio') as '16:9' | '4:3') ||
-                                baseDeck.AspectRatio ||
                                 '16:9',
                             Theme: theme,
                             Master: master,

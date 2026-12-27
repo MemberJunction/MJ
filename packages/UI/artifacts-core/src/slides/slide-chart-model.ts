@@ -55,7 +55,7 @@ export function HasSlideChartConfiguration(block: DocumentBlockSpec): boolean {
     if (view) return /^chart$/i.test(view);
     const config = signedConfig(snapshot);
     return !!field(config.chartType) || (!!(field(config.categoryField) || field(config.groupByField)) &&
-        (!!field(config.valueField) || !!fields(config.seriesFields).length));
+        (!!field(config.valueField) || !!fields(config.seriesFields).length || config.op === 'count'));
 }
 
 function numericValue(value: BlockDataValue): number | null {
@@ -77,8 +77,8 @@ function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config:
         !numeric.includes(col) && !measures.includes(col.Name) && snap.Rows.some(row => row[col.Name] != null)) ??
         (numeric.length > 1 && !measures.includes(numeric[0].Name) ? numeric[0] : undefined);
     const selected = measures.length ? measures.map(lookup).filter(col => col !== undefined) : numeric;
-    const hidden = new Set(fields(config.hiddenSeries));
-    const series = selected.filter(col => col !== label && !hidden.has(col.Name) && !hidden.has(col.DisplayName));
+    const hidden = new Set(fields(config.hiddenSeries).map(name => name.toLowerCase()));
+    const series = selected.filter(col => col !== label && !hidden.has(col.Name.toLowerCase()) && !hidden.has((col.DisplayName || col.Name).toLowerCase()));
     const pivot = field(config.seriesField);
     if ((category && !label) || (pivot && !lookup(pivot))) return null;
     return { label, series, hidden, pivot };
@@ -94,38 +94,100 @@ function aggregate(rows: BlockRecord[], key: string, op: string): number | null 
     return op === 'avg' ? sum / values.length : sum;
 }
 
+// Frozen reports are generated in both browsers and servers. Use UTC calendar fields so
+// a date-only string and week boundaries are independent of the exporting host's timezone.
+function categoryLabel(raw: BlockDataValue, bucket: string, fallback: string): string {
+    if (raw == null || !String(raw).trim()) return fallback;
+    if (!bucket && !(raw instanceof Date)) return String(raw);
+    const date = raw instanceof Date ? new Date(raw.getTime()) : new Date(String(raw));
+    if (!Number.isFinite(date.getTime())) return String(raw).trim();
+    switch (bucket) {
+        case 'year': return String(date.getUTCFullYear());
+        case 'quarter': return `${date.getUTCFullYear()}-Q${1 + Math.floor(date.getUTCMonth() / 3)}`;
+        case 'month': return date.toISOString().slice(0, 7);
+        case 'week': // Week labels are the Monday at the start of the bucket.
+            date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+            return date.toISOString().slice(0, 10);
+        default: return date.toISOString().slice(0, 10);
+    }
+}
+
+type ChartRoles = NonNullable<ReturnType<typeof chartRoles>>;
+interface CategoryGroup {
+    Label: string;
+    Rows: BlockRecord[];
+    Series: Map<string, BlockRecord[]>;
+}
+
+function groupCategories(rows: BlockRecord[], categories: string[], pivot: string) {
+    const buckets = new Map<string, CategoryGroup>();
+    const names = new Set<string>();
+    rows.forEach((row, index) => {
+        const name = pivot ? String(row[pivot] ?? '').trim() || '(Blank)' : '';
+        names.add(name);
+        const label = categories[index];
+        const bucket: CategoryGroup = buckets.get(label) ?? { Label: label, Rows: [], Series: new Map<string, BlockRecord[]>() };
+        const group = bucket.Series.get(name) ?? [];
+        group.push(row);
+        bucket.Series.set(name, group);
+        bucket.Rows.push(row);
+        buckets.set(label, bucket);
+    });
+    return { groups: [...buckets.values()], names: [...names].sort((a, b) => a.localeCompare(b)) };
+}
+
+function orderAndLimitCategories(groups: CategoryGroup[], config: BlockRecord, primary: DocumentBlockColumn[], op: string) {
+    const sort = field(config.sortBy);
+    if (sort === 'value_desc' || sort === 'value_asc') {
+        const totals = new Map(groups.map(group => [group, [...group.Series.values()].reduce((total, rows) =>
+            total + primary.reduce((sum, col) => sum + (aggregate(rows, col.Name, op) ?? 0), 0), 0)]));
+        groups.sort((a, b) => (sort === 'value_desc' ? -1 : 1) * (totals.get(a)! - totals.get(b)!));
+    } else if (sort === 'category' || config.dateBucket || config.categoryField) {
+        groups.sort((a, b) => a.Label.localeCompare(b.Label));
+    }
+    const limit = [config.topN, config.maxCategories].find((value): value is number =>
+        typeof value === 'number' && Number.isInteger(value) && value > 0);
+    if (!limit || groups.length <= limit) return groups;
+    const omitted = groups.splice(limit);
+    if (config.groupOther !== false) {
+        // Regroup records, not aggregate values. This preserves weighted averages and keeps
+        // the overflow group distinct even when a real category has the same display label.
+        const rows = omitted.flatMap(group => group.Rows);
+        const label = field(config.groupOverflowLabel) || 'Other';
+        groups.push(groupCategories(rows, rows.map(() => label), field(config.seriesField)).groups[0]);
+    }
+    return groups;
+}
+
 function projectSeries(
-    rows: BlockRecord[], categories: string[], roles: NonNullable<ReturnType<typeof chartRoles>>, config: BlockRecord
+    rows: BlockRecord[], categories: string[], roles: ChartRoles, config: BlockRecord
 ): Pick<ExtractedBlockChartData, 'Categories' | 'Series'> {
     const { series, pivot, hidden } = roles;
-    const op = field(config.op);
-    if (!op && !pivot && !config.valueField) {
+    if (!config.op && !pivot && !config.valueField && !config.dateBucket && !config.sortBy && !config.topN && !config.maxCategories) {
         return { Categories: categories, Series: series.map(col => ({
             Name: col.DisplayName || col.Name, Values: rows.map(row => numericValue(row[col.Name]))
         })) };
     }
-    // Bucket only explicitly grouped data. Standalone chart snapshots retain duplicate labels and gaps.
-    const buckets = new Map<string, Map<string, BlockRecord[]>>();
-    const names = new Set<string>();
-    rows.forEach((row, index) => {
-        const name = pivot ? String(row[pivot] ?? '(Blank)') : '';
-        if (hidden.has(name)) return;
-        names.add(name);
-        const category = categories[index];
-        const groups = buckets.get(category) ?? new Map<string, BlockRecord[]>();
-        const group = groups.get(name) ?? [];
-        group.push(row);
-        groups.set(name, group);
-        buckets.set(category, groups);
-    });
-    const measures: DocumentBlockColumn[] = op === 'count' && !config.valueField
-        ? [{ Name: 'Count', DisplayName: 'Count' }] : series;
-    const projected = [...names].flatMap(name => measures.map(col => ({
-        Name: name && measures.length === 1 ? name : [name, col.DisplayName || col.Name].filter(Boolean).join(' · '),
-        Values: [...buckets.values()].map(groups => aggregate(groups.get(name) ?? [], col.Name,
-            col.Name === config.secondaryValueField ? field(config.secondaryOp) || op : op))
+    const op = field(config.op) || (series.length ? 'sum' : 'count');
+    const { groups, names } = groupCategories(rows, categories, pivot);
+    const secondary = series.find(col => col.Name === config.secondaryValueField);
+    const primary: DocumentBlockColumn[] = op === 'count' && !config.valueField
+        ? [{ Name: 'Count', DisplayName: 'Count' }] : series.filter(col => col !== secondary);
+    const ordered = orderAndLimitCategories(groups, config, primary, op);
+    const projected = names.filter(name => !hidden.has(name.toLowerCase())).flatMap(name => primary.map(col => ({
+        Name: name && primary.length === 1 ? name : [name, col.DisplayName || col.Name].filter(Boolean).join(' · '),
+        Values: ordered.map(group => aggregate(group.Series.get(name) ?? [], col.Name, op))
     })));
-    return { Categories: [...buckets.keys()], Series: projected.filter(item => !hidden.has(item.Name)) };
+    if (secondary) {
+        const secondaryOp = field(config.secondaryOp) || 'avg';
+        const automatic = `${secondaryOp.toUpperCase()}(${secondary.Name})`;
+        const name = field(config.secondarySeriesLabel) || (config.chartType === 'combo' ? automatic : secondary.DisplayName || secondary.Name);
+        projected.push({
+            Name: name,
+            Values: ordered.map(group => aggregate(group.Rows, secondary.Name, secondaryOp))
+        });
+    }
+    return { Categories: ordered.map(group => group.Label), Series: projected.filter(item => !hidden.has(item.Name.toLowerCase())) };
 }
 
 /** Shape a verified, viewer-projected block for both SVG and DrawingML. */
@@ -138,7 +200,7 @@ export function ExtractSlideChartDataFromSnapshot(block: DocumentBlockSpec, regi
     if (!roles) return null;
     const categories = snap.Rows.map((row, index) => {
         const raw = roles.label && row[roles.label.Name];
-        return raw != null && String(raw).trim() ? String(raw) : `Item ${index + 1}`;
+        return categoryLabel(raw, field(config.dateBucket), roles.label ? '(Blank)' : `Item ${index + 1}`);
     });
     const result = projectSeries(snap.Rows, categories, roles, config);
     const series = result.Series;

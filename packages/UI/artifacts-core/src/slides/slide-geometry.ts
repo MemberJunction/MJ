@@ -103,6 +103,7 @@ function cover(context: SlideLayoutContext): SlideGeometry {
         frame.Subtitle = !slide.Subtitle ? undefined :
             section ? rect(76*k, 430, 920*k, 80) : rect(76*k, 416, 880*k, 72);
     }
+    if (!slide.Locked) expandCoverHeadings(slide, frame, extended ? 420 : 536);
     if (context.Motif !== 'minimal') {
         frame.Decorations.push({ Kind: 'rule', Bounds: rect(76*k, extended ? 420 : 536, (section ? 140 : 96)*k, 5) });
     }
@@ -156,10 +157,11 @@ function timeline(context: SlideLayoutContext): SlideGeometry {
     const { Body: body, Slide: slide, Gap: gap, Frame: frame } = context;
     const n = slide.Regions.length;
     if (!n || n > 4) return columns(context);
-    const slots = grid({ ...body, Y: 330, Height: 302 }, n, n, gap);
+    const shift = Math.max(0, body.Y - 256);
+    const slots = grid({ ...body, Y: 330 + shift, Height: 302 - shift }, n, n, gap);
     const centers = slots.map(slot => slot.X + slot.Width / 2);
-    if (n > 1) frame.Decorations.push({ Kind: 'timeline-track', Bounds: rect(centers[0], 276, centers[n - 1] - centers[0], 4) });
-    centers.forEach((x, i) => frame.Decorations.push({ Kind: 'timeline-node', Bounds: rect(x - 22, 256, 44, 44), Number: i + 1 }));
+    if (n > 1) frame.Decorations.push({ Kind: 'timeline-track', Bounds: rect(centers[0], 276 + shift, centers[n - 1] - centers[0], 4) });
+    centers.forEach((x, i) => frame.Decorations.push({ Kind: 'timeline-node', Bounds: rect(x - 22, 256 + shift, 44, 44), Number: i + 1 }));
     return place(context, slots);
 }
 function stacked(context: SlideLayoutContext): SlideGeometry {
@@ -191,7 +193,8 @@ function matrix(context: SlideLayoutContext): SlideGeometry {
     return place(context, grid(area, Math.max(4, context.Slide.Regions.length), 2, 16*k, 16), 16);
 }
 function quote(context: SlideLayoutContext): SlideGeometry {
-    return place(context, grid(rect(176*context.ScaleX, 212, 984*context.ScaleX, 388), context.Slide.Regions.length, 1, 0));
+    const top = Math.max(212, context.Body.Y);
+    return place(context, grid(rect(176*context.ScaleX, top, 984*context.ScaleX, 600 - top), context.Slide.Regions.length, 1, 0));
 }
 // Three caption lines of 20px text at 1.4 line height.
 const photoCaptionHeight = 84;
@@ -223,6 +226,100 @@ export const LayoutRegistry = {
     Quote: quote, FullBleedImage: fullBleed, Blank: editorial
 } satisfies Readonly<Record<SlideLayoutKind, SlideLayoutResolver>>;
 
+const clusters = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('en', { granularity: 'grapheme' }) : undefined;
+
+/** Estimate line boxes in logical pixels. Use word wrapping first and break overlong tokens
+ * anywhere, as in the scene. Preserve explicit newlines and allow extra space for wide glyphs. */
+export function EstimateSlideTextLines(text: string, width: number, size: number): number {
+    const capacity = Math.max(1, width) / size;
+    return String(text ?? '').split(/\r\n?|\n/).reduce((total, line) => {
+        let count = 1;
+        let used = 0;
+        for (const word of line.trim().split(/\s+/)) {
+            let advance = 0;
+            // Combining marks, flags and ZWJ emoji occupy one advance per grapheme.
+            const glyphs = clusters && /[^\x00-\xff]/.test(word)
+                ? Array.from(clusters.segment(word), item => item.segment) : word;
+            for (const glyph of glyphs) {
+                if (glyph.codePointAt(0)! > 255 || /[MW@]/.test(glyph)) advance++;
+                else advance += /[iIl.,:;'!]/.test(glyph) ? 0.35 : 0.65;
+            }
+            if (used && used + 0.35 + advance > capacity) {
+                count++;
+                used = 0;
+            }
+            const wraps = Math.max(0, Math.ceil(advance / capacity) - 1);
+            count += wraps;
+            used += (used ? 0.35 : 0) + advance - wraps * capacity;
+        }
+        return total + count;
+    }, 0);
+}
+
+/** Match the headline and subtitle sizes, line heights and readability floors in the scene. */
+export function SlideHeadingTypography(slide: SlideSpec) {
+    const hero = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
+    const bleed = slide.Layout === 'FullBleedImage' && slide.Regions.length === 1 && slide.Regions[0].Kind === 'image';
+    return {
+        Headline: { Size: hero ? (slide.Layout === 'Title' ? 56 : 52) : bleed ? 46 : 34,
+            Minimum: hero ? (slide.Layout === 'Title' ? 44 : 42) : bleed ? 36 : 28, LineHeight: hero ? 1.08 : 1.14 },
+        Subtitle: { Size: hero ? 25 : 17, Minimum: hero ? 20 : 15, LineHeight: 1.4 }
+    };
+}
+
+function expandCoverHeadings(slide: SlideSpec, frame: SlideGeometry, ruleY: number) {
+    const title = frame.Headline!;
+    const subtitle = frame.Subtitle;
+    const above = frame.Ordinal ?? frame.Master!;
+    const { Headline, Subtitle } = SlideHeadingTypography(slide);
+    // Preserve a gap between text, the ordinal or master, and the decorative rule.
+    const gap = 8;
+    const minTop = above.Y + above.Height + gap;
+    const bottom = ruleY - gap;
+    if (subtitle) {
+        const lines = EstimateSlideTextLines(slide.Subtitle ?? '', subtitle.Width, Subtitle.Size);
+        const height = Math.max(subtitle.Height, Math.ceil(lines * Subtitle.Size * Subtitle.LineHeight));
+        subtitle.Height = Math.min(height, bottom - minTop - title.Height - gap);
+        subtitle.Y = Math.min(subtitle.Y, bottom - subtitle.Height);
+    }
+    const lines = EstimateSlideTextLines(slide.Title, title.Width, Headline.Size);
+    const end = subtitle ? subtitle.Y - gap : bottom;
+    const height = Math.max(title.Height, Math.ceil(lines * Headline.Size * Headline.LineHeight));
+    title.Height = Math.min(height, end - minTop);
+    title.Y = Math.min(title.Y, end - title.Height);
+}
+
+function reserveHeadingSpace(slide: SlideSpec, frame: SlideGeometry, bodyY: number): number {
+    const cover = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
+    const bleed = slide.Layout === 'FullBleedImage' && slide.Regions.length === 1 && slide.Regions[0].Kind === 'image';
+    if (slide.Locked || cover || bleed) return bodyY;
+    // Reserve the layout's fixed lower row(s), padding, and at least one readable body line.
+    const reserve = slide.Layout === 'BentoGrid' ? 216 + 24 + 36 + 28 :
+        slide.Layout === 'MetricComparison' ? 144 + 24 + 36 + 28 :
+        slide.Layout === 'BigNumber' ? 160 : slide.Layout === 'KpiStrip' ? 64 + 48 + 160 : slide.Layout === 'Quadrant' ? 32 + 16 + 2 * (32 + 28) :
+        slide.Layout === 'Timeline' ? 74 + 28 : slide.Layout === 'Quote' ? 32 + 48 : 28;
+    const available = 632 - reserve - bodyY;
+    const { Headline, Subtitle } = SlideHeadingTypography(slide);
+    const extra = (text: string, box: SlideRect | undefined, type: typeof Headline, minimum: boolean) => {
+        if (!box || !text) return 0;
+        const size = minimum && slide.Visual?.FitPolicy !== 'fixed' ? type.Minimum : type.Size;
+        return Math.max(0, Math.ceil(EstimateSlideTextLines(text, box.Width, size) * size * type.LineHeight) - box.Height);
+    };
+    const sizes = (minimum: boolean) => [
+        extra(slide.Title, frame.Headline, Headline, minimum), extra(slide.Subtitle ?? '', frame.Subtitle, Subtitle, minimum)
+    ];
+    let [title, subtitle] = sizes(false);
+    if (title + subtitle > available) [title, subtitle] = sizes(true);
+    title = Math.min(title, available);
+    subtitle = Math.min(subtitle, available - title);
+    if (frame.Headline) frame.Headline.Height += title;
+    if (frame.Subtitle) {
+        frame.Subtitle.Y += title;
+        frame.Subtitle.Height += subtitle;
+    }
+    return bodyY + title + subtitle;
+}
+
 export function ComputeSlideGeometry(slide: SlideSpec, aspectRatio: Aspect, options: { Motif?: SlideMotif; SingleLineHeadline?: boolean } = {}): SlideGeometry {
     const { Width: width, Height: height } = GetSlideLogicalPage(aspectRatio);
     const k = width / SLIDE_LOGICAL_WIDTH_16_9;
@@ -245,7 +342,8 @@ export function ComputeSlideGeometry(slide: SlideSpec, aspectRatio: Aspect, opti
     if (motif === 'accent-rail') frame.Decorations.push({ Kind: motif, Bounds: rect(0, 0, 10, height) });
     if (motif === 'corner-glow') frame.Decorations.push({ Kind: 'corner-accent', Bounds: rect(840*k, 0, 440*k, height) });
     if (motif !== 'minimal') frame.Decorations.push({ Kind: 'rule', Bounds: rect(64*k, 656, 1152*k, 1) });
-    return LayoutRegistry[slide.Layout]({ Slide: slide, Frame: frame, Body: rect(64*k, y, 1152*k, 632-y), ScaleX: k, Gap: 24*k, Motif: motif });
+    const top = reserveHeadingSpace(slide, frame, y);
+    return LayoutRegistry[slide.Layout]({ Slide: slide, Frame: frame, Body: rect(64*k, top, 1152*k, 632-top), ScaleX: k, Gap: 24*k, Motif: motif });
 }
 
 /** Individual text frames remain independently editable in PowerPoint. */
@@ -265,6 +363,14 @@ export function ComputeMetricFrames(layout: SlideLayoutKind, bounds: SlideRect, 
         return {
             Label: frame(424,64), Value: frame(242,160), Delta: frame(506,48),
             Narrative: frame(564,68), ValuePx: 88
+        };
+    }
+    // Compact cover cards can be only 100px tall. Reserve complete line boxes for a
+    // 13px label, 30px metric, 14px padded delta and the remaining narrative.
+    if (bounds.Height >= 90 && bounds.Height < 144) {
+        return {
+            Label: frame(bounds.Y, 16), Value: frame(bounds.Y + 16, 32), Delta: frame(bounds.Y + 48, 21),
+            Narrative: frame(bounds.Y + 69, bounds.Height - 69), ValuePx: 30
         };
     }
     const row = (start: number, end: number) =>

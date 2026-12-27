@@ -1,3 +1,5 @@
+import { NormalizeUuid } from '../common/uuid.js';
+import { ParseDocumentBlocks, type DocumentBlockSpec } from '../docs/document-blocks.js';
 import { IsSlideLayoutKind } from './slide-deck-engine.js';
 
 type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
@@ -54,6 +56,94 @@ function visualFields(raw: JsonValue, path: string, errors: Errors, region = fal
     }
 }
 
+function validateView(record: JsonObject, path: string, errors: Errors) {
+    checkTypes(record, path, errors, ['EntityName', 'ViewID', 'ViewName', 'ViewTypeID', 'ViewTypeName']);
+    if (record.ViewTypeOverride !== null) checkTypes(record, path, errors, ['ViewTypeOverride']);
+    if ('DisplayState' in record && typeof record.DisplayState !== 'string') {
+        objectField(record.DisplayState, path + '.DisplayState', errors);
+    }
+    choices(record, path, errors, { EmbedDisplayMode: ['live', 'card', 'snapshot'] });
+}
+
+function validateSnapshot(raw: JsonValue, path: string, errors: Errors) {
+    const snap = objectField(raw, path, errors);
+    validateView(snap, path, errors);
+    for (const key of ['FrozenAt', 'FrozenByUserID', 'FrozenByUserName']) {
+        if (typeof snap[key] !== 'string') errors.push(`${path}.${key} must be a string`);
+    }
+    checkTypes(snap, path, errors, ['ArtifactContentSnapshot', 'ArtifactTypeSnapshot', 'SnapshotContentHash']);
+    if (typeof snap.SecurityWarningAcknowledged !== 'boolean') errors.push(path + '.SecurityWarningAcknowledged must be boolean');
+    if (typeof snap.TotalRowCount !== 'number' || !Number.isSafeInteger(snap.TotalRowCount) || snap.TotalRowCount < 0) {
+        errors.push(path + '.TotalRowCount must be a nonnegative integer');
+    }
+    if ('Binding' in snap) checkTypes(objectField(snap.Binding, path + '.Binding', errors),
+        path + '.Binding', errors, ['ArtifactID', 'BlockID', 'Kind', 'SourceTargetID']);
+    if (!Array.isArray(snap.Rows)) errors.push(path + '.Rows must be an array');
+    else snap.Rows.forEach((row, i) => objectField(row, `${path}.Rows[${i}]`, errors));
+    if (!Array.isArray(snap.Columns)) errors.push(path + '.Columns must be an array');
+    else snap.Columns.forEach((rawColumn, i) => {
+        const location = `${path}.Columns[${i}]`;
+        const column = objectField(rawColumn, location, errors);
+        if (typeof column.Name !== 'string' || typeof column.DisplayName !== 'string') errors.push(location + ' needs Name and DisplayName');
+        checkTypes(column, location, errors, ['Type', 'TargetEntityName', 'RecordIDFieldName', 'TargetEntityIcon']);
+        checkTypes(column, location, errors, ['IsPrimaryKey', 'IsNameField', 'IsForeignKey'], 'boolean');
+    });
+}
+
+function validateBlock(raw: JsonValue, path: string, errors: Errors) {
+    const block = objectField(raw, path, errors);
+    for (const key of ['BlockID', 'Kind', 'Mode']) {
+        const value = block[key];
+        if (typeof value !== 'string' || !value.trim()) errors.push(`${path}.${key} is required`);
+    }
+    validateView(block, path, errors);
+    checkTypes(block, path, errors, ['Title', 'ExtraFilter', 'OrderBy', 'QueryID', 'QueryName', 'CategoryPath', 'XColumn',
+        'DashboardID', 'DashboardPartID', 'PartID', 'DashboardName', 'ComponentID', 'ComponentName', 'ArtifactID',
+        'ArtifactType', 'SheetID', 'SheetChartID', 'SheetRange', 'LockedByUserID']);
+    if (block.VersionID !== null) checkTypes(block, path, errors, ['VersionID']);
+    checkTypes(block, path, errors, ['HeightPx', 'MaxRows', 'PageSize'], 'number');
+    checkTypes(block, path, errors, ['Collapsed', 'Locked'], 'boolean');
+    choices(block, path, errors, {
+        Kind: ['EntityView', 'SavedQuery', 'DashboardPart', 'InteractiveComponent', 'Artifact'], Mode: ['Live', 'Frozen'],
+        DisplayMode: ['grid', 'cards', 'summary', 'table', 'chart', 'kpi'], ChartType: ['bar', 'line', 'pie', 'area'],
+        EmbedMode: ['Inline', 'Link']
+    });
+    for (const key of ['Parameters', 'ComponentSpec']) if (key in block) objectField(block[key], path + '.' + key, errors);
+    for (const key of ['Fields', 'YColumns']) {
+        const fields = block[key];
+        if (key in block && (!Array.isArray(fields) || fields.some(f => typeof f !== 'string' || !f.trim()))) {
+            errors.push(`${path}.${key} must be an array of field names`);
+        }
+    }
+    if (typeof block.XColumn === 'string' && !block.XColumn.trim()) errors.push(path + '.XColumn must name a field');
+    if (block.FrozenSnapshot != null) validateSnapshot(block.FrozenSnapshot, path + '.FrozenSnapshot', errors);
+}
+
+/** Validate typed export input too, since persisted versions can predate source validation. */
+export function SlideBlockInputErrors(block: DocumentBlockSpec, path: string): string[] {
+    const errors: Errors = [];
+    validateBlock(JSON.parse(JSON.stringify(block)), path, errors);
+    return errors;
+}
+
+/** The defaults here must be identical to the ones used in ParseDeckSpec and Yjs. */
+export function SlideIdentityErrors(slides: readonly { SlideID?: string; Regions?: readonly { RegionID?: string }[] }[]): string[] {
+    const errors: Errors = [];
+    const ids = new Set<string>();
+    slides.forEach((slide, index) => {
+        const id = NormalizeUuid(slide?.SlideID) || `slide-${index + 1}`;
+        if (ids.has(id)) errors.push(`Duplicate SlideID at Slides[${index}]: ${id}`);
+        ids.add(id);
+        const regions = new Set<string>();
+        if (Array.isArray(slide?.Regions)) slide.Regions.forEach((region, i) => {
+            const key = NormalizeUuid(region?.RegionID) || `region-${i + 1}`;
+            if (regions.has(key)) errors.push(`Duplicate RegionID at Slides[${index}].Regions[${i}]: ${key}`);
+            regions.add(key);
+        });
+    });
+    return errors;
+}
+
 function validateRegion(raw: JsonValue, path: string, errors: Errors) {
     const region = objectField(raw, path, errors);
     checkTypes(region, path, errors, ['RegionID','Label','MarkdownContent','BigNumberValue','BigNumberLabel',
@@ -65,10 +155,11 @@ function validateRegion(raw: JsonValue, path: string, errors: Errors) {
         CalloutTone: ['NOTE','TIP','IMPORTANT','WARNING','CAUTION']
     });
     if ('Visual' in region) visualFields(region.Visual, path + '.Visual', errors, true);
-    if ('BlockSpec' in region) {
-        const block = objectField(region.BlockSpec, path + '.BlockSpec', errors);
-        checkTypes(block, path + '.BlockSpec', errors, ['Title','BlockID','Kind','Mode','EntityName','QueryName']);
-        for (const key of ['BlockID','Kind','Mode']) if (!block[key]) errors.push(`${path}.BlockSpec.${key} is required`);
+    if ('BlockSpec' in region) validateBlock(region.BlockSpec, path + '.BlockSpec', errors);
+    if (typeof region.MarkdownContent === 'string') {
+        for (const segment of ParseDocumentBlocks(region.MarkdownContent)) {
+            if (segment.BlockSpec) errors.push(...SlideBlockInputErrors(segment.BlockSpec, path + '.MarkdownContent line ' + segment.StartLine));
+        }
     }
 }
 
@@ -107,6 +198,9 @@ export function ValidateSlideDeckJsonInput(input: string | object): { Valid: boo
             'Theme.LogoVariants', errors, ['ForDarkSurface','ForLightSurface']);
     }
     if (!Array.isArray(root.Slides) || !root.Slides.length) errors.push('Slides must be a non-empty array');
-    else root.Slides.forEach((slide, i) => validateSlide(slide, `Slides[${i}]`, errors));
+    else {
+        root.Slides.forEach((slide, i) => validateSlide(slide, `Slides[${i}]`, errors));
+        if (!errors.length) errors.push(...SlideIdentityErrors(root.Slides as JsonObject[]));
+    }
     return { Valid: errors.length === 0, Errors: errors };
 }
