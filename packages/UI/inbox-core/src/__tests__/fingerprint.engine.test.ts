@@ -18,7 +18,7 @@ function makeMessage(overrides: Partial<InboxMessageModel> = {}): InboxMessageMo
     SenderName: 'Elena Vance',
     SenderAddress: 'elena@memberorg.org',
     Recipients: [
-      { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false },
+      { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false },
     ],
     Subject: 'Q1 Renewal Contract',
     BodyPlainText: 'Please review the attached renewal contract.',

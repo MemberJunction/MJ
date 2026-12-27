@@ -15,14 +15,14 @@ function makeTeamsGroupThread(overrides: Partial<InboxThreadModel> = {}): InboxT
     ChannelCategory: 'FirstParty',
     ChannelShape: 'Conversation',
     SourceChannelKind: 'Teams',
-    Subject: 'BCHQ SLT',
+    Subject: 'ICF Leadership',
     Snippet: 'Agenda ready for Monday review.',
-    SenderName: 'Rob Barnes',
-    SenderAddress: 'rob@bluecypress.io',
+    SenderName: 'Marco Bellini',
+    SenderAddress: 'marco@cheese-federation.org',
     Participants: [
-      { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', IsExternal: false },
-      { Name: 'John Huisman', Address: 'john@bluecypress.io', IsExternal: false },
-      { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false, IsSelf: true },
+      { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', IsExternal: false },
+      { Name: 'Astrid Lindqvist', Address: 'astrid@cheese-federation.org', IsExternal: false },
+      { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false, IsSelf: true },
     ],
     LastActivityAt: '2026-12-27T18:00:00.000Z',
     Status: 'Open',
@@ -52,7 +52,7 @@ function makeWorkspaceData(): InboxWorkspaceData {
         DriverClass: 'OutlookGraph',
         Category: 'FirstParty',
         DisplayLabel: 'Work Outlook',
-        AddressOrHandle: 'amith@example.org',
+        AddressOrHandle: 'claire@cheese-federation.org',
         AccountScope: 'Personal',
         HealthStatus: 'Healthy',
         IsActive: true,
@@ -155,11 +155,11 @@ describe('Smoke-test UX polish: group-chat thread row hierarchy & slim-rail popo
 
     const teamsRow = host.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-teams-slt"]')!;
     expect(teamsRow.dataset['conversationGroup']).toBe('true');
-    expect(teamsRow.querySelector('[data-testid="inbox-thread-group-title"]')?.textContent).toBe('BCHQ SLT');
+    expect(teamsRow.querySelector('[data-testid="inbox-thread-group-title"]')?.textContent).toBe('ICF Leadership');
     expect(teamsRow.querySelector('[data-testid="inbox-thread-channel-badge"]')?.getAttribute('data-vendor')).toBe('teams');
     expect(teamsRow.querySelector('[data-testid="inbox-thread-unread-pill"]')?.textContent).toBe('4');
-    expect(teamsRow.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('Rob Barnes: ');
-    expect(teamsRow.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe('Rob Barnes: Agenda ready for Monday review.');
+    expect(teamsRow.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('Marco Bellini: ');
+    expect(teamsRow.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe('Marco Bellini: Agenda ready for Monday review.');
     expect(teamsRow.querySelector('.mj-inbox-thread-subject')).toBeNull();
 
     const slackRow = host.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-slack-eng"]')!;
@@ -180,8 +180,8 @@ describe('Smoke-test UX polish: group-chat thread row hierarchy & slim-rail popo
   });
 
   it('strips stale "Teams: " prefix defensively in group title and invalidates fingerprint when UnreadCount changes', () => {
-    const t1 = makeTeamsGroupThread({ Subject: 'Teams: BCHQ SLT', UnreadCount: 2 });
-    const t2 = makeTeamsGroupThread({ Subject: 'Teams: BCHQ SLT', UnreadCount: 5 });
+    const t1 = makeTeamsGroupThread({ Subject: 'Teams: ICF Leadership', UnreadCount: 2 });
+    const t2 = makeTeamsGroupThread({ Subject: 'Teams: ICF Leadership', UnreadCount: 5 });
     expect(ComputeInboxThreadRowFingerprint(t1)).not.toBe(ComputeInboxThreadRowFingerprint(t2));
 
     const host = document.createElement('div');
@@ -194,7 +194,7 @@ describe('Smoke-test UX polish: group-chat thread row hierarchy & slim-rail popo
       Density: 'comfortable',
     });
     ctrl.Mount(host);
-    expect(host.querySelector('[data-testid="inbox-thread-group-title"]')?.textContent).toBe('BCHQ SLT');
+    expect(host.querySelector('[data-testid="inbox-thread-group-title"]')?.textContent).toBe('ICF Leadership');
     expect(host.querySelector('[data-testid="inbox-thread-unread-pill"]')?.textContent).toBe('2');
 
     ctrl.Update({ Threads: [t2] });

@@ -15,7 +15,7 @@ import {
 LoadInboxServer();
 
 const TEST_SECRET = 'teams-subject-refresh-unit-test-hmac-secret';
-const USER_AMITH_ID = '31000000-0000-4000-8000-000000000010';
+const USER_CLAIRE_ID = '31000000-0000-4000-8000-000000000010';
 const ACCOUNT_TEAMS_ID = '51000000-0000-4000-8000-000000000010';
 const CH_TEAMS_ID = '41000000-0000-4000-8000-000000000010';
 const THREAD_ID = '71000000-0000-4000-8000-000000000010';
@@ -28,9 +28,9 @@ interface MockRow extends Record<string, unknown> {
 
 function makeUser(): UserInfo {
   return {
-    ID: USER_AMITH_ID,
-    Name: 'Amith Nagarajan',
-    Email: 'amith@bluecypress.io',
+    ID: USER_CLAIRE_ID,
+    Name: 'Claire Dubois',
+    Email: 'claire@cheese-federation.org',
     Type: 'Owner',
     IsActive: true,
     IsOwner: true,
@@ -102,7 +102,7 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
 function makeTeamsCtx(provider: IMetadataProvider): InboxChannelProviderContext {
   return {
     Provider: provider,
-    Principal: { UserID: USER_AMITH_ID, ContextUser: makeUser(), IsSystem: false },
+    Principal: { UserID: USER_CLAIRE_ID, ContextUser: makeUser(), IsSystem: false },
     ChannelType: {
       ID: CH_TEAMS_ID,
       Name: 'TeamsDelegatedChat',
@@ -112,14 +112,14 @@ function makeTeamsCtx(provider: IMetadataProvider): InboxChannelProviderContext 
     Account: {
       ID: ACCOUNT_TEAMS_ID,
       AccountScope: 'Personal',
-      DisplayLabel: 'Amith — Teams',
-      AddressOrHandle: 'amith@bluecypress.io',
+      DisplayLabel: 'Claire — Teams',
+      AddressOrHandle: 'claire@cheese-federation.org',
       UserConnectedAccountID: 'uca-teams-1',
       IsActive: true,
       SyncCursorJSON: null,
     } as unknown as MJInboxAccountEntity,
     HmacSecret: TEST_SECRET,
-    InternalDomains: ['bluecypress.io'],
+    InternalDomains: ['cheese-federation.org'],
   };
 }
 
@@ -153,15 +153,15 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
     }) as typeof fetch;
   }
 
-  it('replaces legacy "Teams: ..." subject with explicit chat.topic ("BCHQ SLT") during re-sync of existing messages', async () => {
+  it('replaces legacy "Teams: ..." subject with explicit chat.topic ("ICF Leadership") during re-sync of existing messages', async () => {
     const tables: Record<string, MockRow[]> = {
       'MJ: Inbox Threads': [
         {
           ID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_CLAIRE_ID,
           ProviderThreadID: 'teams-19:slt-chat@thread.v2',
-          Subject: 'Teams: Amith Nagarajan, Rob Barnes',
+          Subject: 'Teams: Claire Dubois, Marco Bellini',
           Snippet: 'Agenda ready',
           Status: 'Open',
           IsRead: false,
@@ -176,28 +176,28 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_CLAIRE_ID,
           ProviderMessageID: 'teams-19:slt-chat@thread.v2-m1',
-          SenderName: 'Rob Barnes',
-          SenderAddress: 'rob@bluecypress.io',
+          SenderName: 'Marco Bellini',
+          SenderAddress: 'marco@cheese-federation.org',
         },
       ],
     };
 
     stubTeamsGraph(
-      { id: '19:slt-chat@thread.v2', chatType: 'group', topic: 'BCHQ SLT', lastUpdatedDateTime: '2026-12-27T18:00:00Z' },
+      { id: '19:slt-chat@thread.v2', chatType: 'group', topic: 'ICF Leadership', lastUpdatedDateTime: '2026-12-27T18:00:00Z' },
       [
-        { userId: 'u-amith', displayName: 'Amith Nagarajan', email: 'amith@bluecypress.io' },
-        { userId: 'u-rob', displayName: 'Rob Barnes', email: 'rob@bluecypress.io' },
-        { userId: 'u-john', displayName: 'John Huisman', email: 'john@bluecypress.io' },
+        { userId: 'u-claire', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org' },
+        { userId: 'u-marco', displayName: 'Marco Bellini', email: 'marco@cheese-federation.org' },
+        { userId: 'u-astrid', displayName: 'Astrid Lindqvist', email: 'astrid@cheese-federation.org' },
       ],
       [
         {
           id: 'm1',
           messageType: 'message',
           createdDateTime: '2026-12-27T18:00:00Z',
-          from: { user: { id: 'u-rob', displayName: 'Rob Barnes' } },
-          body: { contentType: 'text', content: 'Agenda ready for BCHQ SLT' },
+          from: { user: { id: 'u-marco', displayName: 'Marco Bellini' } },
+          body: { contentType: 'text', content: 'Agenda ready for ICF Leadership' },
         },
       ],
     );
@@ -206,7 +206,7 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
     const driver = new TeamsDelegatedChatInboxProvider();
     await driver.SyncAccount(makeTeamsCtx(provider), true);
 
-    expect(tables['MJ: Inbox Threads']![0]!.Subject).toBe('BCHQ SLT');
+    expect(tables['MJ: Inbox Threads']![0]!.Subject).toBe('ICF Leadership');
   });
 
   it('replaces legacy "Teams: ..." subject with clean !IsSelf participant title when chat.topic is null and on new messages', async () => {
@@ -215,9 +215,9 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
         {
           ID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_CLAIRE_ID,
           ProviderThreadID: 'teams-19:dm-chat@thread.v2',
-          Subject: 'Teams: Amith Nagarajan, Rob Barnes',
+          Subject: 'Teams: Claire Dubois, Marco Bellini',
           Snippet: 'Earlier note',
           Status: 'Open',
           IsRead: false,
@@ -232,10 +232,10 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_TEAMS_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_CLAIRE_ID,
           ProviderMessageID: 'teams-19:dm-chat@thread.v2-m1',
-          SenderName: 'Rob Barnes',
-          SenderAddress: 'rob@bluecypress.io',
+          SenderName: 'Marco Bellini',
+          SenderAddress: 'marco@cheese-federation.org',
         },
       ],
     };
@@ -243,16 +243,16 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
     stubTeamsGraph(
       { id: '19:dm-chat@thread.v2', chatType: 'group', topic: null, lastUpdatedDateTime: '2026-12-27T18:05:00Z' },
       [
-        { userId: 'u-amith', displayName: 'Amith Nagarajan', email: 'amith@bluecypress.io' },
-        { userId: 'u-rob', displayName: 'Rob Barnes', email: 'rob@bluecypress.io' },
-        { userId: 'u-john', displayName: 'John Huisman', email: 'john@bluecypress.io' },
+        { userId: 'u-claire', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org' },
+        { userId: 'u-marco', displayName: 'Marco Bellini', email: 'marco@cheese-federation.org' },
+        { userId: 'u-astrid', displayName: 'Astrid Lindqvist', email: 'astrid@cheese-federation.org' },
       ],
       [
         {
           id: 'm2',
           messageType: 'message',
           createdDateTime: '2026-12-27T18:05:00Z',
-          from: { user: { id: 'u-john', displayName: 'John Huisman' } },
+          from: { user: { id: 'u-astrid', displayName: 'Astrid Lindqvist' } },
           body: { contentType: 'text', content: 'Following up on Q1 milestones.' },
         },
       ],
@@ -263,6 +263,6 @@ describe('TeamsDelegatedChatInboxProvider legacy "Teams: ..." subject refresh on
     const res = await driver.SyncAccount(makeTeamsCtx(provider), true);
 
     expect(res.SyncedMessages).toBe(1);
-    expect(tables['MJ: Inbox Threads']![0]!.Subject).toBe('Rob Barnes, John Huisman');
+    expect(tables['MJ: Inbox Threads']![0]!.Subject).toBe('Marco Bellini, Astrid Lindqvist');
   });
 });
