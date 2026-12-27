@@ -1149,7 +1149,7 @@ export class ComputerUseEngine {
     private updateCheckpointLatches(context: RunContext, step: StepRecord): void {
         const checkpoints = context.Params.Checkpoints ?? [];
         const volatileParams = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
-        const elements = step.InteractiveElements;
+        const elements = step.PostActionInteractiveElements ?? step.InteractiveElements;
         // Both URLs are states the run genuinely passed through this step. Latching
         // the BEFORE url too matters on the replay tier, where one step can carry
         // the whole transition between two tour sections (A → B): scoring only the
@@ -1417,6 +1417,12 @@ export class ComputerUseEngine {
         // is necessary but not sufficient; the end-state must also satisfy the
         // goal. A miss short-circuits to Failed so the driver falls back to LLM.
         if (trace.GoalPostconditions.length > 0) {
+            if (!IsCheckpointRun(context.Params.Checkpoints)) {
+                // The terminal checkpoint pass already settled a tour. A non-tour's
+                // judge will check visual stability, so only drain pending data here.
+                const cfg = context.Params.AppProfile?.Settle ?? new SettleConfig();
+                await this.waitForReplayNetwork(Math.min(cfg.NetworkIdleCapMs, cfg.MaxWaitMs));
+            }
             const gp = await this.scoreGoalPostconditions(trace, volatile, values);
             if (!gp.passed) {
                 return this.buildReplayResult(context, replay, false, `goal postconditions failed: ${gp.detail}`);
@@ -1497,7 +1503,10 @@ export class ComputerUseEngine {
         let elements: InteractiveElement[] = [];
         try {
             elements = await this.browserAdapter.ExtractInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             /* empty list → presence postconditions fail honestly */
         }
         const { passed, results } = ExecuteGoalPostconditions(resolvedPosts, {
@@ -1700,8 +1709,8 @@ export class ComputerUseEngine {
      * The screenshot hash is deliberately withheld: it is what keys the
      * cross-attempt judge cache, and that key is (goal, url, frame) with no notion
      * of WHICH criteria were asked — so two sections sharing a URL would serve each
-     * other's verdict. Correctness beats the cache hit here. Never throws; a judge
-     * failure leaves the section pending for the end-state pass.
+     * other's verdict. A judge failure leaves the section pending for the end-state pass.
+     * Cancellation propagates to Replay.
      */
     private async judgeReplayFrame(
         context: RunContext,
@@ -1719,8 +1728,13 @@ export class ComputerUseEngine {
         try {
             this.judgeWithHistory = true;
             context.CurrentUrl = frame.url;
-            return await this.evaluateJudge(context, frame.stepNumber, true, '', '', checkpointName);
+            const verdict = await this.evaluateJudge(context, frame.stepNumber, true, '', '', checkpointName);
+            this.ensureContextActive(context);
+            return verdict;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             this.logError(`Replay frame judge for checkpoint "${checkpointName}" failed`, error);
             return undefined;
         } finally {
@@ -1735,12 +1749,15 @@ export class ComputerUseEngine {
     private judgeWithHistory = false;
 
     /** Longest wait for the page to change after an end-state verdict that did not confirm the goal. */
-    private static readonly REPLAY_LATE_CHANGE_WAIT_MS = 6000;
+    private static readonly REPLAY_LATE_CHANGE_WAIT_MS = 6_000;
 
-    /**
-     * Judges the end state of a replay. When the verdict does not confirm the goal and the
-     * page then changes (data that loads late, with no busy marker), judges one more time.
-     */
+    /** Allow several progress updates while bounding judge costs on continuously animated pages. */
+    private static readonly REPLAY_MAX_VISUAL_RETRIES = 3;
+
+    /** Give slow fetches time to render results after a progress update before spending another judge call. */
+    private static readonly REPLAY_VISUAL_SETTLE_MS = 2_500;
+
+    /** Retry a failed end-state verdict only when the page has changed since the last judged frame. */
     private async judgeReplayEndState(
         context: RunContext,
         stepNumber: number,
@@ -1748,14 +1765,22 @@ export class ComputerUseEngine {
     ): Promise<JudgeVerdict | undefined> {
         try {
             this.judgeWithHistory = true;
-            const first = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
+            let frame = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
             const waitMs = Math.min(ComputerUseEngine.REPLAY_LATE_CHANGE_WAIT_MS, this.replayGuardTimeoutMs());
-            if (first.verdict.Done === true || !(await this.waitForFrameChange(first.screenshot, waitMs))) {
-                return first.verdict;
+            for (let retry = 1; retry <= ComputerUseEngine.REPLAY_MAX_VISUAL_RETRIES; retry++) {
+                if (frame.verdict.Done || !(await this.waitForFrameChange(frame.screenshot, waitMs))) {
+                    break;
+                }
+                this.log(`Replay — the page changed after the end-state verdict. Settling before retry ${retry}/${ComputerUseEngine.REPLAY_MAX_VISUAL_RETRIES}`);
+                await this.delay(ComputerUseEngine.REPLAY_VISUAL_SETTLE_MS);
+                this.ensureNotCancelled();
+                frame = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
             }
-            this.log('Replay — the page changed after the end-state verdict; judging one more time');
-            return (await this.judgeCurrentFrame(context, stepNumber, checkpointName)).verdict;
+            return frame.verdict;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             this.logError('Replay end-state judge evaluation failed', error);
             return undefined;
         } finally {
@@ -1769,13 +1794,14 @@ export class ComputerUseEngine {
         stepNumber: number,
         checkpointName?: string
     ): Promise<{ screenshot: string; verdict: JudgeVerdict }> {
-        await this.settleBeforePerception(context);
+        await this.settleBeforePerception(context, true);
         const screenshot = await this.captureScreenshot(context);
         context.AddScreenshot(screenshot);
         context.CurrentUrl = this.browserAdapter.CurrentUrl;
         // A call for one checkpoint gets no screenshot hash: the judge cache key has no notion of which criteria were asked.
         const hash = checkpointName ? '' : ComputePerceptualHash(screenshot);
         const verdict = await this.evaluateJudge(context, stepNumber, true, hash, '', checkpointName);
+        this.ensureContextActive(context);
         return { screenshot, verdict };
     }
 
@@ -1786,6 +1812,7 @@ export class ComputerUseEngine {
         while (performance.now() - start < timeoutMs) {
             this.ensureNotCancelled();
             await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            this.ensureNotCancelled();
             const frame = await this.browserAdapter.CaptureScreenshot();
             const hash = ComputePerceptualHash(frame);
             const changed = baselineHash && hash ? hash !== baselineHash : frame !== baseline;
@@ -1861,7 +1888,8 @@ export class ComputerUseEngine {
         step.StepNumber = index + 1;
         step.StartedAt = Date.now();
 
-        const settle = await this.settleBeforePerception(context);
+        // These pre-action frames are the only evidence for a checkpoint left behind on the next click.
+        const settle = await this.settleBeforePerception(context, IsCheckpointRun(context.Params.Checkpoints));
         step.SettleMs = settle.ms;
         step.SettleReason = settle.reason;
         this.ensureNotCancelled();
@@ -2017,7 +2045,10 @@ export class ComputerUseEngine {
         let elements: InteractiveElement[];
         try {
             elements = await adapter.ExtractInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return false;
         }
         this.ensureContextActive(context);
@@ -2384,7 +2415,7 @@ export class ComputerUseEngine {
      * trajectory, not to add a phantom step to the storyboard.
      */
     private async latchTerminalState(context: RunContext, stepNumber: number): Promise<void> {
-        await this.settleBeforePerception(context);
+        await this.settleBeforePerception(context, true);
         const terminal = new StepRecord();
         terminal.StepNumber = stepNumber;
         terminal.InteractiveElements = await this.safeExtractElements();
@@ -2398,7 +2429,10 @@ export class ComputerUseEngine {
     private async safeExtractElements(): Promise<InteractiveElement[]> {
         try {
             return await this.browserAdapter.ExtractInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return [];
         }
     }
@@ -2409,8 +2443,33 @@ export class ComputerUseEngine {
     /** Selector and time of the last replayed click. */
     private lastReplayClick?: { selector: string; at: number };
 
+    /** Give a trailing UI preference debounce a second to start the save before reload cancels it. */
+    private static readonly REPLAY_SAVE_DEBOUNCE_MS = 1_000;
+    /** A slow save gets a short grace period, but a long poll must never block reload indefinitely. */
+    private static readonly REPLAY_SAVE_TIMEOUT_MS = 3_000;
+
+    private async settleReplayRefresh(context: RunContext): Promise<void> {
+        const previous = context.StepHistory.at(-1);
+        if (!previous?.ActionsRequested.some(action =>
+            action.Type === 'Click' || action.Type === 'Keypress' || action.Type === 'Type' || action.Type === 'SelectOption')) {
+            return;
+        }
+        await this.delay(ComputerUseEngine.REPLAY_SAVE_DEBOUNCE_MS);
+        this.ensureNotCancelled();
+        const cap = ComputerUseEngine.REPLAY_SAVE_TIMEOUT_MS;
+        if (this.browserAdapter.IsNetworkQuiet === undefined) {
+            await this.raceWithTimeout(this.browserAdapter.WaitForLoadState('networkidle'), cap);
+        } else {
+            await this.waitForReplayNetwork(cap);
+        }
+        this.ensureNotCancelled();
+    }
+
     /** Runs one replay action. Two clicks on one element are kept apart so the browser sees two single clicks. */
     private async executeReplayAction(action: BrowserAction, context: RunContext): Promise<ActionExecutionResult> {
+        if (action.Type === 'Refresh') {
+            await this.settleReplayRefresh(context);
+        }
         if (action.Type === 'Click' && action.Selector) {
             const last = this.lastReplayClick;
             const wait = last && last.selector === action.Selector
@@ -2916,7 +2975,10 @@ export class ComputerUseEngine {
         let all: InteractiveElement[];
         try {
             all = await adapter.ExtractAllInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return { status: 'unavailable' };
         }
         if (all.length === 0) {
@@ -3575,6 +3637,18 @@ export class ComputerUseEngine {
 
     // ─── Settle Loop ───────────────────────────────────────
 
+    /** A local activity check is cheap. Poll only while data is arriving, with no idle-page delay. */
+    private async waitForReplayNetwork(budgetMs: number): Promise<void> {
+        const deadline = performance.now() + budgetMs;
+        while (this.browserAdapter.IsNetworkQuiet === false) {
+            this.ensureNotCancelled();
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) break;
+            await this.delay(Math.min(remaining, ComputerUseEngine.REPLAY_URL_POLL_MS));
+        }
+        this.ensureNotCancelled();
+    }
+
     /**
      * Wait for the page to finish rendering before we perceive it. Adaptive:
      * a `networkidle` fast path, then a poll loop that consults (in priority
@@ -3587,7 +3661,7 @@ export class ComputerUseEngine {
      * "keep waiting until budget"; the only throw is a {@link CancellationError}
      * when the run is stopped mid-settle, which unwinds to Cancelled.
      */
-    private async settleBeforePerception(context: RunContext): Promise<{ ms: number; reason: SettleReason }> {
+    private async settleBeforePerception(context: RunContext, waitForData = false): Promise<{ ms: number; reason: SettleReason }> {
         if (context.Params.ObservationMode === 'structured_only') {
             // G19: state-only observation skips screenshot-hash stability polling (zero pixel captures).
             return { ms: 0, reason: 'none' };
@@ -3644,6 +3718,16 @@ export class ComputerUseEngine {
                 floorMs,
             });
             if (reason) {
+                // A stable skeleton or an already-fired document load event can hide an
+                // in-flight SPA request. Recheck readiness after data arrives, once per
+                // frame and within the existing settle budget even for long polling.
+                if (waitForData && this.browserAdapter.IsNetworkQuiet === false) {
+                    const remaining = cfg.MaxWaitMs - (performance.now() - start);
+                    await this.waitForReplayNetwork(Math.min(cfg.NetworkIdleCapMs, remaining));
+                    waitForData = false;
+                    lastHash = '';
+                    continue;
+                }
                 return { ms: performance.now() - start, reason };
             }
 
@@ -3653,11 +3737,14 @@ export class ComputerUseEngine {
         return { ms: performance.now() - start, reason: 'budget' };
     }
 
-    /** QueryElement that never throws — an errored probe reports "absent". */
+    /** An errored probe reports "absent" unless the run was cancelled. */
     private async safeQuery(selector: string): Promise<ElementInfo> {
         try {
             return await this.browserAdapter.QueryElement(selector);
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return new ElementInfo();
         }
     }
@@ -3677,12 +3764,17 @@ export class ComputerUseEngine {
     private async raceWithTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ms); });
-        const completed = p.then(() => true).catch(() => true);
-        const won = await Promise.race([completed, timeout]);
-        if (timer) {
-            clearTimeout(timer);
+        const completed = p.then(() => true).catch(error => {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
+            return true;
+        });
+        try {
+            return await Promise.race([completed, timeout]);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-        return won;
     }
 
     private delay(ms: number): Promise<void> {
@@ -4888,7 +4980,7 @@ export class ComputerUseEngine {
         }
         if (context.Params.ElementGrounding) {
             try {
-                step.InteractiveElements = await this.browserAdapter.ExtractInteractiveElements();
+                step.PostActionInteractiveElements = await this.browserAdapter.ExtractInteractiveElements();
             } catch {
                 // Best-effort structured refresh.
             }

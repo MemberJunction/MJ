@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
 import { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import {
@@ -689,6 +689,72 @@ describe('ComputerUseEngine.Replay end-state judge evidence', () => {
         }
     }
 
+    async function replayProgress(frames: string[], stopDuringSettle = false) {
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#detect', true);
+        const judged: string[] = [];
+        const times: number[] = [];
+        // Advance only after a verdict, so screenshot polling cannot consume a progress update.
+        vi.spyOn(adapter, 'CaptureScreenshot').mockImplementation(async () => {
+            if (stopDuringSettle && judged.length === 1) {
+                // The changed frame starts the settle delay before the next timer fires.
+                setTimeout(() => engine.Stop(), 1);
+            }
+            return frames[Math.min(judged.length, frames.length - 1)];
+        });
+        class ProgressJudge extends ComputerUseEngine {
+            protected override async executeJudgePrompt(request: JudgePromptRequest): Promise<JudgePromptResponse> {
+                judged.push(request.CurrentScreenshot);
+                times.push(performance.now());
+                const response = new JudgePromptResponse();
+                response.RawResponse = JSON.stringify({
+                    done: request.CurrentScreenshot === '100%', confidence: 0.9, reason: request.CurrentScreenshot,
+                });
+                return response;
+            }
+        }
+        const engine = new ProgressJudge();
+        engine.SetBrowserAdapter(adapter);
+        const params = baseParams();
+        params.ValidationCriteria = ['duplicate detection completed'];
+        vi.useFakeTimers();
+        try {
+            const replay = engine.Replay(trace([clickStep('#detect')]), params);
+            await vi.runAllTimersAsync();
+            return { result: await replay, judged, times };
+        } finally {
+            vi.useRealTimers();
+        }
+    }
+
+    it('waits for each progress update and re-judges until detection finishes', async () => {
+        const { result, judged, times } = await replayProgress(['40%', '80%', '100%']);
+        expect(judged).toEqual(['40%', '80%', '100%']);
+        // Both changed frames must get the full settle delay before another judge call.
+        expect(times[1] - times[0]).toBeGreaterThanOrEqual(2_500);
+        expect(times[2] - times[1]).toBeGreaterThanOrEqual(2_500);
+        expect(result.Status).toBe('Completed');
+        expect(result.FinalJudgeVerdict?.Done).toBe(true);
+    });
+
+    it('returns Cancelled when stopped during the visual-change settle delay', async () => {
+        const { result, judged } = await replayProgress(['40%', '100%'], true);
+        expect(result.Status).toBe('Cancelled');
+        expect(judged).toEqual(['40%']);
+    });
+
+    it('does not retry a failed verdict on a static page', async () => {
+        const { result, judged } = await replayProgress(['40%']);
+        expect(judged).toEqual(['40%']);
+        expect(result.Status).toBe('Failed');
+    });
+
+    it('limits a continuously changing page to three retries', async () => {
+        const { result, judged } = await replayProgress(['10%', '20%', '30%', '40%', '100%']);
+        expect(judged).toEqual(['10%', '20%', '30%', '40%']);
+        expect(result.Status).toBe('Failed');
+    });
+
     it('judges one more time when the page changes after a verdict that did not confirm the goal', async () => {
         // The grid applies a filter some seconds after the last step, and shows no busy marker.
         class LateFrameAdapter extends FakeAdapter {
@@ -1239,5 +1305,128 @@ describe('ComputerUseEngine.Replay — goal postconditions and a navigation stil
         // not the goal check, and would pass or fail for the wrong reason.
         expect(result.Replay?.AllStepsSucceeded).toBe(true);
         expect(result.Status).toBe('Completed');
+    });
+});
+
+describe('Replay waits for application data', () => {
+    class DataAdapter extends FakeAdapter {
+        public Pending = false;
+        public Rendered = false;
+        public SavedAtRefresh = false;
+
+        public override get IsNetworkQuiet(): boolean { return !this.Pending; }
+
+        public override async CaptureScreenshot(): Promise<string> {
+            return this.Rendered ? 'RESULTS' : 'SKELETON';
+        }
+
+        public override async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+            if (action.Type === 'Click' && action.Selector === '#load') {
+                this.Pending = true;
+                // Data arrives after a ready beacon has already appeared.
+                setTimeout(() => {
+                    this.Pending = false;
+                    this.Rendered = true;
+                    this.elements = [Object.assign(new InteractiveElement(), { Role: 'heading', Name: 'Results' })];
+                }, 100);
+            }
+            if (action.Type === 'Keypress') {
+                // Start a write inside the debounce window and finish it after that window.
+                setTimeout(() => { this.Pending = true; }, 900);
+                setTimeout(() => { this.Pending = false; this.Rendered = true; }, 1_400);
+            }
+            if (action.Type === 'Refresh') this.SavedAtRefresh = this.Rendered;
+            return super.ExecuteAction(action);
+        }
+    }
+
+    function scenario() {
+        const adapter = new DataAdapter();
+        for (const selector of ['#ready', '#load', '#leave']) adapter.visible.set(selector, true);
+        const params = baseParams();
+        params.AppProfile!.ReadinessBeacon = '#ready';
+        params.AppProfile!.Settle!.NetworkIdleCapMs = 175; // Longer than the simulated fetch, within fastProfile's settle cap.
+        const engine = new JudgeScriptEngine(true);
+        engine.SetBrowserAdapter(adapter);
+        return { adapter, engine, params };
+    }
+
+    it('waits for the debounced write to finish before a recorded refresh', async () => {
+        vi.useFakeTimers();
+        try {
+            const { adapter, engine, params } = scenario();
+            const key = new TraceStep();
+            key.Action.Method = 'keypress';
+            key.Action.Key = 'Shift+ArrowRight';
+            const refresh = new TraceStep();
+            refresh.Action.Method = 'refresh';
+            const replay = engine.Replay(trace([key, refresh]), params);
+            await vi.advanceTimersByTimeAsync(2_000); // Cross the debounce and the delayed completion.
+            expect((await replay).Status).toBe('Completed');
+            expect(adapter.SavedAtRefresh).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('bounds a long poll before refresh and does not wait on an initial reload', async () => {
+        vi.useFakeTimers();
+        try {
+            const { adapter, engine, params } = scenario();
+            adapter.Pending = true;
+            const refresh = new TraceStep();
+            refresh.Action.Method = 'refresh';
+            const reloads: number[] = [];
+            const execute = adapter.ExecuteAction.bind(adapter);
+            let since = performance.now();
+            vi.spyOn(adapter, 'ExecuteAction').mockImplementation(async action => {
+                if (action.Type === 'Click') since = performance.now();
+                if (action.Type === 'Refresh') reloads.push(performance.now() - since);
+                return execute(action);
+            });
+            const replay = engine.Replay(trace([refresh, clickStep('#leave'), refresh]), params);
+            await vi.advanceTimersByTimeAsync(5_000); // Beyond the debounce plus the maximum save wait.
+            expect((await replay).Status).toBe('Completed');
+            expect(reloads).toEqual([0, 4_000]); // Only the reload after interaction waits for the busy page.
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the loaded checkpoint frame before leaving the section', async () => {
+        const { engine, params } = scenario();
+        const leave = clickStep('#leave');
+        leave.CheckpointsSeen = ['results'];
+        params.Checkpoints = [Object.assign(new RunCheckpoint(), { Name: 'results', VisualCriteria: ['Results are visible'] })];
+        const result = await engine.Replay(trace([clickStep('#load'), leave]), params);
+        expect(result.Steps[1].Screenshot).toBe('RESULTS');
+        expect(result.Status).toBe('Completed');
+    });
+
+    it('samples deterministic goal evidence after a final data request', async () => {
+        const { engine, params } = scenario();
+        const recording = trace([clickStep('#load')]);
+        recording.GoalPostconditions = [Object.assign(new GoalPostcondition(), {
+            Kind: 'visible', Target: Object.assign(new TraceTarget(), { Role: 'heading', Name: 'Results' }),
+        })];
+        expect((await engine.Replay(recording, params)).Status).toBe('Completed');
+    });
+
+    it('shows the end-state judge the loaded frame on its first call', async () => {
+        class CaptureJudge extends ComputerUseEngine {
+            public Frames: string[] = [];
+            protected override async executeJudgePrompt(request: JudgePromptRequest): Promise<JudgePromptResponse> {
+                this.Frames.push(request.CurrentScreenshot);
+                return Object.assign(new JudgePromptResponse(), {
+                    RawResponse: JSON.stringify({ done: true, confidence: 1, reason: 'loaded' }),
+                });
+            }
+        }
+        const { adapter, params } = scenario();
+        const engine = new CaptureJudge();
+        engine.SetBrowserAdapter(adapter);
+        params.ValidationCriteria = ['Results are visible'];
+        await engine.Replay(trace([clickStep('#load')]), params);
+        expect(engine.Frames).toEqual(['RESULTS']);
     });
 });

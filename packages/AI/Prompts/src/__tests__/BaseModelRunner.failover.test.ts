@@ -133,6 +133,29 @@ describe('BaseModelRunner.ExecuteWithFailover', () => {
 
   const params: AIPromptParams = { prompt: createPrompt() };
 
+  it('continues to the next vendor when a driver supplies a numeric provider error code', async () => {
+    const runner = new TestModelRunner();
+    const first = createCandidate('m-1', 'Model 1', 'Driver1', 'v-1', 'Vendor 1', 10);
+    // A vendor validation failure must skip this candidate even if the loop catches a secondary error.
+    const sameVendor = createCandidate('m-3', 'Model 3', 'Driver1', 'v-1', 'Vendor 1', 8);
+    const second = createCandidate('m-2', 'Model 2', 'Driver2', 'v-2', 'Vendor 2', 5);
+    runner.availableDrivers.add(first.driverClass);
+    runner.availableDrivers.add(second.driverClass);
+    const info: AIErrorInfo = { errorType: 'VendorValidationError', severity: 'Retriable', canFailover: true };
+    // Simulate an SDK returning a number despite AIErrorInfo's string contract.
+    Object.assign(info, { providerErrorCode: 400 });
+    const execute = vi.fn(async (candidate: ModelVendorCandidate) =>
+      candidate === first ? new TestResult(false, undefined, info, 'Bad Request') : new TestResult(true, 'recovered')
+    );
+
+    const result = await runner.invokeExecuteWithFailover(
+      params.prompt, params, [first, sameVendor, second], failoverConfig, execute, () => new TestResult(false)
+    );
+
+    expect(execute.mock.calls.map(([candidate]) => candidate)).toEqual([first, second]);
+    expect(result.value).toBe('recovered');
+  });
+
   it('1. The first candidate fails with errorInfo.canFailover === true, and the second succeeds. The second candidate result is returned, and failover success is recorded on the prompt run', async () => {
     const runner = new TestModelRunner();
     const c1 = createCandidate('m-1', 'Model 1', 'Driver1', 'v-1', 'Vendor 1', 10);

@@ -1,0 +1,459 @@
+{
+  "TestId": "B50D12CB-A301-4000-A315-3DF2B8D52D30",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "48df3b9d",
+  "RecordedAt": "2026-12-26T22:59:50.285Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I'll dismiss it by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown next to the logo to switch to Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open. I will click 'Data Explorer' (index 12) to switch to it.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer has finished loading. I will click the 'Queries' link (index 6) in the top navigation bar to open the Queries section.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 498,
+            "YMin": 13,
+            "XMax": 612,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "We are now on the Queries section of Data Explorer. There is a 'Working with a Record' tour prompt covering the center. I will dismiss it by clicking 'Not now' (index 29) and then click the '+' (New Q",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "We are now on the Queries section of Data Explorer. There is a 'Working with a Record' tour prompt covering the center. I will dismiss it by clicking 'Not now' (index 29) and then click the '+' (New Q",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 163,
+            "YMin": 185,
+            "XMax": 189,
+            "YMax": 211
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Query drawer is open and renders Name, Category dropdown, Status dropdown, Reusable checkbox, Description, and a SQL code editor. I am marking checkpointReached as 'create-drawer', then enteri",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "type",
+        "Text": "CU Regression Test Query",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Query Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[3]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 661,
+            "YMin": 101,
+            "XMax": 1260,
+            "YMax": 137
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The New Query drawer is open and renders Name, Category dropdown, Status dropdown, Reusable checkbox, Description, and a SQL code editor. I am marking checkpointReached as 'create-drawer', then enteri",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "type",
+        "Text": "SELECT 1 AS test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[3]/div[5]/mj-code-editor[1]/div[1]/div[1]/div[1]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 694,
+            "YMin": 425,
+            "XMax": 1258,
+            "YMax": 641
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Name and SQL fields are filled in. I will click the 'Save' button (index 40) to save the new query and close the drawer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[4]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 661,
+            "YMin": 671,
+            "XMax": 739,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The New Query drawer has closed and 'CU Regression Test Query' is now created and displaying its result (TEST = 1). Now I will click the 'Edit Query' button (index 27) to open the Edit Query drawer fo",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 991,
+            "YMin": 185,
+            "XMax": 1067,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Edit Query drawer is open and pre-populated with Name ('CU Regression Test Query'), SQL ('SELECT 1 AS test'), Category dropdown, and Status dropdown ('Pending'). Marking checkpoint 'edit-drawer' a",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[4]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 747,
+            "YMin": 671,
+            "XMax": 819,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Edit Query drawer is now closed. I will click the '+' (New Query) button (index 16) to open the New Query drawer again for checkpoint (3) 'name-required-validation'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 163,
+            "YMin": 185,
+            "XMax": 189,
+            "YMax": 211
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The New Query drawer is open with Name blank, and the Save button is disabled (dimmed). I am setting checkpointReached to 'name-required-validation' BEFORE typing a Name. Then I will type 'Dirty Query",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "Dirty Query Test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Query Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[3]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 661,
+            "YMin": 101,
+            "XMax": 1260,
+            "YMax": 137
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The New Query drawer is open with Name blank, and the Save button is disabled (dimmed). I am setting checkpointReached to 'name-required-validation' BEFORE typing a Name. Then I will type 'Dirty Query",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[2]/div[2]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1230,
+            "YMin": 14,
+            "XMax": 1260,
+            "YMax": 44
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'Confirm' dialog ('You have unsaved changes. Discard them?') is clearly visible on screen. Marking checkpointReached as 'unsaved-discard-confirm' for the current frame, and clicking 'Confirm' (ind",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Confirm",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Confirm",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 415,
+            "XMax": 561,
+            "YMax": 459
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Confirm dialog is closed and the New Query drawer is dismissed. Next I will hover over the 'Accounting' category folder header (index 39) in the left sidebar tree so its per-category '+' button ap",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "hover",
+        "Target": {
+          "Role": "div",
+          "Name": "Accounting\n(3)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 328,
+            "XMax": 315,
+            "YMax": 360
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "Hovering over the 'Accounting' folder revealed the per-category '+' button ('New query in Accounting', index 26). I will click it to open the New Query drawer and confirm that the Category is pre-sele",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New query in Accounting",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 283,
+            "YMin": 336,
+            "XMax": 303,
+            "YMax": 356
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      },
+      "CheckpointsSeen": [
+        "create-drawer",
+        "edit-drawer",
+        "name-required-validation",
+        "unsaved-discard-confirm"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "category-scoped-new"
+  ]
+}

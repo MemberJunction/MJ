@@ -1,0 +1,47 @@
+{
+  "TestId": "0E0A8678-141A-43C5-8DB5-652CD4C90464",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "37c6360f",
+  "RecordedAt": "2026-12-27T00:18:28.686Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "The Work Queue Operations page is already loaded in the background, but a 'Welcome to MemberJunction' tour modal is blocking the view. I will click 'Not now' to dismiss the modal so I can inspect the ",
+      "UrlBefore": "http://localhost:4200/app/work-queue/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/work-queue/Operations"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/work-queue/Operations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

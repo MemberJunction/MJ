@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t192-testing-workbench-matrix-canaries-calibration-and-harbor.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,testing,workbench,matrix,canaries,harbor",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "64073E28-0ACA-4410-BEA5-27426FC99B34"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.431Z",
+    "checksum": "a60f077c9b2cf66e904fff1f86fbcf61e2773b599190f6fd6fc76e7a26883a3e"
   }
 }

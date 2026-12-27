@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2bec8b59",
-  "RecordedAt": "2026-12-13T21:41:01.327Z",
+  "RecordedAt": "2026-12-26T22:45:35.172Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The Queries page still shows '0 of 0 queries' and 'No queries available'. I will click the Refresh button in the left sidebar to trigger loading the queries.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open and blocking the Queries page. I will click 'Not now' (element 29) to dismiss it so I can interact with the left sidebar 'Search queries...' box.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. The Queries page currently shows '0 of 0 queries' and 'No queries available'. I will click the Refresh button in the sidebar (element 15) to reload the query list.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The queries have loaded (67 of 68 queries). Now I will type 'Active Users' into the left sidebar 'Search queries...' box.",
+      "Instruction": "The queries have finished loading (showing 72 of 73 queries). Now I will type 'Active Users' into the left sidebar 'Search queries...' box (element 21).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
@@ -52,7 +75,7 @@
           "BoundingBox": {
             "XMin": 45,
             "YMin": 235,
-            "XMax": 298,
+            "XMax": 258,
             "YMax": 267
           }
         }
@@ -64,7 +87,7 @@
       }
     },
     {
-      "Instruction": "The 'Active Users' query is visible in the filtered list at index 28. I will click it to open the query.",
+      "Instruction": "The search for 'Active Users' succeeded and shows the query under MJ > Demos in the left sidebar (element 33). I will click it to open the query.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",

@@ -1268,7 +1268,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Handle the workspace's "create new record" request — route via NavigationService. */
   public OnCreateNewRecordRequested(entity: EntityInfo): void {
-    this.navigationService.OpenNewEntityRecord(entity.Name);
+    this.navigationService.OpenNewEntityRecord(entity.Name, { SourceTabId: this.getTabId() });
   }
 
   /** Clear the Explorer "view modified" flag after the workspace persists/reverts a view. */
@@ -1514,10 +1514,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Handle creating a new record for the current entity
    */
   public OnCreateNewRecord(): void {
-    if (!this.SelectedEntity) return;
-
-    // Use NavigationService to open a new record form
-    this.navigationService.OpenNewEntityRecord(this.SelectedEntity.Name);
+    if (this.SelectedEntity) {
+      this.OnCreateNewRecordRequested(this.SelectedEntity);
+    }
   }
 
   /** @deprecated Use {@link OnCreateNewRecord}. */
