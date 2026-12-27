@@ -24,8 +24,13 @@ try {
     await p.evaluate(() => document.querySelectorAll('vite-error-overlay').forEach(e => e.remove()));
     await p.locator('button:has-text("Log in")').first().click({force:true});
     await p.waitForTimeout(5000);
-    await p.locator('input[name="username"], input[name="email"]').first().fill('da-robot-tester@bluecypress.io');
-    await p.locator('input[name="password"], input[type="password"]').first().fill('!!SoDamnSecureItHurt$');
+    const testUserEmail = process.env.MJ_TEST_USER_EMAIL;
+    const testUserPassword = process.env.MJ_TEST_USER_PASSWORD;
+    if (!testUserEmail || !testUserPassword) {
+        throw new Error('Set MJ_TEST_USER_EMAIL and MJ_TEST_USER_PASSWORD environment variables before running.');
+    }
+    await p.locator('input[name="username"], input[name="email"]').first().fill(testUserEmail);
+    await p.locator('input[name="password"], input[type="password"]').first().fill(testUserPassword);
     await p.locator('button[type="submit"]').first().click();
     await p.waitForTimeout(15000);
 

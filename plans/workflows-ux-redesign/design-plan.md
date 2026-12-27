@@ -2,7 +2,7 @@
 
 > **Master Prototype:** [`mockups/locked-hybrid-master.html`](mockups/locked-hybrid-master.html)
 > **Forensic Baseline:** [`study-and-brief.md`](study-and-brief.md)
-> **Worktree:** `/Users/amith/Dropbox/develop/M5/MJ-worktrees/workflows-ux`
+> **Worktree:** `<worktrees>/workflows-ux`
 > **Composition:** Option B Spatial Spine (~65%) + Option C Dual-Lens Playbook & Co-Pilot Transplants (~20%) + Option A Ops Table, Waterfall & Payload Diff (~15%)
 
 ---

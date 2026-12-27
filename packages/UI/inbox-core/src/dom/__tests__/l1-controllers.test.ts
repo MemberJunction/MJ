@@ -5928,13 +5928,13 @@ describe('Canvas workspace layout and connected records', () => {
     document.documentElement.setAttribute('data-theme', 'dark');
     const data = createFixtureData();
     data.Accounts[0]!.GroupLabel = 'ICF Demo';
-    data.Threads[0]!.Messages[0]!.BodyHTML = '<p style="color:#000;background:#fff">Q1 Focus Plan</p>';
+    data.Threads[0]!.Messages[0]!.BodyHTML = '<p style="color:#000;background:#fff">ICF Q1 Standards Plan</p>';
     data.Threads[0]!.Messages[0]!.Attachments = [
-      { ID: 'att-q1', FileName: 'Q1-Focus.pdf', ContentType: 'application/pdf', SizeBytes: 253952 },
+      { ID: 'att-q1', FileName: 'ICF-Q1-Standards.pdf', ContentType: 'application/pdf', SizeBytes: 253952 },
     ];
     const getAttachmentSpy = vi.fn().mockResolvedValue({
       Success: true,
-      Name: 'Q1-Focus.pdf',
+      Name: 'ICF-Q1-Standards.pdf',
       ContentType: 'application/pdf',
       Base64Content: btoa('PDF'),
       SizeBytes: 3,
@@ -5971,7 +5971,7 @@ describe('Canvas workspace layout and connected records', () => {
 
       // 3. Clickable attachment chip triggers OnGetAttachmentContent
       const attBtn = element(host, 'inbox-msg-attachment-att-q1');
-      expect(attBtn.textContent).toContain('Q1-Focus.pdf');
+      expect(attBtn.textContent).toContain('ICF-Q1-Standards.pdf');
       expect(attBtn.textContent).toContain('248 KB');
       attBtn.click();
       await flushMicrotasks();
@@ -6042,7 +6042,7 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
 
     const teamsThread = {
       ...data.Threads[0]!,
-      ID: 'thr-teams-slt',
+      ID: 'thr-teams-icf-leadership',
       AccountID: data.Accounts[0]!.ID,
       ChannelTypeID: 'ch-teams',
       ChannelDisplayName: 'Microsoft Teams Chat',
@@ -6057,36 +6057,36 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       TriageSummary: null,
       TriagePromptRunID: null,
       Participants: [
-        { Name: 'Rob Barnes', Address: 'marco@cheese-federation.org', IsExternal: false },
-        { Name: 'John Huisman', Address: 'astrid@cheese-federation.org', IsExternal: false },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', IsExternal: false },
+        { Name: 'Astrid Lindqvist', Address: 'astrid@cheese-federation.org', IsExternal: false },
         { Name: 'Sarah Chen', Address: 'elena@cheese-federation.org', IsExternal: false },
         { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false, IsSelf: true },
       ],
       EntityLinks: [
         {
-          ID: 'link-p', ThreadID: 'thr-teams-slt', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
-          DisplayName: 'Rob Barnes', MatchedText: 'marco@cheese-federation.org', State: 'Confirmed' as const, Confidence: 0.95,
+          ID: 'link-p', ThreadID: 'thr-teams-icf-leadership', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
+          DisplayName: 'Marco Bellini', MatchedText: 'marco@cheese-federation.org', State: 'Confirmed' as const, Confidence: 0.95,
         },
         {
-          ID: 'link-u', ThreadID: 'thr-teams-slt', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
-          DisplayName: 'Rob Barnes', MatchedText: 'marco@cheese-federation.org', State: 'Active' as const, Confidence: 0.9,
+          ID: 'link-u', ThreadID: 'thr-teams-icf-leadership', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
+          DisplayName: 'Marco Bellini', MatchedText: 'marco@cheese-federation.org', State: 'Active' as const, Confidence: 0.9,
         },
       ],
       Messages: [
         {
           ...data.Threads[0]!.Messages[0]!,
           ID: 'msg-teams-1',
-          ThreadID: 'thr-teams-slt',
+          ThreadID: 'thr-teams-icf-leadership',
           SourceChannelKind: 'Teams' as const,
-          SenderName: 'Rob Barnes',
-          SenderAddress: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
-          SenderExternalUserID: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
+          SenderName: 'Marco Bellini',
+          SenderAddress: '00000000-0000-4000-8000-00000000a001',
+          SenderExternalUserID: '00000000-0000-4000-8000-00000000a001',
           Recipients: [],
           BodyPlainText: 'Agenda ready for ICF Leadership.',
           BodyHTML: null,
           IsExternalAudience: false,
           Reactions: [
-            { Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }], ReactedByMe: false },
+            { Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Astrid Lindqvist' }, { Name: 'Sarah Chen' }], ReactedByMe: false },
           ],
         },
       ],
@@ -6097,7 +6097,7 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       Success: true,
       MessageID: 'msg-teams-1',
       Reactions: [
-        { Emoji: '👍', ReactionType: 'like', Count: 3, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }, { Name: 'Claire' }], ReactedByMe: true },
+        { Emoji: '👍', ReactionType: 'like', Count: 3, Users: [{ Name: 'Astrid Lindqvist' }, { Name: 'Sarah Chen' }, { Name: 'Claire' }], ReactedByMe: true },
       ],
     }));
     const resolveAvatar = vi.fn(async () => 'data:image/jpeg;base64,/9j/4AAQ');
@@ -6130,11 +6130,11 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       expect(host.querySelector('[data-testid="inbox-composer-external-guardrail"]')).toBeNull();
 
       // 3. Raw GUID never rendered in message subtitle
-      expect(host.querySelector('[data-testid="inbox-msg-msg-teams-1"]')!.textContent).not.toContain('5a3ab9cd-e395');
+      expect(host.querySelector('[data-testid="inbox-msg-msg-teams-1"]')!.textContent).not.toContain('00000000-0000-4000');
 
       // 4. Participant stack + popover
       const trigger = host.querySelector<HTMLButtonElement>('[data-testid="inbox-participants-trigger"]')!;
-      expect(trigger.textContent).toContain('Rob Barnes, John Huisman, Sarah Chen + 1 other');
+      expect(trigger.textContent).toContain('Marco Bellini, Astrid Lindqvist, Sarah Chen + 1 other');
       trigger.click();
       const popover = host.querySelector('[data-testid="inbox-participants-popover"]');
       expect(popover).toBeTruthy();
@@ -6168,11 +6168,11 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
       const steeringInput = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-triage-steering-input"]')!;
       expect(steeringInput.value).toBe('Prioritize board members.');
-      steeringInput.value = 'Flag SLT threads High';
+      steeringInput.value = 'Flag Leadership threads High';
       steeringInput.dispatchEvent(new Event('input'));
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-triage-steering-btn"]')!.click();
       await flushMicrotasks();
-      expect(saveSteering).toHaveBeenCalledWith('Flag SLT threads High');
+      expect(saveSteering).toHaveBeenCalledWith('Flag Leadership threads High');
     } finally {
       ctrl.Destroy();
     }
@@ -6190,12 +6190,12 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
         ...baseMsg,
         ID: 'msg-att-original',
         Subject: 'Claire Q1 Priorities',
-        BodyPlainText: 'Attached is the Q1 focus doc.',
+        BodyPlainText: 'Attached is the ICF Q1 standards doc.',
         BodyHTML: null,
         Attachments: [
           {
             ID: 'att-docx-1',
-            FileName: 'Own your data article and leadership move signals.docx',
+            FileName: 'ICF Q1 Standards Review.docx',
             ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             SizeBytes: 15904,
             IsInline: false,
@@ -6207,7 +6207,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     ];
     const getAttachmentSpy = vi.fn(async () => ({
       Success: true,
-      Name: 'Own your data article and leadership move signals.docx',
+      Name: 'ICF Q1 Standards Review.docx',
       ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       Base64Content: btoa('fake-docx'),
       SizeBytes: 15904,
@@ -6221,7 +6221,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     try {
       const headerChip = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-docx-1"]')!;
       expect(headerChip).not.toBeNull();
-      expect(headerChip.textContent).toContain('Own your data article and leadership move signals.docx');
+      expect(headerChip.textContent).toContain('ICF Q1 Standards Review.docx');
       expect(headerChip.textContent).toContain('15.5 KB');
 
       const collapsedBadge = host.querySelector('[data-testid="inbox-msg-collapsed-att-msg-att-original"]');
@@ -6242,7 +6242,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     data.Threads[0]!.SupportsReactions = true;
     data.Threads[0]!.SourceChannelKind = 'Teams';
     data.Threads[0]!.Messages[0]!.Reactions = [
-      { Emoji: '👍', ReactionType: 'like', Count: 1, Users: [{ Name: 'Rob' }], ReactedByMe: false },
+      { Emoji: '👍', ReactionType: 'like', Count: 1, Users: [{ Name: 'Marco' }], ReactedByMe: false },
     ];
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
@@ -6250,7 +6250,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
         OnToggleMessageReaction: async (req) => ({
           Success: true,
           MessageID: req.MessageID,
-          Reactions: [{ Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Rob' }, { Name: 'You' }], ReactedByMe: true }],
+          Reactions: [{ Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'Marco' }, { Name: 'You' }], ReactedByMe: true }],
         }),
       },
     });

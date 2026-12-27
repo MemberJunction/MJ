@@ -15439,7 +15439,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
         },
       ],
       'MJ: Inbox Threads': [
-        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'Q1 Focus', DeletionState: 'Active', Save: async () => true },
+        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'ICF Q1 Standards Plan', DeletionState: 'Active', Save: async () => true },
       ],
       'MJ: Inbox Messages': [
         {
@@ -15514,14 +15514,14 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
 
   it('parses Teams Graph reactions into emoji buckets with user names and ReactedByMe', () => {
     const members = new Map([
-      ['uid-rob', { Name: 'Rob Barnes', Address: 'marco@cheese-federation.org', ExternalUserID: 'uid-rob', IsExternal: false }],
+      ['uid-marco', { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', ExternalUserID: 'uid-marco', IsExternal: false }],
       ['uid-me', { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', ExternalUserID: 'uid-me', IsExternal: false, IsSelf: true }],
     ]);
     const parsed = ParseTeamsGraphReactions(
       [
-        { reactionType: 'like', user: { user: { id: 'uid-rob', displayName: 'Rob Barnes' } } },
+        { reactionType: 'like', user: { user: { id: 'uid-marco', displayName: 'Marco Bellini' } } },
         { reactionType: 'like', user: { user: { id: 'uid-me', displayName: 'Claire Dubois' } } },
-        { reactionType: 'heart', user: { user: { id: 'uid-rob' } } },
+        { reactionType: 'heart', user: { user: { id: 'uid-marco' } } },
       ],
       members,
       { UserID: 'uid-me', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
@@ -15529,7 +15529,7 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({ Emoji: '👍', ReactionType: 'like', Count: 2, ReactedByMe: true });
     expect(parsed[1]).toMatchObject({ Emoji: '❤️', ReactionType: 'heart', Count: 1, ReactedByMe: false });
-    expect(parsed[1]!.Users[0]!.Name).toBe('Rob Barnes');
+    expect(parsed[1]!.Users[0]!.Name).toBe('Marco Bellini');
   });
 
   it('isolates cached participant avatars strictly by (AccountID, UserIdentifier), negatively caches 404 misses, and enforces LRU + TTL bounds', () => {
@@ -15566,8 +15566,8 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     const driver = new TeamsDelegatedChatInboxProvider();
     const aud = driver.ResolveReplyAudience(
       [
-        { Name: 'Rob Barnes', Address: 'marco@cheese-federation.org', Role: 'To', IsExternal: false },
-        { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', Role: 'To', IsExternal: false },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', Role: 'To', IsExternal: false },
+        { Name: 'Astrid Lindqvist', Address: '00000000-0000-4000-8000-00000000a001', Role: 'To', IsExternal: false },
       ],
       'secret-key',
       ['cheese-federation.org'],

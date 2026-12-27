@@ -1039,18 +1039,18 @@ describe('Inbox Pass 2 L0 engines (chat replies, account domain, and connected-r
       SourceChannelKind: 'Teams',
       Subject: 'ICF Leadership',
       Participants: [
-        { Name: 'Rob Barnes', Address: 'marco@cheese-federation.org', IsExternal: false },
-        { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', IsExternal: false },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', IsExternal: false },
+        { Name: 'Astrid Lindqvist', Address: '00000000-0000-4000-8000-00000000a001', IsExternal: false },
       ],
     });
     expect(IsChatChannelThread(teamsThread)).toBe(true);
-    expect(IsAddressExternal('5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', [])).toBe(false);
+    expect(IsAddressExternal('00000000-0000-4000-8000-00000000a001', [])).toBe(false);
     expect(IsAddressExternal('marco@cheese-federation.org', [], 'claire@cheese-federation.org')).toBe(false);
     expect(IsAddressExternal('partner@outside.org', [], 'claire@cheese-federation.org')).toBe(true);
 
     const draft = CreateThreadReplyDraft(teamsThread, 'reply', 'claire@cheese-federation.org', 'claire@cheese-federation.org');
     expect(draft.IsChatReply).toBe(true);
-    expect(draft.To.some((r) => r.Address.includes('5a3ab9cd'))).toBe(false);
+    expect(draft.To.some((r) => r.Address.includes('00000000-0000-4000'))).toBe(false);
     const val = ValidateComposerDraft(
       { ...draft, BodyPlainText: 'Sounds great team!' },
       { EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: [] }, LockedByTier: {}, AppliedPolicyIDs: [] },

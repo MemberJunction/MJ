@@ -7,9 +7,9 @@
 > - **No `any` types:** Codebase ships with strict typing (`ArtifactToolArgs`, `ExecuteAgentResult<P>` without `any`).
 > - **`ArtifactWorkspaceChannel` verbs & state:** Shipped verbs are `open`, `focus`, `show_version`, `refresh`, `close`, **`navigate_to_anchor`** (`sheet`, `range`, `slideNumber`, `elementId`, `heading`, `blockId`, `highlightMs`), and **`set_view_mode`** (`'edit' | 'suggest' | 'diff' | 'present'`) — rather than historical draft names `focus_tab`, `navigate_to`, `save_version`, `get_outline`. Instance IDs use `w1`, `w2`, ... (default `MaxInstances: 6`), `GetState()` returns `{ activeInstanceId, activeSelection, artifacts }`, and user cursor/selection deltas flow back via `EmitSelectionDelta` -> `selection_changed`.
 > - **Live-Sheet Explorer tools:** Implemented in `packages/Angular/Explorer/dashboards/src/shared/live-sheet-client-tool.helper.ts` (`CreateLiveSheetFromQuery`, `AppendQueryToLiveSheet`, `CreateLiveSheetFromView`, atomic `v1` materialization).
-> - **Branch & Target:** Shipped on `feat/artifacts-adversarial-next-wave` in `/Users/amith/mj-worktrees/unified-agent-artifacts`. See [`guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md) and [`guides/REALTIME_CHANNELS_GUIDE.md`](../guides/REALTIME_CHANNELS_GUIDE.md) for canonical current contracts.
+> - **Branch & Target:** Shipped on `feat/artifacts-adversarial-next-wave` in `<worktrees>/unified-agent-artifacts`. See [`guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md) and [`guides/REALTIME_CHANNELS_GUIDE.md`](../guides/REALTIME_CHANNELS_GUIDE.md) for canonical current contracts.
 
-> **Historical Branch Ref:** `feat/unified-agent-artifacts` (`/Users/amith/mj-worktrees/unified-agent-artifacts`)
+> **Historical Branch Ref:** `feat/unified-agent-artifacts` (`<worktrees>/unified-agent-artifacts`)
 > **Original Status:** Architecture & Implementation Plan (Historical Reference)
 > **Scope:** Loop Agents (`@memberjunction/ai-agents`), Governed Artifact Actions (`@memberjunction/core-actions`), Realtime Co-Agents & Channels (`@memberjunction/realtime-runtime`, `@memberjunction/ng-conversations`), Explorer Surfaces (`@memberjunction/ng-dashboards`), and Cross-Device Yjs Collaboration & Presence (`@memberjunction/server`, `@memberjunction/ng-artifacts`).
 
