@@ -119,6 +119,31 @@ describe('QueryDataGridComponent (DOM)', () => {
     });
   });
 
+  describe('an entity link that shows a name', () => {
+    const nameCol: QueryGridColumnConfig = {
+      field: 'ContactName', title: 'Contact', sqlBaseType: 'nvarchar', sqlFullType: 'nvarchar', visible: true, sortable: true,
+      resizable: true, reorderable: true, order: 0, isEntityLink: true, targetEntityName: 'Contacts', linkKeyField: 'ContactID',
+    };
+
+    it('resolves the record key from linkKeyField and emits EntityLinkClick with that key', () => {
+      const fx = render();
+      const out = capture(fx.componentInstance.EntityLinkClick);
+      const row = { ContactID: 'c-1', ContactName: 'Sample Person' };
+      expect(fx.componentInstance.GetEntityLinkRecordKey(nameCol, row, 'Sample Person')).toBe('c-1');
+      fx.componentInstance.OnEntityLinkCellClick(nameCol, 'Sample Person', row, new MouseEvent('click'));
+      expect(out.map(e => [e.entityName, e.recordId])).toEqual([['Contacts', 'c-1']]);
+    });
+
+    it('returns null key and does not emit EntityLinkClick when the row has no key', () => {
+      const fx = render();
+      const out = capture(fx.componentInstance.EntityLinkClick);
+      const row = { ContactID: null, ContactName: 'Sample Person' };
+      expect(fx.componentInstance.GetEntityLinkRecordKey(nameCol, row, 'Sample Person')).toBeNull();
+      fx.componentInstance.OnEntityLinkCellClick(nameCol, 'Sample Person', row, new MouseEvent('click'));
+      expect(out).toEqual([]);
+    });
+  });
+
   describe('columns come from the result, not from the query fields', () => {
     type FieldShape = Pick<MJQueryFieldEntity, 'Name' | 'Sequence' | 'SQLBaseType' | 'SQLFullType' | 'Description' | 'SourceEntity' | 'SourceEntityID' | 'SourceFieldName'>;
     const field = (name: string, sequence: number, baseType: string, description: string | null = null): MJQueryFieldEntity => {

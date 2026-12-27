@@ -34,6 +34,7 @@ describe('DataExplorerDashboardComponent post-destroy timer guard', () => {
             navigationService: {
                 ObserveTabQueryParams: () => new Subject<unknown>(),
                 QueryParamChanged$: new Subject<unknown>(),
+                ResourceReattached$: new Subject<unknown>(),
             },
             StateService: {
                 setContext: async () => undefined,
@@ -113,6 +114,7 @@ describe('FormBuilderResourceComponent post-destroy subscription guard', () => {
                 AppContextSnapshot$: appContext$,
                 ObserveTabQueryParams: () => new Subject<unknown>(),
                 QueryParamChanged$: new Subject<unknown>(),
+                ResourceReattached$: new Subject<unknown>(),
             },
             loadExistingForms: () => loadFormsPromise,
             resolveFormBuilderAgentId: async () => undefined,
