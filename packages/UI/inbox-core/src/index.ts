@@ -14,3 +14,4 @@ export * from './engines/search.engine.js';
 export * from './engines/record-preview-adapter.engine.js';
 export * from './engines/keyboard-shortcuts.engine.js';
 export * from './engines/connected-records.engine.js';
+export * from './engines/attachment-preview.engine.js';

@@ -6195,4 +6195,228 @@ describe('Connected Inbox layout preferences', () => {
       fixture.destroy();
     }
   });
+
+  it('Overnight Track A1: opens inline Attachment Preview Modal via Inbox.GetAttachmentContent and clears hidden activeChannelID before reloading threads', async () => {
+    const listThreadInputs: Array<Record<string, unknown>> = [];
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-outlook',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail","SupportsAttachments":true}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+                {
+                  ID: 'ch-icf',
+                  Name: 'LocalJsonMultiSource',
+                  DisplayName: 'ICF Demo',
+                  DriverClass: 'LocalJsonMultiSource',
+                  Category: 'Custom',
+                  AuthMode: 'None',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-outlook',
+                  ChannelTypeID: 'ch-outlook',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'amith@bluecypress.io',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+                {
+                  ID: 'acct-icf',
+                  ChannelTypeID: 'ch-icf',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'ICF Demo',
+                  AddressOrHandle: 'demo@icf.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          listThreadInputs.push((input ?? {}) as Record<string, unknown>);
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              TotalCount: 1,
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-att',
+                  AccountID: 'acct-outlook',
+                  Subject: 'Q1 Budget Attachment',
+                  Snippet: 'See attached notes',
+                  LastMessageAt: '2026-12-26T10:00:00.000Z',
+                  MessageCount: 1,
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: 'thr-att',
+                  SenderName: 'Claire Beaumont',
+                  SenderAddress: 'claire@partner.org',
+                  Participants: [],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                },
+              ]),
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 'thr-att',
+                AccountID: 'acct-outlook',
+                Subject: 'Q1 Budget Attachment',
+                Snippet: 'See attached notes',
+                LastMessageAt: '2026-12-26T10:00:00.000Z',
+                MessageCount: 1,
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-att-1',
+                  ThreadID: 'thr-att',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'Claire Beaumont',
+                  SenderAddress: 'claire@partner.org',
+                  RecipientsJSON: '[]',
+                  Subject: 'Q1 Budget Attachment',
+                  BodyPlainText: 'Please review the attached JSON.',
+                  BodyHTML: null,
+                  AttachmentsJSON: JSON.stringify([
+                    {
+                      ID: 'att-json-1',
+                      FileName: 'budget.json',
+                      ContentType: 'application/json',
+                      SizeBytes: 24,
+                    },
+                  ]),
+                  MetadataJSON: null,
+                  ReceivedAt: '2026-12-26T10:00:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+            },
+          };
+        case 'Inbox.GetAttachmentContent':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Name: 'budget.json',
+              ContentType: 'application/json',
+              Base64Content: btoa('{"quarter":"Q1","approved":true}'),
+              SizeBytes: 32,
+            },
+          };
+        case 'Inbox.UpdateAccountSyncPolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              AccountID: String((input as { AccountID?: string })?.AccountID ?? 'acct-icf'),
+              IsActive: Boolean((input as { IsActive?: boolean })?.IsActive),
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      // 1. Clicking attachment chip fetches via Inbox.GetAttachmentContent & opens inline Attachment Preview Modal
+      const chip = el.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-attachment-att-json-1"]')!;
+      expect(chip).not.toBeNull();
+      chip.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const modal = el.querySelector<HTMLDialogElement>('[data-testid="inbox-attachment-preview-modal"]')!;
+      expect(modal.dataset['open']).toBe('true');
+      expect(modal.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toContain('"quarter": "Q1"');
+
+      // Escape closes modal cleanly
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(modal.dataset['open']).toBe('false');
+
+      // 2. Filtering to ICF Demo then hiding acct-icf clears activeChannelID BEFORE calling Inbox.ListThreads
+      fixture.componentInstance.ApplyNavigationState({ ChannelTypeID: 'ch-icf' });
+      await flushMicrotasks();
+      listThreadInputs.length = 0;
+
+      const updateRes = await fixture.componentInstance.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+        AccountID: 'acct-icf',
+        IsActive: false,
+      });
+      expect(updateRes.Success).toBe(true);
+      expect(listThreadInputs.length).toBeGreaterThanOrEqual(1);
+      expect(listThreadInputs[listThreadInputs.length - 1]?.['ChannelTypeID']).toBeUndefined();
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

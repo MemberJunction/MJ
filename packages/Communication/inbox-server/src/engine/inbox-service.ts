@@ -108,10 +108,12 @@ import {
 } from '../registries/base-channel-provider.js';
 import { BuildComposeTargetProviderThreadId } from '../registries/local-json-multisource-helpers.js';
 import {
+  CollectResolverParticipants,
   DeterministicT0Resolver,
   InboxEntityResolverRegistry,
   ParseResolverTargets,
   type DeterministicT0BatchCache,
+  type InboxResolverSender,
 } from '../registries/base-entity-resolver.js';
 import { InboxPromotionSinkRegistry } from '../registries/inbox-promotion-sink-registry.js';
 import { InboxAgentExtensionRegistry } from '../registries/inbox-agent-extension-registry.js';
@@ -6909,6 +6911,11 @@ export class InboxService {
 
       // 2. Enabled Entity Resolvers (T0 with persisted TextQuoteAnchorJSON)
       const bodyText = msg.BodyPlainText ?? '';
+      const resolverSender: InboxResolverSender = {
+        SenderAddress: msg.SenderAddress,
+        SenderName: msg.SenderName,
+      };
+      const resolverParticipants = CollectResolverParticipants(recipients, resolverSender);
       const resolvedEntityContextLabels: string[] = [];
       for (const resolverMeta of resolvers) {
         try {
@@ -6920,9 +6927,10 @@ export class InboxService {
             principal,
             bodyText,
             this.hmacSecret,
-            recipients,
+            resolverParticipants,
             targets,
             t0BatchCache,
+            resolverSender,
           );
           for (const candidate of candidates) {
             const entityName = entityNameById.Get(candidate.TargetEntityID);

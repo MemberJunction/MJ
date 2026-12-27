@@ -7,6 +7,9 @@
  */
 
 import {
+  ClassifyAttachmentForPreview,
+} from '../engines/attachment-preview.engine.js';
+import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
   type InboxCoalescedConnectedRecord,
@@ -73,6 +76,7 @@ import {
   ResolveVendorIconKind,
   SplitPlainTextBodySegments,
 } from './dom-helpers.js';
+import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -110,6 +114,8 @@ export interface InboxThreadDetailControllerOptions {
     messageID: string,
     attachmentID: string,
   ) => Promise<InboxAttachmentContentResult>;
+  /** Optional host callback opening the shared L1 Attachment Preview Modal when an attachment chip is clicked. */
+  OnPreviewAttachment?: (message: InboxMessageModel, attachment: InboxAttachmentModel) => void;
   /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
   HiddenUndoneMessageIDs?: ReadonlyArray<string>;
   /** Invoked when the user clicks Edit on a Cancelled ('Not sent') message card. */
@@ -148,6 +154,8 @@ export class MJInboxThreadDetailController {
   private readonly expandedHistory = new Set<string>();
   private links: InboxEntityLinkModel[] = [];
   private previewHost: InboxRecordPreviewHost | null = null;
+  private standaloneAttachmentModal: MJInboxAttachmentPreviewModalController | null = null;
+  private standaloneAttachmentModalHost: HTMLElement | null = null;
   private options: InboxThreadDetailControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
   private isDestroyed = false;
@@ -368,6 +376,10 @@ export class MJInboxThreadDetailController {
     this.options.InspectorHost?.replaceChildren();
     this.previewHost?.Destroy();
     this.previewHost = null;
+    this.standaloneAttachmentModal?.Destroy();
+    this.standaloneAttachmentModal = null;
+    this.standaloneAttachmentModalHost?.remove();
+    this.standaloneAttachmentModalHost = null;
     this.listeners.Clear();
     this.discardingMessageIds.clear();
     this.downloadingAttachmentKeys.clear();
@@ -1933,7 +1945,7 @@ export class MJInboxThreadDetailController {
     const chip = CreateBtn(doc, 'mj-inbox-attachment-chip', '', testId);
     chip.disabled = !canDownload || isDownloading;
     chip.title = canDownload
-      ? `Open or download ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
+      ? `Preview ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
       : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
 
     const fileIcon = CreateEl(
@@ -1951,96 +1963,36 @@ export class MJInboxThreadDetailController {
 
     if (canDownload) {
       this.listeners.Add(chip, 'click', () => {
-        void this.handleOpenAttachment(doc, message, att);
+        this.handleOpenAttachment(doc, message, att);
       });
     }
     return chip;
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {
-    const ct = (att.ContentType || '').toLowerCase();
-    const name = (att.FileName || '').toLowerCase();
-    if (ct.includes('pdf') || name.endsWith('.pdf')) return 'fa-regular fa-file-pdf';
-    if (ct.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/.test(name)) return 'fa-regular fa-file-image';
-    if (ct.includes('spreadsheet') || ct.includes('excel') || /\.(xlsx?|csv)$/.test(name)) return 'fa-regular fa-file-excel';
-    if (ct.includes('wordprocessing') || ct.includes('msword') || /\.docx?$/.test(name)) return 'fa-regular fa-file-word';
-    if (ct.startsWith('text/') || /\.(txt|md|json|log)$/.test(name)) return 'fa-regular fa-file-lines';
-    return 'fa-solid fa-paperclip';
+    return ClassifyAttachmentForPreview(att.FileName, att.ContentType).IconClass;
   }
 
-  private async handleOpenAttachment(
+  private handleOpenAttachment(
     doc: Document,
     message: InboxMessageModel,
     att: InboxAttachmentModel,
-  ): Promise<void> {
-    const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
-    if (this.downloadingAttachmentKeys.has(dlKey)) return;
-
-    let base64 = att.ContentBase64 ?? null;
-    let fileName = att.FileName;
-    let contentType = att.ContentType || 'application/octet-stream';
-
-    if (!base64 && this.options.OnGetAttachmentContent) {
-      this.downloadingAttachmentKeys.add(dlKey);
-      this.Render();
-      try {
-        const res = await this.options.OnGetAttachmentContent(message.ID, att.ID);
-        if (!res.Success || !res.Base64Content) {
-          return;
-        }
-        base64 = res.Base64Content;
-        fileName = res.Name || fileName;
-        contentType = res.ContentType || contentType;
-      } finally {
-        this.downloadingAttachmentKeys.delete(dlKey);
-        if (!this.isDestroyed && this.container) {
-          this.Render();
-        }
-      }
-    }
-
-    if (!base64 || this.isDestroyed) return;
-    this.openOrDownloadBase64Attachment(doc, fileName, contentType, base64);
-  }
-
-  private openOrDownloadBase64Attachment(
-    doc: Document,
-    fileName: string,
-    contentType: string,
-    base64Content: string,
   ): void {
-    const win = doc.defaultView;
-    if (!win || typeof win.atob !== 'function' || typeof URL.createObjectURL !== 'function') {
+    if (this.options.OnPreviewAttachment) {
+      this.options.OnPreviewAttachment(message, att);
       return;
     }
-    const binary = win.atob(base64Content);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
+    if (!this.standaloneAttachmentModal && this.container) {
+      this.standaloneAttachmentModalHost = CreateEl(doc, 'div');
+      this.container.appendChild(this.standaloneAttachmentModalHost);
+      this.standaloneAttachmentModal = new MJInboxAttachmentPreviewModalController({ IsOpen: false });
+      this.standaloneAttachmentModal.Mount(this.standaloneAttachmentModalHost);
     }
-    const blob = new Blob([bytes], { type: contentType });
-    const objectUrl = URL.createObjectURL(blob);
-    const isPreviewable =
-      contentType.toLowerCase().includes('pdf') ||
-      contentType.toLowerCase().startsWith('image/') ||
-      contentType.toLowerCase().startsWith('text/plain');
-
-    if (isPreviewable && typeof win.open === 'function') {
-      const opened = win.open(objectUrl, '_blank', 'noopener,noreferrer');
-      if (opened) {
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-        return;
-      }
-    }
-
-    const link = doc.createElement('a');
-    link.href = objectUrl;
-    link.download = fileName;
-    link.style.display = 'none';
-    doc.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    this.standaloneAttachmentModal?.OpenAttachment(
+      message,
+      att,
+      this.options.OnGetAttachmentContent,
+    );
   }
 
   private buildNotSentBanner(
