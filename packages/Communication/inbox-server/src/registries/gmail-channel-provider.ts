@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
+import {
+  HasInboxRichFormattingOrLineBreaks,
+  NormalizePlainTextBody,
+  RenderInboxMarkdownToSafeHtml,
+} from '@memberjunction/inbox-core';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
@@ -1421,14 +1426,21 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const sourceSyncOptions = ParseAccountSourceSyncOptions(ctx.Account.SyncPolicyJSON);
     const shouldStampCorrelation = sourceSyncOptions.WriteCorrelationIdToSource;
 
+    const normalizedPlain = NormalizePlainTextBody(input.BodyPlainText ?? '');
+    const resolvedBodyHtml = input.BodyHTML?.trim()
+      ? input.BodyHTML
+      : HasInboxRichFormattingOrLineBreaks(normalizedPlain)
+        ? RenderInboxMarkdownToSafeHtml(normalizedPlain) || null
+        : null;
+
     const { RawMessage, InternetMessageID } = BuildGmailRfc2822Message({
       From: Mailbox,
       To: toRecipients.length > 0 ? toRecipients : [...ccRecipients, ...bccRecipients],
       CC: toRecipients.length > 0 ? ccRecipients : [],
       BCC: toRecipients.length > 0 ? bccRecipients : [],
       Subject: input.Subject,
-      BodyPlainText: input.BodyPlainText,
-      BodyHTML: input.BodyHTML,
+      BodyPlainText: normalizedPlain,
+      BodyHTML: resolvedBodyHtml,
       InReplyTo: threading.InReplyTo,
       References: threading.References,
       CorrelationThreadID: shouldStampCorrelation ? input.CorrelationThreadID : null,
