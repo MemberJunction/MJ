@@ -41,6 +41,14 @@ export function ArtifactContentView({ artifact }: { artifact: LoadedArtifact }) 
     const { width } = useWindowDimensions();
     const contentWidth = width - BODY_PADDING * 2;
 
+    if (artifact.kind === 'desktop-fallback') {
+        return (
+            <DesktopFallback
+                reason={artifact.FallbackReason ?? 'This artifact is best viewed on desktop.'}
+            />
+        );
+    }
+
     const Registered = ResolveMobileArtifactRenderer(artifact.TypeName, artifact.ContentType);
     if (Registered) {
         return (

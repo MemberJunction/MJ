@@ -15,6 +15,7 @@ import {
     ValidateMaestroFlows,
     ValidateMaestroFlowYaml,
     ValidateNoPlaceholderDomains,
+    ValidatePrivacyAndPermissions,
     ValidateStoreAssets,
 } from '../../scripts/preflight-store-check.mjs';
 
@@ -189,6 +190,29 @@ function seedValidStoreFixture(rootDir: string): void {
                     },
                     ios: {
                         bundleIdentifier: 'org.memberjunction.mobile',
+                        privacyManifests: {
+                            NSPrivacyTracking: false,
+                            NSPrivacyTrackingDomains: [],
+                            NSPrivacyCollectedDataTypes: [],
+                            NSPrivacyAccessedAPITypes: [
+                                {
+                                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
+                                    NSPrivacyAccessedAPITypeReasons: ['CA92.1'],
+                                },
+                                {
+                                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp',
+                                    NSPrivacyAccessedAPITypeReasons: ['C617.1'],
+                                },
+                                {
+                                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryDiskSpace',
+                                    NSPrivacyAccessedAPITypeReasons: ['E174.1'],
+                                },
+                                {
+                                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime',
+                                    NSPrivacyAccessedAPITypeReasons: ['35F9.1'],
+                                },
+                            ],
+                        },
                     },
                     android: {
                         package: 'org.memberjunction.mobile',
@@ -252,6 +276,9 @@ describe('preflight-store-check', () => {
             expect(report.checks.assets.assets).toHaveLength(5);
             expect(report.checks.identifiers.passed).toBe(true);
             expect(report.checks.domains.passed).toBe(true);
+            expect(report.checks.privacy.passed).toBe(true);
+            expect(report.checks.privacy.privacyTrackingDisabled).toBe(true);
+            expect(report.checks.privacy.forbiddenAndroidPermissions).toEqual([]);
             expect(report.checks.maestro.passed).toBe(true);
             expect(report.checks.maestro.flowCount).toBeGreaterThanOrEqual(9);
 
@@ -259,6 +286,7 @@ describe('preflight-store-check', () => {
             expect(formatted).toContain('[PASS] Assets');
             expect(formatted).toContain('[PASS] Identifiers');
             expect(formatted).toContain('[PASS] Universal/App Link Domains (production)');
+            expect(formatted).toContain('[PASS] Privacy Manifest & Permissions');
             expect(formatted).toContain('[PASS] Maestro Flows');
         });
 
@@ -574,6 +602,43 @@ describe('preflight-store-check', () => {
             );
             expect(validEdge.passed).toBe(true);
             expect(validEdge.errors).toEqual([]);
+        });
+    });
+
+    describe('ValidatePrivacyAndPermissions', () => {
+        it('rejects READ_MEDIA_IMAGES and missing or incomplete ios.privacyManifests', () => {
+            const missingAll = ValidatePrivacyAndPermissions({
+                expo: {
+                    ios: {},
+                    android: {
+                        permissions: ['android.permission.CAMERA', 'android.permission.READ_MEDIA_IMAGES'],
+                    },
+                },
+            });
+            expect(missingAll.passed).toBe(false);
+            expect(missingAll.forbiddenAndroidPermissions).toEqual(['android.permission.READ_MEDIA_IMAGES']);
+            expect(missingAll.errors.join('\n')).toContain('READ_MEDIA_IMAGES');
+            expect(missingAll.errors.join('\n')).toContain('ios.privacyManifests');
+
+            const trackingEnabled = ValidatePrivacyAndPermissions({
+                expo: {
+                    ios: {
+                        privacyManifests: {
+                            NSPrivacyTracking: true,
+                            NSPrivacyAccessedAPITypes: [
+                                {
+                                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
+                                    NSPrivacyAccessedAPITypeReasons: ['CA92.1'],
+                                },
+                            ],
+                        },
+                    },
+                    android: { permissions: ['android.permission.CAMERA'] },
+                },
+            });
+            expect(trackingEnabled.passed).toBe(false);
+            expect(trackingEnabled.errors.join('\n')).toContain('NSPrivacyTracking must be explicitly set to false');
+            expect(trackingEnabled.errors.join('\n')).toContain('NSPrivacyAccessedAPICategoryFileTimestamp');
         });
     });
 });

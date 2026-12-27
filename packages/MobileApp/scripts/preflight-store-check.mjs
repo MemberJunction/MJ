@@ -894,6 +894,80 @@ export function ValidateMaestroFlows(packageRoot, expectedAppId) {
   };
 }
 
+const REQUIRED_IOS_PRIVACY_API_CATEGORIES = Object.freeze([
+  'NSPrivacyAccessedAPICategoryUserDefaults',
+  'NSPrivacyAccessedAPICategoryFileTimestamp',
+  'NSPrivacyAccessedAPICategoryDiskSpace',
+  'NSPrivacyAccessedAPICategorySystemBootTime',
+]);
+
+const FORBIDDEN_ANDROID_PERMISSIONS = Object.freeze([
+  'android.permission.READ_MEDIA_IMAGES',
+]);
+
+/**
+ * Validates Apple Required Reason API `ios.privacyManifests` (`PrivacyInfo.xcprivacy`) and
+ * Google Play restricted Android permissions (e.g., forbids `READ_MEDIA_IMAGES`).
+ */
+export function ValidatePrivacyAndPermissions(appJson) {
+  const expo = appJson?.expo ?? {};
+  const errors = [];
+
+  const androidPerms = Array.isArray(expo.android?.permissions) ? expo.android.permissions : [];
+  const forbiddenFound = [];
+  for (const perm of androidPerms) {
+    if (typeof perm === 'string' && FORBIDDEN_ANDROID_PERMISSIONS.includes(perm.trim())) {
+      forbiddenFound.push(perm.trim());
+      errors.push(
+        `android.permissions contains restricted Google Play permission "${perm.trim()}" (use Android Photo Picker via expo-image-picker instead)`,
+      );
+    }
+  }
+
+  const manifest = expo.ios?.privacyManifests;
+  const declaredCategories = [];
+  if (!isPlainObject(manifest)) {
+    errors.push('ios.privacyManifests (PrivacyInfo.xcprivacy) is missing in app.json');
+  } else {
+    if (manifest.NSPrivacyTracking !== false) {
+      errors.push('ios.privacyManifests.NSPrivacyTracking must be explicitly set to false');
+    }
+    const apiTypes = Array.isArray(manifest.NSPrivacyAccessedAPITypes)
+      ? manifest.NSPrivacyAccessedAPITypes
+      : [];
+    const validByCategory = new Map();
+    for (const entry of apiTypes) {
+      if (!isPlainObject(entry)) continue;
+      const category =
+        typeof entry.NSPrivacyAccessedAPIType === 'string'
+          ? entry.NSPrivacyAccessedAPIType.trim()
+          : '';
+      const reasons = Array.isArray(entry.NSPrivacyAccessedAPITypeReasons)
+        ? entry.NSPrivacyAccessedAPITypeReasons.filter((r) => typeof r === 'string' && r.trim().length > 0)
+        : [];
+      if (category && reasons.length > 0) {
+        validByCategory.set(category, reasons);
+        declaredCategories.push(category);
+      }
+    }
+    for (const requiredCategory of REQUIRED_IOS_PRIVACY_API_CATEGORIES) {
+      if (!validByCategory.has(requiredCategory)) {
+        errors.push(
+          `ios.privacyManifests.NSPrivacyAccessedAPITypes is missing required category "${requiredCategory}" with reason codes`,
+        );
+      }
+    }
+  }
+
+  return {
+    passed: errors.length === 0,
+    privacyTrackingDisabled: isPlainObject(manifest) ? manifest.NSPrivacyTracking === false : false,
+    declaredApiCategories: declaredCategories.sort(compareDeterministic),
+    forbiddenAndroidPermissions: forbiddenFound.sort(compareDeterministic),
+    errors,
+  };
+}
+
 /**
  * Runs all store-readiness preflight checks for `@memberjunction/mobile-app`.
  */
@@ -906,7 +980,7 @@ export function RunPreflightStoreCheck(options = {}) {
   const appJsonPath = path.join(packageRoot, 'app.json');
   if (!fs.existsSync(appJsonPath)) {
     return {
-      schemaVersion: '1.0.0',
+      schemaVersion: '1.1.0',
       ok: false,
       mode,
       packageRoot,
@@ -914,6 +988,7 @@ export function RunPreflightStoreCheck(options = {}) {
         assets: { passed: false, assets: [], errors: ['Missing app.json'] },
         identifiers: { passed: false, iosBundleId: null, androidPackage: null, scheme: null, version: null, errors: ['Missing app.json'] },
         domains: { passed: false, mode, errors: ['Missing app.json'], warnings: [] },
+        privacy: { passed: false, privacyTrackingDisabled: false, declaredApiCategories: [], forbiddenAndroidPermissions: [], errors: ['Missing app.json'] },
         maestro: { passed: false, flowCount: 0, flows: [], errors: ['Missing app.json'] },
       },
     };
@@ -926,7 +1001,7 @@ export function RunPreflightStoreCheck(options = {}) {
     const msg = err instanceof Error ? err.message : String(err);
     const parseErr = `Invalid JSON in app.json: ${msg}`;
     return {
-      schemaVersion: '1.0.0',
+      schemaVersion: '1.1.0',
       ok: false,
       mode,
       packageRoot,
@@ -934,6 +1009,7 @@ export function RunPreflightStoreCheck(options = {}) {
         assets: { passed: false, assets: [], errors: [parseErr] },
         identifiers: { passed: false, iosBundleId: null, androidPackage: null, scheme: null, version: null, errors: [parseErr] },
         domains: { passed: false, mode, errors: [parseErr], warnings: [] },
+        privacy: { passed: false, privacyTrackingDisabled: false, declaredApiCategories: [], forbiddenAndroidPermissions: [], errors: [parseErr] },
         maestro: { passed: false, flowCount: 0, flows: [], errors: [parseErr] },
       },
     };
@@ -942,12 +1018,13 @@ export function RunPreflightStoreCheck(options = {}) {
   const assets = ValidateStoreAssets(packageRoot, appJson);
   const identifiers = ValidateIdentifiers(appJson);
   const domains = ValidateNoPlaceholderDomains(appJson, { mode, env });
+  const privacy = ValidatePrivacyAndPermissions(appJson);
   const maestro = ValidateMaestroFlows(packageRoot, identifiers.androidPackage ?? undefined);
 
-  const ok = assets.passed && identifiers.passed && domains.passed && maestro.passed;
+  const ok = assets.passed && identifiers.passed && domains.passed && privacy.passed && maestro.passed;
 
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     ok,
     mode,
     packageRoot,
@@ -955,6 +1032,7 @@ export function RunPreflightStoreCheck(options = {}) {
       assets,
       identifiers,
       domains,
+      privacy,
       maestro,
     },
   };
@@ -984,6 +1062,11 @@ export function FormatPreflightReport(report) {
         : report.checks.domains.warnings.length > 0
           ? `WARN: ${report.checks.domains.warnings.join('; ')}`
           : 'no placeholder domains detected'
+    }`,
+    `${mark(report.checks.privacy.passed)} Privacy Manifest & Permissions: ${
+      report.checks.privacy.passed
+        ? `NSPrivacyTracking=false, ${report.checks.privacy.declaredApiCategories.length} Required Reason API categories, zero restricted Android permissions`
+        : report.checks.privacy.errors.join('; ')
     }`,
     `${mark(report.checks.maestro.passed)} Maestro Flows (${report.checks.maestro.flowCount} flows): ${
       report.checks.maestro.passed
