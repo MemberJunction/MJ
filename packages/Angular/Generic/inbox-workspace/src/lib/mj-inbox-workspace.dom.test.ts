@@ -5739,20 +5739,46 @@ describe('Connected Inbox layout preferences', () => {
       NavMode: 'slim', NavCollapsed: false, NavWidth: 226, ListCollapsed: true, ListWidth: 333,
       InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline',
       HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
-      AutoSyncIntervalSeconds: 90,
+      AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
     };
+    let unifiedStored: string | undefined;
+    read.mockImplementation(name => {
+      if (name === 'Inbox/UserSettings') return unifiedStored;
+      if (name === key) return stored;
+      return undefined;
+    });
+    save.mockImplementation((name, value) => {
+      if (name === 'Inbox/UserSettings') unifiedStored = value;
+      if (name === key) stored = value;
+    });
     try {
       const first = mount();
       try {
         first.detectChanges();
         await flushMicrotasks();
+        expect(read).toHaveBeenCalledWith('Inbox/UserSettings', provider.CurrentUser);
         expect(read).toHaveBeenCalledWith(key, provider.CurrentUser);
         expect(first.componentInstance.LayoutPrefs).toMatchObject({
           NavMode: 'hidden', NavWidth: 252, ListWidth: 352, ThreadViewMode: 'classic', InspectorCollapsed: false,
         });
         first.componentInstance.WorkspaceCallbacks.OnLayoutChange?.(next);
-        expect(save).toHaveBeenCalledWith(key, stored, provider.CurrentUser);
-        expect(JSON.parse(stored)).toEqual(next);
+        expect(save).toHaveBeenCalledWith('Inbox/UserSettings', unifiedStored, provider.CurrentUser);
+        const persisted = JSON.parse(unifiedStored!);
+        expect(persisted).toMatchObject({
+          Version: 1,
+          Layout: {
+            RailMode: 'slim',
+            RailWidthPx: 226,
+            ListWidthPx: 333,
+            InspectorOpen: false,
+            InspectorWidthPx: 351,
+            ThreadViewStyle: 'timeline',
+            Density: 'compact',
+            EmailBackground: 'theme',
+          },
+          Sending: { ConfirmExternalSend: false, UndoSendDelaySeconds: 0 },
+          Sync: { AutoSyncIntervalSeconds: 90, SyncTagsToSource: true, WriteCorrelationIdToSource: true },
+        });
       } finally {
         first.destroy();
       }
@@ -5761,7 +5787,12 @@ describe('Connected Inbox layout preferences', () => {
       try {
         second.detectChanges();
         await flushMicrotasks();
-        expect(second.componentInstance.LayoutPrefs).toEqual(next);
+        expect(second.componentInstance.LayoutPrefs).toMatchObject({
+          NavMode: 'slim', NavCollapsed: false, NavWidth: 226, ListWidth: 333,
+          InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline',
+          HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
+          AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
+        });
         expect(save).toHaveBeenCalledTimes(1);
       } finally {
         second.destroy();
@@ -5871,6 +5902,297 @@ describe('Connected Inbox layout preferences', () => {
       sub.unsubscribe();
       fixture.destroy();
       vi.useRealTimers();
+    }
+  });
+
+  it('wires SimulateTriagePlan, ApplyTriagePlan, RollbackTriagePlan, ExplainThreadTriage, ExecuteProviderAction and extracts triageProvenance in adapter & workspace', async () => {
+    const calls: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    const sampleProvenance = {
+      MatchedRuleIDs: ['r-1'],
+      MatchedRuleNames: ['VIP Rule'],
+      Reasoning: 'Matched VIP domain and urgent SLA.',
+      Confidence: 0.91,
+      Disposition: 'Keep' as const,
+      FollowUp: { DueAtIso: '2026-03-22T15:00:00.000Z', Owner: 'Me' as const, CommitmentText: 'Reply today' },
+      DraftProposal: null,
+      RecommendedActions: [
+        { Kind: 'ProviderAction' as const, Key: 'outlook.setFlag', Label: 'Flag', RequiresConfirmation: false },
+      ],
+      SmartOverrideApplied: true,
+      PromptRunID: 'run-smart-1',
+      AppliedAt: '2026-03-20T10:00:00.000Z',
+      ExecutedActions: [],
+    };
+    let planApplied = false;
+
+    const provider = createMockProvider(async (opKey, input) => {
+      calls.push({ Key: opKey, Input: (input ?? {}) as Record<string, unknown> });
+      switch (opKey) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'OutlookGraph',
+                  DisplayName: 'Microsoft Outlook',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuthDelegated',
+                  CapabilitiesJSON: JSON.stringify({
+                    Shape: 'Mail',
+                    DeclaredActions: [
+                      {
+                        ActionKey: 'outlook.moveToFolder',
+                        DisplayName: 'Move to Folder',
+                        Description: 'Move message to folder',
+                        SemanticAlias: 'MoveBucket',
+                        RiskLevel: 'LocalMutation',
+                        SupportsUndo: true,
+                        Params: [],
+                      },
+                    ],
+                  }),
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Alice',
+                  AddressOrHandle: 'alice@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-1',
+                  AccountID: 'acct-1',
+                  Subject: 'VIP Renewal',
+                  Snippet: 'Need renewal quote',
+                  LastMessageAt: '2026-03-20T10:00:00.000Z',
+                  MessageCount: 1,
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  Status: 'Open',
+                  TriagePriority: 'High',
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 'thr-1',
+                AccountID: 'acct-1',
+                Subject: 'VIP Renewal',
+                Snippet: 'Need renewal quote',
+                LastMessageAt: '2026-03-20T10:00:00.000Z',
+                MessageCount: 1,
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                Status: 'Open',
+                TriagePriority: 'High',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-1',
+                  ThreadID: 'thr-1',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'CEO',
+                  SenderAddress: 'ceo@partner.com',
+                  RecipientsJSON: '[]',
+                  Subject: 'VIP Renewal',
+                  BodyPlainText: 'Please reply today.',
+                  ReceivedAt: '2026-03-20T10:00:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  MetadataJSON: JSON.stringify({ triageProvenance: sampleProvenance }),
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListRules':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              RulesJSON: JSON.stringify(
+                planApplied
+                  ? [
+                      {
+                        ID: 'rule-new',
+                        Name: 'Compiled VIP Rule',
+                        Scope: 'User',
+                        Priority: 10,
+                        ConditionsJSON: '{"SenderDomain":"partner.com"}',
+                        ActionsJSON: '{"Priority":"High"}',
+                        IsActive: true,
+                      },
+                    ]
+                  : [],
+              ),
+            },
+          };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        case 'Inbox.SimulateTriagePlan':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              EvaluatedThreadCount: 1,
+              ChangedThreadCount: 1,
+              ThreadsJSON: JSON.stringify([
+                {
+                  ThreadID: 'thr-1',
+                  Subject: 'VIP Renewal',
+                  Sender: 'ceo@partner.com',
+                  Changed: true,
+                  Before: { CategoryName: null, Priority: 'Normal', Tags: [], Status: 'Open', NeedsReply: false, Collapsed: false },
+                  After: { CategoryName: 'VIP', Priority: 'High', Tags: ['VIP'], Status: 'Open', NeedsReply: true, Collapsed: false },
+                  MatchedRuleNames: ['Compiled VIP Rule'],
+                  ProposedActions: ['Priority(High)'],
+                  WouldSkipAI: true,
+                },
+              ]),
+              WarningsJSON: '[]',
+            },
+          };
+        case 'Inbox.ApplyTriagePlan':
+          planApplied = true;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              PlanRevisionID: 'rev-100',
+              CreatedRuleIDsJSON: '["rule-new"]',
+              UpdatedRuleIDsJSON: '[]',
+              UpdatedSteering: true,
+            },
+          };
+        case 'Inbox.RollbackTriagePlan':
+          planApplied = false;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              RolledBackRevisionID: 'rev-100',
+              RestoredRuleIDsJSON: '[]',
+              DeactivatedRuleIDsJSON: '["rule-new"]',
+              RestoredSteering: true,
+            },
+          };
+        case 'Inbox.ExplainThreadTriage':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Found: true,
+              ThreadID: 'thr-1',
+              ProvenanceJSON: JSON.stringify(sampleProvenance),
+              LockedByTierJSON: '{"AllowAutoDisposition":"Organization"}',
+              AvailableProviderActionsJSON: '[]',
+            },
+          };
+        case 'Inbox.ExecuteProviderAction':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: 'thr-1',
+              ActionKey: 'outlook.setFlag',
+              PropagatedToSource: true,
+              UndoTokenJSON: '{"previousFlag":"notFlagged"}',
+            },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    // 1. Adapter direct tests
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const loaded = await adapter.LoadWorkspaceData();
+    expect(loaded.ChannelTypes[0]?.DeclaredActions?.[0]?.ActionKey).toBe('outlook.moveToFolder');
+
+    const hydrated = await adapter.HydrateThread(loaded.Threads[0]!, loaded.Accounts, ['acme.internal']);
+    expect(hydrated.TriageProvenance?.Reasoning).toBe('Matched VIP domain and urgent SLA.');
+    expect(hydrated.TriageProvenance?.SmartOverrideApplied).toBe(true);
+
+    const sim = await adapter.SimulateTriagePlan({ SampleSize: 10, ProposedSteeringText: 'Flag VIPs' });
+    expect(sim.Success).toBe(true);
+    expect(sim.ChangedThreadCount).toBe(1);
+
+    const exp = await adapter.ExplainThreadTriage('thr-1');
+    expect(exp.Success).toBe(true);
+    expect(exp.LockedByTier.AllowAutoDisposition).toBe('Organization');
+
+    const act = await adapter.ExecuteProviderAction({
+      ThreadID: 'thr-1',
+      ActionKey: 'outlook.setFlag',
+      Params: { flagStatus: 'flagged' },
+    });
+    expect(act.Success).toBe(true);
+    expect(act.UndoToken).toEqual({ previousFlag: 'notFlagged' });
+
+    // 2. Connected workspace component wiring for Apply & Rollback updates rules & LastPlanRevisionID
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      const applyRes = await fixture.componentInstance.WorkspaceCallbacks.OnApplyTriagePlan!({
+        ProposedSteeringText: 'Prioritize VIP renewals',
+      });
+      expect(applyRes.Success).toBe(true);
+      expect(fixture.componentInstance.WorkspaceData.LastPlanRevisionID).toBe('rev-100');
+      expect(fixture.componentInstance.WorkspaceData.Rules).toHaveLength(1);
+      expect(fixture.componentInstance.WorkspaceData.TriageSteering).toBe('Prioritize VIP renewals');
+
+      const rbRes = await fixture.componentInstance.WorkspaceCallbacks.OnRollbackTriagePlan!('rev-100');
+      expect(rbRes.Success).toBe(true);
+      expect(fixture.componentInstance.WorkspaceData.Rules).toHaveLength(0);
+      expect(calls.some((c) => c.Key === 'Inbox.RollbackTriagePlan')).toBe(true);
+    } finally {
+      fixture.destroy();
     }
   });
 });

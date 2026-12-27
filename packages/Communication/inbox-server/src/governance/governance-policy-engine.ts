@@ -41,6 +41,65 @@ export interface InboxGovernancePolicyRecord {
 }
 
 /**
+ * Structured configuration stored inside `MJ: Inbox Governance Policies.ConfigJSON`.
+ * All fields are optional for 100% backward compatibility with existing policy rows.
+ */
+export interface InboxPolicyConfig {
+  /** Whether human outbound sends to external recipients require explicit confirmation. */
+  RequireExternalSendConfirm?: boolean;
+  /** Alias accepted for {@link RequireExternalSendConfirm}. */
+  RequireExternalConfirmation?: boolean;
+  /** Organization-owned internal email domains (lowercased, without leading `@`). */
+  InternalDomains?: string[];
+  /** Non-monotonic UX fields explicitly set by a `ScopeLevel = 'User'` policy row. */
+  ExplicitOverrides?: ExplicitUserGovernanceField[];
+  /**
+   * Monotonic AND ceiling gating autonomous Archive / Snooze / Collapse dispositions from AI triage.
+   * Defaults to `false` at the Organization ceiling unless explicitly opted in.
+   */
+  AllowAutoDisposition?: boolean;
+  /**
+   * Monotonic AND ceiling gating user-approved compiled workflow actions (`ProviderActions`,
+   * `TriggerActionID`, `TriggerAgentID`). Defaults to `true`.
+   */
+  AllowAutoWorkflows?: boolean;
+  /**
+   * Monotonic AND ceiling gating second-pass Smart-Model Final Override triage calls.
+   * Defaults to `true`.
+   */
+  AllowSmartModelOverride?: boolean;
+  /**
+   * Monotonic AND ceiling gating local source-provider mutations (move folder, flag, categories, reactions).
+   * Defaults to `true`.
+   */
+  AllowProviderWriteback?: boolean;
+  /**
+   * Monotonic set intersection allowlist of provider action keys (`null` = all non-broadcast actions allowed).
+   */
+  AllowedProviderActionKeys?: string[] | null;
+  /**
+   * Monotonic UUID set intersection allowlist of `MJ: AI Agents` IDs permitted in compiled workflows
+   * (`null` = any agent the principal may execute).
+   */
+  AllowedWorkflowAgentIDs?: string[] | null;
+}
+
+/**
+ * Risk classification of a declarative channel-provider action.
+ * Mirrors `ProviderActionRiskLevel` in `base-channel-provider.ts` without introducing a circular import.
+ */
+export type GovernanceProviderActionRiskLevel = 'ReadOnly' | 'LocalMutation' | 'ExternalBroadcast';
+
+/**
+ * Decision emitted by {@link EvaluateProviderActionGovernance} before executing a declared provider action.
+ */
+export interface ProviderActionGovernanceDecision {
+  Allowed: boolean;
+  RequiresConfirmation: boolean;
+  Reasons: string[];
+}
+
+/**
  * Effective policy values computed via strict monotonic intersection across
  * `Organization -> Department / Role -> User`.
  */
@@ -51,6 +110,18 @@ export interface EffectiveInboxPolicy {
   RequireApprovalForExternal: boolean;
   /** Whether human outbound sends to external recipients require explicit confirmation (ConfigJSON.RequireExternalSendConfirm, default false). */
   RequireExternalSendConfirm: boolean;
+  /** Whether AI triage may automatically apply Archive / Snooze / Collapse dispositions (default false at org ceiling). */
+  AllowAutoDisposition: boolean;
+  /** Whether compiled deterministic rules may trigger workflows/actions/agents (default true). */
+  AllowAutoWorkflows: boolean;
+  /** Whether second-pass Smart-Model Final Override triage is permitted (default true). */
+  AllowSmartModelOverride: boolean;
+  /** Whether local write-back provider actions (move, flag, categories, react) are permitted (default true). */
+  AllowProviderWriteback: boolean;
+  /** Monotonic allowlist of provider action keys (`null` = all non-broadcast actions allowed). */
+  AllowedProviderActionKeys: string[] | null;
+  /** Monotonic UUID allowlist of `MJ: AI Agents` IDs permitted in compiled workflows (`null` = any permitted agent). */
+  AllowedWorkflowAgentIDs: string[] | null;
   MaxAutoSendsPerHour: number;
   UndoWindowSeconds: number;
   ReadDwellMs: number;
@@ -169,6 +240,12 @@ function buildFailClosedBaseline(): EffectiveInboxPolicy {
     AllowAgentDrafting: true,
     RequireApprovalForExternal: true,
     RequireExternalSendConfirm: false,
+    AllowAutoDisposition: false,
+    AllowAutoWorkflows: true,
+    AllowSmartModelOverride: true,
+    AllowProviderWriteback: true,
+    AllowedProviderActionKeys: null,
+    AllowedWorkflowAgentIDs: null,
     MaxAutoSendsPerHour: 0,
     UndoWindowSeconds: DEFAULT_UNDO_WINDOW_SECONDS,
     ReadDwellMs: DEFAULT_INBOX_READ_DWELL_MS,
@@ -263,12 +340,19 @@ export function ResolveEffectiveInboxPolicy(
 
   if (orgPolicies.length > 0) {
     const firstOrg = orgPolicies[0];
+    const firstOrgCfg = ParseInboxPolicyConfig(firstOrg.ConfigJSON);
     effective = {
       AllowExternalAutoSend: firstOrg.AllowExternalAutoSend,
       AllowInternalAutoSend: firstOrg.AllowInternalAutoSend,
       AllowAgentDrafting: firstOrg.AllowAgentDrafting,
       RequireApprovalForExternal: firstOrg.RequireApprovalForExternal,
       RequireExternalSendConfirm: extractRequireExternalSendConfirm(firstOrg.ConfigJSON),
+      AllowAutoDisposition: firstOrgCfg.AllowAutoDisposition === true,
+      AllowAutoWorkflows: firstOrgCfg.AllowAutoWorkflows ?? true,
+      AllowSmartModelOverride: firstOrgCfg.AllowSmartModelOverride ?? true,
+      AllowProviderWriteback: firstOrgCfg.AllowProviderWriteback ?? true,
+      AllowedProviderActionKeys: firstOrgCfg.AllowedProviderActionKeys ?? null,
+      AllowedWorkflowAgentIDs: firstOrgCfg.AllowedWorkflowAgentIDs ?? null,
       MaxAutoSendsPerHour: firstOrg.MaxAutoSendsPerHour,
       UndoWindowSeconds: firstOrg.UndoWindowSeconds,
       ReadDwellMs: firstOrg.ReadDwellMs,
@@ -288,6 +372,7 @@ export function ResolveEffectiveInboxPolicy(
     lockedByTier.AllowExternalAutoSend = 'Organization';
     lockedByTier.AllowInternalAutoSend = 'Organization';
     lockedByTier.RequireApprovalForExternal = 'Organization';
+    lockedByTier.AllowAutoDisposition = 'Organization';
     lockedByTier.MaxAutoSendsPerHour = 'Organization';
     lockedByTier.UndoWindowSeconds = 'Organization';
     lockedByTier.BodyRetentionDays = 'Organization';
@@ -318,6 +403,12 @@ function recordInitialLocks(
   if (!effective.AllowInternalAutoSend) locked.AllowInternalAutoSend = policy.ScopeLevel;
   if (!effective.AllowAgentDrafting) locked.AllowAgentDrafting = policy.ScopeLevel;
   if (!effective.EnableAITriage) locked.EnableAITriage = policy.ScopeLevel;
+  if (!effective.AllowAutoDisposition) locked.AllowAutoDisposition = policy.ScopeLevel;
+  if (!effective.AllowAutoWorkflows) locked.AllowAutoWorkflows = policy.ScopeLevel;
+  if (!effective.AllowSmartModelOverride) locked.AllowSmartModelOverride = policy.ScopeLevel;
+  if (!effective.AllowProviderWriteback) locked.AllowProviderWriteback = policy.ScopeLevel;
+  if (effective.AllowedProviderActionKeys !== null) locked.AllowedProviderActionKeys = policy.ScopeLevel;
+  if (effective.AllowedWorkflowAgentIDs !== null) locked.AllowedWorkflowAgentIDs = policy.ScopeLevel;
   if (effective.RequireApprovalForExternal) locked.RequireApprovalForExternal = policy.ScopeLevel;
   if (effective.RequireExternalSendConfirm) locked.RequireExternalSendConfirm = policy.ScopeLevel;
   if (effective.AllowedChannelTypeIDs !== null) locked.AllowedChannelTypeIDs = policy.ScopeLevel;
@@ -338,6 +429,35 @@ function applyNextPolicyMonotonically(
   applyBooleanCapability(policy, 'AllowInternalAutoSend', effective, locked, isUpperTier);
   applyBooleanCapability(policy, 'AllowAgentDrafting', effective, locked, isUpperTier);
   applyBooleanCapability(policy, 'EnableAITriage', effective, locked, isUpperTier);
+
+  // Logical AND for ConfigJSON triage/workflow safety ceilings
+  const cfg = ParseInboxPolicyConfig(policy.ConfigJSON);
+  applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowAutoDisposition', cfg.AllowAutoDisposition, effective, locked, isUpperTier);
+  applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowAutoWorkflows', cfg.AllowAutoWorkflows, effective, locked, isUpperTier);
+  applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowSmartModelOverride', cfg.AllowSmartModelOverride, effective, locked, isUpperTier);
+  applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowProviderWriteback', cfg.AllowProviderWriteback, effective, locked, isUpperTier);
+
+  // Set intersection for AllowedProviderActionKeys (case-insensitive)
+  if (cfg.AllowedProviderActionKeys !== undefined && cfg.AllowedProviderActionKeys !== null) {
+    effective.AllowedProviderActionKeys =
+      effective.AllowedProviderActionKeys === null
+        ? [...cfg.AllowedProviderActionKeys]
+        : intersectCaseInsensitiveKeys(effective.AllowedProviderActionKeys, cfg.AllowedProviderActionKeys);
+    if (isUpperTier && !locked.AllowedProviderActionKeys) {
+      locked.AllowedProviderActionKeys = policy.ScopeLevel;
+    }
+  }
+
+  // UUID set intersection for AllowedWorkflowAgentIDs
+  if (cfg.AllowedWorkflowAgentIDs !== undefined && cfg.AllowedWorkflowAgentIDs !== null) {
+    effective.AllowedWorkflowAgentIDs =
+      effective.AllowedWorkflowAgentIDs === null
+        ? [...cfg.AllowedWorkflowAgentIDs]
+        : FilterByUUIDs(effective.AllowedWorkflowAgentIDs, cfg.AllowedWorkflowAgentIDs, (id) => id);
+    if (isUpperTier && !locked.AllowedWorkflowAgentIDs) {
+      locked.AllowedWorkflowAgentIDs = policy.ScopeLevel;
+    }
+  }
 
   // Logical OR for safety requirements (lower tier can require approval/confirmation, NEVER disable it)
   if (!effective.RequireApprovalForExternal && policy.RequireApprovalForExternal) {
@@ -428,6 +548,198 @@ function applyBooleanCapability(
       locked[key] = policy.ScopeLevel;
     }
   }
+}
+
+type ConfigBooleanCeilingKey =
+  | 'AllowAutoDisposition'
+  | 'AllowAutoWorkflows'
+  | 'AllowSmartModelOverride'
+  | 'AllowProviderWriteback';
+
+function applyConfigBooleanCeiling(
+  scope: GovernanceScopeLevel,
+  key: ConfigBooleanCeilingKey,
+  tierValue: boolean | undefined,
+  effective: EffectiveInboxPolicy,
+  locked: LockedByTierMap,
+  isUpperTier: boolean,
+): void {
+  if (effective[key] && tierValue === false) {
+    effective[key] = false;
+    if (isUpperTier && !locked[key]) {
+      locked[key] = scope;
+    }
+  }
+}
+
+function intersectCaseInsensitiveKeys(
+  current: ReadonlyArray<string>,
+  incoming: ReadonlyArray<string>,
+): string[] {
+  const incomingLower = new Set(incoming.map((k) => k.trim().toLowerCase()).filter(Boolean));
+  return current.filter((k) => incomingLower.has(k.trim().toLowerCase()));
+}
+
+function parseOptionalStringAllowlist(
+  obj: Record<string, unknown>,
+  key: string,
+): string[] | null | undefined {
+  if (!(key in obj)) {
+    return undefined;
+  }
+  const raw = obj[key];
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  if (!Array.isArray(raw)) {
+    // Malformed non-array allowlist MUST fail closed (deny all).
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim();
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+/**
+ * Parse the optional structured {@link InboxPolicyConfig} stored in `MJ: Inbox Governance Policies.ConfigJSON`.
+ * Unknown or absent fields remain `undefined`; malformed allowlists fail closed to `[]`.
+ */
+export function ParseInboxPolicyConfig(configJson: string | null | undefined): InboxPolicyConfig {
+  const obj = parseConfigObject(configJson);
+  if (!obj) {
+    return {};
+  }
+  const out: InboxPolicyConfig = {};
+  if (typeof obj['RequireExternalSendConfirm'] === 'boolean') {
+    out.RequireExternalSendConfirm = obj['RequireExternalSendConfirm'];
+  }
+  if (typeof obj['RequireExternalConfirmation'] === 'boolean') {
+    out.RequireExternalConfirmation = obj['RequireExternalConfirmation'];
+  }
+  if (typeof obj['AllowAutoDisposition'] === 'boolean') {
+    out.AllowAutoDisposition = obj['AllowAutoDisposition'];
+  }
+  if (typeof obj['AllowAutoWorkflows'] === 'boolean') {
+    out.AllowAutoWorkflows = obj['AllowAutoWorkflows'];
+  }
+  if (typeof obj['AllowSmartModelOverride'] === 'boolean') {
+    out.AllowSmartModelOverride = obj['AllowSmartModelOverride'];
+  }
+  if (typeof obj['AllowProviderWriteback'] === 'boolean') {
+    out.AllowProviderWriteback = obj['AllowProviderWriteback'];
+  }
+  const allowedActions = parseOptionalStringAllowlist(obj, 'AllowedProviderActionKeys');
+  if (allowedActions !== undefined) {
+    out.AllowedProviderActionKeys = allowedActions;
+  }
+  const allowedAgents = parseOptionalStringAllowlist(obj, 'AllowedWorkflowAgentIDs');
+  if (allowedAgents !== undefined) {
+    out.AllowedWorkflowAgentIDs = allowedAgents;
+  }
+  return out;
+}
+
+/**
+ * Evaluate whether executing a declared channel-provider action is permitted under the
+ * resolved monotonic governance policy.
+ *
+ * Fail-closed invariants:
+ * - Any `ExternalBroadcast` action ALWAYS requires explicit human confirmation (`RequiresConfirmation: true`)
+ *   and is NEVER allowed to execute autonomously or bypass {@link EvaluateSendGovernance}.
+ * - `LocalMutation` actions require `AllowProviderWriteback === true`.
+ * - Non-null `AllowedProviderActionKeys` restricts execution strictly to listed `ActionKey` values.
+ * - Autonomous workflow execution additionally requires `AllowAutoWorkflows === true`.
+ */
+export function EvaluateProviderActionGovernance(
+  resolved: ResolvedInboxPolicyResult,
+  action: {
+    ActionKey: string;
+    RiskLevel: GovernanceProviderActionRiskLevel;
+  },
+  options: {
+    IsAutonomous: boolean;
+    ConfirmedByHuman?: boolean;
+  },
+): ProviderActionGovernanceDecision {
+  const policy = resolved.EffectivePolicy;
+  const reasons: string[] = [];
+  const isExternalBroadcast = action.RiskLevel === 'ExternalBroadcast';
+  let requiresConfirmation = isExternalBroadcast;
+
+  if (options.IsAutonomous && !policy.AllowAutoWorkflows) {
+    reasons.push('Automated workflows are disabled by effective governance policy.');
+  }
+
+  if (action.RiskLevel === 'LocalMutation' && !policy.AllowProviderWriteback) {
+    reasons.push('Provider write-back actions are disabled by effective governance policy.');
+  }
+
+  if (policy.AllowedProviderActionKeys !== null) {
+    const keyLower = action.ActionKey.trim().toLowerCase();
+    const permitted = policy.AllowedProviderActionKeys.some(
+      (allowed) => allowed.trim().toLowerCase() === keyLower,
+    );
+    if (!permitted) {
+      reasons.push(
+        `Provider action '${action.ActionKey}' is not permitted by the active AllowedProviderActionKeys ceiling.`,
+      );
+    }
+  }
+
+  if (isExternalBroadcast) {
+    requiresConfirmation = true;
+    if (options.IsAutonomous) {
+      reasons.push(
+        `ExternalBroadcast provider action '${action.ActionKey}' cannot run autonomously and must go through human confirmation / send governance.`,
+      );
+    } else if (!options.ConfirmedByHuman) {
+      reasons.push(
+        `ExternalBroadcast provider action '${action.ActionKey}' requires explicit human confirmation.`,
+      );
+    }
+  }
+
+  return {
+    Allowed: reasons.length === 0,
+    RequiresConfirmation: requiresConfirmation,
+    Reasons: reasons,
+  };
+}
+
+/**
+ * Check whether an `MJ: AI Agents` ID is permitted to be triggered by a compiled workflow
+ * under the resolved monotonic governance policy.
+ */
+export function IsWorkflowAgentAllowed(
+  resolved: ResolvedInboxPolicyResult,
+  agentId: string,
+): { Allowed: boolean; Reason?: string } {
+  const policy = resolved.EffectivePolicy;
+  if (!policy.AllowAutoWorkflows) {
+    return { Allowed: false, Reason: 'Automated workflows are disabled by effective governance policy.' };
+  }
+  if (!agentId || !agentId.trim()) {
+    return { Allowed: false, Reason: 'Workflow agent ID is required.' };
+  }
+  if (policy.AllowedWorkflowAgentIDs === null) {
+    return { Allowed: true };
+  }
+  const matched = policy.AllowedWorkflowAgentIDs.some((id) => UUIDsEqual(id, agentId));
+  return matched
+    ? { Allowed: true }
+    : {
+        Allowed: false,
+        Reason: `Agent '${agentId}' is not permitted by the active AllowedWorkflowAgentIDs ceiling.`,
+      };
 }
 
 function parseStringList(raw: string | null | undefined): string[] | null {

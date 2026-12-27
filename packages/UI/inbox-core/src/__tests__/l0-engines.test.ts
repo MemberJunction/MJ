@@ -871,6 +871,66 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
   });
 });
 
+import {
+  ApplyLayoutPrefsToInboxUserSettings,
+  DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_USER_SETTINGS_KEY,
+  InboxUserSettingsToLayoutPrefs,
+  ParseInboxUserSettings,
+  SerializeInboxUserSettings,
+} from '../types/inbox-models.js';
+
+describe('Unified InboxUserSettings (Inbox/UserSettings) & legacy migration', () => {
+  it('parses defaults, round-trips unified InboxUserSettings, and migrates legacy LayoutState + TriageSteering transparently', () => {
+    expect(INBOX_USER_SETTINGS_KEY).toBe('Inbox/UserSettings');
+    expect(ParseInboxUserSettings(null)).toEqual(DEFAULT_INBOX_USER_SETTINGS);
+
+    const migrated = ParseInboxUserSettings(
+      null,
+      JSON.stringify({
+        navCollapsed: true,
+        navWidth: 230,
+        listWidth: 320,
+        inspectorCollapsed: true,
+        threadViewMode: 'timeline',
+        density: 'compact',
+        htmlEmailCanvasMode: 'light-paper',
+        requireExternalConfirmation: true,
+        undoSendDelaySeconds: 15,
+        autoSyncIntervalSeconds: 0,
+        syncTagsToSourceDefault: false,
+        writeCorrelationIdToSourceDefault: false,
+      }),
+      'Prioritize board emails as High',
+    );
+    expect(migrated).toMatchObject({
+      Version: 1,
+      Layout: {
+        RailMode: 'hidden',
+        RailWidthPx: 230,
+        ListWidthPx: 320,
+        InspectorOpen: false,
+        ThreadViewStyle: 'timeline',
+        Density: 'compact',
+        EmailBackground: 'light',
+      },
+      Sending: { ConfirmExternalSend: true, UndoSendDelaySeconds: 15 },
+      Sync: { AutoSyncIntervalSeconds: 0, SyncTagsToSource: false, WriteCorrelationIdToSource: false },
+      Triage: { SteeringInstructions: 'Prioritize board emails as High', EnableSmartModelOverride: false },
+    });
+
+    const projected = InboxUserSettingsToLayoutPrefs(migrated);
+    expect(projected.NavMode).toBe('hidden');
+    expect(projected.SyncTagsToSourceDefault).toBe(false);
+
+    const updated = ApplyLayoutPrefsToInboxUserSettings(migrated, { ...projected, NavMode: 'slim', UndoSendDelaySeconds: 5 });
+    const roundTripped = ParseInboxUserSettings(SerializeInboxUserSettings(updated));
+    expect(roundTripped.Layout.RailMode).toBe('slim');
+    expect(roundTripped.Sending.UndoSendDelaySeconds).toBe(5);
+    expect(roundTripped.Triage.SteeringInstructions).toBe('Prioritize board emails as High');
+  });
+});
+
 describe('Inbox layout preferences', () => {
   it('normalizes both generations of saved settings, invalid sizes and partial legacy patches', () => {
     const old = NormalizeInboxLayoutPrefs({ navCollapsed: true, navWidth: 222, listWidth: 326, density: 'compact' });
@@ -878,10 +938,10 @@ describe('Inbox layout preferences', () => {
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, ThreadViewMode: 'classic',
       HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
-      AutoSyncIntervalSeconds: 90,
+      AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
     });
-    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0 }, old);
-    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0 });
+    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false }, old);
+    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false });
     expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: 999 }).UndoSendDelaySeconds).toBe(120);
     expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: -5 }).UndoSendDelaySeconds).toBe(0);
     expect(NormalizeInboxLayoutPrefs({ AutoSyncIntervalSeconds: 0 }).AutoSyncIntervalSeconds).toBe(0);

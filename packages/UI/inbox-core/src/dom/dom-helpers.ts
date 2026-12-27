@@ -9,6 +9,7 @@ import type {
   InboxAccountModel,
   InboxChannelTypeModel,
   InboxPromotionSinkModel,
+  InboxProviderActionDescriptorModel,
   InboxSourceChannelKind,
   InboxThreadModel,
 } from '../types/inbox-models.js';
@@ -606,6 +607,131 @@ export function NormalizeVendorChannelDisplayName(
     return 'Calendar';
   }
   return withoutOpenAppTag || sourceChannelKind || 'Channel';
+}
+
+/**
+ * Format a connected account clearly for Settings & Capabilities lists as
+ * `Provider — address` (e.g. `Outlook — amith@bluecypress.io`), falling back
+ * to `DisplayLabel` when no address/handle is present.
+ */
+export function FormatAccountProviderAddressLabel(
+  account: Pick<InboxAccountModel, 'ChannelTypeID' | 'ChannelTypeName' | 'DriverClass' | 'DisplayLabel' | 'AddressOrHandle'>,
+  channelTypes?: ReadonlyArray<Pick<InboxChannelTypeModel, 'ID' | 'DisplayName' | 'DriverClass'>>,
+): string {
+  const ch = channelTypes?.find((c) => InboxIdsEqual(c.ID, account.ChannelTypeID));
+  const providerLabel = NormalizeVendorChannelDisplayName(
+    ch?.DisplayName || account.ChannelTypeName,
+    ch?.DriverClass || account.DriverClass,
+  );
+  const address = (account.AddressOrHandle ?? '').trim();
+  const displayLabel = (account.DisplayLabel ?? '').trim();
+  const identity = address || displayLabel;
+  if (!identity) {
+    return providerLabel;
+  }
+  if (identity.toLowerCase() === providerLabel.toLowerCase()) {
+    return providerLabel;
+  }
+  return `${providerLabel} — ${identity}`;
+}
+
+/**
+ * Resolve declarative provider action descriptors for a channel type, using
+ * server-published `DeclaredActions` when available and clean first-party defaults otherwise.
+ */
+export function GetChannelDeclaredActions(
+  channel: Pick<InboxChannelTypeModel, 'DriverClass' | 'DeclaredActions'> | null | undefined,
+  driverClassFallback?: string | null,
+): ReadonlyArray<InboxProviderActionDescriptorModel> {
+  if (channel?.DeclaredActions && channel.DeclaredActions.length > 0) {
+    return channel.DeclaredActions;
+  }
+  const dc = (channel?.DriverClass ?? driverClassFallback ?? '').trim();
+  if (dc === 'OutlookGraph' || dc === 'SharedMailbox') {
+    return [
+      {
+        ActionKey: 'outlook.moveToFolder',
+        DisplayName: 'Move to Folder',
+        Description: 'Move messages into a mailbox folder.',
+        SemanticAlias: 'MoveBucket',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+      {
+        ActionKey: 'outlook.setFlag',
+        DisplayName: 'Flag for Follow-Up',
+        Description: 'Set or clear the Outlook follow-up flag.',
+        SemanticAlias: 'FlagForFollowUp',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+      {
+        ActionKey: 'outlook.setCategories',
+        DisplayName: 'Sync Categories',
+        Description: 'Mirror tags to Outlook categories.',
+        SemanticAlias: 'SyncCategory',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
+  if (dc === 'TeamsDelegatedChat') {
+    return [
+      {
+        ActionKey: 'teams.addReaction',
+        DisplayName: 'Emoji Reactions',
+        Description: 'Add or remove emoji reactions on Teams messages.',
+        SemanticAlias: 'React',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
+  if (dc === 'LocalJsonMultiSource') {
+    return [
+      {
+        ActionKey: 'local.moveToFolder',
+        DisplayName: 'Move to Folder',
+        Description: 'Move thread to a local folder.',
+        SemanticAlias: 'MoveBucket',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+      {
+        ActionKey: 'local.setFlag',
+        DisplayName: 'Flag for Follow-Up',
+        Description: 'Flag thread for follow-up.',
+        SemanticAlias: 'FlagForFollowUp',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+      {
+        ActionKey: 'local.setCategories',
+        DisplayName: 'Sync Categories',
+        Description: 'Sync categories to local overlay.',
+        SemanticAlias: 'SyncCategory',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+      {
+        ActionKey: 'local.addReaction',
+        DisplayName: 'Emoji Reactions',
+        Description: 'Toggle emoji reactions.',
+        SemanticAlias: 'React',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
+  return [];
 }
 
 /** Recognized vendor icon keys for crisp inline SVG channel badges. */

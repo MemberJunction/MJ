@@ -6465,20 +6465,370 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
         Mode: 'remove',
       });
 
-      // 4. Settings -> AI & Categories shows both Source Tag & Correlation Sync toggles and calls OnUpdateAccountSyncPolicy
+      // 4. Settings -> AI & Categories shows both global Source Tag & Correlation Sync toggles and calls OnUpdateAccountSyncPolicy
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
       expect(host.querySelector('[data-testid="inbox-source-sync-section"]')).not.toBeNull();
 
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-sync-tags-acct-1-off"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-sync-tags-off"]')!.click();
       await flushMicrotasks();
       expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-1', SyncTagsToSource: false });
 
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-write-corr-acct-1-off"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-write-corr-off"]')!.click();
       await flushMicrotasks();
       expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-1', WriteCorrelationIdToSource: false });
     } finally {
       ctrl.Destroy();
+    }
+  });
+});
+
+describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities', () => {
+  it('opens Triage Provenance popover with reasoning, confidence, follow-up, recommended actions (with Confirm LEFT / Cancel RIGHT), and Tune in Settings', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const explainSpy = vi.fn(async (threadID: string) => ({
+      Success: true,
+      Found: true,
+      ThreadID: threadID,
+      Provenance: {
+        MatchedRuleIDs: ['rule-vip'],
+        MatchedRuleNames: ['VIP Board Escalation'],
+        Reasoning: 'Board member requested Q2 renewal deck by Friday.',
+        Confidence: 0.94,
+        Disposition: 'Keep' as const,
+        FollowUp: {
+          DueAtIso: '2026-03-20T17:00:00.000Z',
+          Owner: 'Me' as const,
+          CommitmentText: 'Send Q2 renewal deck',
+        },
+        DraftProposal: {
+          ShouldPropose: true,
+          IntentSummary: 'Confirm Friday delivery',
+          Tone: 'concise',
+          ReplyKind: 'Reply' as const,
+        },
+        RecommendedActions: [
+          {
+            Kind: 'ProviderAction' as const,
+            Key: 'outlook.setFlag',
+            Label: 'Flag for Follow-Up',
+            Params: { flagStatus: 'flagged' },
+            RequiresConfirmation: false,
+          },
+          {
+            Kind: 'ProviderAction' as const,
+            Key: 'outlook.moveToFolder',
+            Label: 'Move to Executive',
+            Params: { folderName: 'Executive' },
+            RequiresConfirmation: true,
+          },
+        ],
+        SmartOverrideApplied: true,
+        PromptRunID: 'run-smart-99',
+        AppliedAt: '2026-03-18T12:00:00.000Z',
+        ExecutedActions: [],
+      },
+      LockedByTier: {},
+      AvailableProviderActions: [],
+    }));
+
+    const execActionSpy = vi.fn(async (req) => ({
+      Success: true,
+      ThreadID: req.ThreadID,
+      ActionKey: req.ActionKey ?? null,
+      PropagatedToSource: true,
+    }));
+
+    const data = createFixtureData();
+    data.Threads = [
+      {
+        ...data.Threads[0]!,
+        TriagePriority: 'High',
+        TriageCategoryName: 'Executive',
+        TriageSummary: 'Board member requested Q2 renewal deck.',
+        TriagePromptRunID: 'run-smart-99',
+        TriageProvenance: {
+          MatchedRuleIDs: ['rule-vip'],
+          MatchedRuleNames: ['VIP Board Escalation'],
+          Reasoning: 'Board member requested Q2 renewal deck by Friday.',
+          Confidence: 0.94,
+          Disposition: 'Keep',
+          FollowUp: { DueAtIso: '2026-03-20T17:00:00.000Z', Owner: 'Me', CommitmentText: 'Send Q2 renewal deck' },
+          DraftProposal: null,
+          RecommendedActions: [
+            {
+              Kind: 'ProviderAction',
+              Key: 'outlook.setFlag',
+              Label: 'Flag for Follow-Up',
+              Params: { flagStatus: 'flagged' },
+              RequiresConfirmation: false,
+            },
+            {
+              Kind: 'ProviderAction',
+              Key: 'outlook.moveToFolder',
+              Label: 'Move to Executive',
+              Params: { folderName: 'Executive' },
+              RequiresConfirmation: true,
+            },
+          ],
+          SmartOverrideApplied: true,
+          PromptRunID: 'run-smart-99',
+          AppliedAt: '2026-03-18T12:00:00.000Z',
+          ExecutedActions: [],
+        },
+      },
+    ];
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnExplainThreadTriage: explainSpy,
+        OnExecuteProviderAction: execActionSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // Inline Follow-Up pill and Smart Override chip render in triage strip immediately
+      expect(host.querySelector('[data-testid="inbox-triage-smart-override-chip"]')?.textContent).toBe('Smart Override');
+      expect(host.querySelector('[data-testid="inbox-triage-followup-pill"]')?.textContent).toContain('Follow-up (Me)');
+
+      // Clicking AI Triage chip opens Provenance popover & invokes OnExplainThreadTriage
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-triage-source-chip"]')!.click();
+      await flushMicrotasks();
+
+      expect(explainSpy).toHaveBeenCalledWith(data.Threads[0]!.ID);
+      const popover = host.querySelector('[data-testid="inbox-triage-provenance-popover"]')!;
+      expect(popover).not.toBeNull();
+      expect(popover.querySelector('[data-testid="inbox-provenance-reasoning"]')?.textContent).toContain(
+        'Board member requested Q2 renewal deck',
+      );
+      expect(popover.querySelector('[data-testid="inbox-provenance-confidence"]')?.textContent).toBe('94% confidence');
+      expect(popover.querySelector('[data-testid="inbox-provenance-rules"]')?.textContent).toContain(
+        'VIP Board Escalation',
+      );
+
+      // Clicking non-confirm provider action executes immediately
+      popover.querySelector<HTMLButtonElement>('[data-testid="inbox-recommended-action-outlook.setFlag"]')!.click();
+      await flushMicrotasks();
+      expect(execActionSpy).toHaveBeenCalledWith({
+        ThreadID: data.Threads[0]!.ID,
+        ActionKey: 'outlook.setFlag',
+        Params: { flagStatus: 'flagged' },
+        ConfirmedByHuman: false,
+      });
+
+      // Clicking confirmation-required action renders 2-step confirmation (Confirm LEFT, Cancel RIGHT)
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-recommended-action-outlook.moveToFolder"]')!.click();
+      const confirmBox = host.querySelector('[data-testid="inbox-recommended-confirm-outlook.moveToFolder"]')!;
+      expect(confirmBox).not.toBeNull();
+      const btns = [...confirmBox.querySelectorAll('button')];
+      expect(btns[0]?.textContent).toBe('Confirm');
+      expect(btns[1]?.textContent).toBe('Cancel');
+
+      // Cancel dismisses without calling executor
+      btns[1]!.click();
+      expect(execActionSpy).toHaveBeenCalledTimes(1);
+
+      // Confirm executes with ConfirmedByHuman: true
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-recommended-action-outlook.moveToFolder"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-recommended-confirm-yes-outlook.moveToFolder"]')!.click();
+      await flushMicrotasks();
+      expect(execActionSpy).toHaveBeenLastCalledWith({
+        ThreadID: data.Threads[0]!.ID,
+        ActionKey: 'outlook.moveToFolder',
+        Params: { folderName: 'Executive' },
+        ConfirmedByHuman: true,
+      });
+
+      // Clicking "Tune in Settings" opens Settings Drawer directly on AI & Categories tab
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-provenance-tune-btn"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-utility-modal-ai"]')?.getAttribute('data-open')).toBe('true');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('renders Dry-Run Replay preview, Rollback button, 2 global source sync toggles, and active-only Provider — address capabilities', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const simulateSpy = vi.fn(async () => ({
+      Success: true,
+      EvaluatedThreadCount: 2,
+      ChangedThreadCount: 1,
+      Threads: [
+        {
+          ThreadID: 'thr-1',
+          Subject: 'Weekly Newsletter Digest',
+          Sender: 'news@vendor.io',
+          Changed: true,
+          Before: { CategoryName: null, Priority: 'Normal' as const, Tags: [], Status: 'Open' as const, NeedsReply: false, Collapsed: false },
+          After: { CategoryName: 'Newsletters', Priority: 'Low' as const, Tags: ['Digest'], Status: 'Archived' as const, NeedsReply: false, Collapsed: false },
+          MatchedRuleNames: ['Auto-Archive Vendor Digests'],
+          ProposedActions: ['Archive', 'AddTags(Digest)'],
+          WouldSkipAI: true,
+        },
+        {
+          ThreadID: 'thr-2',
+          Subject: 'Board Update',
+          Sender: 'chair@example.org',
+          Changed: false,
+          Before: { CategoryName: 'Executive', Priority: 'High' as const, Tags: [], Status: 'Open' as const, NeedsReply: true, Collapsed: false },
+          After: { CategoryName: 'Executive', Priority: 'High' as const, Tags: [], Status: 'Open' as const, NeedsReply: true, Collapsed: false },
+          MatchedRuleNames: [],
+          ProposedActions: [],
+          WouldSkipAI: false,
+        },
+      ],
+      Warnings: [],
+    }));
+    const rollbackSpy = vi.fn(async (revId?: string | null) => ({
+      Success: true,
+      RestoredRevisionID: revId ?? 'rev-42',
+      RestoredRuleCount: 2,
+      DeactivatedRuleCount: 1,
+      RestoredSteering: true,
+    }));
+    const updatePolicySpy = vi.fn(async (req) => ({
+      Success: true,
+      AccountID: req.AccountID,
+      SyncTagsToSource: req.SyncTagsToSource,
+      WriteCorrelationIdToSource: req.WriteCorrelationIdToSource,
+    }));
+    const layoutChangeSpy = vi.fn();
+
+    const data = createFixtureData();
+    data.ChannelTypes = [
+      {
+        ...data.ChannelTypes[0]!,
+        ID: 'ch-outlook',
+        Name: 'OutlookGraph',
+        DisplayName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+        Capabilities: { ...data.ChannelTypes[0]!.Capabilities, SupportsSourceTags: true, SupportsSourceCorrelationMetadata: true },
+      },
+      {
+        ...data.ChannelTypes[0]!,
+        ID: 'ch-teams',
+        Name: 'TeamsDelegatedChat',
+        DisplayName: 'Microsoft Teams Chat',
+        DriverClass: 'TeamsDelegatedChat',
+        Capabilities: { ...data.ChannelTypes[0]!.Capabilities, SupportsReactions: true, SupportsSourceTags: false, SupportsSourceCorrelationMetadata: false },
+      },
+    ];
+    data.Accounts = [
+      {
+        ...data.Accounts[0]!,
+        ID: 'acct-outlook-active',
+        ChannelTypeID: 'ch-outlook',
+        ChannelTypeName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+        DisplayLabel: 'Amith Nagarajan',
+        AddressOrHandle: 'amith@bluecypress.io',
+        IsActive: true,
+        SyncTagsToSource: true,
+        WriteCorrelationIdToSource: true,
+      },
+      {
+        ...data.Accounts[0]!,
+        ID: 'acct-teams-active',
+        ChannelTypeID: 'ch-teams',
+        ChannelTypeName: 'Microsoft Teams Chat',
+        DriverClass: 'TeamsDelegatedChat',
+        DisplayLabel: 'Amith Nagarajan',
+        AddressOrHandle: 'amith@bluecypress.io',
+        IsActive: true,
+      },
+      {
+        ...data.Accounts[0]!,
+        ID: 'acct-demo-inactive',
+        ChannelTypeID: 'ch-outlook',
+        ChannelTypeName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+        DisplayLabel: 'ICF Demo',
+        AddressOrHandle: 'demo@icf.example',
+        IsActive: false,
+        SyncTagsToSource: true,
+        WriteCorrelationIdToSource: true,
+      },
+    ];
+    data.LastPlanRevisionID = 'rev-42';
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSimulateTriagePlan: simulateSpy,
+        OnRollbackTriagePlan: rollbackSpy,
+        OnUpdateAccountSyncPolicy: updatePolicySpy,
+        OnLayoutChange: layoutChangeSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      ctrl.OpenSettings('ai');
+
+      // 1. Source Tag & Correlation Sync has ONLY 2 global toggle rows (never repeated per account, never shows inactive ICF Demo)
+      const syncSection = host.querySelector('[data-testid="inbox-source-sync-section"]')!;
+      expect(syncSection.querySelectorAll('.mj-inbox-pref-row')).toHaveLength(2);
+      expect(syncSection.textContent).not.toContain('ICF Demo');
+
+      // Clicking Off updates active capable account(s) ONLY and persists default preference in LayoutPrefs
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-sync-tags-off"]')!.click();
+      await flushMicrotasks();
+      expect(updatePolicySpy).toHaveBeenCalledTimes(1);
+      expect(updatePolicySpy).toHaveBeenCalledWith({
+        AccountID: 'acct-outlook-active',
+        SyncTagsToSource: false,
+      });
+      expect(layoutChangeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ SyncTagsToSourceDefault: false }),
+      );
+
+      // 2. Connected Provider Capabilities shows active accounts ONLY formatted as "Provider — address"
+      const capsSection = host.querySelector('[data-testid="inbox-provider-capabilities-section"]')!;
+      expect(capsSection).not.toBeNull();
+      expect(capsSection.textContent).toContain('Outlook — amith@bluecypress.io');
+      expect(capsSection.textContent).toContain('Move to Folder');
+      expect(capsSection.textContent).toContain('Flag for Follow-Up');
+      expect(capsSection.textContent).toContain('Sync Categories');
+      expect(capsSection.textContent).toContain('Teams — amith@bluecypress.io');
+      expect(capsSection.textContent).toContain('Emoji Reactions');
+      expect(capsSection.textContent).not.toContain('ICF Demo');
+      expect(capsSection.textContent).not.toContain('Amith Nagarajan');
+
+      // 3. Dry-Run Preview calls OnSimulateTriagePlan and renders Before -> After diff table
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-dry-run-preview-btn"]')!.click();
+      await flushMicrotasks();
+      expect(simulateSpy).toHaveBeenCalledWith({
+        ProposedSteeringText: null,
+        SampleSize: 20,
+        IncludeAITriage: false,
+      });
+      const resultsEl = host.querySelector('[data-testid="inbox-dry-run-results"]')!;
+      expect(resultsEl).not.toBeNull();
+      expect(resultsEl.querySelector('[data-testid="inbox-dry-run-summary"]')?.textContent).toContain(
+        'Evaluated 2 threads · 1 would change',
+      );
+      expect(resultsEl.querySelector('[data-testid="inbox-dry-run-row-thr-1"]')?.textContent).toContain(
+        'Skips AI ($0)',
+      );
+      expect(resultsEl.querySelector('[data-testid="inbox-dry-run-row-thr-2"]')).toBeNull();
+
+      // 4. Undo Last Plan Change invokes OnRollbackTriagePlan with LastPlanRevisionID
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-rollback-plan-btn"]')!.click();
+      await flushMicrotasks();
+      expect(rollbackSpy).toHaveBeenCalledWith('rev-42');
+      expect(host.querySelector('[data-testid="inbox-rollback-status"]')?.textContent).toContain(
+        'Restored prior plan (2 rules restored, 1 deactivated)',
+      );
+    } finally {
+      ctrl.Destroy();
+      host.remove();
     }
   });
 });

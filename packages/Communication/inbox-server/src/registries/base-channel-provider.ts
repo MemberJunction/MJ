@@ -931,6 +931,71 @@ export interface InboxChannelActionResult {
   ErrorMessage?: string;
 }
 
+/** Parameter value types declared by provider-specific action plugins. */
+export type ProviderActionParamType =
+  | 'string'
+  | 'boolean'
+  | 'date'
+  | 'enum'
+  | 'folder'
+  | 'label'
+  | 'channel';
+
+/** Schema describing one parameter accepted by a {@link ProviderActionDescriptor}. */
+export interface ProviderActionParamSchema {
+  Name: string;
+  Label: string;
+  Type: ProviderActionParamType;
+  Required: boolean;
+  Options?: ReadonlyArray<{ Value: string; Label: string }>;
+  DynamicOptionsSource?: string;
+}
+
+/** Cross-provider semantic alias allowing compiled workflows to target portable verbs. */
+export type ProviderActionSemanticAlias =
+  | 'MoveBucket'
+  | 'FlagForFollowUp'
+  | 'SyncCategory'
+  | 'React'
+  | 'ForwardToChannel'
+  | 'TransitionStatus'
+  | 'Assign';
+
+/** Risk level governing confirmation and autonomous execution eligibility for a provider action. */
+export type ProviderActionRiskLevel = 'ReadOnly' | 'LocalMutation' | 'ExternalBroadcast';
+
+/** Declarative metadata describing a single provider-specific action exposed by a channel plugin. */
+export interface ProviderActionDescriptor {
+  ActionKey: string;
+  DisplayName: string;
+  Description: string;
+  SemanticAlias?: ProviderActionSemanticAlias;
+  RiskLevel: ProviderActionRiskLevel;
+  SupportsUndo: boolean;
+  Params: ReadonlyArray<ProviderActionParamSchema>;
+}
+
+/** Primitive parameter value passed into {@link InboxExecuteProviderActionInput.Params}. */
+export type ProviderActionParamValue = string | number | boolean | null;
+
+/** Input payload passed to {@link BaseInboxChannelProvider.ExecuteProviderAction}. */
+export interface InboxExecuteProviderActionInput {
+  ActionKey: string;
+  ThreadProviderID?: string | null;
+  ProviderMessageIDs: ReadonlyArray<string>;
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  Params?: Readonly<Record<string, ProviderActionParamValue | ReadonlyArray<string>>>;
+  MetadataJSON?: string | null;
+}
+
+/** Outcome returned by {@link BaseInboxChannelProvider.ExecuteProviderAction}. */
+export interface InboxExecuteProviderActionResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  UndoToken?: Record<string, string | number | boolean | null>;
+  ErrorMessage?: string;
+}
+
 /**
  * Axis 1 Plugin Base Class — Channel Providers.
  * First-party channels, OpenApp plugins, and custom customer adapters all
@@ -1105,6 +1170,39 @@ export abstract class BaseInboxChannelProvider {
     _input: InboxSourceCorrelationInput,
   ): Promise<InboxSourceCorrelationResult> {
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  /**
+   * Declarative catalog of provider-specific actions supported by this channel driver
+   * (e.g. `outlook.moveToFolder`, `outlook.setFlag`, `teams.addReaction`).
+   */
+  public GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return [];
+  }
+
+  /**
+   * Resolve a provider-specific action descriptor by portable {@link ProviderActionSemanticAlias}.
+   */
+  public ResolveActionKeyBySemanticAlias(
+    alias: ProviderActionSemanticAlias,
+  ): ProviderActionDescriptor | null {
+    const found = this.GetDeclaredActions().find((a) => a.SemanticAlias === alias);
+    return found ?? null;
+  }
+
+  /**
+   * Execute a declared provider-specific action (`ActionKey`). Subclasses that declare actions
+   * via {@link GetDeclaredActions} override this method to apply mutations against the backing channel.
+   */
+  public async ExecuteProviderAction(
+    _ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support provider action '${input.ActionKey}'.`,
+    };
   }
 }
 
@@ -2512,31 +2610,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
   public override async ListAccountFolders(
     ctx: InboxChannelProviderContext,
   ): Promise<InboxAccountFolderInfo[]> {
-    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
-    const res = await driver.ListFolders(
-      { IncludeCounts: true, ContextData: { Email: mailbox } },
-      credentials,
-    );
-    if (!res.Success) {
-      throw new InboxChannelError(
-        res.ErrorMessage || 'Failed to list Microsoft Outlook mail folders.',
-        /401|auth|token/i.test(res.ErrorMessage || '') ? 'Reauth Required' : 'Disconnected',
-        ClassifyProviderFailureKind(res.ErrorMessage || ''),
-      );
-    }
-    const excludedSet = new Set(GRAPH_SYNC_EXCLUDED_FOLDERS.map((f) => f.toLowerCase()));
-    const folders: InboxAccountFolderInfo[] = (res.Folders ?? [])
-      .filter((f) => f.Name && !excludedSet.has(f.Name.trim().toLowerCase()))
-      .map((f) => ({
-        ID: f.ID,
-        Name: f.Name,
-        DisplayName: f.Name,
-        UnreadCount: typeof f.UnreadCount === 'number' ? f.UnreadCount : undefined,
-        MessageCount: typeof f.MessageCount === 'number' ? f.MessageCount : undefined,
-        IsSystemFolder: Boolean(f.IsSystemFolder),
-        SystemFolderType: f.SystemFolderType,
-      }));
-    return sortOutlookAccountFolders(folders);
+    return graphListAccountFolders(ctx);
   }
 
   public async DispatchMessage(
@@ -2548,6 +2622,24 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       UseImmutableId: true,
       UseDraftSend: true,
     });
+  }
+
+  public override async ApplyAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    return graphApplyAction(ctx, input);
+  }
+
+  public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return OUTLOOK_DECLARED_ACTIONS;
+  }
+
+  public override async ExecuteProviderAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    return graphExecuteOutlookProviderAction(ctx, this, input);
   }
 
   public override async GetSourceTags(
@@ -2572,6 +2664,451 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
   }
 }
 
+/** Declarative Outlook Graph / Shared Mailbox provider actions. */
+export const OUTLOOK_DECLARED_ACTIONS: ReadonlyArray<ProviderActionDescriptor> = [
+  {
+    ActionKey: 'outlook.moveToFolder',
+    DisplayName: 'Move to Folder',
+    Description: 'Move message(s) in Outlook to a target mail folder (resolved by ID or display name).',
+    SemanticAlias: 'MoveBucket',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      {
+        Name: 'folder',
+        Label: 'Destination Folder',
+        Type: 'folder',
+        Required: true,
+        DynamicOptionsSource: 'ListAccountFolders',
+      },
+    ],
+  },
+  {
+    ActionKey: 'outlook.setFlag',
+    DisplayName: 'Flag for Follow-Up',
+    Description: 'Set or clear the Microsoft Outlook follow-up flag and optional due date.',
+    SemanticAlias: 'FlagForFollowUp',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      {
+        Name: 'flagStatus',
+        Label: 'Flag Status',
+        Type: 'enum',
+        Required: true,
+        Options: [
+          { Value: 'flagged', Label: 'Flagged' },
+          { Value: 'complete', Label: 'Complete' },
+          { Value: 'notFlagged', Label: 'Clear Flag' },
+        ],
+      },
+      {
+        Name: 'dueDateIso',
+        Label: 'Due Date (ISO-8601)',
+        Type: 'date',
+        Required: false,
+      },
+    ],
+  },
+  {
+    ActionKey: 'outlook.setCategories',
+    DisplayName: 'Sync Categories',
+    Description: 'Add, remove, or replace Outlook categories on the message(s).',
+    SemanticAlias: 'SyncCategory',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: false,
+    Params: [
+      {
+        Name: 'categories',
+        Label: 'Categories',
+        Type: 'label',
+        Required: true,
+      },
+      {
+        Name: 'mode',
+        Label: 'Update Mode',
+        Type: 'enum',
+        Required: false,
+        Options: [
+          { Value: 'add', Label: 'Add' },
+          { Value: 'remove', Label: 'Remove' },
+          { Value: 'replace', Label: 'Replace' },
+        ],
+      },
+    ],
+  },
+];
+
+const GRAPH_WELL_KNOWN_FOLDER_NAMES = new Set<string>([
+  'inbox',
+  'archive',
+  'drafts',
+  'sentitems',
+  'deleteditems',
+  'junkemail',
+]);
+
+async function graphListAccountFolders(
+  ctx: InboxChannelProviderContext,
+): Promise<InboxAccountFolderInfo[]> {
+  const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+  const res = await driver.ListFolders(
+    { IncludeCounts: true, ContextData: { Email: mailbox } },
+    credentials,
+  );
+  if (!res.Success) {
+    throw new InboxChannelError(
+      res.ErrorMessage || 'Failed to list Microsoft Outlook mail folders.',
+      /401|auth|token/i.test(res.ErrorMessage || '') ? 'Reauth Required' : 'Disconnected',
+      ClassifyProviderFailureKind(res.ErrorMessage || ''),
+    );
+  }
+  const excludedSet = new Set(GRAPH_SYNC_EXCLUDED_FOLDERS.map((f) => f.toLowerCase()));
+  const folders: InboxAccountFolderInfo[] = (res.Folders ?? [])
+    .filter((f) => f.Name && !excludedSet.has(f.Name.trim().toLowerCase()))
+    .map((f) => ({
+      ID: f.ID,
+      Name: f.Name,
+      DisplayName: f.Name,
+      UnreadCount: typeof f.UnreadCount === 'number' ? f.UnreadCount : undefined,
+      MessageCount: typeof f.MessageCount === 'number' ? f.MessageCount : undefined,
+      IsSystemFolder: Boolean(f.IsSystemFolder),
+      SystemFolderType: f.SystemFolderType,
+    }));
+  return sortOutlookAccountFolders(folders);
+}
+
+async function resolveGraphDestinationFolderId(
+  ctx: InboxChannelProviderContext,
+  provider: BaseInboxChannelProvider,
+  rawFolder: string,
+): Promise<{ Ok: true; DestinationId: string } | { Ok: false; ErrorMessage: string }> {
+  const trimmed = rawFolder.trim();
+  if (!trimmed) {
+    return { Ok: false, ErrorMessage: 'Destination folder is required for outlook.moveToFolder.' };
+  }
+  const lower = trimmed.toLowerCase();
+  if (GRAPH_WELL_KNOWN_FOLDER_NAMES.has(lower)) {
+    return { Ok: true, DestinationId: lower };
+  }
+  try {
+    const folders = await provider.ListAccountFolders(ctx);
+    const folderByExactId = new Map<string, InboxAccountFolderInfo>();
+    for (const f of folders) {
+      folderByExactId.set(f.ID, f);
+    }
+    const exactId = folderByExactId.get(trimmed);
+    if (exactId) {
+      return { Ok: true, DestinationId: exactId.ID };
+    }
+    const byName = folders.find(
+      (f) => f.DisplayName.trim().toLowerCase() === lower || f.Name.trim().toLowerCase() === lower,
+    );
+    if (byName) {
+      return { Ok: true, DestinationId: byName.ID };
+    }
+    if (folders.length > 0) {
+      return {
+        Ok: false,
+        ErrorMessage: `Outlook folder '${trimmed}' not found in account folders.`,
+      };
+    }
+  } catch {
+    // Fall back to direct ID when folder listing is unavailable (e.g. direct immutable folder ID).
+  }
+  return { Ok: true, DestinationId: trimmed };
+}
+
+async function graphMoveMessagesToFolder(
+  ctx: InboxChannelProviderContext,
+  provider: BaseInboxChannelProvider,
+  providerMessageIds: ReadonlyArray<string>,
+  rawFolder: string,
+): Promise<InboxExecuteProviderActionResult> {
+  const realIds = providerMessageIds
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && !IsPlaceholderProviderMessageId(id));
+  if (realIds.length === 0) {
+    return { Success: true, PropagatedToSource: false };
+  }
+  const dest = await resolveGraphDestinationFolderId(ctx, provider, rawFolder);
+  if (dest.Ok === false) {
+    return { Success: false, PropagatedToSource: false, ErrorMessage: dest.ErrorMessage };
+  }
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return { Success: false, PropagatedToSource: false, ErrorMessage: resolved.ErrorMessage };
+  }
+
+  let movedCount = 0;
+  const errors: string[] = [];
+  for (const id of realIds) {
+    try {
+      const moveUrl = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}/move`;
+      const res = await fetch(moveUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify({ destinationId: dest.DestinationId }),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        errors.push(
+          `Microsoft Graph moveToFolder failed for '${id}' (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+        );
+        continue;
+      }
+      movedCount++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return {
+    Success: errors.length === 0,
+    PropagatedToSource: movedCount > 0,
+    ...(movedCount > 0
+      ? {
+          UndoToken: {
+            previousFolderId: 'inbox',
+            destinationId: dest.DestinationId,
+            movedCount,
+          },
+        }
+      : {}),
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
+}
+
+async function graphSetMessagesFlag(
+  ctx: InboxChannelProviderContext,
+  providerMessageIds: ReadonlyArray<string>,
+  rawFlagStatus: string,
+  dueDateIso?: string | null,
+): Promise<InboxExecuteProviderActionResult> {
+  const realIds = providerMessageIds
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && !IsPlaceholderProviderMessageId(id));
+  if (realIds.length === 0) {
+    return { Success: true, PropagatedToSource: false };
+  }
+  const flagStatus: 'flagged' | 'complete' | 'notFlagged' =
+    rawFlagStatus === 'complete' || rawFlagStatus === 'notFlagged' ? rawFlagStatus : 'flagged';
+
+  let normalizedDueIso: string | null = null;
+  if (dueDateIso && dueDateIso.trim()) {
+    const parsed = new Date(dueDateIso.trim());
+    if (Number.isNaN(parsed.getTime())) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: `Invalid dueDateIso '${dueDateIso}' for outlook.setFlag.`,
+      };
+    }
+    normalizedDueIso = parsed.toISOString();
+  }
+
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return { Success: false, PropagatedToSource: false, ErrorMessage: resolved.ErrorMessage };
+  }
+
+  const flagPayload: {
+    flagStatus: 'flagged' | 'complete' | 'notFlagged';
+    dueDateTime?: { dateTime: string; timeZone: string };
+  } = {
+    flagStatus,
+    ...(normalizedDueIso && flagStatus === 'flagged'
+      ? { dueDateTime: { dateTime: normalizedDueIso, timeZone: 'UTC' } }
+      : {}),
+  };
+
+  let updatedCount = 0;
+  const errors: string[] = [];
+  for (const id of realIds) {
+    try {
+      const patchUrl = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
+      const res = await fetch(patchUrl, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify({ flag: flagPayload }),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        errors.push(
+          `Microsoft Graph setFlag failed for '${id}' (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+        );
+        continue;
+      }
+      updatedCount++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return {
+    Success: errors.length === 0,
+    PropagatedToSource: updatedCount > 0,
+    ...(updatedCount > 0
+      ? {
+          UndoToken: {
+            previousFlagStatus: flagStatus === 'notFlagged' ? 'flagged' : 'notFlagged',
+            flagStatus,
+            updatedCount,
+          },
+        }
+      : {}),
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
+}
+
+async function graphApplyAction(
+  ctx: InboxChannelProviderContext,
+  input: InboxChannelActionInput,
+): Promise<InboxChannelActionResult> {
+  const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+    (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+  );
+  if (realIds.length === 0 || input.Action === 'Snooze') {
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      UpdatedCount: 0,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+
+  let updatedCount = 0;
+  const errors: string[] = [];
+
+  for (const id of realIds) {
+    try {
+      let url = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
+      let method: 'PATCH' | 'POST' = 'PATCH';
+      let body: Record<string, unknown>;
+
+      if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
+        body = { isRead: input.Action === 'MarkRead' };
+      } else if (input.Action === 'Star' || input.Action === 'Unstar') {
+        body = { flag: { flagStatus: input.Action === 'Star' ? 'flagged' : 'notFlagged' } };
+      } else if (input.Action === 'Archive' || input.Action === 'Reopen') {
+        method = 'POST';
+        url = `${url}/move`;
+        body = { destinationId: input.Action === 'Archive' ? 'archive' : 'inbox' };
+      } else {
+        continue;
+      }
+
+      const res = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        errors.push(
+          `Microsoft Graph ApplyAction(${input.Action}) failed for '${id}' (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+        );
+        continue;
+      }
+      updatedCount++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return {
+    Success: errors.length === 0,
+    PropagatedToSource: updatedCount > 0,
+    UpdatedCount: updatedCount,
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
+}
+
+function extractCategoriesParam(
+  params: InboxExecuteProviderActionInput['Params'],
+): string[] {
+  const raw = params?.['categories'] ?? params?.['tags'];
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+async function graphExecuteOutlookProviderAction(
+  ctx: InboxChannelProviderContext,
+  provider: BaseInboxChannelProvider,
+  input: InboxExecuteProviderActionInput,
+): Promise<InboxExecuteProviderActionResult> {
+  const key = input.ActionKey.trim().toLowerCase();
+  if (key === 'outlook.movetofolder') {
+    const rawFolder =
+      (typeof input.Params?.['folder'] === 'string' ? input.Params['folder'] : '') ||
+      (typeof input.Params?.['destinationId'] === 'string' ? input.Params['destinationId'] : '') ||
+      (typeof input.Params?.['destinationFolderId'] === 'string' ? input.Params['destinationFolderId'] : '') ||
+      (typeof input.Params?.['folderName'] === 'string' ? input.Params['folderName'] : '');
+    return graphMoveMessagesToFolder(ctx, provider, input.ProviderMessageIDs, rawFolder);
+  }
+  if (key === 'outlook.setflag') {
+    const flagStatus =
+      typeof input.Params?.['flagStatus'] === 'string' ? input.Params['flagStatus'] : 'flagged';
+    const dueDateIso =
+      typeof input.Params?.['dueDateIso'] === 'string'
+        ? input.Params['dueDateIso']
+        : typeof input.Params?.['dueDateTime'] === 'string'
+          ? input.Params['dueDateTime']
+          : null;
+    return graphSetMessagesFlag(ctx, input.ProviderMessageIDs, flagStatus, dueDateIso);
+  }
+  if (key === 'outlook.setcategories') {
+    const categories = extractCategoriesParam(input.Params);
+    const rawMode = typeof input.Params?.['mode'] === 'string' ? input.Params['mode'].trim().toLowerCase() : 'add';
+    const mode: 'add' | 'remove' | 'replace' =
+      rawMode === 'remove' || rawMode === 'replace' ? rawMode : 'add';
+    const res = await provider.SetSourceTags(ctx, {
+      ThreadProviderID: input.ThreadProviderID,
+      ProviderMessageIDs: input.ProviderMessageIDs,
+      Tags: categories,
+      Mode: mode,
+    });
+    return {
+      Success: res.Success,
+      PropagatedToSource: res.PropagatedToSource,
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+  return {
+    Success: false,
+    PropagatedToSource: false,
+    ErrorMessage: `Channel driver '${provider.DriverClass}' does not support provider action '${input.ActionKey}'.`,
+  };
+}
+
 interface GraphRestEndpointInfo {
   AccessToken: string;
   MessagesBaseUrl: string;
@@ -2581,14 +3118,21 @@ async function resolveGraphRestEndpoint(
   ctx: InboxChannelProviderContext,
 ): Promise<{ Ok: true; Endpoint: GraphRestEndpointInfo } | { Ok: false; ErrorMessage: string }> {
   try {
-    const { credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+    const isSharedMailbox =
+      ctx.ChannelType.DriverClass === 'SharedMailbox' || ctx.Account.AccountScope === 'Org Shared';
+    const { credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, isSharedMailbox);
     const delegatedToken = extractDelegatedAccessToken(credentials);
     if (delegatedToken) {
+      const targetSharedMailbox = isSharedMailbox
+        ? (ctx.Account.AddressOrHandle?.trim() || mailbox?.trim() || '')
+        : '';
       return {
         Ok: true,
         Endpoint: {
           AccessToken: delegatedToken,
-          MessagesBaseUrl: `${GRAPH_V1_BASE_URL}/me/messages`,
+          MessagesBaseUrl: targetSharedMailbox
+            ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(targetSharedMailbox)}/messages`
+            : `${GRAPH_V1_BASE_URL}/me/messages`,
         },
       };
     }
@@ -3790,7 +4334,98 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       PropagatedToSource: true,
     };
   }
+
+  public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return TEAMS_DECLARED_ACTIONS;
+  }
+
+  public override async ExecuteProviderAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    if (input.ActionKey.trim().toLowerCase() !== 'teams.addreaction') {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: `Channel driver '${this.DriverClass}' does not support provider action '${input.ActionKey}'.`,
+      };
+    }
+    const reactionType =
+      typeof input.Params?.['reactionType'] === 'string' && input.Params['reactionType'].trim()
+        ? input.Params['reactionType'].trim()
+        : typeof input.Params?.['emoji'] === 'string' && input.Params['emoji'].trim()
+          ? input.Params['emoji'].trim()
+          : 'like';
+    const rawAction =
+      typeof input.Params?.['action'] === 'string' ? input.Params['action'].trim().toLowerCase() : 'add';
+    const action: 'add' | 'remove' = rawAction === 'remove' ? 'remove' : 'add';
+    const targetMsgId = input.ProviderMessageIDs.find((id) => id.trim().length > 0)?.trim() ?? '';
+    if (!targetMsgId) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: 'teams.addReaction requires at least one synced ProviderMessageID.',
+      };
+    }
+    const res = await this.ToggleReaction(ctx, {
+      ThreadProviderID: input.ThreadProviderID ?? '',
+      ProviderMessageID: targetMsgId,
+      ReactionType: reactionType,
+      Action: action,
+      MetadataJSON: input.MetadataJSON,
+    });
+    return {
+      Success: res.Success,
+      PropagatedToSource: res.PropagatedToSource,
+      ...(res.Success
+        ? {
+            UndoToken: {
+              reactionType,
+              inverseAction: action === 'remove' ? 'add' : 'remove',
+            },
+          }
+        : {}),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
 }
+
+/** Declarative Microsoft Teams delegated chat provider actions. */
+export const TEAMS_DECLARED_ACTIONS: ReadonlyArray<ProviderActionDescriptor> = [
+  {
+    ActionKey: 'teams.addReaction',
+    DisplayName: 'Add Emoji Reaction',
+    Description: 'Add or remove an emoji reaction on a Microsoft Teams chat message.',
+    SemanticAlias: 'React',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      {
+        Name: 'reactionType',
+        Label: 'Reaction',
+        Type: 'enum',
+        Required: true,
+        Options: [
+          { Value: 'like', Label: '👍 Like' },
+          { Value: 'heart', Label: '❤️ Heart' },
+          { Value: 'laugh', Label: '😂 Laugh' },
+          { Value: 'surprised', Label: '😮 Surprised' },
+          { Value: 'celebrate', Label: '🎉 Celebrate' },
+        ],
+      },
+      {
+        Name: 'action',
+        Label: 'Action',
+        Type: 'enum',
+        Required: false,
+        Options: [
+          { Value: 'add', Label: 'Add' },
+          { Value: 'remove', Label: 'Remove' },
+        ],
+      },
+    ],
+  },
+];
 
 @RegisterClass(BaseInboxChannelProvider, 'MJCollaboration')
 export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBase {
@@ -4415,6 +5050,30 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     });
   }
 
+  public override async ListAccountFolders(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxAccountFolderInfo[]> {
+    return graphListAccountFolders(ctx);
+  }
+
+  public override async ApplyAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    return graphApplyAction(ctx, input);
+  }
+
+  public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return OUTLOOK_DECLARED_ACTIONS;
+  }
+
+  public override async ExecuteProviderAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    return graphExecuteOutlookProviderAction(ctx, this, input);
+  }
+
   public override async GetSourceTags(
     ctx: InboxChannelProviderContext,
     input: InboxGetSourceTagsInput,
@@ -4436,6 +5095,84 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     return graphWriteSourceCorrelationMetadata(ctx, input);
   }
 }
+
+/** Declarative deterministic in-memory actions for {@link LocalJsonMultiSourceInboxProvider}. */
+export const LOCAL_JSON_DECLARED_ACTIONS: ReadonlyArray<ProviderActionDescriptor> = [
+  {
+    ActionKey: 'local.moveToFolder',
+    DisplayName: 'Move to Folder',
+    Description: 'Move message(s) to a local folder in memory with deterministic UndoToken support.',
+    SemanticAlias: 'MoveBucket',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [{ Name: 'folder', Label: 'Destination Folder', Type: 'folder', Required: true }],
+  },
+  {
+    ActionKey: 'local.setFlag',
+    DisplayName: 'Flag for Follow-Up',
+    Description: 'Flag or clear follow-up status on local fixture message(s).',
+    SemanticAlias: 'FlagForFollowUp',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      {
+        Name: 'flagStatus',
+        Label: 'Flag Status',
+        Type: 'enum',
+        Required: true,
+        Options: [
+          { Value: 'flagged', Label: 'Flagged' },
+          { Value: 'complete', Label: 'Complete' },
+          { Value: 'notFlagged', Label: 'Clear Flag' },
+        ],
+      },
+      { Name: 'dueDateIso', Label: 'Due Date (ISO-8601)', Type: 'date', Required: false },
+    ],
+  },
+  {
+    ActionKey: 'local.setCategories',
+    DisplayName: 'Sync Categories',
+    Description: 'Add, remove, or replace source categories on local fixture message(s).',
+    SemanticAlias: 'SyncCategory',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      { Name: 'categories', Label: 'Categories', Type: 'label', Required: true },
+      {
+        Name: 'mode',
+        Label: 'Update Mode',
+        Type: 'enum',
+        Required: false,
+        Options: [
+          { Value: 'add', Label: 'Add' },
+          { Value: 'remove', Label: 'Remove' },
+          { Value: 'replace', Label: 'Replace' },
+        ],
+      },
+    ],
+  },
+  {
+    ActionKey: 'local.addReaction',
+    DisplayName: 'Add Emoji Reaction',
+    Description: 'Toggle an emoji reaction on local fixture message(s).',
+    SemanticAlias: 'React',
+    RiskLevel: 'LocalMutation',
+    SupportsUndo: true,
+    Params: [
+      { Name: 'reactionType', Label: 'Reaction', Type: 'string', Required: true },
+      {
+        Name: 'action',
+        Label: 'Action',
+        Type: 'enum',
+        Required: false,
+        Options: [
+          { Value: 'add', Label: 'Add' },
+          { Value: 'remove', Label: 'Remove' },
+        ],
+      },
+    ],
+  },
+];
 
 @RegisterClass(BaseInboxChannelProvider, 'LocalJsonMultiSource')
 export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProviderBase {
@@ -4459,6 +5196,138 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     string,
     { MJThreadID: string; MJMessageID?: string; MJRecordUrl?: string }
   >();
+  private readonly localFolderByKey = new Map<string, string>();
+  private readonly localFlagByKey = new Map<string, { FlagStatus: string; DueDateIso: string | null }>();
+  private readonly localReactionsByKey = new Map<string, string[]>();
+
+  public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
+    return LOCAL_JSON_DECLARED_ACTIONS;
+  }
+
+  public override async ExecuteProviderAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxExecuteProviderActionInput,
+  ): Promise<InboxExecuteProviderActionResult> {
+    const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
+      (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
+    );
+    if (realIds.length === 0) {
+      return { Success: true, PropagatedToSource: false };
+    }
+    const key = input.ActionKey.trim().toLowerCase();
+    if (key === 'local.movetofolder') {
+      const folder =
+        (typeof input.Params?.['folder'] === 'string' ? input.Params['folder'].trim() : '') ||
+        (typeof input.Params?.['destinationId'] === 'string' ? input.Params['destinationId'].trim() : '') ||
+        (typeof input.Params?.['destinationFolderId'] === 'string' ? input.Params['destinationFolderId'].trim() : '') ||
+        (typeof input.Params?.['folderName'] === 'string' ? input.Params['folderName'].trim() : '');
+      if (!folder) {
+        return { Success: false, PropagatedToSource: false, ErrorMessage: 'Destination folder is required.' };
+      }
+      const firstKey = this.buildLocalMetaKey(ctx.Account.ID, realIds[0]!);
+      const previousFolder = this.localFolderByKey.get(firstKey) ?? 'Inbox';
+      for (const id of realIds) {
+        this.localFolderByKey.set(this.buildLocalMetaKey(ctx.Account.ID, id), folder);
+      }
+      return {
+        Success: true,
+        PropagatedToSource: true,
+        UndoToken: { previousFolder, folder, updatedCount: realIds.length },
+      };
+    }
+    if (key === 'local.setflag') {
+      const flagStatus =
+        typeof input.Params?.['flagStatus'] === 'string' && input.Params['flagStatus'].trim()
+          ? input.Params['flagStatus'].trim()
+          : 'flagged';
+      const dueDateIso =
+        typeof input.Params?.['dueDateIso'] === 'string' && input.Params['dueDateIso'].trim()
+          ? input.Params['dueDateIso'].trim()
+          : null;
+      const firstKey = this.buildLocalMetaKey(ctx.Account.ID, realIds[0]!);
+      const previousFlag = this.localFlagByKey.get(firstKey)?.FlagStatus ?? 'notFlagged';
+      for (const id of realIds) {
+        this.localFlagByKey.set(this.buildLocalMetaKey(ctx.Account.ID, id), {
+          FlagStatus: flagStatus,
+          DueDateIso: dueDateIso,
+        });
+      }
+      return {
+        Success: true,
+        PropagatedToSource: true,
+        UndoToken: { previousFlagStatus: previousFlag, flagStatus, updatedCount: realIds.length },
+      };
+    }
+    if (key === 'local.setcategories') {
+      const categories = extractCategoriesParam(input.Params);
+      const rawMode = typeof input.Params?.['mode'] === 'string' ? input.Params['mode'].trim().toLowerCase() : 'add';
+      const mode: 'add' | 'remove' | 'replace' =
+        rawMode === 'remove' || rawMode === 'replace' ? rawMode : 'add';
+      const firstKey = this.buildLocalMetaKey(ctx.Account.ID, realIds[0]!);
+      const previousTags = [...(this.sourceTagsByKey.get(firstKey) ?? [])];
+      const res = await this.SetSourceTags(ctx, {
+        ThreadProviderID: input.ThreadProviderID,
+        ProviderMessageIDs: realIds,
+        Tags: categories,
+        Mode: mode,
+      });
+      return {
+        Success: res.Success,
+        PropagatedToSource: res.PropagatedToSource,
+        UndoToken: { previousTags: previousTags.join(','), appliedCount: res.UpdatedCount },
+        ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+      };
+    }
+    if (key === 'local.addreaction') {
+      const reactionType =
+        typeof input.Params?.['reactionType'] === 'string' && input.Params['reactionType'].trim()
+          ? input.Params['reactionType'].trim()
+          : 'like';
+      const rawAction =
+        typeof input.Params?.['action'] === 'string' ? input.Params['action'].trim().toLowerCase() : 'add';
+      const action: 'add' | 'remove' = rawAction === 'remove' ? 'remove' : 'add';
+      for (const id of realIds) {
+        const metaKey = this.buildLocalMetaKey(ctx.Account.ID, id);
+        const existing = this.localReactionsByKey.get(metaKey) ?? [];
+        const next =
+          action === 'remove'
+            ? existing.filter((r) => r.toLowerCase() !== reactionType.toLowerCase())
+            : existing.some((r) => r.toLowerCase() === reactionType.toLowerCase())
+              ? existing
+              : [...existing, reactionType];
+        this.localReactionsByKey.set(metaKey, next);
+      }
+      return {
+        Success: true,
+        PropagatedToSource: true,
+        UndoToken: { reactionType, inverseAction: action === 'remove' ? 'add' : 'remove' },
+      };
+    }
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support provider action '${input.ActionKey}'.`,
+    };
+  }
+
+  /** Read back in-memory provider action state for deterministic testing & demo verification. */
+  public GetStoredProviderActionState(
+    accountId: string,
+    providerMessageId: string,
+  ): {
+    Folder: string | null;
+    Flag: { FlagStatus: string; DueDateIso: string | null } | null;
+    Categories: string[];
+    Reactions: string[];
+  } {
+    const key = this.buildLocalMetaKey(accountId, providerMessageId);
+    return {
+      Folder: this.localFolderByKey.get(key) ?? null,
+      Flag: this.localFlagByKey.get(key) ?? null,
+      Categories: [...(this.sourceTagsByKey.get(key) ?? [])],
+      Reactions: [...(this.localReactionsByKey.get(key) ?? [])],
+    };
+  }
 
   private buildLocalMetaKey(accountId: string, providerMessageId: string): string {
     return `${accountId.trim().toLowerCase()}::${providerMessageId.trim()}`;
@@ -4553,6 +5422,9 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     this.overlayDrivers.clear();
     this.sourceTagsByKey.clear();
     this.sourceCorrelationByKey.clear();
+    this.localFolderByKey.clear();
+    this.localFlagByKey.clear();
+    this.localReactionsByKey.clear();
   }
 
   private resolveLocalDriver(channelType: MJInboxChannelTypeEntity, account: MJInboxAccountEntity): {

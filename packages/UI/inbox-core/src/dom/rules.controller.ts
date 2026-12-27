@@ -28,17 +28,23 @@ import {
 import {
   NormalizeInboxLayoutPrefs,
   type InboxAccountModel,
+  type InboxApplyTriagePlanRequest,
+  type InboxApplyTriagePlanResult,
   type InboxCategoryOptionModel,
   type InboxChannelTypeModel,
   type InboxEffectiveGovernanceState,
   type InboxGovernancePolicyModel,
   type InboxGovernanceSaveResult,
   type InboxPromptOptionModel,
+  type InboxRollbackTriagePlanResult,
   type InboxRuleActionType,
   type InboxRuleConditionField,
   type InboxRuleModel,
   type InboxRuleSaveResult,
   type InboxSearchResultItem,
+  type InboxSimulateTriagePlanRequest,
+  type InboxSimulateTriagePlanResult,
+  type InboxSimulatedThreadStateModel,
   type InboxThreadModel,
   type InboxUpdateAccountSyncPolicyRequest,
   type InboxUpdateAccountSyncPolicyResult,
@@ -48,6 +54,8 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  FormatAccountProviderAddressLabel,
+  GetChannelDeclaredActions,
   InboxDomListenerBag,
   InboxIdsEqual,
 } from './dom-helpers.js';
@@ -83,10 +91,18 @@ export interface InboxRulesControllerOptions {
   LayoutPrefs?: InboxWorkspaceLayoutPrefs;
   Categories?: InboxCategoryOptionModel[];
   TriageSteering?: string | null;
+  LastPlanRevisionID?: string | null;
   OnLayoutChange?: (patch: Partial<InboxWorkspaceLayoutPrefs>) => void;
   OnUndoDelayChange?: (seconds: number) => void;
   OnResetLayout?: () => void;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
+  OnSimulateTriagePlan?: (
+    request: InboxSimulateTriagePlanRequest,
+  ) => Promise<InboxSimulateTriagePlanResult>;
+  OnApplyTriagePlan?: (
+    request: InboxApplyTriagePlanRequest,
+  ) => Promise<InboxApplyTriagePlanResult>;
+  OnRollbackTriagePlan?: (revisionID?: string | null) => Promise<InboxRollbackTriagePlanResult>;
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
@@ -132,7 +148,15 @@ export class MJInboxRulesController {
   private steeringDraft = '';
   private steeringStatus: string | null = null;
   private isSavingSteering = false;
-  private readonly savingSourceSyncAccountIds = new Set<string>();
+  private isSavingGlobalSourceSync = false;
+
+  // Read-only Dry-Run Triage Plan Preview & Rollback state
+  private dryRunIncludeAI = false;
+  private isSimulatingPlan = false;
+  private simulationResult: InboxSimulateTriagePlanResult | null = null;
+  private simulationError: string | null = null;
+  private isRollingBackPlan = false;
+  private rollbackStatus: string | null = null;
 
   // Unified search state
   private searchQuery = '';
@@ -191,7 +215,12 @@ export class MJInboxRulesController {
     if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && next.Mode === undefined) {
       if (this.options.Mode === 'display' && next.LayoutPrefs) {
         this.Render();
-      } else if (this.options.Mode === 'ai' && next.Accounts) {
+      } else if (
+        this.options.Mode === 'ai' &&
+        (next.Accounts || next.LayoutPrefs || next.LastPlanRevisionID !== undefined)
+      ) {
+        this.Render();
+      } else if (this.options.Mode === 'rules' && (next.Rules || next.LastPlanRevisionID !== undefined)) {
         this.Render();
       }
       return;
@@ -657,9 +686,19 @@ export class MJInboxRulesController {
     }
     body.appendChild(steeringSection);
 
+    const dryRunSection = this.buildDryRunSection(doc);
+    if (dryRunSection) {
+      body.appendChild(dryRunSection);
+    }
+
     const sourceSyncSection = this.buildSourceSyncSection(doc);
     if (sourceSyncSection) {
       body.appendChild(sourceSyncSection);
+    }
+
+    const capabilitiesSection = this.buildConnectedCapabilitiesSection(doc);
+    if (capabilitiesSection) {
+      body.appendChild(capabilitiesSection);
     }
 
     const catSection = CreateEl(doc, 'div', 'mj-inbox-settings-section');
@@ -693,23 +732,220 @@ export class MJInboxRulesController {
     body.appendChild(catSection);
   }
 
-  private buildSourceSyncSection(doc: Document): HTMLElement | null {
-    const accounts = this.options.Accounts ?? [];
-    const capableAccounts = accounts.filter((acct) => {
+  private buildDryRunSection(doc: Document): HTMLElement | null {
+    if (!this.options.OnSimulateTriagePlan && !this.options.OnRollbackTriagePlan) {
+      return null;
+    }
+    const section = CreateEl(doc, 'div', 'mj-inbox-settings-section mj-inbox-dry-run-section');
+    section.dataset['testid'] = 'inbox-dry-run-section';
+    section.append(
+      CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Test & Dry-Run Triage Plan'),
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Preview how your active rules and steering would classify your last 20 threads — 100% read-only with zero mailbox or database writes.',
+      ),
+    );
+
+    const controls = CreateEl(doc, 'div', 'mj-inbox-dry-run-controls');
+    if (this.options.OnSimulateTriagePlan) {
+      const previewBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-secondary',
+        this.isSimulatingPlan ? 'Previewing…' : 'Preview on Last 20 Threads',
+        'inbox-dry-run-preview-btn',
+      );
+      previewBtn.disabled = this.isSimulatingPlan;
+      this.listeners.Add(previewBtn, 'click', () => {
+        void this.handleSimulateTriagePlan();
+      });
+      controls.appendChild(previewBtn);
+
+      const aiToggleLabel = CreateEl(doc, 'label', 'mj-inbox-dry-run-toggle');
+      const aiCheck = doc.createElement('input');
+      aiCheck.type = 'checkbox';
+      aiCheck.checked = this.dryRunIncludeAI;
+      aiCheck.disabled = this.isSimulatingPlan;
+      aiCheck.dataset['testid'] = 'inbox-dry-run-include-ai';
+      this.listeners.Add(aiCheck, 'change', () => {
+        this.dryRunIncludeAI = aiCheck.checked;
+      });
+      aiToggleLabel.append(aiCheck, CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'Include AI preview'));
+      controls.appendChild(aiToggleLabel);
+    }
+
+    if (this.options.OnRollbackTriagePlan && this.options.LastPlanRevisionID) {
+      const rollbackBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        this.isRollingBackPlan ? 'Undoing…' : 'Undo Last Plan Change',
+        'inbox-rollback-plan-btn',
+      );
+      rollbackBtn.disabled = this.isRollingBackPlan;
+      this.listeners.Add(rollbackBtn, 'click', () => {
+        void this.handleRollbackTriagePlan();
+      });
+      controls.appendChild(rollbackBtn);
+    }
+    section.appendChild(controls);
+
+    if (this.rollbackStatus) {
+      const rbStatus = CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', this.rollbackStatus);
+      rbStatus.dataset['testid'] = 'inbox-rollback-status';
+      section.appendChild(rbStatus);
+    }
+
+    if (this.simulationError) {
+      const err = CreateEl(doc, 'div', 'mj-inbox-preflight', this.simulationError);
+      err.dataset['testid'] = 'inbox-dry-run-error';
+      section.appendChild(err);
+    }
+
+    if (this.simulationResult) {
+      section.appendChild(this.buildDryRunResultsView(doc, this.simulationResult));
+    }
+
+    return section;
+  }
+
+  private buildDryRunResultsView(
+    doc: Document,
+    result: InboxSimulateTriagePlanResult,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-dry-run-results');
+    wrap.dataset['testid'] = 'inbox-dry-run-results';
+
+    const summaryText =
+      result.ChangedThreadCount === 0
+        ? `Evaluated ${result.EvaluatedThreadCount} thread${result.EvaluatedThreadCount === 1 ? '' : 's'} — no changes would occur.`
+        : `Evaluated ${result.EvaluatedThreadCount} thread${result.EvaluatedThreadCount === 1 ? '' : 's'} · ${result.ChangedThreadCount} would change`;
+    const summaryEl = CreateEl(doc, 'div', 'mj-inbox-dry-run-summary', summaryText);
+    summaryEl.dataset['testid'] = 'inbox-dry-run-summary';
+    wrap.appendChild(summaryEl);
+
+    if (result.Warnings.length > 0) {
+      const warnBox = CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', result.Warnings.join(' '));
+      warnBox.dataset['testid'] = 'inbox-dry-run-warnings';
+      wrap.appendChild(warnBox);
+    }
+
+    const changedThreads = result.Threads.filter((t) => t.Changed);
+    if (changedThreads.length === 0) {
+      wrap.appendChild(
+        CreateEl(
+          doc,
+          'div',
+          'mj-inbox-rail-item-sub',
+          'Your current rules and steering match existing classifications on these threads.',
+        ),
+      );
+      return wrap;
+    }
+
+    const table = CreateEl(doc, 'div', 'mj-inbox-dry-run-table');
+    for (const item of changedThreads) {
+      const row = CreateEl(doc, 'div', 'mj-inbox-dry-run-row');
+      row.dataset['testid'] = `inbox-dry-run-row-${item.ThreadID}`;
+
+      const header = CreateEl(doc, 'div', 'mj-inbox-dry-run-row-head');
+      header.append(
+        CreateEl(doc, 'strong', 'mj-inbox-dry-run-subject', item.Subject || '(No subject)'),
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', item.Sender),
+      );
+
+      const diffLine = CreateEl(doc, 'div', 'mj-inbox-dry-run-diff');
+      diffLine.append(
+        CreateEl(doc, 'span', 'mj-inbox-chip', formatSimulatedStateSummary(item.Before)),
+        CreateEl(doc, 'span', 'mj-inbox-dry-run-arrow', '→'),
+        CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ai', formatSimulatedStateSummary(item.After)),
+      );
+      if (item.WouldSkipAI) {
+        diffLine.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-rule', 'Skips AI ($0)'));
+      }
+      row.append(header, diffLine);
+
+      if (item.MatchedRuleNames.length > 0 || item.ProposedActions.length > 0) {
+        const metaParts = [
+          item.MatchedRuleNames.length > 0 ? `Rules: ${item.MatchedRuleNames.join(', ')}` : null,
+          item.ProposedActions.length > 0 ? `Actions: ${item.ProposedActions.join(', ')}` : null,
+        ].filter(Boolean);
+        row.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', metaParts.join(' · ')));
+      }
+      table.appendChild(row);
+    }
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  private async handleSimulateTriagePlan(): Promise<void> {
+    if (!this.options.OnSimulateTriagePlan || this.isSimulatingPlan) return;
+    this.isSimulatingPlan = true;
+    this.simulationError = null;
+    this.Render();
+    try {
+      const res = await this.options.OnSimulateTriagePlan({
+        ProposedSteeringText: this.steeringDraft.trim() || null,
+        SampleSize: 20,
+        IncludeAITriage: this.dryRunIncludeAI,
+      });
+      if (res.Success) {
+        this.simulationResult = res;
+      } else {
+        this.simulationError = res.ErrorMessage ?? 'Dry-run preview failed.';
+      }
+    } catch (err) {
+      this.simulationError = err instanceof Error ? err.message : 'Dry-run preview failed.';
+    } finally {
+      this.isSimulatingPlan = false;
+      this.Render();
+    }
+  }
+
+  private async handleRollbackTriagePlan(): Promise<void> {
+    if (!this.options.OnRollbackTriagePlan || this.isRollingBackPlan) return;
+    this.isRollingBackPlan = true;
+    this.rollbackStatus = null;
+    this.Render();
+    try {
+      const res = await this.options.OnRollbackTriagePlan(this.options.LastPlanRevisionID ?? null);
+      this.rollbackStatus = res.Success
+        ? `Restored prior plan (${res.RestoredRuleCount} rule${res.RestoredRuleCount === 1 ? '' : 's'} restored${res.DeactivatedRuleCount > 0 ? `, ${res.DeactivatedRuleCount} deactivated` : ''}).`
+        : (res.ErrorMessage ?? 'Unable to undo last plan change.');
+    } catch (err) {
+      this.rollbackStatus = err instanceof Error ? err.message : 'Unable to undo last plan change.';
+    } finally {
+      this.isRollingBackPlan = false;
+      this.Render();
+    }
+  }
+
+  private getActiveSourceSyncAccounts(): {
+    TagCapable: InboxAccountModel[];
+    CorrCapable: InboxAccountModel[];
+  } {
+    const activeAccounts = (this.options.Accounts ?? []).filter((acct) => acct.IsActive !== false);
+    const tagCapable: InboxAccountModel[] = [];
+    const corrCapable: InboxAccountModel[] = [];
+    for (const acct of activeAccounts) {
       const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
-      const supportsTags =
-        ch?.Capabilities.SupportsSourceTags ??
-        (acct.DriverClass === 'OutlookGraph' ||
-          acct.DriverClass === 'SharedMailbox' ||
-          acct.DriverClass === 'LocalJsonMultiSource');
-      const supportsCorr =
-        ch?.Capabilities.SupportsSourceCorrelationMetadata ??
-        (acct.DriverClass === 'OutlookGraph' ||
-          acct.DriverClass === 'SharedMailbox' ||
-          acct.DriverClass === 'LocalJsonMultiSource');
-      return supportsTags || supportsCorr;
-    });
-    if (capableAccounts.length === 0) {
+      const fallbackCapable =
+        acct.DriverClass === 'OutlookGraph' ||
+        acct.DriverClass === 'SharedMailbox' ||
+        acct.DriverClass === 'LocalJsonMultiSource';
+      if (ch?.Capabilities.SupportsSourceTags ?? fallbackCapable) {
+        tagCapable.push(acct);
+      }
+      if (ch?.Capabilities.SupportsSourceCorrelationMetadata ?? fallbackCapable) {
+        corrCapable.push(acct);
+      }
+    }
+    return { TagCapable: tagCapable, CorrCapable: corrCapable };
+  }
+
+  private buildSourceSyncSection(doc: Document): HTMLElement | null {
+    const { TagCapable, CorrCapable } = this.getActiveSourceSyncAccounts();
+    if (TagCapable.length === 0 && CorrCapable.length === 0) {
       return null;
     }
 
@@ -721,59 +957,107 @@ export class MJInboxRulesController {
         doc,
         'p',
         'mj-inbox-modal-sub',
-        'Control whether MemberJunction mirrors tags back to your source mailbox (e.g. Outlook categories) and writes MJ correlation IDs to source message metadata.',
+        'Global write-back defaults applied across all active supported providers and inherited by newly connected accounts.',
+      ),
+    );
+
+    const prefs = this.options.LayoutPrefs ?? NormalizeInboxLayoutPrefs(null);
+    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    const canToggle = Boolean(this.options.OnUpdateAccountSyncPolicy || this.options.OnLayoutChange);
+
+    if (TagCapable.length > 0) {
+      const enabled =
+        TagCapable.length > 0
+          ? TagCapable.every((a) => a.SyncTagsToSource ?? prefs.SyncTagsToSourceDefault ?? true)
+          : (prefs.SyncTagsToSourceDefault ?? true);
+      list.appendChild(
+        this.buildSourceSyncToggleRow(
+          doc,
+          'Sync MJ tags back to source',
+          'Mirror AI triage, rule, and manual tags back to all supported providers (e.g. Outlook categories, Gmail labels).',
+          enabled,
+          this.isSavingGlobalSourceSync || !canToggle,
+          'inbox-pref-sync-tags',
+          (nextVal) => {
+            void this.handleUpdateGlobalSourceSyncFlag({ SyncTagsToSource: nextVal });
+          },
+        ),
+      );
+    }
+
+    if (CorrCapable.length > 0) {
+      const enabled =
+        CorrCapable.length > 0
+          ? CorrCapable.every(
+              (a) => a.WriteCorrelationIdToSource ?? prefs.WriteCorrelationIdToSourceDefault ?? true,
+            )
+          : (prefs.WriteCorrelationIdToSourceDefault ?? true);
+      list.appendChild(
+        this.buildSourceSyncToggleRow(
+          doc,
+          'Write MJ correlation ID to source metadata',
+          'Stamp invisible MJ thread & message IDs once per synced item on supported providers.',
+          enabled,
+          this.isSavingGlobalSourceSync || !canToggle,
+          'inbox-pref-write-corr',
+          (nextVal) => {
+            void this.handleUpdateGlobalSourceSyncFlag({ WriteCorrelationIdToSource: nextVal });
+          },
+        ),
+      );
+    }
+
+    section.appendChild(list);
+    return section;
+  }
+
+  private buildConnectedCapabilitiesSection(doc: Document): HTMLElement | null {
+    const activeAccounts = (this.options.Accounts ?? []).filter((acct) => acct.IsActive !== false);
+    if (activeAccounts.length === 0) {
+      return null;
+    }
+
+    const rows: Array<{ Account: InboxAccountModel; Label: string; Actions: ReadonlyArray<string> }> = [];
+    for (const acct of activeAccounts) {
+      const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
+      const declared = GetChannelDeclaredActions(ch, acct.DriverClass);
+      const actionLabels = declared.map((d) => d.DisplayName);
+      rows.push({
+        Account: acct,
+        Label: FormatAccountProviderAddressLabel(acct, this.options.ChannelTypes),
+        Actions: actionLabels,
+      });
+    }
+
+    const section = CreateEl(doc, 'div', 'mj-inbox-settings-section');
+    section.dataset['testid'] = 'inbox-provider-capabilities-section';
+    section.append(
+      CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Connected Provider Capabilities'),
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Declarative actions available to rules and AI recommendations on your active connected accounts.',
       ),
     );
 
     const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
-    for (const acct of capableAccounts) {
-      const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
-      const supportsTags =
-        ch?.Capabilities.SupportsSourceTags ??
-        (acct.DriverClass === 'OutlookGraph' ||
-          acct.DriverClass === 'SharedMailbox' ||
-          acct.DriverClass === 'LocalJsonMultiSource');
-      const supportsCorr =
-        ch?.Capabilities.SupportsSourceCorrelationMetadata ??
-        (acct.DriverClass === 'OutlookGraph' ||
-          acct.DriverClass === 'SharedMailbox' ||
-          acct.DriverClass === 'LocalJsonMultiSource');
-      const isSaving = this.savingSourceSyncAccountIds.has(acct.ID.toLowerCase());
-      const acctSuffix = capableAccounts.length > 1 ? ` (${acct.DisplayLabel})` : '';
-
-      if (supportsTags) {
-        const enabled = acct.SyncTagsToSource ?? true;
-        list.appendChild(
-          this.buildSourceSyncToggleRow(
-            doc,
-            `Sync MJ tags back to source${acctSuffix}`,
-            'Mirror AI triage tags, rules, and manual tags to source categories (e.g. Outlook categories).',
-            enabled,
-            isSaving || !this.options.OnUpdateAccountSyncPolicy,
-            `inbox-pref-sync-tags-${acct.ID}`,
-            (nextVal) => {
-              void this.handleUpdateSourceSyncFlag(acct.ID, { SyncTagsToSource: nextVal });
-            },
-          ),
-        );
+    for (const entry of rows) {
+      const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-capability-row');
+      row.dataset['testid'] = `inbox-provider-capability-${entry.Account.ID}`;
+      const info = CreateEl(doc, 'div', 'mj-inbox-capability-info');
+      info.appendChild(CreateEl(doc, 'strong', undefined, entry.Label));
+      const badges = CreateEl(doc, 'div', 'mj-inbox-capability-badges');
+      if (entry.Actions.length === 0) {
+        badges.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'Read & reply only'));
+      } else {
+        for (const actionLabel of entry.Actions) {
+          badges.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', actionLabel));
+        }
       }
-
-      if (supportsCorr) {
-        const enabled = acct.WriteCorrelationIdToSource ?? true;
-        list.appendChild(
-          this.buildSourceSyncToggleRow(
-            doc,
-            `Write MJ correlation ID to source metadata${acctSuffix}`,
-            'Stamp each synced source message once with its MJ Thread & Message ID for cross-system traceability.',
-            enabled,
-            isSaving || !this.options.OnUpdateAccountSyncPolicy,
-            `inbox-pref-write-corr-${acct.ID}`,
-            (nextVal) => {
-              void this.handleUpdateSourceSyncFlag(acct.ID, { WriteCorrelationIdToSource: nextVal });
-            },
-          ),
-        );
-      }
+      info.appendChild(badges);
+      row.appendChild(info);
+      list.appendChild(row);
     }
 
     section.appendChild(list);
@@ -819,41 +1103,62 @@ export class MJInboxRulesController {
     return row;
   }
 
-  private async handleUpdateSourceSyncFlag(
-    accountID: string,
+  private async handleUpdateGlobalSourceSyncFlag(
     patch: { SyncTagsToSource?: boolean; WriteCorrelationIdToSource?: boolean },
   ): Promise<void> {
-    if (!this.options.OnUpdateAccountSyncPolicy) return;
-    const key = accountID.toLowerCase();
-    if (this.savingSourceSyncAccountIds.has(key)) return;
-    this.savingSourceSyncAccountIds.add(key);
+    if (this.isSavingGlobalSourceSync) return;
+    this.isSavingGlobalSourceSync = true;
     this.Render();
     try {
-      const res = await this.options.OnUpdateAccountSyncPolicy({
-        AccountID: accountID,
-        ...patch,
-      });
-      if (res.Success && this.options.Accounts) {
-        this.options.Accounts = this.options.Accounts.map((a) =>
-          InboxIdsEqual(a.ID, accountID)
-            ? {
-                ...a,
-                ...(typeof res.SyncTagsToSource === 'boolean'
-                  ? { SyncTagsToSource: res.SyncTagsToSource }
-                  : typeof patch.SyncTagsToSource === 'boolean'
-                    ? { SyncTagsToSource: patch.SyncTagsToSource }
-                    : {}),
-                ...(typeof res.WriteCorrelationIdToSource === 'boolean'
-                  ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
-                  : typeof patch.WriteCorrelationIdToSource === 'boolean'
-                    ? { WriteCorrelationIdToSource: patch.WriteCorrelationIdToSource }
-                    : {}),
-              }
-            : a,
-        );
+      // Persist user-level default preference so newly connected accounts inherit it.
+      if (this.options.OnLayoutChange) {
+        const prefPatch: Partial<InboxWorkspaceLayoutPrefs> = {};
+        if (typeof patch.SyncTagsToSource === 'boolean') {
+          prefPatch.SyncTagsToSourceDefault = patch.SyncTagsToSource;
+        }
+        if (typeof patch.WriteCorrelationIdToSource === 'boolean') {
+          prefPatch.WriteCorrelationIdToSourceDefault = patch.WriteCorrelationIdToSource;
+        }
+        this.options.OnLayoutChange(prefPatch);
+      }
+
+      if (this.options.OnUpdateAccountSyncPolicy) {
+        const { TagCapable, CorrCapable } = this.getActiveSourceSyncAccounts();
+        const targets =
+          typeof patch.SyncTagsToSource === 'boolean' && typeof patch.WriteCorrelationIdToSource !== 'boolean'
+            ? TagCapable
+            : typeof patch.WriteCorrelationIdToSource === 'boolean' && typeof patch.SyncTagsToSource !== 'boolean'
+              ? CorrCapable
+              : [...new Map([...TagCapable, ...CorrCapable].map((a) => [a.ID.toLowerCase(), a])).values()];
+
+        for (const acct of targets) {
+          const res = await this.options.OnUpdateAccountSyncPolicy({
+            AccountID: acct.ID,
+            ...patch,
+          });
+          if (res.Success && this.options.Accounts) {
+            this.options.Accounts = this.options.Accounts.map((a) =>
+              InboxIdsEqual(a.ID, acct.ID)
+                ? {
+                    ...a,
+                    ...(typeof res.SyncTagsToSource === 'boolean'
+                      ? { SyncTagsToSource: res.SyncTagsToSource }
+                      : typeof patch.SyncTagsToSource === 'boolean'
+                        ? { SyncTagsToSource: patch.SyncTagsToSource }
+                        : {}),
+                    ...(typeof res.WriteCorrelationIdToSource === 'boolean'
+                      ? { WriteCorrelationIdToSource: res.WriteCorrelationIdToSource }
+                      : typeof patch.WriteCorrelationIdToSource === 'boolean'
+                        ? { WriteCorrelationIdToSource: patch.WriteCorrelationIdToSource }
+                        : {}),
+                  }
+                : a,
+            );
+          }
+        }
       }
     } finally {
-      this.savingSourceSyncAccountIds.delete(key);
+      this.isSavingGlobalSourceSync = false;
       this.Render();
     }
   }
@@ -1028,6 +1333,11 @@ export class MJInboxRulesController {
       void this.saveRule(rule, true);
     });
     body.appendChild(addBtn);
+
+    const dryRunSection = this.buildDryRunSection(doc);
+    if (dryRunSection) {
+      body.appendChild(dryRunSection);
+    }
   }
 
   private renderGovernanceBody(doc: Document, body: HTMLElement): void {
@@ -1451,4 +1761,14 @@ export class MJInboxRulesController {
       this.Render();
     }
   }
+}
+
+function formatSimulatedStateSummary(state: InboxSimulatedThreadStateModel): string {
+  const parts: string[] = [];
+  if (state.Priority) parts.push(state.Priority);
+  if (state.CategoryName) parts.push(state.CategoryName);
+  if (state.Status !== 'Open') parts.push(state.Status);
+  if (state.Collapsed) parts.push('Collapsed');
+  if (state.Tags.length > 0) parts.push(`#${state.Tags.slice(0, 3).join(', #')}`);
+  return parts.length > 0 ? parts.join(' · ') : 'Unclassified';
 }

@@ -48,6 +48,12 @@ export function CreateFailClosedGovernancePolicy(): InboxGovernancePolicyModel {
     DefaultDraftPromptID: null,
     DefaultEntityLinkPromptID: null,
     InternalDomains: [],
+    AllowAutoDisposition: false,
+    AllowAutoWorkflows: true,
+    AllowSmartModelOverride: true,
+    AllowProviderWriteback: true,
+    AllowedProviderActionKeys: null,
+    AllowedWorkflowAgentIDs: null,
   };
 }
 
@@ -140,6 +146,30 @@ function applyTierRow(
     effective.EnableAITriage = false;
     if (!lockedByTier.EnableAITriage && scope !== 'User') {
       lockedByTier.EnableAITriage = scope;
+    }
+  }
+  if (patch.AllowAutoDisposition === false) {
+    effective.AllowAutoDisposition = false;
+    if (!lockedByTier.AllowAutoDisposition && scope !== 'User') {
+      lockedByTier.AllowAutoDisposition = scope;
+    }
+  }
+  if (patch.AllowAutoWorkflows === false) {
+    effective.AllowAutoWorkflows = false;
+    if (!lockedByTier.AllowAutoWorkflows && scope !== 'User') {
+      lockedByTier.AllowAutoWorkflows = scope;
+    }
+  }
+  if (patch.AllowSmartModelOverride === false) {
+    effective.AllowSmartModelOverride = false;
+    if (!lockedByTier.AllowSmartModelOverride && scope !== 'User') {
+      lockedByTier.AllowSmartModelOverride = scope;
+    }
+  }
+  if (patch.AllowProviderWriteback === false) {
+    effective.AllowProviderWriteback = false;
+    if (!lockedByTier.AllowProviderWriteback && scope !== 'User') {
+      lockedByTier.AllowProviderWriteback = scope;
     }
   }
 

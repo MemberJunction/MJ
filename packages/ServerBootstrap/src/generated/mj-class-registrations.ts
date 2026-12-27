@@ -2425,8 +2425,9 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (53 classes)
+// @memberjunction/inbox-server (63 classes)
 import {
+    ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
@@ -2434,12 +2435,17 @@ import {
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
     DraftInboxReplyAction,
+    ExecuteInboxProviderActionAction,
+    ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
+    InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteProviderActionServerOperation,
+    InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -2456,6 +2462,7 @@ import {
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSearchServerOperation,
@@ -2463,6 +2470,7 @@ import {
     InboxSendMessageServerOperation,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
+    InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
@@ -2475,9 +2483,11 @@ import {
     MJInboxMessageEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
+    RollbackInboxTriagePlanAction,
     SearchInboxMessagesAction,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
+    SimulateInboxTriagePlanAction,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
 } from '@memberjunction/inbox-server';
@@ -4491,6 +4501,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     BuildCanonConceptProfilesAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
+    ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
@@ -4498,12 +4509,17 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
     DraftInboxReplyAction,
+    ExecuteInboxProviderActionAction,
+    ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
+    InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteProviderActionServerOperation,
+    InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -4520,6 +4536,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSearchServerOperation,
@@ -4527,6 +4544,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSendMessageServerOperation,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
+    InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
@@ -4539,9 +4557,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJInboxMessageEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
+    RollbackInboxTriagePlanAction,
     SearchInboxMessagesAction,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
+    SimulateInboxTriagePlanAction,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
@@ -4619,6 +4639,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
     DiagnosticsSendBundleServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     DiagnosticsServerMiddleware,
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
@@ -4639,13 +4663,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_7,
     ...CLASS_REGISTRATIONS_8,
     ...CLASS_REGISTRATIONS_9,
+    ...CLASS_REGISTRATIONS_10,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1997;
+export const CLASS_REGISTRATIONS_COUNT = 2007;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

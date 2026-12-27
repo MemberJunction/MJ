@@ -63,6 +63,9 @@ import {
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
+  type InboxApplyTriagePlanRequest,
+  type InboxApplyTriagePlanResult,
+  type InboxAvailableProviderActionModel,
   type InboxCategoryOptionModel,
   type InboxAttachSubmission,
   type InboxAttachmentContentResult,
@@ -77,6 +80,9 @@ import {
   type InboxDraftResultModel,
   type InboxEffectiveGovernanceState,
   type InboxEntityLinkModel,
+  type InboxExecuteProviderActionRequest,
+  type InboxExecuteProviderActionResult,
+  type InboxExplainThreadTriageResult,
   type InboxGovernancePolicyModel,
   type InboxGovernanceSaveResult,
   FormatFriendlyInboxEntityDisplayName,
@@ -93,9 +99,11 @@ import {
   type InboxPromotionSinkModel,
   type InboxPromotionTargetModel,
   type InboxPromptOptionModel,
+  type InboxProviderActionDescriptorModel,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
+  type InboxRollbackTriagePlanResult,
   type InboxRuleActionType,
   type InboxRuleConditionField,
   type InboxRuleModel,
@@ -104,12 +112,16 @@ import {
   type InboxSendDraftSubmission,
   type InboxSendResultModel,
   type InboxSetThreadTagsResult,
+  type InboxSimulateTriagePlanRequest,
+  type InboxSimulateTriagePlanResult,
+  type InboxSimulatedThreadDiffModel,
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxThreadStatus,
   type InboxToggleReactionResult,
+  type InboxTriageProvenanceModel,
   type InboxTriageThreadResult,
   type InboxUISlotName,
   type InboxUpdateAccountSyncPolicyRequest,
@@ -368,6 +380,7 @@ interface ParsedCapabilities {
   SupportsReactions?: boolean;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
+  DeclaredActions?: InboxProviderActionDescriptorModel[];
 }
 
 interface ParsedTextQuoteAnchor {
@@ -895,11 +908,101 @@ class InboxTriageThreadClientOperation extends BaseRemotableOperation<
     Summary?: string | null;
     NeedsReply?: boolean;
     SuggestedTagsJSON?: string;
+    ProvenanceJSON?: string;
     PromptRunID?: string;
     ErrorMessage?: string;
   }
 > {
   public readonly OperationKey = 'Inbox.TriageThread';
+}
+
+class InboxSimulateTriagePlanClientOperation extends BaseRemotableOperation<
+  {
+    ProposedRulesJSON?: string;
+    ProposedSteeringText?: string | null;
+    SampleSize?: number;
+    IncludeAITriage?: boolean;
+    AccountID?: string | null;
+  },
+  {
+    Success: boolean;
+    EvaluatedThreadCount: number;
+    ChangedThreadCount: number;
+    ThreadsJSON: string;
+    WarningsJSON: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.SimulateTriagePlan';
+}
+
+class InboxApplyTriagePlanClientOperation extends BaseRemotableOperation<
+  {
+    ProposedRulesJSON?: string;
+    ProposedSteeringText?: string | null;
+    Summary?: string | null;
+  },
+  {
+    Success: boolean;
+    PlanRevisionID?: string | null;
+    CreatedRuleIDsJSON: string;
+    UpdatedRuleIDsJSON: string;
+    UpdatedSteering: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ApplyTriagePlan';
+}
+
+class InboxRollbackTriagePlanClientOperation extends BaseRemotableOperation<
+  { RevisionID?: string | null },
+  {
+    Success: boolean;
+    RolledBackRevisionID?: string | null;
+    RestoredRuleIDsJSON?: string;
+    DeactivatedRuleIDsJSON?: string;
+    RestoredSteering: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.RollbackTriagePlan';
+}
+
+class InboxExplainThreadTriageClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  {
+    Success: boolean;
+    Found: boolean;
+    ThreadID: string;
+    ProvenanceJSON?: string | null;
+    LockedByTierJSON: string;
+    AvailableProviderActionsJSON: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ExplainThreadTriage';
+}
+
+class InboxExecuteProviderActionClientOperation extends BaseRemotableOperation<
+  {
+    ThreadID: string;
+    MessageID?: string | null;
+    ActionKey?: string | null;
+    SemanticAlias?: string | null;
+    ParamsJSON?: string | null;
+    ConfirmedByHuman?: boolean;
+  },
+  {
+    Success: boolean;
+    ThreadID: string;
+    ActionKey?: string | null;
+    PropagatedToSource: boolean;
+    RequiresConfirmation?: boolean;
+    UndoTokenJSON?: string | null;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ExecuteProviderAction';
 }
 
 class InboxToggleMessageReactionClientOperation extends BaseRemotableOperation<
@@ -1450,8 +1553,243 @@ export class InboxRemoteDataAdapter {
       Summary: res.Output.Summary ?? null,
       NeedsReply: res.Output.NeedsReply,
       SuggestedTags: safeParseArray<string>(res.Output.SuggestedTagsJSON),
+      Provenance: safeParseRecord<InboxTriageProvenanceModel | null>(res.Output.ProvenanceJSON, null),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
+  }
+
+  /** Read-only dry-run replay of proposed rules and steering across recent threads via `Inbox.SimulateTriagePlan`. */
+  public async SimulateTriagePlan(
+    request: InboxSimulateTriagePlanRequest,
+  ): Promise<InboxSimulateTriagePlanResult> {
+    try {
+      const res = await new InboxSimulateTriagePlanClientOperation().Execute(
+        {
+          ProposedRulesJSON: request.ProposedRules ? JSON.stringify(request.ProposedRules) : undefined,
+          ProposedSteeringText: request.ProposedSteeringText ?? undefined,
+          SampleSize: request.SampleSize,
+          IncludeAITriage: request.IncludeAITriage,
+          AccountID: request.AccountID ?? undefined,
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          EvaluatedThreadCount: 0,
+          ChangedThreadCount: 0,
+          Threads: [],
+          Warnings: [],
+          ErrorMessage: res.ErrorMessage ?? 'Failed to simulate triage plan.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        EvaluatedThreadCount: res.Output.EvaluatedThreadCount ?? 0,
+        ChangedThreadCount: res.Output.ChangedThreadCount ?? 0,
+        Threads: safeParseArray<InboxSimulatedThreadDiffModel>(res.Output.ThreadsJSON),
+        Warnings: safeParseArray<string>(res.Output.WarningsJSON),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        EvaluatedThreadCount: 0,
+        ChangedThreadCount: 0,
+        Threads: [],
+        Warnings: [],
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Apply proposed triage rules and steering with rollback snapshot via `Inbox.ApplyTriagePlan`. */
+  public async ApplyTriagePlan(
+    request: InboxApplyTriagePlanRequest,
+  ): Promise<InboxApplyTriagePlanResult> {
+    try {
+      const res = await new InboxApplyTriagePlanClientOperation().Execute(
+        {
+          ProposedRulesJSON: request.ProposedRules ? JSON.stringify(request.ProposedRules) : undefined,
+          ProposedSteeringText: request.ProposedSteeringText ?? undefined,
+          Summary: request.Summary ?? undefined,
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          PlanRevisionID: null,
+          CreatedRuleIDs: [],
+          UpdatedRuleIDs: [],
+          UpdatedSteering: false,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to apply triage plan.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        PlanRevisionID: res.Output.PlanRevisionID ?? null,
+        CreatedRuleIDs: safeParseArray<string>(res.Output.CreatedRuleIDsJSON),
+        UpdatedRuleIDs: safeParseArray<string>(res.Output.UpdatedRuleIDsJSON),
+        UpdatedSteering: Boolean(res.Output.UpdatedSteering),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        PlanRevisionID: null,
+        CreatedRuleIDs: [],
+        UpdatedRuleIDs: [],
+        UpdatedSteering: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Restore a prior triage plan snapshot via `Inbox.RollbackTriagePlan`. */
+  public async RollbackTriagePlan(
+    revisionID?: string | null,
+  ): Promise<InboxRollbackTriagePlanResult> {
+    try {
+      const res = await new InboxRollbackTriagePlanClientOperation().Execute(
+        { RevisionID: revisionID ?? undefined },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          RestoredRevisionID: null,
+          RestoredRuleCount: 0,
+          DeactivatedRuleCount: 0,
+          RestoredSteering: false,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to roll back triage plan.',
+        };
+      }
+      const restoredRuleIDs = safeParseArray<string>(res.Output.RestoredRuleIDsJSON);
+      const deactivatedRuleIDs = safeParseArray<string>(res.Output.DeactivatedRuleIDsJSON);
+      return {
+        Success: Boolean(res.Output.Success),
+        RestoredRevisionID: res.Output.RolledBackRevisionID ?? null,
+        RestoredRuleCount: restoredRuleIDs.length,
+        DeactivatedRuleCount: deactivatedRuleIDs.length,
+        RestoredSteering: Boolean(res.Output.RestoredSteering),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        RestoredRevisionID: null,
+        RestoredRuleCount: 0,
+        DeactivatedRuleCount: 0,
+        RestoredSteering: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** $0 instant provenance lookup for a thread via `Inbox.ExplainThreadTriage`. */
+  public async ExplainThreadTriage(threadID: string): Promise<InboxExplainThreadTriageResult> {
+    try {
+      const res = await new InboxExplainThreadTriageClientOperation().Execute(
+        { ThreadID: threadID },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          Found: false,
+          ThreadID: threadID,
+          Provenance: null,
+          LockedByTier: {},
+          AvailableProviderActions: [],
+          ErrorMessage: res.ErrorMessage ?? 'Failed to explain thread triage.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        Found: Boolean(res.Output.Found),
+        ThreadID: res.Output.ThreadID || threadID,
+        Provenance: safeParseRecord<InboxTriageProvenanceModel | null>(res.Output.ProvenanceJSON, null),
+        LockedByTier: safeParseRecord<InboxEffectiveGovernanceState['LockedByTier']>(
+          res.Output.LockedByTierJSON,
+          {},
+        ),
+        AvailableProviderActions: safeParseArray<InboxAvailableProviderActionModel>(
+          res.Output.AvailableProviderActionsJSON,
+        ),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        Found: false,
+        ThreadID: threadID,
+        Provenance: null,
+        LockedByTier: {},
+        AvailableProviderActions: [],
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Principal-scoped execution of a declarative channel provider action via `Inbox.ExecuteProviderAction`. */
+  public async ExecuteProviderAction(
+    request: InboxExecuteProviderActionRequest,
+  ): Promise<InboxExecuteProviderActionResult> {
+    try {
+      const res = await new InboxExecuteProviderActionClientOperation().Execute(
+        {
+          ThreadID: request.ThreadID,
+          MessageID: request.MessageID ?? undefined,
+          ActionKey: request.ActionKey ?? undefined,
+          SemanticAlias: request.SemanticAlias ?? undefined,
+          ParamsJSON: request.Params ? JSON.stringify(request.Params) : undefined,
+          ConfirmedByHuman: request.ConfirmedByHuman,
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          ThreadID: request.ThreadID,
+          ActionKey: request.ActionKey ?? null,
+          PropagatedToSource: false,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to execute provider action.',
+        };
+      }
+      const undoToken = safeParseRecord<Record<string, string | number | boolean | null> | null>(
+        res.Output.UndoTokenJSON,
+        null,
+      );
+      return {
+        Success: Boolean(res.Output.Success),
+        ThreadID: res.Output.ThreadID || request.ThreadID,
+        ActionKey: res.Output.ActionKey ?? request.ActionKey ?? null,
+        PropagatedToSource: Boolean(res.Output.PropagatedToSource),
+        RequiresConfirmation: res.Output.RequiresConfirmation,
+        ...(undoToken ? { UndoToken: undoToken } : {}),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ThreadID: request.ThreadID,
+        ActionKey: request.ActionKey ?? null,
+        PropagatedToSource: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Reload all visible Inbox rules via `Inbox.ListRules` (e.g. after ApplyTriagePlan or RollbackTriagePlan). */
+  public async ListRules(): Promise<InboxRuleModel[]> {
+    const res = await new InboxListRulesOperation().Execute(
+      { IncludeInactive: true },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) return [];
+    const rawRules = safeParseArray<InboxRuleRow>(res.Output.RulesJSON);
+    return rawRules.map((row) => ServerRuleRowToModel(row));
   }
 
   /** Execute server-side search via `Inbox.Search` using real `ThreadSummariesJSON` sender data. */
@@ -2501,6 +2839,18 @@ export class InboxRemoteDataAdapter {
         break;
       }
     }
+    let latestProvenance: InboxTriageProvenanceModel | null = thread.TriageProvenance ?? null;
+    for (let i = rawMessages.length - 1; i >= 0; i--) {
+      const meta = safeParseRecord<{ triageProvenance?: InboxTriageProvenanceModel }>(
+        rawMessages[i]?.MetadataJSON,
+        {},
+      );
+      if (meta.triageProvenance && typeof meta.triageProvenance === 'object') {
+        latestProvenance = meta.triageProvenance;
+        break;
+      }
+    }
+
     const entityLinks = rawLinks.map((l) => this.mapEntityLinkRow(l, reanchoredByLinkId.Get(l.ID)));
     const account = accounts.find((a) => UUIDsEqual(a.ID, thread.AccountID));
     const selfAddress = (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
@@ -2543,6 +2893,7 @@ export class InboxRemoteDataAdapter {
       TriageCategoryName: rawThread?.TriageCategory ?? thread.TriageCategoryName ?? null,
       TriageSummary: rawThread?.TriageSummary ?? thread.TriageSummary ?? null,
       TriagePromptRunID: rawThread?.TriagePromptRunID ?? thread.TriagePromptRunID ?? null,
+      TriageProvenance: latestProvenance,
       PromotionState: rawThread?.PromotionState ?? thread.PromotionState,
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
       SenderName: derived.SenderName,
@@ -2933,6 +3284,9 @@ export class InboxRemoteDataAdapter {
             ? caps.SupportsSourceCorrelationMetadata
             : defaultSourceSyncCapable,
       },
+      ...(Array.isArray(caps.DeclaredActions) && caps.DeclaredActions.length > 0
+        ? { DeclaredActions: caps.DeclaredActions }
+        : {}),
     };
   }
 
