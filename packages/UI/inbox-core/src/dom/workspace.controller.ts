@@ -270,6 +270,9 @@ export class MJInboxWorkspaceController {
   private isSyncingAccounts = false;
   private isComposerExpanded = false;
   private composerCustomHeightPx: number | null = null;
+  private lastTopbarFingerprint: string | null = null;
+  private lastLeftRailFingerprint: string | null = null;
+  private lastCollapsedListStripFingerprint: string | null = null;
 
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly railListeners = new InboxDomListenerBag();
@@ -605,6 +608,9 @@ export class MJInboxWorkspaceController {
     this.pendingUndoDraftsByMessageId.clear();
     this.restoredUndoneMessageIds.clear();
     this.latestQueuedDraft = null;
+    this.lastTopbarFingerprint = null;
+    this.lastLeftRailFingerprint = null;
+    this.lastCollapsedListStripFingerprint = null;
     this.rootEl = null;
     if (this.container) {
       ClearEl(this.container);
@@ -722,6 +728,9 @@ export class MJInboxWorkspaceController {
   private buildShellOnce(): void {
     if (!this.container) return;
     this.teardownChildren();
+    this.lastTopbarFingerprint = null;
+    this.lastLeftRailFingerprint = null;
+    this.lastCollapsedListStripFingerprint = null;
     ClearEl(this.container);
 
     const doc = this.container.ownerDocument;
@@ -1337,8 +1346,35 @@ export class MJInboxWorkspaceController {
     }
   }
 
+  private computeTopbarFingerprint(): string {
+    const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
+    const hasTriageCallback = Boolean(this.callbacks.OnTriageThread);
+    const unreadUntriagedCount = hasTriageCallback
+      ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
+          (t) => !t.IsRead && !t.TriageSummary && !t.TriagePriority,
+        ).length
+      : 0;
+    return JSON.stringify([
+      this.layoutPrefs.NavMode === 'hidden',
+      activeAccountCount === 0 || Boolean(this.data.LoadError),
+      hasTriageCallback,
+      unreadUntriagedCount,
+      this.isBatchTriagingUnread,
+      this.batchTriageProgressLabel ?? '',
+      Boolean(this.data.LoadError),
+    ]);
+  }
+
   private renderTopbar(doc: Document): void {
     if (!this.topbarHostEl) return;
+    const nextFingerprint = this.computeTopbarFingerprint();
+    if (
+      this.lastTopbarFingerprint === nextFingerprint &&
+      this.topbarHostEl.childElementCount > 0
+    ) {
+      return;
+    }
+    this.lastTopbarFingerprint = nextFingerprint;
     this.topbarListeners.Clear();
     ClearEl(this.topbarHostEl);
 
@@ -1473,8 +1509,58 @@ export class MJInboxWorkspaceController {
     return empty;
   }
 
+  private computeLeftRailFingerprint(): string {
+    const navMode = this.layoutPrefs.NavMode;
+    if (navMode === 'hidden') {
+      return JSON.stringify(['hidden']);
+    }
+    const counts = ComputeViewCounts(this.getActiveAccountThreads());
+    const channels = this.data.ChannelTypes.filter((c) => c.IsActive).map((ch) => [
+      ch.ID.trim().toLowerCase(),
+      ch.DisplayName,
+      ch.DriverClass,
+      ch.Category,
+      FormatFriendlySidebarChannelName(ch, this.data.Accounts),
+    ]);
+    const accounts = this.data.Accounts.map((a) => [
+      a.ID.trim().toLowerCase(),
+      a.ChannelTypeID.trim().toLowerCase(),
+      a.DisplayLabel,
+      a.AddressOrHandle,
+      a.HealthStatus,
+      a.IsActive,
+      a.DriverClass,
+      a.GroupLabel ?? '',
+      a.IncludedFolders ?? [],
+    ]);
+    return JSON.stringify([
+      navMode,
+      this.streamState.ActiveView,
+      (this.streamState.ChannelTypeID ?? '').trim().toLowerCase(),
+      this.streamState.UnreadOnly,
+      this.isSyncingAccounts,
+      Boolean(this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount),
+      Boolean(this.callbacks.OnUpdateAccountSyncPolicy),
+      Boolean(this.callbacks.OnListAccountFolders),
+      counts.Inbox,
+      counts.NeedsReply,
+      counts.Starred,
+      counts.Snoozed,
+      counts.Archive,
+      counts.Sent,
+      this.data.Rules.length,
+      channels,
+      accounts,
+    ]);
+  }
+
   private renderLeftRail(doc: Document): void {
     if (!this.leftRailHostEl) return;
+    const nextFingerprint = this.computeLeftRailFingerprint();
+    if (this.lastLeftRailFingerprint === nextFingerprint) {
+      return;
+    }
+    this.lastLeftRailFingerprint = nextFingerprint;
     const prevRailScroll = this.leftRailHostEl.querySelector<HTMLElement>('.mj-inbox-rail-scroll');
     const prevRailScrollTop = prevRailScroll ? prevRailScroll.scrollTop : 0;
     this.railListeners.Clear();
@@ -1776,6 +1862,18 @@ export class MJInboxWorkspaceController {
 
   private renderCollapsedListStrip(doc: Document): void {
     if (!this.listCollapsedStripHostEl) return;
+    const visibleCount = this.layoutPrefs.ListCollapsed
+      ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).length
+      : 0;
+    const nextFingerprint = JSON.stringify([
+      this.layoutPrefs.ListCollapsed,
+      this.streamState.ActiveView,
+      visibleCount,
+    ]);
+    if (this.lastCollapsedListStripFingerprint === nextFingerprint) {
+      return;
+    }
+    this.lastCollapsedListStripFingerprint = nextFingerprint;
     this.listStripListeners.Clear();
     ClearEl(this.listCollapsedStripHostEl);
 
@@ -1795,7 +1893,6 @@ export class MJInboxWorkspaceController {
     expandBtn.appendChild(icon);
     this.listStripListeners.Add(expandBtn, 'click', () => this.changeLayout({ ListCollapsed: false }));
 
-    const visibleCount = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).length;
     strip.append(
       expandBtn,
       CreateEl(doc, 'span', 'mj-inbox-pill', String(visibleCount)),

@@ -15,6 +15,7 @@ import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ApplyLayoutPrefsToInboxUserSettings,
+  ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
   INBOX_USER_SETTINGS_KEY,
@@ -427,17 +428,159 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   /**
-   * Refresh the active view's threads and (if updated) the selected thread cleanly in place
+   * Refresh the active view's threads and (if needed) the selected thread cleanly in place
    * without setting `IsLoading: true` or clearing slot contributions.
+   * Compares deterministic thread-list fingerprints BEFORE mutating `WorkspaceData` so silent
+   * no-op syncs perform zero state replacements, and coalesces list + selected detail updates
+   * into a single `WorkspaceData` update when both change.
    */
   private async refreshWorkspaceInPlace(): Promise<void> {
-    if (this.isDestroyed) return;
-    await this.loadThreadsForActiveView(false, true);
-    if (this.isDestroyed) return;
-    const selectedId = this.getCurrentSelectedThreadID();
-    if (selectedId) {
-      await this.hydrateOrFetchThreadByID(selectedId, false);
+    const provider = this.resolveProvider();
+    if (!provider || this.isDestroyed) return;
+    const seq = ++this.viewQuerySeq;
+
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const page = await adapter.ListThreadsForView(
+        this.activeView,
+        this.activeChannelID,
+        this.WorkspaceData.Accounts,
+        this.WorkspaceData.ChannelTypes,
+        0,
+        DEFAULT_INBOX_PAGE_SIZE,
+      );
+      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+
+      this.currentPageOffset = 0;
+      const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+      const selectedId = this.getCurrentSelectedThreadID();
+      const hydratedSelection = selectedId
+        ? await this.resolveSelectedThreadUpdateInPlace(adapter, selectedId, mergedThreads)
+        : { Kind: 'none' as const };
+      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+
+      if (hydratedSelection.Kind === 'missing') {
+        this.commitThreadsIfChanged(mergedThreads, page.TotalCount);
+        this.recoverFromMissingDeepLinkThread(selectedId!);
+        return;
+      }
+
+      const finalThreads = this.applyHydratedSelectionToList(
+        this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads),
+        hydratedSelection,
+      );
+      this.commitThreadsIfChanged(finalThreads, page.TotalCount);
+    } catch {
+      // Preserve currently loaded threads on transient silent sync refresh error.
     }
+  }
+
+  private threadNeedsHydration(thread: InboxThreadModel | undefined): boolean {
+    if (!thread) return true;
+    const hasElapsedOrSendingOutbox = thread.Messages.some(
+      (m) =>
+        m.OutboxState === 'Sending' ||
+        (m.OutboxState === 'Queued' &&
+          (!m.OutboxSendsAt || Date.parse(m.OutboxSendsAt) <= Date.now())),
+    );
+    return !thread.IsHydrated || Boolean(thread.HydrationError) || hasElapsedOrSendingOutbox;
+  }
+
+  private async resolveSelectedThreadUpdateInPlace(
+    adapter: InboxRemoteDataAdapter,
+    selectedId: string,
+    mergedThreads: ReadonlyArray<InboxThreadModel>,
+  ): Promise<
+    | { Kind: 'none' }
+    | { Kind: 'missing' }
+    | { Kind: 'updated'; Thread: InboxThreadModel }
+  > {
+    const candidate = mergedThreads.find((t) => UUIDsEqual(t.ID, selectedId));
+    if (!this.threadNeedsHydration(candidate)) {
+      return { Kind: 'none' };
+    }
+
+    const inFlight = this.activeHydrations.Get(selectedId);
+    if (inFlight) {
+      await inFlight;
+      return { Kind: 'none' };
+    }
+
+    const seq = (this.hydrateSeqByThread.Get(selectedId) ?? 0) + 1;
+    this.hydrateSeqByThread.Set(selectedId, seq);
+    const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
+    try {
+      if (candidate) {
+        const hydrated = await adapter.HydrateThread(
+          candidate,
+          this.WorkspaceData.Accounts,
+          internalDomains,
+        );
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
+          return { Kind: 'none' };
+        }
+        return { Kind: 'updated', Thread: hydrated };
+      }
+      const fetched = await adapter.FetchThreadByID(
+        selectedId,
+        this.WorkspaceData.Accounts,
+        this.WorkspaceData.ChannelTypes,
+        internalDomains,
+      );
+      if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
+        return { Kind: 'none' };
+      }
+      return fetched ? { Kind: 'updated', Thread: fetched } : { Kind: 'missing' };
+    } catch (error) {
+      if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
+        return { Kind: 'none' };
+      }
+      if (!candidate) {
+        return { Kind: 'missing' };
+      }
+      const errMsg = error instanceof Error ? error.message : String(error);
+      return {
+        Kind: 'updated',
+        Thread: { ...candidate, IsHydrated: false, HydrationError: errMsg },
+      };
+    }
+  }
+
+  private applyHydratedSelectionToList(
+    threads: InboxThreadModel[],
+    selectionResult:
+      | { Kind: 'none' }
+      | { Kind: 'updated'; Thread: InboxThreadModel },
+  ): InboxThreadModel[] {
+    if (selectionResult.Kind !== 'updated') {
+      return threads;
+    }
+    const updated = selectionResult.Thread;
+    const exists = threads.some((t) => UUIDsEqual(t.ID, updated.ID));
+    return exists
+      ? threads.map((t) => (UUIDsEqual(t.ID, updated.ID) ? updated : t))
+      : this.mergeThreadLists(threads, [updated]);
+  }
+
+  private commitThreadsIfChanged(
+    nextThreads: InboxThreadModel[],
+    nextTotalCount: number,
+  ): boolean {
+    const prevFp = ComputeInboxThreadListFingerprint(
+      this.WorkspaceData.Threads,
+      this.WorkspaceData.TotalThreadCount,
+    );
+    const nextFp = ComputeInboxThreadListFingerprint(nextThreads, nextTotalCount);
+    if (prevFp === nextFp) {
+      return false;
+    }
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: nextThreads,
+      TotalThreadCount: nextTotalCount,
+    };
+    this.cdr.markForCheck();
+    return true;
   }
 
   /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
@@ -670,12 +813,7 @@ export class MJInboxConnectedWorkspaceComponent
 
       this.currentPageOffset = startRow;
       const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
-      this.WorkspaceData = {
-        ...this.WorkspaceData,
-        Threads: mergedThreads,
-        TotalThreadCount: page.TotalCount,
-      };
-      this.cdr.markForCheck();
+      this.commitThreadsIfChanged(mergedThreads, page.TotalCount);
 
       if (!skipAutoHydrate) {
         const effectiveSelected = this.getCurrentSelectedThreadID();
@@ -899,19 +1037,36 @@ export class MJInboxConnectedWorkspaceComponent
             !hasInFlightOutbox &&
             existing.LastActivityAt === preserved.LastActivityAt &&
             existing.MessageCount === preserved.MessageCount;
+          const hasPlaceholderSender =
+            preserved.SenderName === '(Sender loading...)' && Boolean(existing.SenderName);
           merged[idx] = summaryUnchanged
             ? {
                 ...preserved,
+                ChannelDisplayName: existing.ChannelDisplayName || preserved.ChannelDisplayName,
+                SourceChannelKind: existing.SourceChannelKind ?? preserved.SourceChannelKind,
+                SenderName: hasPlaceholderSender ? existing.SenderName : preserved.SenderName,
+                SenderAddress: preserved.SenderAddress || existing.SenderAddress,
+                Participants:
+                  existing.Participants.length > 0 ? existing.Participants : preserved.Participants,
+                HasSentMessage: existing.HasSentMessage || preserved.HasSentMessage,
+                MessagesPerHour: existing.MessagesPerHour,
+                MentionsCurrentUser: existing.MentionsCurrentUser || preserved.MentionsCurrentUser,
+                TriageProvenance: preserved.TriageProvenance ?? existing.TriageProvenance ?? null,
                 Messages: existing.Messages,
                 EntityLinks: existing.EntityLinks,
+                RecordLinks: existing.RecordLinks,
+                EntityReferences: existing.EntityReferences,
                 AudienceHash: existing.AudienceHash,
                 IsHydrated: true,
                 HydrationError: null,
               }
             : {
                 ...preserved,
+                TriageProvenance: preserved.TriageProvenance ?? existing.TriageProvenance ?? null,
                 Messages: existing.Messages,
                 EntityLinks: existing.EntityLinks,
+                RecordLinks: existing.RecordLinks,
+                EntityReferences: existing.EntityReferences,
                 AudienceHash: null,
                 IsHydrated: false,
                 HydrationError: null,

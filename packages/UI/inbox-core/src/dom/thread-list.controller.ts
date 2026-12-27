@@ -4,6 +4,7 @@
  */
 
 import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
+import { ComputeInboxThreadRowFingerprint } from '../engines/fingerprint.engine.js';
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
@@ -58,7 +59,18 @@ export class MJInboxThreadListController {
   private container: HTMLElement | null = null;
   private options: InboxThreadListControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
+  private readonly loadMoreListeners = new InboxDomListenerBag();
   private lastStreamScopeKey: string | null = null;
+  private lastRenderFingerprint: string | null = null;
+  private lastShellFingerprint: string | null = null;
+  private readonly rowFingerprintById = new Map<string, string>();
+  private readonly rowElById = new Map<string, HTMLButtonElement>();
+  private headerCountEl: HTMLElement | null = null;
+  private unreadBtnEl: HTMLButtonElement | null = null;
+  private densityBtnEl: HTMLButtonElement | null = null;
+  private listEl: HTMLElement | null = null;
+  private loadMoreWrapEl: HTMLElement | null = null;
+  private loadMoreBtnEl: HTMLButtonElement | null = null;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -75,18 +87,34 @@ export class MJInboxThreadListController {
       ...next,
       Threads: next.Threads ? [...next.Threads] : this.options.Threads,
     };
+    if (!this.container) return;
+    const nextRenderFp = this.computeRenderFingerprint();
+    if (this.lastRenderFingerprint !== null && nextRenderFp === this.lastRenderFingerprint) {
+      return;
+    }
+    const nextShellFp = this.computeShellFingerprint();
+    const canReconcileInPlace = Boolean(
+      this.listEl &&
+      this.headerCountEl &&
+      this.lastShellFingerprint === nextShellFp &&
+      this.options.Threads.length > 0,
+    );
+    if (canReconcileInPlace) {
+      this.reconcileInPlace(nextRenderFp);
+      return;
+    }
     this.Render();
   }
 
   public Render(): void {
     if (!this.container) return;
-    const prevListEl = this.container.querySelector<HTMLElement>('.mj-inbox-stream-list');
+    const prevListEl = this.listEl ?? this.container.querySelector<HTMLElement>('.mj-inbox-stream-list');
     const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
     const scopeKey = `${this.options.ActiveView}|${this.options.ActiveChannelLabel ?? ''}`;
     const scopeChanged = this.lastStreamScopeKey !== null && this.lastStreamScopeKey !== scopeKey;
     this.lastStreamScopeKey = scopeKey;
 
-    this.listeners.Clear();
+    this.resetDomCaches();
     ClearEl(this.container);
 
     const doc = this.container.ownerDocument;
@@ -99,18 +127,233 @@ export class MJInboxThreadListController {
       pane.appendChild(this.buildActiveFilterBar(doc, this.options.ActiveChannelLabel));
     }
     const listEl = this.buildList(doc);
+    this.listEl = listEl;
     pane.appendChild(listEl);
 
     this.container.appendChild(pane);
     listEl.scrollTop = scopeChanged ? 0 : prevScrollTop;
+    this.lastShellFingerprint = this.computeShellFingerprint();
+    this.lastRenderFingerprint = this.computeRenderFingerprint();
   }
 
   public Destroy(): void {
-    this.listeners.Clear();
+    this.resetDomCaches();
+    this.lastStreamScopeKey = null;
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
     }
+  }
+
+  private resetDomCaches(): void {
+    this.listeners.Clear();
+    this.loadMoreListeners.Clear();
+    this.rowFingerprintById.clear();
+    this.rowElById.clear();
+    this.headerCountEl = null;
+    this.unreadBtnEl = null;
+    this.densityBtnEl = null;
+    this.listEl = null;
+    this.loadMoreWrapEl = null;
+    this.loadMoreBtnEl = null;
+    this.lastShellFingerprint = null;
+    this.lastRenderFingerprint = null;
+  }
+
+  private normalizeRowKey(threadId: string): string {
+    return threadId.trim().toLowerCase();
+  }
+
+  private computeShellFingerprint(): string {
+    return JSON.stringify([
+      this.options.ActiveView,
+      this.options.ActiveChannelLabel ?? '',
+      Boolean(this.options.OnCollapseList),
+      this.options.Threads.length === 0,
+      Boolean(this.options.OnResolveParticipantAvatar),
+    ]);
+  }
+
+  private computeRenderFingerprint(): string {
+    const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
+    const showLoadMore = this.shouldShowLoadMore();
+    return JSON.stringify([
+      this.options.ActiveView,
+      this.options.ActiveChannelLabel ?? '',
+      this.options.UnreadOnly,
+      this.options.Density,
+      Boolean(this.options.OnCollapseList),
+      Boolean(this.options.OnResolveParticipantAvatar),
+      this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
+      showLoadMore,
+      showLoadMore ? this.options.TotalCount : null,
+      this.options.Threads.map((t) => ComputeInboxThreadRowFingerprint(t, threshold)),
+    ]);
+  }
+
+  private shouldShowLoadMore(): boolean {
+    return Boolean(
+      typeof this.options.TotalCount === 'number' &&
+      this.options.TotalCount > this.options.Threads.length &&
+      this.options.OnLoadMoreThreads,
+    );
+  }
+
+  private reconcileInPlace(nextRenderFp: string): void {
+    if (!this.listEl || !this.container) return;
+    const doc = this.container.ownerDocument;
+    const prevScrollTop = this.listEl.scrollTop;
+
+    this.syncHeaderControlsInPlace();
+    this.reconcileRowsInPlace(doc);
+    this.reconcileLoadMoreFooter(doc);
+
+    this.listEl.scrollTop = prevScrollTop;
+    this.lastRenderFingerprint = nextRenderFp;
+  }
+
+  private syncHeaderControlsInPlace(): void {
+    const countText = String(this.options.Threads.length);
+    if (this.headerCountEl && this.headerCountEl.textContent !== countText) {
+      this.headerCountEl.textContent = countText;
+    }
+    if (this.unreadBtnEl) {
+      const pressed = String(this.options.UnreadOnly);
+      if (this.unreadBtnEl.getAttribute('aria-pressed') !== pressed) {
+        this.unreadBtnEl.setAttribute('aria-pressed', pressed);
+      }
+    }
+    if (this.densityBtnEl) {
+      const isCompact = this.options.Density === 'compact';
+      const label = isCompact ? 'Cozy' : 'Compact';
+      const pressed = String(isCompact);
+      const title = isCompact ? 'Switch to comfortable density' : 'Switch to compact density';
+      if (this.densityBtnEl.textContent !== label) this.densityBtnEl.textContent = label;
+      if (this.densityBtnEl.getAttribute('aria-pressed') !== pressed) {
+        this.densityBtnEl.setAttribute('aria-pressed', pressed);
+      }
+      if (this.densityBtnEl.title !== title) this.densityBtnEl.title = title;
+    }
+    if (this.listEl && this.listEl.dataset['density'] !== this.options.Density) {
+      this.listEl.dataset['density'] = this.options.Density;
+    }
+  }
+
+  private reconcileRowsInPlace(doc: Document): void {
+    if (!this.listEl) return;
+    const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
+    const desired = this.options.Threads.map((thread) => ({
+      Key: this.normalizeRowKey(thread.ID),
+      Thread: thread,
+      Fingerprint: ComputeInboxThreadRowFingerprint(thread, threshold),
+    }));
+    const nextKeys = new Set(desired.map((entry) => entry.Key));
+
+    for (const [key, el] of [...this.rowElById.entries()]) {
+      if (!nextKeys.has(key)) {
+        el.remove();
+        this.rowElById.delete(key);
+        this.rowFingerprintById.delete(key);
+      }
+    }
+
+    let cursor: ChildNode | null = this.listEl.firstChild;
+    for (const entry of desired) {
+      const existingEl = this.rowElById.get(entry.Key);
+      const existingFp = this.rowFingerprintById.get(entry.Key);
+      let rowEl: HTMLButtonElement;
+
+      if (existingEl && existingFp === entry.Fingerprint) {
+        const selectedAttr = String(InboxIdsEqual(this.options.SelectedThreadID, entry.Thread.ID));
+        if (existingEl.getAttribute('aria-selected') !== selectedAttr) {
+          existingEl.setAttribute('aria-selected', selectedAttr);
+        }
+        rowEl = existingEl;
+      } else {
+        const freshRow = this.buildThreadRow(doc, entry.Thread, threshold);
+        if (existingEl) {
+          if (cursor === existingEl) {
+            cursor = freshRow;
+          }
+          existingEl.replaceWith(freshRow);
+        }
+        this.rowElById.set(entry.Key, freshRow);
+        this.rowFingerprintById.set(entry.Key, entry.Fingerprint);
+        rowEl = freshRow;
+      }
+
+      if (rowEl === cursor) {
+        cursor = cursor.nextSibling;
+      } else {
+        this.listEl.insertBefore(rowEl, cursor);
+      }
+    }
+  }
+
+  private reconcileLoadMoreFooter(doc: Document): void {
+    if (!this.listEl) return;
+    if (!this.shouldShowLoadMore()) {
+      if (this.loadMoreWrapEl) {
+        this.loadMoreListeners.Clear();
+        this.loadMoreWrapEl.remove();
+        this.loadMoreWrapEl = null;
+        this.loadMoreBtnEl = null;
+      }
+      return;
+    }
+    const label = `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`;
+    if (this.loadMoreWrapEl && this.loadMoreBtnEl) {
+      if (this.loadMoreBtnEl.textContent !== label) {
+        this.loadMoreBtnEl.textContent = label;
+      }
+      if (this.listEl.lastChild !== this.loadMoreWrapEl) {
+        this.listEl.appendChild(this.loadMoreWrapEl);
+      }
+      return;
+    }
+    const wrap = this.buildLoadMoreFooter(doc, label);
+    this.listEl.appendChild(wrap);
+  }
+
+  private buildLoadMoreFooter(doc: Document, label: string): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-load-more-wrap');
+    const moreBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, 'inbox-load-more-threads-btn');
+    this.loadMoreListeners.Clear();
+    this.loadMoreListeners.Add(moreBtn, 'click', () => {
+      this.options.OnLoadMoreThreads?.();
+    });
+    wrap.appendChild(moreBtn);
+    this.loadMoreWrapEl = wrap;
+    this.loadMoreBtnEl = moreBtn;
+    return wrap;
+  }
+
+  private syncSelectedRowState(prevSelectedId: string | null, nextSelectedId: string | null): void {
+    if (prevSelectedId) {
+      const prevEl = this.rowElById.get(this.normalizeRowKey(prevSelectedId));
+      if (prevEl && prevEl.getAttribute('aria-selected') !== 'false') {
+        prevEl.setAttribute('aria-selected', 'false');
+      }
+    }
+    if (nextSelectedId) {
+      const nextEl = this.rowElById.get(this.normalizeRowKey(nextSelectedId));
+      if (nextEl && nextEl.getAttribute('aria-selected') !== 'true') {
+        nextEl.setAttribute('aria-selected', 'true');
+      }
+    }
+  }
+
+  private handleRowClick(threadId: string): void {
+    const before = new BeforeThreadSelectEventArgs(threadId, this.options.SelectedThreadID);
+    this.options.OnBeforeThreadSelect?.(before);
+    if (before.Cancel) {
+      return;
+    }
+    const prev = this.options.SelectedThreadID;
+    this.options.SelectedThreadID = threadId;
+    this.syncSelectedRowState(prev, threadId);
+    this.lastRenderFingerprint = this.computeRenderFingerprint();
+    this.options.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(threadId, prev));
   }
 
   private buildHeader(doc: Document): HTMLElement {
@@ -119,12 +362,14 @@ export class MJInboxThreadListController {
     const titleGroup = CreateEl(doc, 'div', 'mj-inbox-stream-title-group');
     const title = CreateEl(doc, 'h2', 'mj-inbox-stream-title', INBOX_VIEW_LABELS[this.options.ActiveView]);
     const count = CreateEl(doc, 'span', 'mj-inbox-stream-count', String(this.options.Threads.length));
+    this.headerCountEl = count;
     titleGroup.append(title, count);
 
     const controls = CreateEl(doc, 'div', 'mj-inbox-stream-controls');
 
     const unreadBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Unread', 'inbox-unread-toggle');
     unreadBtn.setAttribute('aria-pressed', String(this.options.UnreadOnly));
+    this.unreadBtnEl = unreadBtn;
     this.listeners.Add(unreadBtn, 'click', () => {
       this.options.OnToggleUnreadOnly?.(!this.options.UnreadOnly);
     });
@@ -138,8 +383,9 @@ export class MJInboxThreadListController {
     );
     densityBtn.setAttribute('aria-pressed', String(isCompact));
     densityBtn.title = isCompact ? 'Switch to comfortable density' : 'Switch to compact density';
+    this.densityBtnEl = densityBtn;
     this.listeners.Add(densityBtn, 'click', () => {
-      this.options.OnToggleDensity?.(isCompact ? 'comfortable' : 'compact');
+      this.options.OnToggleDensity?.(this.options.Density === 'compact' ? 'comfortable' : 'compact');
     });
 
     controls.append(unreadBtn, densityBtn);
@@ -186,27 +432,27 @@ export class MJInboxThreadListController {
       return list;
     }
 
+    this.listeners.Add(list, 'click', (evt) => {
+      const target = evt.target;
+      if (!(target instanceof Element)) return;
+      const row = target.closest<HTMLButtonElement>('.mj-inbox-thread-row');
+      if (!row || !list.contains(row)) return;
+      const threadId = row.dataset['threadId'];
+      if (!threadId) return;
+      this.handleRowClick(threadId);
+    });
+
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     for (const thread of this.options.Threads) {
-      list.appendChild(this.buildThreadRow(doc, thread, threshold));
+      const row = this.buildThreadRow(doc, thread, threshold);
+      const key = this.normalizeRowKey(thread.ID);
+      this.rowElById.set(key, row);
+      this.rowFingerprintById.set(key, ComputeInboxThreadRowFingerprint(thread, threshold));
+      list.appendChild(row);
     }
-    if (
-      typeof this.options.TotalCount === 'number' &&
-      this.options.TotalCount > this.options.Threads.length &&
-      this.options.OnLoadMoreThreads
-    ) {
-      const wrap = CreateEl(doc, 'div', 'mj-inbox-load-more-wrap');
-      const moreBtn = CreateBtn(
-        doc,
-        'mj-inbox-btn-subtle',
-        `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`,
-        'inbox-load-more-threads-btn',
-      );
-      this.listeners.Add(moreBtn, 'click', () => {
-        this.options.OnLoadMoreThreads?.();
-      });
-      wrap.appendChild(moreBtn);
-      list.appendChild(wrap);
+    if (this.shouldShowLoadMore()) {
+      const label = `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`;
+      list.appendChild(this.buildLoadMoreFooter(doc, label));
     }
     return list;
   }
@@ -246,19 +492,6 @@ export class MJInboxThreadListController {
     const meta = this.buildThreadMetaChips(doc, thread, threshold);
 
     row.append(top, subject, snippet, meta);
-
-    this.listeners.Add(row, 'click', () => {
-      const before = new BeforeThreadSelectEventArgs(thread.ID, this.options.SelectedThreadID);
-      this.options.OnBeforeThreadSelect?.(before);
-      if (before.Cancel) {
-        return;
-      }
-      const prev = this.options.SelectedThreadID;
-      this.options.SelectedThreadID = thread.ID;
-      this.Render();
-      this.options.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(thread.ID, prev));
-    });
-
     return row;
   }
 
