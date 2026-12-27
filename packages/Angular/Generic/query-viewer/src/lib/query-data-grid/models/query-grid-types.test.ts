@@ -72,6 +72,20 @@ describe('InferNameFieldLinks', () => {
         const [, name] = InferNameFieldLinks([column('ContactID', 'ID'), explicit], provider);
         expect(name.linkKeyField).toBe('OtherKey');
     });
+
+    it('skips auto-inference when multiple key columns match the same entity (self-join ambiguity)', () => {
+        const result = InferNameFieldLinks(
+            [
+                column('EmployeeID', 'ID'),
+                column('EmployeeName', 'FullName'),
+                column('ManagerID', 'ID'),
+                column('ManagerName', 'FullName'),
+            ],
+            provider
+        );
+        expect(result[1].isEntityLink).toBe(false);
+        expect(result[3].isEntityLink).toBe(false);
+    });
 });
 
 describe('column builders', () => {

@@ -2536,9 +2536,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       CanSearch: () => this.ShowToolbar && this.ShowSearch,
       HasSearch: () => !!this.FilterText,
       Search: text => { this.FilterText = text; this.cdr.markForCheck(); },
-      Sort: (field, direction) => !this.suppressSortEvents && !!this.gridApi?.applyColumnState({
-        state: [{ colId: field, sort: direction }], defaultState: { sort: null }
-      }),
+      Sort: (field, direction) => this.applyUserInitiatedSort(field, direction),
       Activate: (index, open) => this.activateDisplayedRow(index, open)
     }));
   }
@@ -5260,6 +5258,43 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         index: col.sortIndex ?? 0
       }));
 
+    this.applySortChange(sortModel);
+  }
+
+  /**
+   * Applies a user- or agent-initiated sort through AG Grid's column state API and commits the
+   * resulting sort change (BeforeSort/AfterSort, `_sortState`, state persistence, and server-side
+   * reload). Necessary because AG Grid 35 reports `applyColumnState` sorts with `source: 'api'`,
+   * which {@link OnAgSortChanged} intentionally filters out to ignore programmatic restores.
+   */
+  private applyUserInitiatedSort(field: string, direction: 'asc' | 'desc' | null): boolean {
+    if (!this.gridApi || this.gridApi.isDestroyed?.() || this.suppressSortEvents) {
+      return false;
+    }
+    const applied = this.gridApi.applyColumnState({
+      state: [{ colId: field, sort: direction }],
+      defaultState: { sort: null },
+    });
+    if (!applied) {
+      return false;
+    }
+    const colState = typeof this.gridApi.getColumnState === 'function' ? this.gridApi.getColumnState() : null;
+    const sortModel: DataGridSortState[] = Array.isArray(colState) && colState.some(c => c.sort)
+      ? colState
+          .filter(col => col.sort)
+          .map(col => ({
+            field: col.colId,
+            direction: col.sort as 'asc' | 'desc',
+            index: col.sortIndex ?? 0,
+          }))
+      : direction
+        ? [{ field, direction, index: 0 }]
+        : [];
+    this.applySortChange(sortModel);
+    return true;
+  }
+
+  private applySortChange(sortModel: DataGridSortState[]): void {
     if (sortModel.length > 0) {
       // Find the column config
       const column = this._columnStates.find(c => c.config.field === sortModel[0].field);
@@ -5310,6 +5345,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // User cleared sort - mark as dirty and emit grid state changed
       this._isGridStateDirty = true;
       this.emitGridStateChanged('sort');
+      if (this._serverSideSorting && !this._useExternalData) {
+        this.loadData(true);
+      }
     }
   }
 
@@ -5924,16 +5962,21 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     const cache = this._userFilterFieldsCache;
     if (cache && cache.entity === entity && cache.filter === this._userFilter) return cache;
     const fields = BuildFilterFields(entity, CollectFilterFieldNames(this._userFilter));
-    this._userFilterFieldsCache = { entity, filter: this._userFilter, fields, chips: UserFilterChips(this._userFilter, fields) };
+    this._userFilterFieldsCache = {
+      entity,
+      filter: this._userFilter,
+      fields,
+      chips: UserFilterChips(this._userFilter, fields, entity),
+    };
     return this._userFilterFieldsCache;
   }
 
   /** The builder shows its own Apply button; the popover closes on apply. */
   readonly UserFilterBuilderConfig: Partial<FilterBuilderConfig> = { showApplyButton: true };
 
-  /** Top-level conditions in the user filter, for the Filter button's badge. */
+  /** Active top-level conditions in the user filter, matching the rendered chips and compiled SQL. */
   get UserFilterCount(): number {
-    return this._userFilter?.filters.length ?? 0;
+    return this.UserFilterChips.length;
   }
 
   /** The filter builder's Apply: set the filter, close the popover, reload. */
@@ -7218,12 +7261,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       case 'clear-sort':
         if (this.gridApi && e.fieldName) {
           const sortDir = e.action === 'sort-asc' ? 'asc' : e.action === 'sort-desc' ? 'desc' : null;
-          this.gridApi.applyColumnState({
-            state: [{ colId: e.fieldName, sort: sortDir }],
-            defaultState: { sort: null },
-          });
-          this._isGridStateDirty = true;
-          this.emitGridStateChanged('sort');
+          this.applyUserInitiatedSort(e.fieldName, sortDir);
         }
         break;
       case 'pin-left':

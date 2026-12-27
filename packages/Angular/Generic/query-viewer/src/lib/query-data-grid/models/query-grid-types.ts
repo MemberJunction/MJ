@@ -438,11 +438,14 @@ export function InferNameFieldLinks(columns: QueryGridColumnConfig[], provider?:
             return column;
         }
         const keyName = entity.FirstPrimaryKey.Name; // first-pk-ok: single-key entities only (checked above)
-        const keyColumn = columns.find(c =>
+        // Skip auto-inference when multiple key columns match the same entity (e.g. self-joins
+        // with EmployeeID + ManagerID), because we cannot tell which key belongs to this name column.
+        const matchingKeyColumns = columns.filter(c =>
             c !== column && namesMatch(c.sourceEntityName, entity.Name) && namesMatch(c.sourceFieldName, keyName));
-        if (!keyColumn) {
+        if (matchingKeyColumns.length !== 1) {
             return column;
         }
+        const keyColumn = matchingKeyColumns[0];
         return {
             ...column,
             isEntityLink: true,

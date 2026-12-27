@@ -389,6 +389,9 @@ describe('TreeComponent (DOM)', () => {
       expect(i.EffectiveExpandedViewIDs).toContain('root');
 
       root.Expanded = false;
+      (i as unknown as { syncTreeViewInputs(): void }).syncTreeViewInputs();
+      expect(i.EffectiveExpandedViewIDs).not.toContain('root');
+
       i.ExpandToNode('x', false);
       expect(i.EffectiveExpandedViewIDs).toContain('root');
       expect(detect).not.toHaveBeenCalled();

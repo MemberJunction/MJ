@@ -352,13 +352,13 @@ export class TagChipsComponent extends BaseAngularComponent implements OnInit {
 
   /**
    * Writes one `MJ: Tag Scopes` row per scope. If any scope save fails or throws,
-   * rolls back all previously written scope rows and the newly created tag so no
-   * orphan or partially-scoped tag is left behind.
+   * rolls back by deleting the newly created tag (`MJTagEntityServer.Delete()` cleans up
+   * referencing `MJ: Tag Scopes` rows server-side) so no orphan or partially-scoped tag
+   * is left behind.
    */
   private async saveTagScopesOrRollback(tag: MJTagEntity, scopes: ResolvedScope[]): Promise<boolean> {
     if (scopes.length === 0) return true;
     const md = this.metadata();
-    const savedScopes: MJTagScopeEntity[] = [];
     try {
       for (const s of scopes) {
         const scope = await md.GetEntityObject<MJTagScopeEntity>('MJ: Tag Scopes', this.ProviderToUse.CurrentUser ?? undefined);
@@ -368,32 +368,27 @@ export class TagChipsComponent extends BaseAngularComponent implements OnInit {
         scope.ScopeRecordID = s.ScopeRecordID;
         if (!(await scope.Save())) {
           LogError(`tag-chips: tag scope save failed; rolling back tag creation: ${scope.LatestResult?.CompleteMessage ?? 'unknown'}`);
-          await this.rollbackCreatedTag(tag, savedScopes);
+          await this.rollbackCreatedTag(tag);
           return false;
         }
-        savedScopes.push(scope);
       }
       return true;
     } catch (e) {
       LogError(`tag-chips: tag scope save threw; rolling back tag creation: ${e instanceof Error ? e.message : String(e)}`);
-      await this.rollbackCreatedTag(tag, savedScopes);
+      await this.rollbackCreatedTag(tag);
       return false;
     }
   }
 
-  /** Compensating delete for a failed multi-scope tag creation (best-effort, logs on rollback failure). */
-  private async rollbackCreatedTag(tag: MJTagEntity, savedScopes: MJTagScopeEntity[]): Promise<void> {
-    for (let i = savedScopes.length - 1; i >= 0; i--) {
-      try {
-        await savedScopes[i].Delete();
-      } catch (e) {
-        LogError(`tag-chips: rollback of tag scope failed: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
+  /** Compensating delete for a failed multi-scope tag creation; logs explicitly if rollback fails. */
+  private async rollbackCreatedTag(tag: MJTagEntity): Promise<void> {
     try {
-      await tag.Delete();
+      const deleted = await tag.Delete();
+      if (!deleted) {
+        LogError(`tag-chips: rollback delete of tag ${tag.ID} failed: ${tag.LatestResult?.CompleteMessage ?? 'unknown'}`);
+      }
     } catch (e) {
-      LogError(`tag-chips: rollback of tag ${tag.ID} failed: ${e instanceof Error ? e.message : String(e)}`);
+      LogError(`tag-chips: rollback of tag ${tag.ID} threw: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

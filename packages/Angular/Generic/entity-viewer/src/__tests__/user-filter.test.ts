@@ -185,8 +185,113 @@ describe('user filter compilation', () => {
         { field: 'Status', operator: 'eq', value: 'Open' },
       ],
     };
-    const chips = UserFilterChips(mixed, BuildFilterFields(entity, new Set()));
+    const chips = UserFilterChips(mixed, BuildFilterFields(entity, new Set()), entity);
     expect(chips).toEqual([{ key: '1', label: 'Status', value: 'equals Open' }]);
+  });
+
+  it('keeps chips and badge counts in strict parity with compiled SQL for dropped, partial, and invalid rules', () => {
+    const entity = makeEntity();
+    const fields = BuildFilterFields(entity, new Set(['__mj_createdat']));
+    const dirty: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [
+        { field: 'CustomerName', operator: 'eq', value: '' },
+        { field: 'Quantity', operator: 'gt', value: 'not-a-number' },
+        { field: 'Quantity', operator: 'in', value: [5, 'abc'] },
+        { field: 'Quantity', operator: 'between', value: [1] },
+        { field: 'CustomerName', operator: 'eq', value: { relative: 'last', amount: 7, unit: 'days' } },
+        { field: '__mj_CreatedAt', operator: 'gte', value: 'not-a-real-date' },
+        { field: 'Status', operator: 'bogus_op' as unknown as 'eq', value: 'Open' },
+        {
+          logic: 'or',
+          filters: [
+            { field: 'Quantity', operator: 'gt', value: 'bad' },
+            { field: 'Status', operator: 'eq', value: 'Closed' },
+          ],
+        },
+      ],
+    };
+    const sql = BuildUserFilterWhereClause(dirty, entity);
+    expect(sql).toContain('[Quantity] IN (5)');
+    expect(sql).toContain("[Status] = 'Closed'");
+    expect(sql).not.toContain('abc');
+
+    const chips = UserFilterChips(dirty, fields, entity);
+    expect(chips).toEqual([
+      { key: '2', label: 'Quantity', value: 'is one of 5' },
+      { key: '7', label: 'Group', value: '1 conditions (OR)' },
+    ]);
+
+    // Oversized IN list (>500) is dropped safely without throwing from template getters.
+    const hugeIn: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [{ field: 'Quantity', operator: 'in', value: Array.from({ length: 501 }, (_, i) => i) }],
+    };
+    expect(BuildUserFilterWhereClause(hugeIn, entity)).toBe('');
+    expect(UserFilterChips(hugeIn, fields, entity)).toEqual([]);
+
+    // Relative dates honor explicit timeZone (evening UTC vs America/Chicago).
+    const twoAmUtc = new Date('2026-06-15T02:00:00.000Z');
+    const chicagoWhere = BuildUserFilterWhereClause(
+      { logic: 'and', filters: [{ field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }] },
+      entity,
+      twoAmUtc,
+      'America/Chicago'
+    );
+    expect(chicagoWhere).toContain('2026-06-07');
+  });
+});
+
+describe('EntityDataGridComponent — context-menu and agent sorts', () => {
+  it('commits context-menu sort and reloads server-side even when AG Grid reports source "api"', () => {
+    const { grid, internals, loads } = makeGrid({ EntityName: 'MJ: Sample Orders' });
+    let appliedState: Array<{ colId: string; sort?: 'asc' | 'desc' | null; sortIndex?: number | null }> = [];
+    (grid as unknown as { gridApi: unknown; _serverSideSorting: boolean })._serverSideSorting = true;
+    (grid as unknown as { gridApi: unknown }).gridApi = {
+      isDestroyed: () => false,
+      applyColumnState: (arg: { state: typeof appliedState }) => {
+        appliedState = arg.state;
+        // Simulate AG Grid 35 reporting source:'api' after applyColumnState
+        grid.OnAgSortChanged({ api: { getColumnState: () => appliedState }, source: 'api' } as never);
+        return true;
+      },
+      getColumnState: () => appliedState,
+    };
+
+    const stateEvents: string[] = [];
+    grid.GridStateChanged.subscribe(e => stateEvents.push(e.changeType));
+
+    grid.OnContextMenuAction({ action: 'sort-desc', fieldName: 'Status' });
+
+    expect((grid as unknown as { _sortState: unknown })._sortState).toEqual([{ field: 'Status', direction: 'desc', index: 0 }]);
+    expect(stateEvents).toContain('sort');
+    expect(loads).toHaveBeenCalledWith(true);
+
+    // Clearing sort updates state and reloads from server too
+    loads.mockClear();
+    grid.OnContextMenuAction({ action: 'clear-sort', fieldName: 'Status' });
+    expect((grid as unknown as { _sortState: unknown })._sortState).toEqual([]);
+    expect(loads).toHaveBeenCalledWith(true);
+    void internals;
+  });
+
+  it('commits agent Sort tool calls through the same helper and reloads server-side', () => {
+    const { grid, loads } = makeGrid({ EntityName: 'MJ: Sample Orders' });
+    let appliedState: Array<{ colId: string; sort?: 'asc' | 'desc' | null; sortIndex?: number | null }> = [];
+    (grid as unknown as { gridApi: unknown; _serverSideSorting: boolean })._serverSideSorting = true;
+    (grid as unknown as { gridApi: unknown }).gridApi = {
+      isDestroyed: () => false,
+      applyColumnState: (arg: { state: typeof appliedState }) => {
+        appliedState = arg.state;
+        return true;
+      },
+      getColumnState: () => appliedState,
+    };
+
+    const ok = (grid as unknown as { applyUserInitiatedSort(f: string, d: 'asc' | 'desc' | null): boolean }).applyUserInitiatedSort('Quantity', 'asc');
+    expect(ok).toBe(true);
+    expect((grid as unknown as { _sortState: unknown })._sortState).toEqual([{ field: 'Quantity', direction: 'asc', index: 0 }]);
+    expect(loads).toHaveBeenCalledWith(true);
   });
 });
 

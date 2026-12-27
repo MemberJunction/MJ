@@ -50,4 +50,21 @@ describe('DataArtifactViewerComponent name links', () => {
         expect(configs[0]).toMatchObject({ isEntityLink: true, isPrimaryKey: true, linkKeyField: undefined });
         expect(configs[1]).toMatchObject({ isEntityLink: true, targetEntityName: 'Contacts', linkKeyField: 'ContactID' });
     });
+
+    it('ignores an explicit linkKeyField that points to a missing or non-primary-key column', () => {
+        const table = {
+            columns: [
+                column('ContactID', 'ID'),
+                column('Email', 'Nickname'),
+                column('BadMissing', 'Nickname', 'DoesNotExist'),
+                column('BadNonPk', 'Nickname', 'Email'),
+            ],
+            rows: [],
+        } as Pick<DataTable, 'columns' | 'rows'> as DataTable;
+        const configs = viewer().buildColumnConfigsForTable(table)!;
+        expect(configs[2].isEntityLink).toBe(false);
+        expect(configs[2].linkKeyField).toBeUndefined();
+        expect(configs[3].isEntityLink).toBe(false);
+        expect(configs[3].linkKeyField).toBeUndefined();
+    });
 });

@@ -203,7 +203,7 @@ describe('TagChipsComponent scope (DOM)', () => {
     expect(f.componentInstance.tags).toEqual([]);
   });
 
-  it('rolls back previously saved scopes and the tag when the second scope row fails to save', async () => {
+  it('rolls back the created tag when the second scope row fails to save (server deletes referencing scopes)', async () => {
     const h = harness([], 'MJ: Tag Scopes', 2);
     const ctx: TagScopeContext = {
       scopes: [
@@ -217,7 +217,8 @@ describe('TagChipsComponent scope (DOM)', () => {
     await f.componentInstance.OnCreateNew();
 
     expect(h.saved.map((s) => s.Entity)).toEqual(['MJ: Tags', 'MJ: Tag Scopes']);
-    expect(h.deleted.map((d) => d.Entity)).toEqual(['MJ: Tag Scopes', 'MJ: Tags']);
+    expect(h.deleted.map((d) => d.Entity)).toEqual(['MJ: Tags']);
+    expect(h.deleted[0].Fields['ID']).toBe(h.saved[0].Fields['ID']);
     expect(f.componentInstance.tags).toEqual([]);
   });
 
