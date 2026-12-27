@@ -55,3 +55,8 @@ vi.mock('react-native-mmkv', () => ({
     useMMKVString: (key: string, instance?: InMemoryMMKV) => [instance?.getString(key), (v: string) => instance?.set(key, v)] as const,
     useMMKVBoolean: (key: string, instance?: InMemoryMMKV) => [instance?.getBoolean(key), (v: boolean) => instance?.set(key, v)] as const,
 }));
+
+vi.mock('expo-web-browser', () => ({
+    maybeCompleteAuthSession: vi.fn(() => ({ type: 'failed' })),
+    openAuthSessionAsync: vi.fn(async () => ({ type: 'cancel' })),
+}));
