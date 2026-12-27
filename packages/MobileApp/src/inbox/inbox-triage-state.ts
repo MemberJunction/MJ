@@ -14,7 +14,13 @@ export const INBOX_UNDO_WINDOW_MS = 10_000; // 10s user undo grace period before
 export const DEFAULT_INBOX_SNOOZE_HOURS = 3; // 3-hour mobile quick-snooze default
 
 /** Supported multi-channel inbox sources. */
-export type InboxChannel = 'email' | 'slack' | 'teams' | 'sms' | 'in-app';
+export type InboxChannel = 'outlook' | 'email' | 'slack' | 'teams' | 'sms' | 'in-app';
+
+/** AI/deterministic triage priority on Unified Inbox threads. */
+export type InboxPriority = 'Urgent' | 'High' | 'Normal' | 'Low';
+
+/** Active data source displayed by the Mobile Inbox surface. */
+export type InboxDataSourceMode = 'inbox' | 'notifications';
 
 /** Top-level inbox filter chips. */
 export type InboxFilter = 'all' | 'unread' | 'shared' | 'external';
@@ -26,7 +32,7 @@ export interface InboxLinkedEntity {
     readonly Label: string;
 }
 
-/** One triageable inbox thread item. */
+/** One triageable inbox thread item (backed by `MJ: Inbox Threads` or `MJ: User Notifications`). */
 export interface InboxThreadItem {
     readonly ThreadKey: string;
     readonly Subject: string;
@@ -38,6 +44,42 @@ export interface InboxThreadItem {
     readonly IsShared: boolean;
     readonly IsExternal: boolean;
     readonly LinkedEntities: readonly InboxLinkedEntity[];
+    /** Backing source that produced this row (`'inbox'` for `MJ: Inbox Threads`, `'notifications'` for fallback). */
+    readonly Source?: InboxDataSourceMode;
+    /** Triage priority (`Urgent`, `High`, `Normal`, `Low`) from `MJ: Inbox Threads`. */
+    readonly Priority?: InboxPriority | null;
+    /** Connected inbox account ID for reply/send actions. */
+    readonly AccountID?: string | null;
+    /** Total messages in this thread when backed by `MJ: Inbox Threads`. */
+    readonly MessageCount?: number;
+    /** Unread message count within this thread when backed by `MJ: Inbox Threads`. */
+    readonly UnreadCount?: number;
+    /** True when the thread is flagged as needing a reply. */
+    readonly NeedsReply?: boolean;
+    /** True when the thread is starred. */
+    readonly IsStarred?: boolean;
+    /** Optional short triage summary when populated on the thread row. */
+    readonly TriageSummary?: string | null;
+    /** Optional triage category name when populated on the thread row. */
+    readonly TriageCategory?: string | null;
+}
+
+/** One message inside an `MJ: Inbox Threads` conversation (`MJ: Inbox Messages`). */
+export interface InboxMessageItem {
+    readonly ID: string;
+    readonly ThreadID: string;
+    readonly Direction: 'Inbound' | 'Outbound';
+    readonly MessageKind: string;
+    readonly SourceChannelKind: InboxChannel;
+    readonly SenderName: string;
+    readonly SenderAddress: string | null;
+    readonly Subject: string;
+    readonly BodyText: string;
+    readonly ReceivedAtIso: string | null;
+    readonly ReceivedLabel: string;
+    readonly IsRead: boolean;
+    readonly IsDraft: boolean;
+    readonly OutboxState: string | null;
 }
 
 /** Pending 1-tap triage action eligible for 10-second Undo. */
@@ -63,12 +105,67 @@ export interface InboxTriageState {
 
 /** Human-readable display label for each channel badge pill. */
 export const INBOX_CHANNEL_LABELS: Readonly<Record<InboxChannel, string>> = {
+    outlook: 'Outlook',
     email: 'Email',
     slack: 'Slack',
     teams: 'Teams',
     sms: 'SMS',
     'in-app': 'In-App',
 };
+
+/**
+ * Normalizes a raw channel or source-channel-kind label (from `MJ: Inbox Messages`,
+ * `MJ: Inbox Channel Types`, or notification metadata) into a canonical {@link InboxChannel}.
+ */
+export function NormalizeInboxChannel(raw: string | null | undefined): InboxChannel {
+    const normalized = (raw ?? '').trim().toLowerCase();
+    if (!normalized) return 'email';
+    if (
+        normalized === 'outlook' ||
+        normalized.includes('outlook') ||
+        normalized.includes('office 365') ||
+        normalized.includes('o365') ||
+        normalized.includes('microsoft 365') ||
+        normalized.includes('exchange')
+    ) {
+        return 'outlook';
+    }
+    if (normalized === 'teams' || normalized.includes('teams')) {
+        return 'teams';
+    }
+    if (normalized === 'slack' || normalized.includes('slack')) {
+        return 'slack';
+    }
+    if (normalized === 'sms' || normalized === 'text' || normalized.includes('twilio')) {
+        return 'sms';
+    }
+    if (
+        normalized === 'in-app' ||
+        normalized === 'inapp' ||
+        normalized === 'native' ||
+        normalized.includes('notification')
+    ) {
+        return 'in-app';
+    }
+    return 'email';
+}
+
+/** Normalizes a raw `TriagePriority` value into a canonical {@link InboxPriority} or `null`. */
+export function NormalizeInboxPriority(raw: string | null | undefined): InboxPriority | null {
+    const normalized = (raw ?? '').trim().toLowerCase();
+    switch (normalized) {
+        case 'urgent':
+            return 'Urgent';
+        case 'high':
+            return 'High';
+        case 'normal':
+            return 'Normal';
+        case 'low':
+            return 'Low';
+        default:
+            return null;
+    }
+}
 
 /** Creates the initial {@link InboxTriageState} with Zero-Agent-Coupling enabled (`AiExtensionEnabled: false`). */
 export function CreateInitialInboxState(options?: {
@@ -232,6 +329,34 @@ export function RollbackInboxTriageAction(
 export function CommitPendingInboxUndo(state: InboxTriageState): InboxTriageState {
     if (!state.PendingUndo) return state;
     return { ...state, PendingUndo: null };
+}
+
+/** Updates a single thread's read/unread state immutably inside {@link InboxTriageState}. */
+export function MarkInboxThreadReadState(
+    state: InboxTriageState,
+    threadKey: string,
+    isRead: boolean,
+): InboxTriageState {
+    const targetLower = threadKey.trim().toLowerCase();
+    let changed = false;
+    const nextThreads = state.Threads.map((thread) => {
+        if (thread.ThreadKey.trim().toLowerCase() !== targetLower) {
+            return thread;
+        }
+        const nextUnread = !isRead;
+        const nextUnreadCount = isRead ? 0 : Math.max(1, thread.UnreadCount ?? 1);
+        if (thread.IsUnread === nextUnread && thread.UnreadCount === nextUnreadCount) {
+            return thread;
+        }
+        changed = true;
+        return {
+            ...thread,
+            IsUnread: nextUnread,
+            UnreadCount: nextUnreadCount,
+        };
+    });
+    if (!changed) return state;
+    return { ...state, Threads: nextThreads, LastError: null };
 }
 
 /** Returns remaining whole seconds for the active Undo banner (0 when expired or absent). */
