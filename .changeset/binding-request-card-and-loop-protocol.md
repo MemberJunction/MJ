@@ -9,6 +9,7 @@
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/connected-accounts-core": minor
 "@memberjunction/connected-accounts-react": minor
+"@memberjunction/ng-agent-requests": minor
 "@memberjunction/ng-base-types": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-connected-accounts": minor
