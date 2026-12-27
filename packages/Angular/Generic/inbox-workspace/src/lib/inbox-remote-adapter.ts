@@ -197,7 +197,6 @@ export type InboxThreadRow = Omit<
     | 'Snippet'
     | 'LastMessageAt'
     | 'MessageCount'
-    | 'UnreadCount'
     | 'IsRead'
     | 'IsStarred'
     | 'NeedsReply'
@@ -213,6 +212,7 @@ export type InboxThreadRow = Omit<
   'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt' | 'TriagePriority' | 'TriageSummary' | 'TriageCategory'
 > & {
   ProviderThreadID?: string | null;
+  UnreadCount?: number | null;
   LastMessageAt?: WireDate;
   SnoozedUntil?: WireDate;
   __mj_UpdatedAt?: WireDate;
