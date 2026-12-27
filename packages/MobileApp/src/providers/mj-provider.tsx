@@ -42,6 +42,8 @@ import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { UseTheme } from '@/theme/ThemeContext';
+import { EndAuth0Session } from '@/auth/auth0-session';
+import { MarkFreshLoginRequired } from '@/auth/fresh-login';
 import {
     ClearAuth0Tokens,
     DoesAuth0TokenMatchServer,
@@ -61,6 +63,7 @@ import {
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
 import { Clear as clearOfflineQueue } from '@/data/offline-queue';
+import { ClearPendingChatHandoff } from '@/data/pending-chat-handoff';
 import {
     ClearUserScopedPreferences,
     GetLastPreferenceOwnerUserId,
@@ -78,6 +81,29 @@ import { SetTelemetryAuthTokenProvider } from '@/telemetry/boot-telemetry';
 import { CrashTelemetry } from '@/telemetry/crash-telemetry';
 
 let mobileStorageSingleton: MMKVStorageProvider | null = null;
+
+/** Upper bound on best-effort push-token unregistration during sign-out so an unreachable MJAPI never wedges BootGate's escape hatch. */
+const SIGN_OUT_UNREGISTER_TIMEOUT_MS = 3_000;
+
+/**
+ * Best-effort push-token unregistration bounded by a short timeout so an unreachable
+ * MJAPI cannot wedge `signOut()` (which `BootGate` relies on as its escape hatch).
+ */
+async function unregisterPushTokenWithTimeout(): Promise<void> {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    try {
+        await Promise.race([
+            UnregisterDeviceToken().catch(() => undefined),
+            new Promise<void>((resolve) => {
+                timerId = setTimeout(resolve, SIGN_OUT_UNREGISTER_TIMEOUT_MS);
+            }),
+        ]);
+    } finally {
+        if (timerId !== null) {
+            clearTimeout(timerId);
+        }
+    }
+}
 
 /**
  * Returns the process-wide {@link MMKVStorageProvider} backing MJ's local cache
@@ -393,6 +419,7 @@ function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
  */
 async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     clearOfflineQueue();
+    ClearPendingChatHandoff();
     ClearUserScopedPreferences();
     ResetMentionCaches();
     ResetModalityCache();
@@ -406,6 +433,9 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     if (LocalCacheManager.Instance.IsInitialized) {
         await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
     }
+    // `LocalCacheManager.ClearAll` is a no-op if sign-out ran before `Initialize()`
+    // (e.g. from BootGate's escape hatch), so wipe the MMKV store directly as well.
+    GetMobileLocalStorageProvider().ClearAll();
     if (teardownProvider && mobileGraphQLProviderSingleton) {
         try {
             mobileGraphQLProviderSingleton.disposeWebSocketResources();
@@ -559,6 +589,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     const [status, setStatus] = useState<MJStatus>('loading');
     const [error, setError] = useState<Error | null>(null);
     const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
+    const authMethodRef = useRef<AuthMethod>(null);
+    authMethodRef.current = authMethod;
     const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
     const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
     const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
@@ -1106,8 +1138,21 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
 
         // Flush any armed 10-second Inbox Undo commit and deactivate this device's push
         // registration while credentials are still valid so pending triage actions are never lost.
+        // Push unregistration is bounded so an unreachable MJAPI cannot wedge BootGate's escape hatch.
         await MobileInboxStore.Instance.FlushPendingCommit().catch(() => undefined);
-        await UnregisterDeviceToken().catch(() => undefined);
+        await unregisterPushTokenWithTimeout();
+
+        // Optionally end the Auth0 browser SSO session when opted in via Env (requires
+        // `<scheme>://auth` under Auth0 Allowed Logout URLs). Regardless, `MarkFreshLoginRequired()`
+        // below ensures the next Auth0 sign-in sends `prompt=login` so a shared device hands over.
+        if (authMethodRef.current === 'auth0' && Env.Auth0EndSessionOnSignOut) {
+            const storedAuth0 = await LoadAuth0Tokens().catch(() => null);
+            const tenantConfig =
+                storedAuth0?.domain && storedAuth0?.clientId
+                    ? { Domain: storedAuth0.domain, ClientId: storedAuth0.clientId }
+                    : undefined;
+            await EndAuth0Session(tenantConfig);
+        }
 
         // Revoke the established session's refresh capability right before clearing tokens so no
         // post-sign-out GraphQL or telemetry callback can obtain a fresh token.
@@ -1117,9 +1162,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         await clearMsalTokens();
         await SecureStore.deleteItemAsync(DEV_TOKEN_KEY).catch(() => undefined);
 
-        // Drop every per-user cache, offline queue entry, user-scoped preference, and
-        // provider socket along with the credentials so nothing leaks across accounts.
+        // Drop every per-user cache, offline queue entry, staged chat handoff, user-scoped
+        // preference, and provider socket along with the credentials so nothing leaks across accounts.
         await clearUserSessionState(true);
+        MarkFreshLoginRequired();
         SetTelemetryAuthTokenProvider(null);
         CrashTelemetry.Instance.SetUser(null);
 

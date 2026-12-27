@@ -250,6 +250,8 @@ export interface InboxWorkspaceControllerOptions {
   OutboxSettlementRetryDelayMs?: number;
 }
 
+const SLIM_FLYOUT_CLOSE_DELAY_MS = 250; // 250ms hover-close grace so pointer traversal from slim-rail icon to flyout popover does not dismiss it
+
 /** Complete L1 Vanilla DOM Inbox Workspace controller. */
 export class MJInboxWorkspaceController {
   private container: HTMLElement | null = null;
@@ -289,6 +291,7 @@ export class MJInboxWorkspaceController {
   private readonly stateListeners = new InboxDomListenerBag();
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private slimFlyoutCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingOutboxSettlements = new Map<
     string,
@@ -598,6 +601,7 @@ export class MJInboxWorkspaceController {
       clearTimeout(timer);
     }
     this.toastTimers.clear();
+    this.clearSlimFlyoutCloseTimer();
     for (const timer of this.outboxSettlementTimers.values()) {
       clearTimeout(timer);
     }
@@ -1563,6 +1567,7 @@ export class MJInboxWorkspaceController {
     this.lastLeftRailFingerprint = nextFingerprint;
     const prevRailScroll = this.leftRailHostEl.querySelector<HTMLElement>('.mj-inbox-rail-scroll');
     const prevRailScrollTop = prevRailScroll ? prevRailScroll.scrollTop : 0;
+    this.clearSlimFlyoutCloseTimer();
     this.railListeners.Clear();
     ClearEl(this.leftRailHostEl);
 
@@ -1763,6 +1768,13 @@ export class MJInboxWorkspaceController {
     return rail;
   }
 
+  private clearSlimFlyoutCloseTimer(): void {
+    if (this.slimFlyoutCloseTimer !== null) {
+      clearTimeout(this.slimFlyoutCloseTimer);
+      this.slimFlyoutCloseTimer = null;
+    }
+  }
+
   private addSlimFlyouts(doc: Document, rail: HTMLElement, icons: HTMLElement): void {
     const flyout = CreateEl(doc, 'div', 'mj-inbox-nav-flyout');
     flyout.dataset['testid'] = 'inbox-nav-flyout';
@@ -1771,10 +1783,18 @@ export class MJInboxWorkspaceController {
     let active: HTMLButtonElement | null = null;
     let pinned = false;
     const dismiss = () => {
+      this.clearSlimFlyoutCloseTimer();
       active?.setAttribute('aria-expanded', 'false');
       active = null;
       pinned = false;
       flyout.hidden = true;
+    };
+    const scheduleDismiss = () => {
+      this.clearSlimFlyoutCloseTimer();
+      this.slimFlyoutCloseTimer = setTimeout(() => {
+        this.slimFlyoutCloseTimer = null;
+        if (!pinned) dismiss();
+      }, SLIM_FLYOUT_CLOSE_DELAY_MS);
     };
     const add = (key: string, icon: string, label: string, content: HTMLElement) => {
       const button = CreateInboxIconButton(doc, 'fa-solid fa-' + icon, label, 'inbox-slim-' + key);
@@ -1786,11 +1806,16 @@ export class MJInboxWorkspaceController {
         flyout.hidden = false;
         flyout.replaceChildren(CreateEl(doc, 'strong', undefined, label), content);
       };
-      this.railListeners.Add(button, 'mouseenter', () => { if (!pinned) show(); });
+      this.railListeners.Add(button, 'mouseenter', () => {
+        this.clearSlimFlyoutCloseTimer();
+        if (!pinned) show();
+      });
       this.railListeners.Add(button, 'click', () => {
-        if (pinned && button === active) dismiss();
-        else {
-          show();
+        this.clearSlimFlyoutCloseTimer();
+        if (pinned && button === active) {
+          dismiss();
+        } else {
+          if (button !== active || flyout.hidden) show();
           pinned = true;
           content.querySelector('button')?.focus({ preventScroll: true });
         }
@@ -1811,9 +1836,16 @@ export class MJInboxWorkspaceController {
     this.railListeners.Add(manage, 'click', () => { dismiss(); this.OpenChannelRegistry(); });
     accounts.appendChild(manage);
     add('accounts', 'users', 'Accounts', accounts);
+    // Bridge hover across the slim rail & flyout popover so moving the mouse to "Manage accounts" stays open.
+    this.railListeners.Add(rail, 'mouseenter', () => { this.clearSlimFlyoutCloseTimer(); });
+    this.railListeners.Add(flyout, 'mouseenter', () => { this.clearSlimFlyoutCloseTimer(); });
+    this.railListeners.Add(flyout, 'mouseleave', () => { if (!pinned) scheduleDismiss(); });
+    this.railListeners.Add(rail, 'mouseleave', () => { if (!pinned) scheduleDismiss(); });
     // Keep the Channels flyout anchored while its nested Outlook picker receives pointer events.
-    this.railListeners.Add(flyout, 'click', () => { pinned = true; });
-    this.railListeners.Add(rail, 'mouseleave', () => { if (!pinned) dismiss(); });
+    this.railListeners.Add(flyout, 'click', () => {
+      this.clearSlimFlyoutCloseTimer();
+      pinned = true;
+    });
     this.railListeners.Add(doc, 'pointerdown', event => {
       if (event.target instanceof Element && event.target.closest('.mj-inbox-folder-flyout')) return;
       if (event.target instanceof Node && !rail.contains(event.target)) dismiss();

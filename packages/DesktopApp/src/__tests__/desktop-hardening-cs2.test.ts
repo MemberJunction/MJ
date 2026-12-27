@@ -1494,8 +1494,16 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 UserDataDir: ghUserData,
             });
             try {
-                await new Promise((r) => setTimeout(r, 25));
-                expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                await vi.waitFor(
+                    () => {
+                        expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                    },
+                    { timeout: 2000, interval: 10 },
+                );
+                // Let the initial auto-check promise and its finally() settle so the updater's
+                // single-flight guard does not coalesce the manual UpdateCheck into the first call.
+                await Promise.allSettled(ghCheckUpdatesSpy.mock.results.map((r) => r.value));
+                await new Promise((r) => setTimeout(r, 0));
                 const callsBeforeManual = ghCheckUpdatesSpy.mock.calls.length;
                 await ghBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
                 expect(ghCheckUpdatesSpy.mock.calls.length).toBeGreaterThan(callsBeforeManual);

@@ -54,7 +54,7 @@ function makeThread(id: string, overrides: Partial<InboxThreadModel> = {}): Inbo
         Direction: 'Inbound',
         SenderName: `Sender ${id}`,
         SenderAddress: `${id}@memberorg.org`,
-        Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false }],
+        Recipients: [{ Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false }],
         Subject: `Subject for ${id}`,
         BodyPlainText: `Plain text body for ${id}`,
         BodyHTML: `<p>Rich HTML body for <b>${id}</b></p>`,
@@ -99,7 +99,7 @@ function makeWorkspaceData(threads: InboxThreadModel[]): InboxWorkspaceData {
         DriverClass: 'OutlookGraph',
         Category: 'FirstParty',
         DisplayLabel: 'Work Outlook',
-        AddressOrHandle: 'amith@acme.internal',
+        AddressOrHandle: 'claire@cheese-federation.org',
         AccountScope: 'Personal',
         HealthStatus: 'Healthy',
         IsActive: true,
@@ -335,7 +335,7 @@ describe('Zero-Flash Diff & DOM Identity Preservation (L1)', () => {
 
       const ctrl = new MJInboxThreadDetailController({
         Thread: makeThread('thread-1'),
-        AccountAddress: 'amith@acme.internal',
+        AccountAddress: 'claire@cheese-federation.org',
         ThreadViewMode: 'classic',
         HtmlEmailCanvasMode: 'match-theme',
         OnSetThreadTags: async () => ({ Success: true, ThreadID: 'thread-1', Tags: [] }),
@@ -358,7 +358,7 @@ describe('Zero-Flash Diff & DOM Identity Preservation (L1)', () => {
       // Now simulate a silent background sync passing a freshly cloned identical Thread object
       ctrl.Update({
         Thread: makeThread('thread-1'),
-        AccountAddress: 'amith@acme.internal',
+        AccountAddress: 'claire@cheese-federation.org',
         ThreadViewMode: 'classic',
         HtmlEmailCanvasMode: 'match-theme',
       });
