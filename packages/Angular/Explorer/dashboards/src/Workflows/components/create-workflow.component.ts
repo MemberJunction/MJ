@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
-import { MJTaskDependencyEntity, MJTaskEntity, WorkflowDraftOperation } from '@memberjunction/core-entities';
+import { MJTaskDependencyEntity, MJTaskEntity } from '@memberjunction/core-entities';
 import { ProjectTaskRowsToSpec, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import {
     DEFAULT_WORKFLOW_START_MODE,
@@ -15,13 +15,7 @@ import {
 } from '../workflows.types';
 import { FormatShortDuration } from '../workflow-blueprint.util';
 
-/**
- * The Create Workflow front door — Split Compiler combining the 3 entry doors & AI prompt studio
- * on the left with a live read-only Spatial Preview canvas on the right.
- *
- * Honors the promise: "Nothing is saved until you approve it." Drafting or selecting a past run
- * renders an interactive preview first; only clicking Approve & Enter Studio emits `Created`.
- */
+/** Collect a brief, an empty draft or a read-only projection of a past run. */
 @Component({
     standalone: false,
     selector: 'mj-create-workflow',
@@ -50,7 +44,6 @@ export class CreateWorkflowComponent {
 
     public WorkflowName = '';
     public Description = '';
-    public RefinementPrompt = '';
     public SelectedRunID: string | null = null;
 
     public PastRuns: PromotableRun[] = [];
@@ -61,7 +54,6 @@ export class CreateWorkflowComponent {
     public PreviewSpec: TaskGraphSpec | null = null;
     public IsLoadingPreview = false;
 
-    public IsDrafting = false;
     public DraftError: string | null = null;
 
     constructor(private cdr: ChangeDetectorRef) {}
@@ -80,10 +72,6 @@ export class CreateWorkflowComponent {
         }
     }
 
-    public get CanDraftPreview(): boolean {
-        return this.SelectedMode === 'describe' && !this.IsDrafting && !this.Busy && this.Description.trim().length > 0;
-    }
-
     public get PreviewStepCount(): number {
         return this.PreviewSpec?.tasks.length ?? 0;
     }
@@ -94,7 +82,7 @@ export class CreateWorkflowComponent {
         }
         this.SelectedMode = mode;
         this.DraftError = null;
-        if (mode === 'blank') {
+        if (mode !== 'past-run') {
             this.PreviewSpec = null;
         }
         this.cdr.markForCheck();
@@ -104,10 +92,23 @@ export class CreateWorkflowComponent {
         }
     }
 
+    public RecipeFields: { Label: string; Value: string }[] = [];
+
+    public UpdateRecipe(): void {
+        const [when, what] = this.RecipeFields;
+        if (when && what) this.Description = when.Value.trim() + ', ' + what.Value.trim();
+    }
+
     public OnApplyRecipe(recipe: WorkflowStarterRecipe): void {
         this.SelectedMode = 'describe';
         this.WorkflowName = recipe.Name;
         this.Description = recipe.Prompt;
+        const split = recipe.Prompt.indexOf(', ');
+        this.RecipeFields = split < 0 ? [] : [
+            { Label:'When', Value:recipe.Prompt.slice(0, split) },
+            { Label:'What happens next', Value:recipe.Prompt.slice(split + 2) }
+        ];
+        this.PreviewSpec = null;
         this.DraftError = null;
         this.cdr.markForCheck();
     }
@@ -124,39 +125,8 @@ export class CreateWorkflowComponent {
         await this.projectPastRunPreview(run);
     }
 
-    /** Drafts (or refines) steps into the live right-hand Spatial Preview without saving. */
-    public async OnDraftPreview(): Promise<void> {
-        if (!this.CanDraftPreview) return;
-        const name = this.WorkflowName.trim() || 'Untitled Workflow';
-        const combinedDescription = this.RefinementPrompt.trim()
-            ? `${this.Description.trim()}\n\nRefinement: ${this.RefinementPrompt.trim()}`
-            : this.Description.trim();
-
-        this.IsDrafting = true;
-        this.DraftError = null;
-        this.cdr.markForCheck();
-        try {
-            const draft = await this.draftSteps({
-                Mode: 'describe',
-                Name: name,
-                Description: combinedDescription,
-            });
-            if (draft) {
-                this.PreviewSpec = draft;
-                if (this.RefinementPrompt.trim()) {
-                    this.Description = combinedDescription;
-                    this.RefinementPrompt = '';
-                }
-            }
-        } finally {
-            this.IsDrafting = false;
-            this.cdr.markForCheck();
-        }
-    }
-
-    /** Approves the preview (drafting first if needed) and emits to the host for saving into Studio. */
     public async OnCreate(): Promise<void> {
-        if (!this.CanCreate || this.IsDrafting) {
+        if (!this.CanCreate) {
             return;
         }
         const request: WorkflowDraftRequest = {
@@ -166,56 +136,12 @@ export class CreateWorkflowComponent {
             SourceRunID: this.SelectedMode === 'past-run' ? this.SelectedRunID ?? undefined : undefined,
         };
 
-        if (request.Mode === 'blank') {
-            this.Created.emit({ ...request, Draft: { workflowName: request.Name, tasks: [] } });
-            return;
-        }
-
         if (request.Mode === 'past-run') {
             if (this.PreviewSpec?.tasks.length) this.Created.emit({ ...request, Draft: this.PreviewSpec });
             else this.DraftError = 'Select a run with steps to use as a starting point.';
             return;
         }
-
-        // Describe mode: if user already drafted & inspected a preview, approve it immediately!
-        if (this.PreviewSpec && this.PreviewSpec.tasks.length > 0) {
-            this.Created.emit({ ...request, Draft: this.PreviewSpec });
-            return;
-        }
-
-        // Otherwise draft on click and hand off to Studio.
-        this.IsDrafting = true;
-        this.DraftError = null;
-        this.cdr.markForCheck();
-        try {
-            const draft = await this.draftSteps(request);
-            if (draft?.tasks.length) this.Created.emit({ ...request, Draft: draft });
-            else this.DraftError ??= 'No steps were drafted. Try again or start blank.';
-        } finally {
-            this.IsDrafting = false;
-            this.cdr.markForCheck();
-        }
-    }
-
-    private async draftSteps(request: WorkflowDraftRequest): Promise<TaskGraphSpec | null> {
-        try {
-            const op = new WorkflowDraftOperation();
-            const result = await op.Execute(
-                { description: request.Description ?? '', workflowName: request.Name },
-                { provider: this.Provider ?? undefined, user: this.CurrentUser ?? undefined },
-            );
-            if (result.Success && result.Output?.success && result.Output.graph) {
-                return result.Output.graph as TaskGraphSpec;
-            }
-            this.DraftError =
-                result.Output?.errorMessage ??
-                result.ErrorMessage ??
-                'The steps could not be drafted. You can still build this workflow yourself.';
-            return null;
-        } catch (e) {
-            this.DraftError = e instanceof Error ? e.message : String(e);
-            return null;
-        }
+        this.Created.emit(request);
     }
 
     public OnCancel(): void {

@@ -5,32 +5,42 @@
   "type": "module",
   "mjUILayer": "L0",
   "mjUILayerExports": {
-    ".": "L0"
+    ".": "L0",
+    "./dom": "L1"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "*.css"
+  ],
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "/dist"
+    "/dist",
+    "/styles"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
+    "./styles/*": "./styles/*"
   },
   "scripts": {
     "clean": "rimraf dist",
-    "build": "pnpm run clean && tsc",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:types": "tsc --noEmit"
+    "test:types": "tsc --noEmit && tsc -p tsconfig.dom.json --noEmit"
   },
   "keywords": [
     "MemberJunction",
     "Workflows",
-    "L0"
+    "L0",
+    "L1"
   ],
   "author": "MemberJunction.com",
   "repository": {
@@ -40,6 +50,8 @@
   "devDependencies": {
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "@types/node": "24.10.11",
+    "jsdom": "^26.1.0"
   }
 }

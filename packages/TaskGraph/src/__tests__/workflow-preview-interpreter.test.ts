@@ -61,7 +61,8 @@ describe('isolated preview', () => {
         const spec = flow({ ...action, ActionInputMapping: { Bean: 'payload.bean' } });
         const SafeReads = new Map([['Cup', read]]);
         const opts = { AuthorizedReadStepIDs: ['s0'], Payload: { bean: 'ICF' } };
-        await preview({ SafeReads }).Preview(spec, opts);
+        const simulated = await preview({ SafeReads }).Preview(spec, opts);
+        expect(simulated.Trace[0].ResolvedInputs).toEqual({ Bean: 'ICF' });
         expect(read).not.toHaveBeenCalled();
         await preview({ SafeReads, ActionMetadata: () => ({ ConfigObject: { sideEffectLevel: 'read' } }) }).Preview(spec, opts);
         expect(read).toHaveBeenCalledWith({ Bean: 'ICF' });

@@ -1,3 +1,5 @@
+import { ApplyWorkflowDraftOperation, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { AddDraftStep, ConnectDraft, DraftConnections, DraftNodes, MoveDraftNodes } from './draft-canvas';
 import {
   Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy,
   ChangeDetectorRef, ViewEncapsulation, HostListener, HostBinding,
@@ -70,7 +72,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   public set AgentID(value: string | null) {
     if (value !== this._agentID) {
       this._agentID = value;
-      if (this.isInitialized && value) {
+      if (this.isInitialized && value && !this.DraftDocument) {
         void this.loadAll();
       }
     }
@@ -116,7 +118,53 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   @Output() FlowSaved = new EventEmitter<void>();
   @Output() FlowChanged = new EventEmitter<boolean>();
   @Output() FullScreenToggled = new EventEmitter<boolean>();
-  @Output() StepSelected = new EventEmitter<MJAIAgentStepEntity | null>();
+  @Output() StepSelected = new EventEmitter<string | null>();
+  @Output() PathSelected = new EventEmitter<string | null>();
+  @Output() DraftDocumentChange = new EventEmitter<WorkflowDraftDocument>();
+
+  private draft: WorkflowDraftDocument | null = null;
+  private presence: string | null = null;
+  private statuses: Record<string, string> | null = null;
+  private studioMode: 'simple' | 'pro' = 'simple';
+  @Input() public set DraftDocument(doc: WorkflowDraftDocument | null) {
+    if (doc === this.draft) return;
+    this.draft = doc;
+    if (doc) this.drawDraft();
+    else {
+      this.nodes = [];
+      this.connections = [];
+      if (this.isInitialized && this.AgentID) void this.loadAll();
+    }
+  }
+  public get DraftDocument(): WorkflowDraftDocument | null { return this.draft; }
+  @Input() public set StudioMode(value: 'simple' | 'pro') { this.studioMode = value; this.drawDraft(); }
+  public get StudioMode(): 'simple' | 'pro' { return this.studioMode; }
+  @Input() public set ActivePresenceStepID(id: string | null) { this.presence = id; this.drawDraft(); }
+  public get ActivePresenceStepID(): string | null { return this.presence; }
+  @Input() public set PreviewStepStatuses(value: Record<string, string> | null) { this.statuses = value; this.drawDraft(); }
+  public get PreviewStepStatuses(): Record<string, string> | null { return this.statuses; }
+
+  private drawDraft(): void {
+    if (!this.draft) return;
+    this.isLoading = false;
+    this.showPropertiesPanel = false;
+    this.runProblems = [];
+    this.nodes = DraftNodes(this.draft, this.nodeTypes, this.presence, this.statuses);
+    this.connections = DraftConnections(this.draft, this.studioMode === 'pro');
+  }
+
+  private emitDraft(doc: WorkflowDraftDocument): void {
+    if (!this.EditMode || doc === this.draft) return;
+    this.DraftDocument = doc;
+    this.DraftDocumentChange.emit(doc);
+  }
+
+  private addDraftNode(type: string, name: string, position: FlowNode['Position'], from?: string): void {
+    if (!this.draft || !this.EditMode) return;
+    const added = AddDraftStep(this.draft, type, name, position, from);
+    this.emitDraft(added.Document);
+    this.StepSelected.emit(added.StepID);
+  }
 
   // ── View Children ───────────────────────────────────────────
   @ViewChild('flowEditor') protected flowEditor: FlowEditorComponent | undefined;
@@ -188,6 +236,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.isInitialized = true;
     // Built-in step types plus every registered domain step preset (FlowStepDomainPreset).
     this.nodeTypes = this.transformer.GetNodeTypeConfigs();
+    if (this.draft) {
+      this.drawDraft();
+      this.setupInitialZoomObserver();
+      return;
+    }
     this.loadViewPreferences();
     this.checkUpdatePermission();
     if (this.AgentID) {
@@ -214,7 +267,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         this.loadStepsAndPaths(),
         this.loadPickerData()
       ]);
-      this.rebuildFlowModel();
+      if (!this.draft) this.rebuildFlowModel();
     } finally {
       this.isLoading = false;
       this.cdr.detectChanges();
@@ -416,6 +469,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
    * same transaction as the rest of the record.
    */
   async Save(): Promise<void> {
+    if (this.draft) return;
     if (this.isSaving || !this.AgentID) return;
     this.isSaving = true;
     this.cdr.detectChanges();
@@ -456,6 +510,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
    * successful submit.
    */
   public async QueueSaveInto(tg: TransactionGroupBase): Promise<void> {
+    if (this.draft) return;
     // Positions live on the canvas until asked for, so pull them onto the entities first — otherwise
     // a drag made just before saving is the one change that does not persist.
     this.syncPositionsFromCanvas();
@@ -534,6 +589,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected async onNodeAdded(event: FlowNodeAddedEvent): Promise<void> {
+    if (this.draft) return this.addDraftNode(event.Node.Type, event.Node.Label, event.DropPosition);
     if (!this.AgentID) return;
     // A domain preset entry (`preset:<key>`) becomes a step of the preset's base type. A preset that
     // was unregistered between building the palette and the drop is refused rather than persisted
@@ -604,6 +660,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected async onConnectionCreated(event: FlowConnectionCreatedEvent): Promise<void> {
+    if (this.draft) return this.emitDraft(ConnectDraft(this.draft, event.SourceNodeID, event.TargetNodeID));
     if (!this.AgentID) return;
 
     // Prevent duplicate
@@ -627,12 +684,13 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onNodeSelected(node: FlowNode | null): void {
+    if (this.draft) return this.StepSelected.emit(node?.ID ?? null);
     if (node) {
       this.selectedStep = this.steps.find(s => UUIDsEqual(s.ID, node.ID)) ?? null;
       this.selectedConnection = null;
       this.selectedPathEntity = null;
       this.showPropertiesPanel = true;
-      this.StepSelected.emit(this.selectedStep);
+      this.StepSelected.emit(this.selectedStep?.ID ?? null);
     } else {
       this.selectedStep = null;
       // Only hide the panel if no connection is currently selected.
@@ -648,6 +706,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onConnectionSelected(conn: FlowConnection | null): void {
+    if (this.draft) return this.PathSelected.emit(conn?.ID ?? null);
     if (conn) {
       this.selectedConnection = conn;
       this.selectedPathEntity = this.paths.find(p => UUIDsEqual(p.ID, conn.ID)) ?? null;
@@ -661,6 +720,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onNodeRemoved(node: FlowNode): void {
+    if (this.draft) {
+      if (this.draft.StepsByID[node.ID]) this.emitDraft(ApplyWorkflowDraftOperation(this.draft,
+        { Type: 'remove_step', StepID: node.ID, ExpectedRevision: this.draft.Revision }));
+      return;
+    }
     const step = this.steps.find(s => UUIDsEqual(s.ID, node.ID));
     if (step) {
       // Track for deletion on save (only if it was previously saved)
@@ -686,6 +750,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onConnectionRemoved(conn: FlowConnection): void {
+    if (this.draft) {
+      if (this.draft.PathsByID[conn.ID]) this.emitDraft(ApplyWorkflowDraftOperation(this.draft,
+        { Type: 'remove_path', PathID: conn.ID, ExpectedRevision: this.draft.Revision }));
+      return;
+    }
     const path = this.paths.find(p => UUIDsEqual(p.ID, conn.ID));
     if (path) {
       if (path.IsSaved) {
@@ -698,6 +767,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onConnectionReassigned(event: FlowConnectionReassignedEvent): void {
+    if (this.draft) return this.emitDraft(ApplyWorkflowDraftOperation(this.draft,
+      { Type: 'update_path', PathID: event.ConnectionID, ExpectedRevision: this.draft.Revision,
+        Changes: { OriginStepID: event.NewSourceNodeID, DestinationStepID: event.NewTargetNodeID } }));
     const path = this.paths.find(p => UUIDsEqual(p.ID, event.ConnectionID));
     if (!path) return;
 
@@ -713,6 +785,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onNodesChanged(nodes: FlowNode[]): void {
+    if (this.draft) return this.emitDraft(MoveDraftNodes(this.draft, nodes));
     this.nodes = nodes;
     // Sync canvas positions back to entities immediately so that
     // any subsequent rebuildFlowModel() preserves drag changes.
@@ -721,6 +794,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onConnectionsChanged(connections: FlowConnection[]): void {
+    if (this.draft) return;
     this.connections = connections;
     this.markDirty();
   }
@@ -979,12 +1053,14 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       this.flowEditor?.SelectNode(step.ID);
       this.flowEditor?.CenterOnNode(step.ID);
     }
-    this.StepSelected.emit(step);
+    this.StepSelected.emit(step.ID);
     this.cdr.detectChanges();
   }
 
   /** Clicking `+` on a node's output port adds a connected Action step immediately downstream. */
   protected async onNodeQuickAddClicked(sourceNode: FlowNode): Promise<void> {
+    if (this.draft) return this.addDraftNode('Action', 'New action',
+      { X: sourceNode.Position.X + 280, Y: sourceNode.Position.Y }, sourceNode.ID);
     if (!this.AgentID || !this.IsEditingActive) return;
     const offsetX = this.prefLayoutDirection === 'horizontal' ? 280 : 0;
     const offsetY = this.prefLayoutDirection === 'horizontal' ? 0 : 160;
@@ -1017,7 +1093,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.selectedConnection = null;
     this.selectedPathEntity = null;
     this.showPropertiesPanel = true;
-    this.StepSelected.emit(step);
+    this.StepSelected.emit(step.ID);
     this.cdr.detectChanges();
     setTimeout(() => this.flowEditor?.SelectNode(step.ID), 80);
   }

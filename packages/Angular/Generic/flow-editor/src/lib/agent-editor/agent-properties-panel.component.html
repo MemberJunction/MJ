@@ -779,7 +779,7 @@
             </div>
             @if (Step!.StepType === 'Action') {
               <div class="mj-agent-props-field">
-                <label>Saga Rollback / Undo Action (optional)</label>
+                <label>Undo on Failure (Rollback)</label>
                 @if (!ReadOnly) {
                   <select class="mj-agent-props-input"
                     [value]="ConfigText('compensationActionId')"
@@ -789,7 +789,7 @@
                       <option [value]="action.ID">{{ action.Name }}</option>
                     }
                   </select>
-                  <div class="mj-agent-props-hint">Runs automatically in reverse order if a downstream step fails and triggers Saga rollback.</div>
+                  <div class="mj-agent-props-hint">Runs automatically in reverse order if a downstream step fails.</div>
                 } @else {
                   <div class="mj-agent-props-readonly-value">{{ ConfigText('compensationActionId') || 'None' }}</div>
                 }

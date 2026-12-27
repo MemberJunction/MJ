@@ -1,4 +1,9 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, ViewContainerRef, inject } from '@angular/core';
+import {WORKFLOW_STARTER_RECIPES, type WorkflowStarterRecipe} from './workflows.types';
+import { WorkflowStudioComponent, type WorkflowStudioContext } from '@memberjunction/ng-workflow-studio';
+import type { WorkflowPublishOutput } from '@memberjunction/ai-core-plus';
+import type { WorkflowAccountBinding } from '@memberjunction/workflow-studio-core/dom';
+import type { PendingAttachment } from '@memberjunction/ng-composer';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, ViewChild, ViewContainerRef, inject } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import {
     MJAIAgentEntity,
@@ -8,14 +13,12 @@ import {
     MJTaskEntity,
     ResourceData,
     UserInfoEngine,
-    WorkflowSaveOperation,
-    type WorkflowSaveOutput,
+    MJEnvironmentEntityExtended,
+    type MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual, NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { LoadWorkflowEventAgents } from './workflow-triggers';
-import type { SaveAsWorkflowLoss } from '@memberjunction/ai-core-plus';
-import type { AgentInvocationOpenRequestedEventArgs } from '@memberjunction/ng-agents';
 import { AITestHarnessDialogService } from '@memberjunction/ng-ai-test-harness';
 import type { FilterFieldConfig, ViewToggleOption } from '@memberjunction/ng-ui-components';
 import {
@@ -40,7 +43,7 @@ type WorkflowsAgentTool = {
     Handler: (params: Record<string, unknown>) => Promise<unknown>;
 };
 
-export type WorkflowStudioTab = 'canvas' | 'triggers' | 'runs';
+export type WorkflowStudioTab = 'canvas' | 'runs';
 
 export interface StudioWorkflowRunItem {
     ID: string;
@@ -139,6 +142,31 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
 
     /** Active workflow opened inside the In-App Authoring Studio, or null when browsing catalog. */
     public ActiveStudioWorkflow: WorkflowListItem | null = null;
+    @ViewChild(WorkflowStudioComponent) private studio?: WorkflowStudioComponent;
+    public readonly Recipes = WORKFLOW_STARTER_RECIPES;
+    public StartRecipe(recipe: WorkflowStarterRecipe): void {
+        this.OnCreated({Mode:'describe',Name:recipe.Name,Description:recipe.Prompt});
+    }
+    public RequestClose(): void {
+        if (this.studio?.Dirty) { this.StudioTab = 'canvas'; this.studio.DiscardPrompt = true; }
+        else this.OnBackToCatalog();
+    }
+    public NewDraft: WorkflowDraftRequest | null = null;
+    public DraftArtifactID: string | null = null;
+    public StartPreview = false;
+    public AgentManagerOpen = false;
+    public AgentManagerID: string | null = null;
+    public ManagerError = '';
+    public ChatConversation: MJConversationEntity | null = null;
+    public ComposerBrief: string | null = null;
+    public ChatPendingMessage: string | null = null;
+    public ChatAttachments: PendingAttachment[] | null = null;
+    public ChatContext: Record<string,string | null> = {};
+    public Context: WorkflowStudioContext | null = null;
+    public get EnvironmentID(): string {
+        return this.Data?.Configuration?.['environmentId'] || MJEnvironmentEntityExtended.DefaultEnvironmentID;
+    }
+    public get ArtifactEntityID(): string | null { return this.ProviderToUse.EntityByName('MJ: Artifacts')?.ID ?? null; }
     public StudioTab: WorkflowStudioTab = 'canvas';
     public StudioRuns: StudioWorkflowRunItem[] = [];
     public StudioRunsLoading = false;
@@ -187,12 +215,24 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         if (params['view'] === 'blueprints' || params['view'] === 'table') {
             this.ViewMode = params['view'];
         }
-        if (params['tab'] === 'canvas' || params['tab'] === 'triggers' || params['tab'] === 'runs') {
+        if (params['tab'] === 'canvas' || params['tab'] === 'runs') {
             this.StudioTab = params['tab'];
+        }
+        if (params['draft']) {
+            if (!UUIDsEqual(this.DraftArtifactID,params['draft']) && !UUIDsEqual(this.Context?.ArtifactID,params['draft'])) {
+                this.resetStudio();
+                this.DraftArtifactID = params['draft'];
+                this.ActiveStudioWorkflow = this.newItem('Workflow draft');
+            }
+            return;
         }
         const wfId = params['workflow'] ?? null;
         if (wfId) {
             this.IsCreating = false;
+            if (!UUIDsEqual(this.ActiveStudioWorkflow?.ID,wfId)) {
+                this.resetStudio();
+                this.StudioTab = params['tab'] === 'runs' ? 'runs' : 'canvas';
+            }
             const match = this.Workflows.find((w) => UUIDsEqual(w.ID, wfId));
             if (match) {
                 this.ActiveStudioWorkflow = match;
@@ -201,6 +241,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 this.pendingWorkflowQueryID = wfId;
             }
         } else {
+            this.resetStudio();
             this.ActiveStudioWorkflow = null;
             this.pendingWorkflowQueryID = null;
         }
@@ -328,7 +369,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 for (const job of jobsRes.Results ?? []) {
                     const cfg = SafeJSONParse<{ WorkflowAgentID?: string; AgentID?: string }>(job.Configuration ?? '');
                     const id = cfg?.WorkflowAgentID ?? cfg?.AgentID;
-                    if (id) scheduleByAgent.set(NormalizeUUID(id), job.CronExpression ? `Scheduled (${job.CronExpression})` : `Scheduled: ${job.Name}`);
+                    if (id) scheduleByAgent.set(NormalizeUUID(id), job.CronExpression ? `Schedule (${job.CronExpression})` : `Schedule · ${job.Name}`);
                 }
             }
 
@@ -365,8 +406,8 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 const event = eventAgents?.Has(a.ID);
                 const triggerKind: WorkflowTriggerKind | undefined = scheduleLabel ? 'schedule' : event ? 'event'
                     : eventAgents && jobsRes.Success ? 'manual' : undefined;
-                const triggerSummary = [scheduleLabel, event ? 'Record change' : null].filter(Boolean).join(' · ')
-                    || (triggerKind ? 'On demand' : 'Trigger details unavailable');
+                const triggerSummary = [scheduleLabel, event ? 'Event · Record change' : null].filter(Boolean).join(' · ')
+                    || (triggerKind ? 'On Demand' : 'Trigger details unavailable');
 
                 return {
                     ID: a.ID,
@@ -439,9 +480,10 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     }
 
     public OnStartCreate(): void {
+        this.resetStudio();
         this.IsCreating = true;
         this.ActiveStudioWorkflow = null;
-        this.UpdateQueryParams({ workflow: null, tab: null });
+        this.UpdateQueryParams({ workflow: null, draft: null, tab: null });
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
@@ -452,80 +494,106 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.cdr.markForCheck();
     }
 
-    /**
-     * Commits the approved workflow via `WorkflowSaveOperation` and opens it straight inside
-     * the In-App Workflow Studio (never ejecting the user out of the Workflows app).
-     */
-    public async OnCreated(request: WorkflowDraftRequest): Promise<void> {
-        this.IsSaving = true;
-        this.SaveError = null;
-        this.cdr.markForCheck();
-        try {
-            this.SaveWarning = null;
-            if (request.Mode !== 'blank' && !request.Draft?.tasks.length) {
-                this.SaveError = 'Preview the workflow steps before saving.';
-                return;
-            }
-            const spec = request.Draft ?? { workflowName: request.Name, tasks: [] };
+    private resetStudio(): void {
+        this.NewDraft = null;
+        this.Context = null;
+        this.DraftArtifactID = null;
+        this.AgentManagerOpen = false;
+        this.ChatConversation = null;
+        this.ComposerBrief = null;
+        this.ChatContext = {};
+        this.ClearPending();
+        this.StartPreview = false;
+        this.StudioTab = 'canvas';
+    }
 
-            const op = new WorkflowSaveOperation();
-            const result = await op.Execute(
-                {
-                    spec: {
-                        name: request.Name,
-                        description: request.Description,
-                        status: 'Draft',
-                        graph: { ...spec, workflowName: request.Name },
-                        triggers: [],
-                    },
-                },
-                { provider: this.ProviderToUse, user: this.ProviderToUse.CurrentUser },
-            );
+    private newItem(Name:string): WorkflowListItem {
+        return {ID:'',Name,Status:'Disabled',Description:null,UpdatedAt:null,TriggerSummary:'On Demand'};
+    }
 
-            const output: (WorkflowSaveOutput & { Losses?: SaveAsWorkflowLoss[] }) | undefined = result.Output;
-            const agentID = result.Success && output?.success ? output.agentID : undefined;
-            if (!agentID) {
-                const message = output?.errorMessage ?? result.ErrorMessage ?? 'The workflow could not be saved.';
-                this.SaveError = [message, ...(output?.Losses ?? []).map(loss => loss.Detail)].join(' ');
-                return;
-            }
-
-            this.IsCreating = false;
-            this.SaveWarning = [...(output?.Losses ?? []).map(loss => loss.Detail), ...(output?.unreconciled ?? [])].join(' ') || null;
-            this.pendingWorkflowQueryID = agentID;
-            this.StudioTab = 'canvas';
-            await this.loadData();
-            if (this.ActiveStudioWorkflow) {
-                this.UpdateQueryParams({ workflow: this.ActiveStudioWorkflow.ID, tab: 'canvas' });
-            }
-        } catch (e) {
-            this.SaveError = e instanceof Error ? e.message : String(e);
-        } finally {
-            this.IsSaving = false;
-            this.publishAgentContext();
-            this.cdr.markForCheck();
+    public OnCreated(request:WorkflowDraftRequest): void {
+        this.resetStudio();
+        this.IsCreating = false;
+        this.ActiveStudioWorkflow = this.newItem(request.Name);
+        this.NewDraft = request;
+        if (request.Mode === 'describe') {
+            this.ComposerBrief = request.Description ?? null;
+            void this.ToggleManager();
         }
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    public OnContext(context:WorkflowStudioContext): void {
+        this.Context = context;
+        this.ChatContext = { ...context, Surface:'Workflow Studio', Brief:this.NewDraft?.Description ?? null };
+        if (context.ArtifactID && !this.ActiveStudioWorkflow?.ID) {
+            this.UpdateQueryParams({draft:context.ArtifactID,workflow:null,tab:'canvas'});
+        }
+        this.cdr.markForCheck();
+    }
+
+    public async ToggleManager(): Promise<void> {
+        this.AgentManagerOpen = !this.AgentManagerOpen;
+        if (!this.AgentManagerOpen || this.AgentManagerID) return;
+        this.ManagerError = '';
+        try {
+            const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView<Pick<MJAIAgentEntity,'ID'>>({
+                EntityName:'MJ: AI Agents', ExtraFilter:"Name='Agent Manager' AND Status='Active'", Fields:['ID'], ResultType:'simple'
+            });
+            if (!result.Success || result.Results.length !== 1) throw new Error(result.ErrorMessage || 'Agent Manager is unavailable.');
+            this.AgentManagerID = result.Results[0].ID;
+        } catch (e) {
+            this.ManagerError = e instanceof Error ? e.message : String(e);
+        } finally { this.cdr.markForCheck(); }
+    }
+
+    public ChatCreated(event:{conversation:MJConversationEntity; pendingMessage?:string; pendingAttachments?:PendingAttachment[]}): void {
+        const version = this.Context?.VersionID;
+        this.ChatAttachments = [...(event.pendingAttachments ?? [])];
+        if (version && !this.ChatAttachments.some(a => UUIDsEqual(a.artifactVersionId,version))) {
+            this.ChatAttachments.push({id:version,file:null,dataUrl:'',mimeType:'application/json',fileName:this.ActiveStudioWorkflow?.Name ?? 'Workflow',
+                sizeBytes:0,source:'artifact',artifactVersionId:version});
+        }
+        this.ChatPendingMessage = event.pendingMessage ?? null;
+        this.ChatConversation = event.conversation;
+        this.cdr.markForCheck();
+    }
+    public ClearPending(): void { this.ChatPendingMessage = null; this.ChatAttachments = null; }
+    public RefreshDraft(): void { void this.studio?.Refresh(); }
+    public ConnectAccount(account:WorkflowAccountBinding): void {
+        const app = this.navigationService.AppManager.GetAppByName('My Connected Accounts');
+        if (app) void this.navigationService.SwitchToApp(app.ID,'Connected Accounts',{typeID:account.TypeID});
+        else this.SaveWarning = 'My Connected Accounts is unavailable.';
+    }
+    public OnPublished(result:WorkflowPublishOutput): void {
+        this.ActiveStudioWorkflow = {...this.newItem(result.Draft.Agent.Name),ID:result.AgentID};
+        this.NewDraft = null;
+        this.UpdateQueryParams({workflow:result.AgentID,draft:null,tab:'canvas'});
+        void this.loadData();
     }
 
     /** Opens a saved workflow inside the In-App Studio with full query-param persistence. */
     public OnOpenWorkflow(item: WorkflowListItem): void {
+        this.resetStudio();
         this.IsCreating = false;
         this.SaveWarning = null;
         this.ActiveStudioWorkflow = item;
         this.StudioTab = 'canvas';
         this.StudioRuns = [];
         this.SelectedStudioRunID = null;
-        this.UpdateQueryParams({ workflow: item.ID, tab: 'canvas' });
+        this.UpdateQueryParams({ workflow: item.ID, draft:null, tab: 'canvas' });
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
     public OnBackToCatalog(): void {
+        this.resetStudio();
         this.SaveWarning = null;
         this.ActiveStudioWorkflow = null;
         this.StudioRuns = [];
         this.SelectedStudioRunID = null;
-        this.UpdateQueryParams({ workflow: null, tab: null });
+        this.UpdateQueryParams({ workflow: null, draft: null, tab: null });
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
@@ -544,13 +612,23 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     /** Launches the workflow runner modal (`AITestHarnessDialogService` in workflow Run mode). */
     public OnRunWorkflow(item: WorkflowListItem, event?: Event): void {
         event?.stopPropagation();
-        this.testHarnessDialog.OpenForAgent(item.ID, this.viewContainerRef, { initialDebugMode: false });
+        this.RunPublished(item.ID);
     }
 
-    /** Launches the workflow debugger modal (`AITestHarnessDialogService` in Debug / Start-Paused mode). */
+    /** Catalog previews always use the version-bound, non-dispatching interpreter. */
     public OnDebugWorkflow(item: WorkflowListItem, event?: Event): void {
         event?.stopPropagation();
-        this.testHarnessDialog.OpenForAgent(item.ID, this.viewContainerRef, { initialDebugMode: true });
+        if (this.studio && UUIDsEqual(item.ID,this.ActiveStudioWorkflow?.ID)) {
+            this.OnSelectStudioTab('canvas');
+            void this.studio.Preview();
+        } else {
+            this.OnOpenWorkflow(item);
+            this.StartPreview = true;
+        }
+    }
+
+    public RunPublished(id:string): void {
+        this.testHarnessDialog.OpenForAgent(id,this.viewContainerRef,{initialDebugMode:false});
     }
 
     public OnSelectStudioRun(runID: string): void {
@@ -606,8 +684,8 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         }
     }
 
-    /** Handles record navigation requested by `<mj-agent-invocations>` in the Triggers tab. */
-    public OnOpenInvocationRecord(event: AgentInvocationOpenRequestedEventArgs): void {
+    /** The studio emits record intents, Explorer owns navigation. */
+    public OnOpenInvocationRecord(event: {EntityName:string;RecordID:string}): void {
         const entityInfo = this.ProviderToUse.EntityByName(event.EntityName);
         if (!entityInfo) return;
         this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromURLSegment(entityInfo, event.RecordID));
@@ -625,6 +703,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
             IsCreating: this.IsCreating,
             IsSaving: this.IsSaving,
             SaveError: this.SaveError,
+            ArtifactID:this.Context?.ArtifactID ?? null,
             ActiveStudioWorkflowID: this.ActiveStudioWorkflow?.ID ?? null,
             ActiveStudioWorkflowName: this.ActiveStudioWorkflow?.Name ?? null,
             StudioTab: this.ActiveStudioWorkflow ? this.StudioTab : null,

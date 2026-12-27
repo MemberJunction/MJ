@@ -47,7 +47,7 @@ export interface WorkflowPreviewRuntime {
     ) => Promise<{ Result: WorkflowObject; CostUSD: number }>;
 }
 
-type Result = Pick<WorkflowPreviewTrace, 'Result' | 'Status' | 'Message' | 'CanPin' | 'CostUSD'>;
+type Result = Pick<WorkflowPreviewTrace, 'Result' | 'Status' | 'Message' | 'CanPin' | 'CostUSD' | 'ResolvedInputs'>;
 type LoopNode = TaskGraphSpecNode<'ForEach'> | TaskGraphSpecNode<'While'>;
 type Frame = {
     graph: TaskGraphSpec;
@@ -430,7 +430,7 @@ class PreviewRun {
         if (read && adapter && this.options.AuthorizedReadStepIDs?.includes(key)) {
             return { Status: 'Completed', Result: await adapter(resolved) };
         }
-        return { Status: 'Simulated', Message: 'Would run ' + name + ' with resolved inputs: ' + Object.keys(resolved).join(', ') };
+        return { Status: 'Simulated', ResolvedInputs: resolved, Message: 'Would run ' + name + ' with resolved inputs: ' + Object.keys(resolved).join(', ') };
     }
 
     private async ai(frame: Frame, node: TaskGraphSpecNode, input: WorkflowObject): Promise<Result> {

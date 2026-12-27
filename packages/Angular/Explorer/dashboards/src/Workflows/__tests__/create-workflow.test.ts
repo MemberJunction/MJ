@@ -143,8 +143,9 @@ describe('promotable runs', () => {
 });
 
 describe('Workflow Studio bindings', () => {
-    it('refreshes the catalog on the Flow editor save event', () => {
-        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).toContain('(FlowSaved)="loadData()"');
+    it('refreshes the catalog on draft publication', () => {
+        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).toContain('(DraftPublished)="OnPublished($event)"');
+        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).not.toContain('<mj-flow-agent-editor');
     });
 
     it('requires the Execute Agent binding and invocation on the same parameter owner', () => {

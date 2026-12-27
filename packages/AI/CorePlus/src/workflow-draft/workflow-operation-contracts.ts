@@ -84,6 +84,8 @@ export interface WorkflowPreviewTrace {
     Result?: WorkflowObject;
     CostUSD?: number;
     CanPin?: boolean;
+    /** Simulated action inputs, resolved only against the caller's preview payload and fixtures. */
+    ResolvedInputs?: WorkflowObject;
     VirtualTimeMS?: number;
 }
 export interface WorkflowPreviewOutput {

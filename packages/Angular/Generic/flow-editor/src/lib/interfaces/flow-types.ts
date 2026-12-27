@@ -95,6 +95,7 @@ export interface FlowNode {
   Selected?: boolean;
   Locked?: boolean;
   IsStartNode?: boolean;
+  AgentPresent?: boolean;
   /** Breakpoint armed on this step (solid red for single-run, hollow ring for remembered). */
   Breakpoint?: FlowNodeBreakpointKind | null;
   /** Live runner progress message (from `NodeProgress` frames). */

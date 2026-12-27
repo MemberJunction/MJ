@@ -530,12 +530,12 @@
 
 .wf-studio-body {
   height: 100%;
-  min-height: 540px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.wf-studio-body mj-flow-agent-editor {
+.wf-studio-workspace {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -655,3 +655,44 @@
     padding-bottom: 88px;
   }
 }
+
+.wf-manager {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--mj-bg-surface);
+  animation: wf-slide-in 180ms ease-out;
+}
+.wf-manager header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--mj-space-3);
+  color: var(--mj-text-primary);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+.wf-manager mj-conversation-chat-area { display: flex; flex: 1; min-height: 0; }
+@keyframes wf-slide-in { from { transform: translateX(12%); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .wf-manager { animation: none; } }
+.wf-recipes { padding: var(--mj-space-4) var(--mj-space-5); color: var(--mj-text-primary); }
+.wf-recipe-title { font-weight: var(--mj-font-semibold); }
+.wf-recipe-title small { margin-inline-start: var(--mj-space-2); color: var(--mj-text-secondary); font-weight: normal; }
+.wf-recipe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--mj-space-3); margin-top: var(--mj-space-3); }
+.wf-recipe-grid button {
+  display: grid;
+  gap: var(--mj-space-2);
+  text-align: start;
+  align-content: start;
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-subtle);
+  border-radius: var(--mj-radius-lg);
+  padding: var(--mj-space-3);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--mj-text-sm);
+  line-height: 1.5;
+}
+.wf-recipe-grid button:hover { border-color: var(--mj-brand-primary); background: var(--mj-bg-surface-hover); }
+.wf-recipe-grid strong { color: var(--mj-text-primary); }
+.wf-recipe-grid i { color: var(--mj-brand-primary); margin-inline-end: var(--mj-space-1); }

@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Subject } from 'rxjs';
+import { TestBed } from '@angular/core/testing';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { WorkflowStudioComponent } from './workflow-studio.component';
+import { WorkflowStudioModule } from './workflow-studio.module';
+import { WorkflowStudioSessionService } from './workflow-studio-session.service';
+
+function setup() {
+    const remote = new Subject<string>();
+    const peers = new Subject<{IsAgent:boolean; AgentLocation:{Domain:string; StepID:string}}[]>();
+    const room = {
+        Connect:vi.fn().mockResolvedValue(undefined), SetContent:vi.fn(), SetActiveBlock:vi.fn(), Destroy:vi.fn(),
+        AdoptOutOfBandCommittedContent:vi.fn(), CollaboratorsChanged$:peers, RemoteContent$:remote,
+        VersionSaved$:new Subject(), MergeConflict$:new Subject()
+    };
+    const draft = CreateWorkflowDraft({ Name:'ICF' });
+    draft.StepsByID = { brief:{StepType:'Prompt', Name:'Brief', StartingStep:true}, review:{StepType:'Human',Name:'Claire Dubois',StartingStep:false} };
+    draft.PathsByID = {path:{ OriginStepID:'brief',DestinationStepID:'review',Sequence:0,Priority:0 }};
+    const version = {VersionID:'v1', Number:1, Draft:draft, Published:false, AgentID:null};
+    const approval = { ArtifactID:'icf', ArtifactVersionID:'v1', ContentHash:'hash', LiveFingerprint:null, CanPublish:true, Drift:[], Diagnostics:[], Diff:[] };
+    const session = {
+        Prompts:vi.fn().mockResolvedValue([]), Room:vi.fn().mockReturnValue(room), Latest:vi.fn().mockResolvedValue(version),
+        PreparePublish:vi.fn().mockResolvedValue(approval), Publish:vi.fn().mockResolvedValue({...approval,AgentID:'agent',Draft:draft}),
+        Save:vi.fn().mockResolvedValue(version), Preview:vi.fn()
+    };
+    TestBed.configureTestingModule({imports:[WorkflowStudioModule]});
+    TestBed.overrideComponent(WorkflowStudioComponent,{ set:{ providers:[{provide:WorkflowStudioSessionService,useValue:session}]}});
+    const fixture = TestBed.createComponent(WorkflowStudioComponent);
+    fixture.componentRef.setInput('Provider',CreateFakeProvider());
+    fixture.componentRef.setInput('ArtifactID','icf');
+    const component = fixture.componentInstance;
+    const root: HTMLElement = fixture.nativeElement;
+    const click = (label:string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent.trim() === label)!.click();
+    fixture.detectChanges();
+    return {fixture, component, root, click, session, approval, remote, peers, draft:structuredClone(draft)};
+}
+
+describe('Workflow Studio', () => {
+    it('mounts both DOM widgets, updates a step and switches modes', async () => {
+        const {fixture,component,root,click} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(""));
+        await fixture.whenStable();
+        component.SelectStep('brief');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        click('Configure');
+        const field = root.querySelector<HTMLInputElement>('[aria-label="Step name"]')!;
+        field.value = 'ICF brief';
+        field.dispatchEvent(new Event('change'));
+        expect(component.Document?.StepsByID.brief.Name).toBe('ICF brief');
+        click('Pro Mode');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.textContent).toContain('Version Diff');
+        component.SelectPath('path');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.textContent).toContain('Add rule');
+        expect(root.textContent).not.toContain('Pinned Sample Data');
+    });
+    it('requests consent before sending a budget and pins the output', async () => {
+        const {fixture,component,root,click,session} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(""));
+        await fixture.whenStable();
+        const output = {Status:'NeedsAIConsent',UnpinnedAIStepIDs:['brief'],Trace:[],EstimatedCostUSD:0.02,ActualCostUSD:0};
+        session.Preview.mockResolvedValueOnce(output).mockResolvedValue({...output,Status:'Completed',Trace:[{StepID:'brief',Status:'Completed',Kind:'Prompt',Result:{Name:'ICF'}}]});
+        await component.Preview();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.textContent).toContain('Preview simulates changes');
+        expect(session.Preview.mock.calls[0][0].AllowAIExecution).toBe(false);
+        click('Run with AI Budget');
+        await vi.waitFor(() => expect(component.Busy).toBe(""));
+        await fixture.whenStable();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(session.Preview.mock.calls[1][0]).toMatchObject({AllowAIExecution:true,MaxBudgetUSD:0.02});
+        click('Pin Output');
+        expect(component.Badges.brief).toBe('pinned');
+        await component.Preview();
+        expect(session.Preview.mock.calls[2][0]).toMatchObject({AllowAIExecution:false,Fixtures:{brief:{Name:'ICF'}}});
+    });
+    it('integrates consecutive Agent Manager edits, exposes presence and prompts for overlapping edits', async () => {
+        const {component, remote, peers, draft, fixture} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        peers.next([{IsAgent:true,AgentLocation:{Domain:'workflow',StepID:'brief'}}]);
+        expect(component.Presence).toBe('brief');
+        component.Rename('ICF Morning');
+        for (const name of ['ICF overview','ICF brief']) {
+            draft.StepsByID.brief.Name = name;
+            draft.Revision++;
+            remote.next(JSON.stringify(draft));
+            expect(component.Conflict).toBeNull();
+            expect(component.Document?.Agent.Name).toBe('ICF Morning');
+            expect(component.Document?.StepsByID.brief.Name).toBe(name);
+        }
+        draft.Agent.Name = 'ICF inquiries';
+        remote.next(JSON.stringify(draft));
+        expect(component.CanWrite).toBe(false);
+        expect(component.Conflict).toBeTruthy();
+        component.Resolve(true);
+        expect(component.Document?.Agent.Name).toBe('ICF inquiries');
+        fixture.destroy();
+        peers.next([]);
+        expect(component.Presence).toBe('brief');
+    });
+    it('publishes only the reviewed hash and refuses live drift', async () => {
+        const {fixture,component,session,approval,root} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(""));
+        await fixture.whenStable();
+        session.PreparePublish.mockResolvedValueOnce({...approval,Drift:[{Section:'Agent',Key:'Name',Kind:'Changed'}]});
+        await component.Prepare();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.textContent).toContain('live workflow changed');
+        await component.Publish();
+        expect(session.Publish).not.toHaveBeenCalled();
+        component.Approval = null;
+        await component.Prepare();
+        await component.Publish();
+        expect(session.Publish).toHaveBeenCalledWith({ArtifactID:'icf',ArtifactVersionID:'v1',ContentHash:'hash',LiveFingerprint:null});
+    });
+});

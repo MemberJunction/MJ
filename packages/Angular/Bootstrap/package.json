@@ -46,6 +46,7 @@
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/ng-artifacts": "6.3.0-edge.7",
+    "@memberjunction/ng-workflow-studio": "6.3.0-edge.7",
     "@memberjunction/ng-auth-services": "6.3.0-edge.7",
     "@memberjunction/ng-base-forms": "6.3.0-edge.7",
     "@memberjunction/ng-clustering": "6.3.0-edge.7",

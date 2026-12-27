@@ -85,8 +85,12 @@ describe('Workflow Blueprint SVG, Spark-Barcode & Waterfall Helpers', () => {
         }
     });
 
-    it('wires Run and Debug actions in Studio, Blueprint Cards, and Ops Table without redundant Advanced Record button', () => {
+    it('wires Run live and Preview actions in Studio, Blueprint Cards, and Ops Table without redundant Advanced Record button', () => {
         const html = fs.readFileSync(DASHBOARD_HTML, 'utf-8');
+        expect(html).toContain('<mj-workflow-studio');
+        expect(html).toContain('<mj-conversation-chat-area');
+        expect(html).toContain('[AllowedAgentIDs]="AgentManagerID ? [AgentManagerID] : null"');
+        expect(html).not.toContain('<mj-flow-agent-editor');
         expect(html).not.toContain('Advanced Record');
         expect(html).toContain('<article class="wf-bp-card"');
         expect((html.match(/OnRunWorkflow\(/g) ?? []).length).toBeGreaterThanOrEqual(3);

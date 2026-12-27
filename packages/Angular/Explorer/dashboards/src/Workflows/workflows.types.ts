@@ -45,8 +45,8 @@ export const WORKFLOW_START_OPTIONS: readonly WorkflowStartOption[] = [
         Mode: 'describe',
         Icon: 'fa-solid fa-wand-magic-sparkles',
         Title: 'Describe it',
-        Blurb: 'Say what you want done. We draft the steps; you refine them on the canvas.',
-        Meta: 'Nothing is saved until you approve it.',
+        Blurb: 'Ask Agent Manager to draft steps from a brief.',
+        Meta: 'Nothing is saved to the live workflow until you publish.',
     },
     {
         Mode: 'past-run',
@@ -71,32 +71,20 @@ export type WorkflowStarterRecipe = {
 
 export const WORKFLOW_STARTER_RECIPES: readonly WorkflowStarterRecipe[] = [
     {
-        ID: 'support-digest',
-        Label: 'Weekly Support Digest',
-        Icon: 'fa-solid fa-inbox',
-        Name: 'Weekly Support Digest',
-        Prompt: 'Pull the last 7 days of support tickets, cluster the top recurring themes with an AI step, ask a team lead to review via a person step, and send the summary email.',
+        ID: 'brief', Label: 'Morning brief', Icon: 'fa-solid fa-mug-hot', Name: 'ICF morning brief',
+        Prompt: 'Every weekday at 8:00 AM, summarize ICF member inquiries into a Slack brief for Claire Dubois.',
     },
     {
-        ID: 'invoice-approval',
-        Label: 'Invoice Approval',
-        Icon: 'fa-solid fa-file-invoice-dollar',
-        Name: 'Invoice Approval Pipeline',
-        Prompt: 'Extract vendor and line items from an incoming invoice, verify amounts against purchase orders, route invoices over $5,000 to a finance manager person step, and post approved entries to accounting.',
+        ID: 'grants', Label: 'Grant review', Icon: 'fa-solid fa-file-signature', Name: 'ICF grant review',
+        Prompt: "When a new ICF Grant Proposal is submitted, score fit and route for Claire Dubois's approval.",
     },
     {
-        ID: 'lead-enrichment',
-        Label: 'Lead Enrichment',
-        Icon: 'fa-solid fa-user-plus',
-        Name: 'Lead Enrichment & Routing',
-        Prompt: 'Enrich new inbound leads with company profile details, score fit against our ideal customer rubric, and route high-priority leads to the territory owner while archiving low-fit entries.',
+        ID: 'invoice', Label: 'Donor follow-up', Icon: 'fa-solid fa-file-invoice-dollar', Name: 'ICF donor follow-up',
+        Prompt: 'When an ICF VIP donor invoice goes overdue, draft a personalized follow-up for Claire Dubois to review.',
     },
     {
-        ID: 'incident-triage',
-        Label: 'Incident Triage',
-        Icon: 'fa-solid fa-shield-halved',
-        Name: 'Incident Triage & Escalation',
-        Prompt: 'Collect recent error logs, classify severity and root-cause hypothesis, page on-call for critical issues after a quick person verification step, and open a tracked follow-up item.',
+        ID: 'renewals', Label: 'Membership renewal', Icon: 'fa-solid fa-address-card', Name: 'ICF membership renewal',
+        Prompt: 'Every Monday, list International Coffee Federation memberships expiring this month and ask Claire Dubois to review reminders.',
     },
 ] as const;
 
