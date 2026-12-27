@@ -167,7 +167,7 @@ Reproducible live capture script committed at [`scripts/capture-s16-proofs.mjs`]
 ### Launch Commands
 ```bash
 # Terminal 1 — MJAPI on :4085
-set -a && source /Users/amith/mj-envs/swf-ux-l0-l5-20261222/.env && set +a
+set -a && source <env-dir>/.env && set +a
 GRAPHQL_PORT=4085 MJAPI_PUBLIC_URL=http://localhost:4085 pnpm run start:api
 
 # Terminal 2 — Angular MJExplorer on :4285

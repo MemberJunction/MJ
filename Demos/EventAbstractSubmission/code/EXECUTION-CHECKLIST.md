@@ -80,11 +80,11 @@
 
 ```bash
 # Build UI package
-cd /Users/amith/Dropbox/develop/Mac/MJ/Demos/EventAbstractSubmission/code/UI
+cd <repo-root>/Demos/EventAbstractSubmission/code/UI
 npm run build
 
 # Build MJExplorer
-cd /Users/amith/Dropbox/develop/Mac/MJ/packages/Angular/Explorer
+cd <repo-root>/packages/Angular/Explorer
 npm run build
 ```
 

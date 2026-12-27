@@ -228,7 +228,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: GOOGLE_TYPE_ID,
                 Type: 'Google Workspace',
                 Status: 'Expired',
-                ExternalEmail: 'amith@gmail.com',
+                ExternalEmail: 'claire.personal@example.com',
                 Label: 'Personal Gmail',
                 LastError: 'Refresh token revoked',
             } as MJUserConnectedAccountEntity,
@@ -333,7 +333,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: '',
                 Type: 'Google',
                 Status: 'Revoked',
-                ExternalEmail: 'amith@gmail.com',
+                ExternalEmail: 'claire.personal@example.com',
             } as MJUserConnectedAccountEntity,
             {
                 ID: 'acct-slack-disc-disabled',

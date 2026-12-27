@@ -199,7 +199,7 @@ This ensures both queries use consistent filtering logic.
 To test the new implementation:
 
 ```bash
-cd /Users/jordanfanapour/Documents/GitHub/MJ/Demos/AssociationDB
+cd <repo-root>/Demos/AssociationDB
 
 # Make sure config uses Gemini Flash (not GPT-5) with sufficient tokens
 # {

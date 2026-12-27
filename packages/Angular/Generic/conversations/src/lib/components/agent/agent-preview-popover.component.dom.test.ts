@@ -94,7 +94,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
           AccountID: 'acct-google',
           ProviderName: 'Google Workspace',
           AccountLabel: null,
-          IdentitySummary: 'amith@gmail.com',
+          IdentitySummary: 'claire.personal@example.com',
           IconClass: 'fa-brands fa-google',
           LogoURL: null,
           BindingStatus: 'not-bound',
@@ -273,7 +273,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
               TypeID: GOOGLE_TYPE_ID,
               Type: 'Google Workspace',
               Label: null,
-              ExternalEmail: 'amith@gmail.com',
+              ExternalEmail: 'claire.personal@example.com',
               Status: 'Connected',
             },
           ];
