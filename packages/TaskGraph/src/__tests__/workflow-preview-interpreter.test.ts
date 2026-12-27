@@ -80,7 +80,7 @@ describe('isolated preview', () => {
     });
     it('tracks actual cost and enforces an explicit budget', async () => {
         const RunAI = call();
-        const runner = preview({ RunAI });
+        const runner = preview({ RunAI, EstimateUSD: () => 0.02 });
         expect((await runner.Preview(flow(prompt), { AllowAIExecution: true })).Status).toBe('BudgetExceeded');
         const result = await runner.Preview(flow(prompt), { AllowAIExecution: true, MaxBudgetUSD: 1 });
         expect(result.Trace[0]?.CanPin).toBe(true);
@@ -108,7 +108,7 @@ describe('isolated preview', () => {
     it('does not replay a paid AI step just to advance the cursor', async () => {
         const RunAI = call();
         const opts = { StepThrough: true, ThroughStep: 2, AllowAIExecution: true, MaxBudgetUSD: 1 };
-        const runner = preview({ RunAI });
+        const runner = preview({ RunAI, EstimateUSD: () => 0.02 });
         expect((await runner.Preview(flow(prompt, action), opts)).Status).toBe('NeedsInput');
         expect((await runner.Preview(flow(prompt, action), { ...opts, Fixtures: { s0: { cup: 1 } } })).Status).toBe('Completed');
         expect(RunAI).not.toHaveBeenCalled();
@@ -149,7 +149,7 @@ describe('isolated preview', () => {
             PromptID: 'ICF',
             Configuration: { condition: 'payload.more', maxIterations: 2 },
         });
-        const runner = preview({ RunAI });
+        const runner = preview({ RunAI, EstimateUSD: () => 0.02 });
         expect((await runner.Preview(spec)).Status).toBe('NeedsAIConsent');
         expect((await runner.Preview(spec, { Fixtures: { s0: { more: false } } })).Status).toBe('Completed');
         expect(RunAI).not.toHaveBeenCalled();

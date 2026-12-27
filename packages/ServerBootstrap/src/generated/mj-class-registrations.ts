@@ -1804,7 +1804,7 @@ import {
     XmlExtractor,
 } from '@memberjunction/content-pipeline';
 
-// @memberjunction/task-graph (21 classes)
+// @memberjunction/task-graph (22 classes)
 import {
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -1825,6 +1825,7 @@ import {
     WorkflowPreparePublishServerOperation,
     WorkflowPreviewServerOperation,
     WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
@@ -3972,6 +3973,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkflowPreparePublishServerOperation,
     WorkflowPreviewServerOperation,
     WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
     AudioArtifactPreviewer,
@@ -4051,11 +4053,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
-    MJAIBridgeProviderEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
@@ -4255,11 +4257,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
     IntegrationTestDriver,
-    AssignLearningPathAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    AssignLearningPathAction,
     AuthorizationHeldPredicate,
     GetTourProgressAction,
     HasRecordsPredicate,
@@ -4459,11 +4461,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PasswordStrengthAction,
     PerplexitySearchAction,
     PostalCodeLookupAction,
-    PrepareOutboundCallBriefAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
@@ -4663,11 +4665,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
     MessagingAppsGetStatusOperationServer,
-    MessagingAppsSaveOperationServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
     PublishPageAction,
     RateLimitMiddleware,
@@ -4717,7 +4719,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2028;
+export const CLASS_REGISTRATIONS_COUNT = 2029;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

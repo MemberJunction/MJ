@@ -22,7 +22,7 @@
       <label for="cw-name">
         Name <span class="cw-label-hint">— you can change this later</span>
       </label>
-      <input id="cw-name" type="text" [(ngModel)]="WorkflowName" placeholder="ICF morning brief" />
+      <input id="cw-name" type="text" [(ngModel)]="WorkflowName" placeholder="Morning brief" />
     </div>
 
     @switch (SelectedMode) {
@@ -52,7 +52,7 @@
             id="cw-description"
             rows="4"
             [ngModel]="Description" (ngModelChange)="Description = $event; RecipeFields = []"
-            placeholder="Every weekday at 8 AM, summarize ICF member inquiries for Claire Dubois."></textarea>
+            placeholder="Every weekday at 8 AM, summarize member inquiries for the Operations Team."></textarea>
         </div>
 
         <p>Agent Manager opens beside your draft. Review the brief and send it in chat to build your steps.</p>

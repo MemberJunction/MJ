@@ -4,6 +4,12 @@ CREATE UNIQUE NONCLUSTERED INDEX [UQ_RecordArtifact_WorkflowDraft]
     WHERE [Role] = N'Workflow Draft';
 GO
 
+-- A draft cannot be linked to multiple live agents, even across RLS boundaries.
+CREATE UNIQUE NONCLUSTERED INDEX [UQ_RecordArtifact_WorkflowDraft_Artifact]
+    ON [${flyway:defaultSchema}].[RecordArtifact] ([ArtifactID])
+    WHERE [Role] = N'Workflow Draft';
+GO
+
 
 
 
@@ -60,12 +66,14 @@ GO
 --
 -- Contains CodeGen output for:
 --   - MJ: Entity Index Fields (EntityIndex + EntityIndexField rows for
---     UQ_RecordArtifact_WorkflowDraft)
+--     UQ_RecordArtifact_WorkflowDraft, UQ_RecordArtifact_WorkflowDraft_Artifact)
 --
 -- If the hand-written DDL above changes, re-run CodeGen and replace this
 -- entire generated section.
 -- =============================================================================
-/* SQL text to sync entity indexes (1 added, 0 updated, 0 removed) */
+/* SQL text to sync entity indexes (2 added, 0 updated, 0 removed) */
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '2396855f-e96b-491d-84b7-79c6a919b686', 'E70CB104-6DDB-4590-938B-988D5ECCBA80', 'UQ_RecordArtifact_WorkflowDraft', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([Role]=N''Workflow Draft'')', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E70CB104-6DDB-4590-938B-988D5ECCBA80' AND existing.[Name] = 'UQ_RecordArtifact_WorkflowDraft');
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3f407793-fcae-4dd9-8456-bb3f158ecf74', ei.[ID], '349ac6bb-c74b-4f7e-ad6f-fe31e3812d61', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E70CB104-6DDB-4590-938B-988D5ECCBA80' AND ei.[Name] = 'UQ_RecordArtifact_WorkflowDraft' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '029b00ed-8fe3-44b6-b553-2acbbd1f6e7c', ei.[ID], 'b0dcd9a7-eff1-4c63-8e0c-7ede33aa8ceb', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E70CB104-6DDB-4590-938B-988D5ECCBA80' AND ei.[Name] = 'UQ_RecordArtifact_WorkflowDraft' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fc04338c-6ca6-4253-9d23-5a254c7721cc', 'E70CB104-6DDB-4590-938B-988D5ECCBA80', 'UQ_RecordArtifact_WorkflowDraft_Artifact', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([Role]=N''Workflow Draft'')', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E70CB104-6DDB-4590-938B-988D5ECCBA80' AND existing.[Name] = 'UQ_RecordArtifact_WorkflowDraft_Artifact');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd43e890f-e61f-47fa-8d65-84d2bbaee35b', ei.[ID], '13e09997-ae2f-4678-b659-b02688bcc650', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E70CB104-6DDB-4590-938B-988D5ECCBA80' AND ei.[Name] = 'UQ_RecordArtifact_WorkflowDraft_Artifact' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);

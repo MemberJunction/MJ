@@ -27,6 +27,7 @@ import {
 } from '../TaskLoopExecutor';
 import { BuildConditionContext, DecideGate, EvaluateCondition } from '../condition-gate';
 import { DispatcherConditionEvaluator } from '../DispatcherConditionEvaluator';
+import { CheckPreviewBudget, PreviewBudgetCeilingUSD, PreviewBudgetError, UNKNOWN_PREVIEW_PRICE } from './WorkflowPreviewPricing';
 import { ApplyStepOutputMapping, DeepMergePayload, MergedPayload } from './preview-dispatcher-helpers';
 
 export const WORKFLOW_PREVIEW_DISCLAIMER =
@@ -38,13 +39,15 @@ export interface WorkflowPreviewRuntime {
     /** Individually audited adapters only. There is no general action runner. */
     SafeReads?: ReadonlyMap<string, (input: WorkflowObject) => Promise<WorkflowObject>>;
     ChildFlow?: (name: string, id: string) => AgentSpec | undefined;
-    EstimateUSD?: (node: TaskGraphSpecNode) => number;
+    EstimateUSD?: (node: TaskGraphSpecNode, input: WorkflowObject, step: AgentStep) => number | null | Promise<number | null>;
+    /** Only adapters that reprice the final input and limit the output before dispatch may opt in. */
+    CanLimitOutput?: boolean;
     RunAI?: (
         node: TaskGraphSpecNode,
         input: WorkflowObject,
         remainingUSD: number,
         step: AgentStep
-    ) => Promise<{ Result: WorkflowObject; CostUSD: number }>;
+    ) => Promise<{ Result: WorkflowObject; CostUSD: number | null | undefined }>;
 }
 
 type Result = Pick<WorkflowPreviewTrace, 'Result' | 'Status' | 'Message' | 'CanPin' | 'CostUSD' | 'ResolvedInputs'>;
@@ -109,6 +112,7 @@ class PreviewRun {
         Trace: [],
         Payload: {},
         ActualCostUSD: 0,
+        BudgetCeilingUSD: PreviewBudgetCeilingUSD(),
         EstimatedCostUSD: 0,
         Disclaimer: WORKFLOW_PREVIEW_DISCLAIMER,
         UnpinnedAIStepIDs: [],
@@ -124,16 +128,22 @@ class PreviewRun {
     public async Execute(spec: AgentSpec): Promise<WorkflowPreviewOutput> {
         try {
             const selected = this.options.TestStepID ? selectStep(spec, this.options.TestStepID) : spec;
-            const frame = this.prepare(selected, '', [], 1);
+            CheckPreviewBudget(this.options.MaxBudgetUSD);
+            const frame = await this.prepare(selected, '', [], 1);
+            if (this.result.EstimatedCostUSD == null) this.result.Message = UNKNOWN_PREVIEW_PRICE;
             if (this.result.UnpinnedAIStepIDs.length && this.options.AllowAIExecution !== true) {
                 this.result.Status = 'NeedsAIConsent';
-            } else if (this.result.UnpinnedAIStepIDs.length && this.remaining() < this.result.EstimatedCostUSD) {
-                this.result.Status = 'BudgetExceeded';
+            } else if (this.result.UnpinnedAIStepIDs.length && (
+                this.result.EstimatedCostUSD == null || this.remaining() <= 0 ||
+                (!this.runtime.CanLimitOutput && this.remaining() < this.result.EstimatedCostUSD)
+            )) {
+                throw new PreviewBudgetError(this.result.Message ?? 'Preview budget exhausted.');
             } else {
                 this.result.Payload = await this.run(frame, this.options.Payload ?? {});
             }
         } catch (error) {
-            if (this.result.Status === 'Completed') this.result.Status = 'Failed';
+            if (error instanceof PreviewBudgetError) this.result.Status = 'BudgetExceeded';
+            else if (this.result.Status === 'Completed') this.result.Status = 'Failed';
             this.result.Message = error instanceof Error ? error.message : 'Preview failed.';
         }
         return this.result;
@@ -154,7 +164,7 @@ class PreviewRun {
         return Array.isArray(list) ? Math.min(limit, list.length) : limit;
     }
 
-    private prepare(spec: AgentSpec, prefix: string, ancestors: string[], passes: number): Frame {
+    private async prepare(spec: AgentSpec, prefix: string, ancestors: string[], passes: number): Promise<Frame> {
         let graph: TaskGraphSpec;
         try {
             graph = CompileWorkflowSpec(spec, this.runtime.Names, true);
@@ -173,12 +183,16 @@ class PreviewRun {
             const count = passes * this.calls(node);
             if (isAI(node)) {
                 this.result.UnpinnedAIStepIDs.push(key);
-                this.result.EstimatedCostUSD += count * this.estimate(node);
+                const step = steps.get(WorkflowKey(node.tempId));
+                if (!step) throw new Error('Unknown workflow step.');
+                const estimate = await this.estimate(this.aiNode(node), this.options.Payload ?? {}, step);
+                if (estimate == null) this.result.EstimatedCostUSD = null;
+                else if (this.result.EstimatedCostUSD != null) this.result.EstimatedCostUSD += count * estimate;
             }
             const name = childName(node);
             const id = name && steps.get(WorkflowKey(node.tempId))?.SubAgentID;
             const child = id && !chain.includes(name) && this.runtime.ChildFlow?.(name, id);
-            if (child) children.set(node.tempId, this.prepare(child, key + '/', chain, count));
+            if (child) children.set(node.tempId, await this.prepare(child, key + '/', chain, count));
         }
         return {
             steps,
@@ -202,9 +216,15 @@ class PreviewRun {
         return raw;
     }
 
-    private estimate(node: TaskGraphSpecNode): number {
-        // A provisional one-cent estimate per prompt when a provider has no pricing estimate.
-        const estimate = this.runtime.EstimateUSD?.(node) ?? 0.01;
+    private aiNode(node: TaskGraphSpecNode): TaskGraphSpecNode {
+        if (!isLoop(node) || !node.configuration.prompt) return node;
+        const { name, templateParameters } = node.configuration.prompt;
+        return { ...node, kind: 'Prompt', configuration: { promptName: name, templateParameters } };
+    }
+
+    private async estimate(node: TaskGraphSpecNode, input: WorkflowObject, step: AgentStep): Promise<number | null> {
+        const estimate = await this.runtime.EstimateUSD?.(node, input, step);
+        if (estimate == null) return null;
         if (!Number.isFinite(estimate) || estimate < 0) throw new Error('Invalid preview price estimate.');
         return estimate;
     }
@@ -442,12 +462,15 @@ class PreviewRun {
         }
         if (this.options.AllowAIExecution !== true || !this.runtime.RunAI)
             return { Status: 'Unsupported', Message: 'AI preview unavailable.' };
-        if (this.remaining() < this.estimate(node) || this.remaining() <= 0) {
-            this.result.Status = 'BudgetExceeded';
-            throw new Error('Preview budget exhausted.');
+        const remaining = this.remaining();
+        const step = stepFor(frame, node);
+        if (remaining <= 0) throw new PreviewBudgetError('Preview budget exhausted.');
+        if (!this.runtime.CanLimitOutput) {
+            const estimate = await this.estimate(node, input, step);
+            if (estimate == null || remaining < estimate) throw new PreviewBudgetError('Preview budget exhausted.');
         }
-        const output = await this.runtime.RunAI(node, input, this.remaining(), stepFor(frame, node));
-        if (!Number.isFinite(output.CostUSD) || output.CostUSD < 0) throw new Error('Missing AI cost.');
+        const output = await this.runtime.RunAI(node, input, remaining, step);
+        if (output.CostUSD == null || !Number.isFinite(output.CostUSD) || output.CostUSD < 0) throw new Error('Missing AI cost.');
         this.result.ActualCostUSD += output.CostUSD;
         if (this.remaining() < 0) this.result.Status = 'BudgetExceeded';
         return { Status: 'Completed', ...output, CanPin: true };
@@ -508,16 +531,7 @@ class PreviewRun {
                     );
             }
             return { Status: 'Simulated', Result: payload };
-        } else if (op.prompt)
-            result = await this.ai(
-                frame,
-                {
-                    ...node,
-                    kind: 'Prompt',
-                    configuration: { promptName: op.prompt.name, templateParameters: op.prompt.templateParameters },
-                },
-                input
-            );
+        } else if (op.prompt) result = await this.ai(frame, this.aiNode(node), input);
         else if (op.subAgent) result = await this.child(frame, node, input);
         else if ('enqueue' in op && op.enqueue) result = { Status: 'Simulated', Message: 'Would enqueue.' };
         else result = { Status: 'Unsupported' };

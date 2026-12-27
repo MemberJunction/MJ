@@ -71,20 +71,20 @@ export type WorkflowStarterRecipe = {
 
 export const WORKFLOW_STARTER_RECIPES: readonly WorkflowStarterRecipe[] = [
     {
-        ID: 'brief', Label: 'Morning brief', Icon: 'fa-solid fa-mug-hot', Name: 'ICF morning brief',
-        Prompt: 'Every weekday at 8:00 AM, summarize ICF member inquiries into a Slack brief for Claire Dubois.',
+        ID: 'brief', Label: 'Morning brief', Icon: 'fa-solid fa-mug-hot', Name: 'Morning brief',
+        Prompt: 'Every weekday at 8:00 AM, summarize member inquiries into a Slack brief for the Operations Team.',
     },
     {
-        ID: 'grants', Label: 'Grant review', Icon: 'fa-solid fa-file-signature', Name: 'ICF grant review',
-        Prompt: "When a new ICF Grant Proposal is submitted, score fit and route for Claire Dubois's approval.",
+        ID: 'grants', Label: 'Grant review', Icon: 'fa-solid fa-file-signature', Name: 'Grant review',
+        Prompt: "When a new grant proposal is submitted, score its fit and send it to the designated Approver.",
     },
     {
-        ID: 'invoice', Label: 'Donor follow-up', Icon: 'fa-solid fa-file-invoice-dollar', Name: 'ICF donor follow-up',
-        Prompt: 'When an ICF VIP donor invoice goes overdue, draft a personalized follow-up for Claire Dubois to review.',
+        ID: 'invoice', Label: 'Donor follow-up', Icon: 'fa-solid fa-file-invoice-dollar', Name: 'Donor follow-up',
+        Prompt: 'When a donor invoice goes overdue, draft a personalized follow-up for the Finance Team to review.',
     },
     {
-        ID: 'renewals', Label: 'Membership renewal', Icon: 'fa-solid fa-address-card', Name: 'ICF membership renewal',
-        Prompt: 'Every Monday, list International Coffee Federation memberships expiring this month and ask Claire Dubois to review reminders.',
+        ID: 'renewals', Label: 'Membership renewal', Icon: 'fa-solid fa-address-card', Name: 'Membership renewal',
+        Prompt: 'Every Monday, list memberships expiring this month and ask Member Services to review reminders.',
     },
 ] as const;
 

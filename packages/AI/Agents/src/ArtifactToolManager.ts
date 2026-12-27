@@ -44,6 +44,7 @@ import {
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import { WorkflowToolLibrary } from './artifact-tools/WorkflowToolLibrary';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
 import {
@@ -640,6 +641,7 @@ export class ArtifactToolManager {
       }
     }
     if (this.IsWorkspaceEnabled()) {
+      if (this.agentName === 'Agent Manager') names.add('create_workflow_draft');
       names.add('create_artifact');
       names.add('open_artifact');
       names.add('list_workspace_artifacts');
@@ -875,6 +877,7 @@ export class ArtifactToolManager {
   async ExecuteSingleToolCall(call: ArtifactToolCall): Promise<StoredToolResult> {
     const startedAt = Date.now();
 
+    if (call.tool === 'create_workflow_draft') return this.handleWorkflowDraft(call, startedAt);
     if (call.tool === 'create_artifact') {
       return this.handleCreateArtifactTool(call, startedAt);
     }
@@ -2730,6 +2733,39 @@ export class ArtifactToolManager {
       });
     }
     return { operations: ops.length > 0 ? ops : undefined };
+  }
+
+  private async handleWorkflowDraft(call: ArtifactToolCall, startedAt: number): Promise<StoredToolResult> {
+    try {
+      if (!this.IsWorkspaceEnabled()) throw new Error('The artifact workspace is disabled.');
+      const result = await WorkflowToolLibrary.OpenDraft(call.input ?? {}, {
+        contextUser: this.contextUser, provider: this.provider, agentName: this.agentName,
+      });
+      const { ArtifactID, ArtifactVersionID, Draft, VersionNumber } = result;
+      const name = Draft.Agent.Name;
+      const inherited = this.resolveCreationTrust();
+      const previous = [...this.artifacts.values()].find(entry => UUIDsEqual(entry.artifactId, ArtifactID));
+      // fls-guard: OpenDraft checks the caller's access and returns only their authorized version.
+      const content = JSON.stringify(Draft);
+      const alphaId = previous?.alphaId ?? this.RegisterArtifact({
+        name, artifactId: ArtifactID, versionId: ArtifactVersionID, versionNumber: VersionNumber,
+        typeName: 'Workflow', toolLibraryClass: 'WorkflowToolLibrary', mimeType: 'application/json', content, ...inherited,
+      });
+      const entry = this.artifacts.get(alphaId);
+      const summary: GovernedRunArtifactSummary = {
+        ArtifactID, ArtifactVersionID, VersionNumber: VersionNumber ?? 1, Name: name, ArtifactTypeName: 'Workflow',
+        DriverClass: 'WorkflowArtifactViewerPlugin', Operation: call.input?.AgentID ? 'mutated' : 'created',
+      };
+      this.recordTouchedArtifactSummary(summary);
+      GovernedArtifactService.Instance.RecordTouchedArtifact(this.agentRunId ?? this.getAgentRun?.()?.ID, summary);
+      return this.recordToolResult(call, startedAt, {success: true, data: {
+        alphaId, artifactId: ArtifactID, versionId: ArtifactVersionID, title: name, artifactTypeName: 'Workflow',
+        persisted: true, Revision: Draft.Revision, availableTools: entry?.library.GetToolList().map(tool => tool.name),
+      }}, inherited);
+    } catch (error) {
+      return this.recordToolResult(call, startedAt, { success: false, data: null,
+        errorMessage: error instanceof Error ? error.message : 'Unable to open workflow draft.' });
+    }
   }
 
   private async handleCreateArtifactTool(

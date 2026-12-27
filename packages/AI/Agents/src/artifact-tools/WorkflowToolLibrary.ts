@@ -1,4 +1,4 @@
-import { GetGlobalObjectStore, RegisterClass } from '@memberjunction/global';
+import { GetGlobalObjectStore, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BaseArtifactToolLibrary,
@@ -6,6 +6,7 @@ import {
     type ArtifactToolDefinition,
     type ArtifactToolExecutionContext,
     type ArtifactToolResult,
+    type WorkflowOpenDraftInput, type WorkflowOpenDraftOutput,
     type WorkflowPreviewOutput,
 } from '@memberjunction/ai-core-plus';
 import {
@@ -24,6 +25,7 @@ export interface WorkflowToolRequest {
 }
 /** Deliberately has no live execution, consent or publication capability. */
 export interface IWorkflowToolRuntimeHost {
+    OpenDraft(input: WorkflowOpenDraftInput, user: UserInfo, provider: IMetadataProvider): Promise<WorkflowOpenDraftOutput>;
     Diff(request: WorkflowToolRequest): Promise<WorkflowDraftDiff>;
     Preview(request: WorkflowToolRequest): Promise<WorkflowPreviewOutput>;
 }
@@ -87,12 +89,35 @@ const reads = {
 
 @RegisterClass(BaseArtifactToolLibrary, 'WorkflowToolLibrary')
 export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
+    /** Workspace entry point shared by direct library invocation and the session manager.
+     * The tool receives only name or target ID. It cannot choose the actor or bypass publication. */
+    public static async OpenDraft(input: ArtifactToolArgs, context: ArtifactToolExecutionContext): Promise<WorkflowOpenDraftOutput> {
+        const { contextUser, provider, agentName } = context;
+        if (!contextUser?.ID || !provider || agentName !== 'Agent Manager')
+            throw new Error('Only an authenticated Agent Manager workspace can open workflow drafts.');
+        const host = runtimeRegistry().WorkflowToolRuntimeHost;
+        if (!host) throw new Error('Workflow runtime unavailable.');
+        if (Object.keys(input).some(key => key !== 'Name' && key !== 'AgentID'))
+            throw new Error('Supply a workflow Name or an existing AgentID.');
+        if (input.AgentID !== undefined) {
+            if (typeof input.AgentID !== 'string' || !IsValidUUID(input.AgentID)) throw new Error('Invalid workflow AgentID.');
+            return host.OpenDraft({ AgentID: input.AgentID }, contextUser, provider);
+        }
+        if (typeof input.Name !== 'string' || !input.Name.trim()) throw new Error('A workflow Name is required.');
+        return host.OpenDraft({ Name: input.Name.trim() }, contextUser, provider);
+    }
+
     protected override getSubclassToolList(): ArtifactToolDefinition[] {
         const readTools: ArtifactToolDefinition[] = Object.entries(reads).map(([name, description]) => ({
             name,
             description,
             inputSchema: { type: 'object', properties: {} },
         }));
+        readTools.push({
+            name: 'create_workflow_draft',
+            description: 'Create a visible draft with Name or open the shared draft for an existing Flow AgentID.',
+            inputSchema: { type: 'object', properties: { Name: { type: 'string' }, AgentID: { type: 'string' } }, additionalProperties: false },
+        });
         return readTools.concat(
             Object.entries(edits).map(([name, fields]) => {
                 const required = ['ExpectedRevision', ...fields];
@@ -114,6 +139,10 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
     ): Promise<ArtifactToolResult> {
         try {
             if (!context?.contextUser?.ID) throw new Error('Authenticated workflow caller required.');
+            if (name === 'create_workflow_draft') {
+                const opened = await WorkflowToolLibrary.OpenDraft(input, context);
+                return { success: true, data: opened };
+            }
             const draft: WorkflowDraftDocument = JSON.parse(content.toString());
             if (draft.Kind !== 'Flow' || draft.SchemaVersion !== 1) throw new Error('Expected a v1 Flow draft.');
             if (name === 'get_workflow') return { success: true, data: draft };

@@ -1,0 +1,85 @@
+import {
+    CanonicalWorkflowJSON, HasWorkflowDraftSchema,
+    type WorkflowDraftDocument, type WorkflowObject, type WorkflowValue
+} from '@memberjunction/workflow-studio-core';
+
+/** Shared storage boundary for direct version saves, Yjs checkpoints, and incoming updates. */
+export function ParseWorkflowDraftContent(content: string): (WorkflowDraftDocument & WorkflowObject) | null {
+    if (!content?.trimStart().startsWith('{')) return null;
+    try {
+        const draft: WorkflowDraftDocument & WorkflowObject = JSON.parse(content);
+        return HasWorkflowDraftSchema(draft) ? draft : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Minimal Y.Map surface. Both hosts supply their own Yjs constructor to preserve type identity. */
+interface SharedMap {
+    readonly size: number;
+    keys(): IterableIterator<string>;
+    get(key: string): WorkflowMapValue | undefined;
+    set(key: string, value: WorkflowMapValue): void;
+    delete(key: string): void;
+    toJSON(): WorkflowObject;
+}
+export type WorkflowMapValue = WorkflowValue | SharedMap;
+
+function isSharedMap(value: WorkflowMapValue | undefined): value is SharedMap {
+    return !!value && typeof value === 'object' && 'toJSON' in value && typeof value.toJSON === 'function';
+}
+
+/** Root Y.Map with nested maps per collection and per editable step/path. Always serialize from the maps. */
+export const WORKFLOW_DRAFT_MAP = 'workflowDraft';
+
+/** Concurrent authors keep independent revision candidates. The next writer retires all observed candidates. */
+export function ReadWorkflowDraftMap(root: SharedMap): string | null {
+    if (!root.size) return null;
+    const draft = root.toJSON();
+    const candidates = draft.Revision;
+    if (candidates && typeof candidates === 'object' && !Array.isArray(candidates)) {
+        const revisions = Object.values(candidates);
+        if (revisions.length && revisions.every(value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) {
+            draft.Revision = revisions.reduce<number>((highest, value) => Math.max(highest, Number(value)), 0);
+        }
+    }
+    return JSON.stringify(draft);
+}
+
+function updateMap(map: SharedMap, fields: WorkflowObject, createMap: () => SharedMap, depth?: number): void {
+    for (const key of map.keys()) {
+        if (!Object.hasOwn(fields, key)) map.delete(key);
+    }
+    for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined) continue;
+        const previous = map.get(key);
+        const levels = depth ?? collectionDepth(key);
+        if (levels > 0 && value && typeof value === 'object' && !Array.isArray(value)) {
+            const child = isSharedMap(previous) ? previous : createMap();
+            if (previous !== child) map.set(key, child);
+            updateMap(child, value, createMap, levels - 1);
+        } else if (previous === undefined || isSharedMap(previous) || CanonicalWorkflowJSON(previous) !== CanonicalWorkflowJSON(value)) {
+            map.set(key, value);
+        }
+    }
+}
+
+/** Split step and path fields independently. Discriminated unions, bindings, arrays and the base receipt stay atomic. */
+function collectionDepth(key: string): number {
+    if (key === 'StepsByID' || key === 'PathsByID') return 2;
+    if (key === 'Agent' || key === 'Revision' || key.endsWith('ByID') || key === 'FixtureRefsByStepID') return 1;
+    return 0;
+}
+
+/** Apply only changed fields, inside the host's existing Yjs transaction. Never fall back to text for an established workflow. */
+export function WriteWorkflowDraftMap(root: SharedMap, content: string, createMap: () => SharedMap): boolean {
+    const draft = ParseWorkflowDraftContent(content);
+    if (!draft) {
+        if (root.size) throw new Error('Invalid Workflow draft content.');
+        return false;
+    }
+    const fields: WorkflowObject = draft;
+    fields.Revision = { [draft.Revision]: draft.Revision };
+    updateMap(root, fields, createMap);
+    return true;
+}

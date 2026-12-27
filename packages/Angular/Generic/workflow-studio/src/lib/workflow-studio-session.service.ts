@@ -8,6 +8,7 @@ import type {
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { DocumentCollaborationService, type DocumentCollaborationSession } from '@memberjunction/ng-artifacts';
 import type {
+    WorkflowRebaseDraftInput, WorkflowRebaseDraftOutput,
     WorkflowOpenDraftInput, WorkflowOpenDraftOutput, WorkflowPreparePublishInput, WorkflowPreparePublishOutput,
     WorkflowPublishInput, WorkflowPublishOutput, WorkflowPreviewInput, WorkflowPreviewOutput
 } from '@memberjunction/ai-core-plus';
@@ -57,6 +58,9 @@ export class WorkflowStudioSessionService {
     }
     public PreparePublish(input: WorkflowPreparePublishInput): Promise<WorkflowPreparePublishOutput> {
         return this.route<WorkflowPreparePublishInput, WorkflowPreparePublishOutput>('Workflow.PreparePublish', input);
+    }
+    public RebaseDraft(input: WorkflowRebaseDraftInput): Promise<WorkflowRebaseDraftOutput> {
+        return this.route<WorkflowRebaseDraftInput, WorkflowRebaseDraftOutput>('Workflow.RebaseDraft', input);
     }
     public Publish(input: WorkflowPublishInput): Promise<WorkflowPublishOutput> {
         return this.route<WorkflowPublishInput, WorkflowPublishOutput>('Workflow.Publish', input);

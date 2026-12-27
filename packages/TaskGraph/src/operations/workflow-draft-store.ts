@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { DatabaseProviderBase, RunInEntityTransaction, type BaseEntity } from '@memberjunction/core';
+import { DatabaseProviderBase, RunInEntityTransaction, WellKnownUserSource, type UserInfo, type BaseEntity } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
     MJEnvironmentEntityExtended,
@@ -10,7 +10,7 @@ import {
     type MJAIAgentEntity,
 } from '@memberjunction/core-entities';
 import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
-import type { WorkflowOpenDraftOutput } from '@memberjunction/ai-core-plus';
+import { ParseWorkflowDraftContent, type WorkflowOpenDraftOutput } from '@memberjunction/ai-core-plus';
 import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import { AcquireWorkflowTransactionLock } from '../workflow-enrollment-lock';
 import { WorkflowReader } from './workflow-live-state';
@@ -70,10 +70,20 @@ export class WorkflowDraftStore extends WorkflowReader {
         });
     }
 
+    /** Only for the server-maintained link and caller-authorized owned graph rows. */
+    public async SystemWriter(): Promise<UserInfo> {
+        const system = await WellKnownUserSource.Instance.GetSystemUser(this.Provider);
+        if (!system) throw new Error('Workflow system write identity unavailable.');
+        return system;
+    }
+
     public async Link(key: 'ArtifactID' | 'RecordID', id: string): Promise<ServerLink | undefined> {
         requireID(id);
         const column = key === 'ArtifactID' ? 'ArtifactID' : 'LOWER(RecordID)';
-        const rows = await this.Rows<ServerLink>({
+        // fls-guard: the service inspects only IDs, role and pin. The caller must pass the
+        // linked agent check before using the target. A hidden link must never mean "create".
+        const internal = new WorkflowReader(this.Provider, await this.SystemWriter());
+        const rows = await internal.Rows<ServerLink>({
             EntityName: 'MJ: Record Artifacts',
             ResultType: 'entity_object',
             ExtraFilter: "Role='Workflow Draft' AND EntityID=@entity AND " + column + '=@id',
@@ -84,7 +94,7 @@ export class WorkflowDraftStore extends WorkflowReader {
     }
 
     public async Pin(agentID: string, version: WorkflowOpenDraftOutput, existing?: ServerLink): Promise<void> {
-        const link = existing ?? (await this.Provider.GetEntityObject<ServerLink>('MJ: Record Artifacts', this.User));
+        const link = existing ?? (await this.Provider.GetEntityObject<ServerLink>('MJ: Record Artifacts', await this.SystemWriter()));
         if (!existing) {
             link.NewRecord();
             link.EntityID = this.Provider.EntityByName('MJ: AI Agents').ID;
@@ -92,10 +102,10 @@ export class WorkflowDraftStore extends WorkflowReader {
             link.ArtifactID = version.ArtifactID;
             link.Role = 'Workflow Draft';
             link.Sequence = 1;
-            link.LinkedByUserID = this.User.ID;
         }
         if (!UUIDsEqual(link.RecordID, agentID) || !UUIDsEqual(link.ArtifactID, version.ArtifactID))
             throw new Error('Workflow link mismatch.');
+        link.LinkedByUserID = this.User.ID;
         link.PinnedArtifactVersionID = version.ArtifactVersionID;
         await link.RunWithWorkflowDraftRolePrivilege(() => save(link));
     }
@@ -170,8 +180,8 @@ export class WorkflowDraftStore extends WorkflowReader {
 
     private decode(version: MJArtifactVersionEntity): StoredWorkflowDraft {
         if (!version.Content) throw new Error('Missing workflow content.');
-        const Draft: WorkflowDraftDocument = JSON.parse(version.Content);
-        if (Draft.Kind !== 'Flow' || Draft.SchemaVersion !== 1) throw new Error('Unsupported workflow version.');
+        const Draft = ParseWorkflowDraftContent(version.Content);
+        if (!Draft) throw new Error('Invalid or unsupported workflow version.');
         return {
             ArtifactID: version.ArtifactID,
             ArtifactVersionID: version.ID,

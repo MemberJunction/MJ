@@ -23,6 +23,8 @@ export interface WorkflowDraftStep extends WorkflowObject {
     Status?: string;
     ActionID?: string;
     PromptID?: string;
+    /** Inline instructions backed by this step's own prompt. Shared references use PromptID instead. */
+    OwnedPromptID?: string;
     PromptText?: string;
     SubAgentID?: string;
     LoopBodyType?: string | null;

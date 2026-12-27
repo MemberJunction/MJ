@@ -2,7 +2,7 @@ import { BaseRemotableOperation, type IMetadataProvider, type UserInfo } from '@
 import { RegisterClass, UUIDSet, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { AgentSpecSync } from '@memberjunction/ai-agent-manager';
 import { AgentDecisionService, RegisterWorkflowToolRuntimeHost } from '@memberjunction/ai-agents';
-import { AIDecisionParams, AIDecisionRunner, AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIDecisionParams } from '@memberjunction/ai-prompts';
 import {
     AIPromptParams,
     ResolveDecisionState,
@@ -23,9 +23,20 @@ import {
     type WorkflowDraftDocument,
     type WorkflowObject,
 } from '@memberjunction/workflow-studio-core';
+import { WorkflowOpenDraftServerOperation } from '../operations/WorkflowDraftOperations';
 import { WorkflowDraftStore } from '../operations/workflow-draft-store';
 import type { WorkflowCatalog } from '../operations/workflow-live-state';
 import { WorkflowPreviewInterpreter } from './WorkflowPreviewInterpreter';
+import {
+    ConfigurePreviewPrompt,
+    CheckPreviewBudget,
+    PreviewBudgetError,
+    PreviewDecisionRunner,
+    PreviewPromptRunner,
+    PricePreviewRequest,
+    UNKNOWN_PREVIEW_PRICE,
+    type PreviewAIRequest,
+} from './WorkflowPreviewPricing';
 
 // Bind built-in prompts by their seeded IDs. An identically named prompt cannot replace either.
 const INLINE_PREVIEW_PROMPT_ID = 'B2219A43-3DD7-4977-9A44-7351B54EFA94';
@@ -35,13 +46,62 @@ const DEFAULT_DECISION_PROMPT_ID = '8D3B91E7-D840-4B1B-B7F0-EDB0C77BE6CB';
 class PreviewAI {
     public constructor(private readonly store: WorkflowDraftStore) {}
 
-    public async Run(node: TaskGraphSpecNode, payload: WorkflowObject, step: AgentStep) {
+    private readonly prompts = new WeakMap<AgentStep, MJAIPromptEntityExtended>();
+
+    public async EstimateUSD(node: TaskGraphSpecNode, payload: WorkflowObject, step: AgentStep): Promise<number | null> {
+        return PricePreviewRequest(await this.prepare(node, payload, step));
+    }
+
+    public async Run(node: TaskGraphSpecNode, payload: WorkflowObject, remaining: number, step: AgentStep) {
+        const request = await this.prepare(node, payload, step);
+        if (await PricePreviewRequest(request, remaining) == null) throw new PreviewBudgetError(UNKNOWN_PREVIEW_PRICE);
+        if (request.Kind === 'Decision') {
+            const result = await request.Runner.ExecuteDecision(request.Params);
+            await request.Runner.FlushPendingSaves();
+            if (!result.success) throw new Error('Preview decision failed.');
+            const Result: WorkflowObject = JSON.parse(JSON.stringify(SummarizeDecisionAnswers(result.Answers)));
+            return { Result, CostUSD: result.promptRun?.Cost };
+        }
+        const result = await request.Runner.ExecutePrompt(request.Params);
+        // The server entity computes Cost in Save(), which the runner normally queues asynchronously.
+        await request.Runner.FlushPendingSaves();
+        if (!result.success) throw new Error('Preview prompt failed.');
+        const raw = typeof result.result === 'string' ? JSON.parse(result.result) : result.result;
+        const Result: WorkflowObject = raw?.payload ?? raw;
+        if (!Result || typeof Result !== 'object' || Array.isArray(Result)) throw new Error('Expected a structured preview response.');
+        return { Result, CostUSD: result.promptRun?.Cost };
+    }
+
+    private async prepare(node: TaskGraphSpecNode, payload: WorkflowObject, step: AgentStep): Promise<PreviewAIRequest> {
         if (node.kind !== 'Prompt' && node.kind !== 'Decision') throw new Error('Unsupported preview AI kind.');
         const config = node.configuration as TaskGraphNodeConfigMap['Prompt' | 'Decision'];
         const inline = node.kind === 'Prompt' && !step.PromptID;
         if (inline && !step.PromptText?.trim()) throw new Error('Missing inline prompt instructions.');
         if (!inline && step.PromptText) throw new Error('Ambiguous prompt definition.');
         const id = step.PromptID || (inline ? INLINE_PREVIEW_PROMPT_ID : DEFAULT_DECISION_PROMPT_ID);
+        const params = node.kind === 'Decision' ? new AIDecisionParams() : new AIPromptParams();
+        params.prompt = await this.prompt(step, id);
+        params.provider = this.store.Provider;
+        params.contextUser = this.store.User;
+        params.tools = [];
+        params.attemptJSONRepair = false;
+        params.OmitResultAndMessagesInRunLog = true;
+        const parameters = 'templateParameters' in config ? (config.templateParameters ?? {}) : {};
+        params.data = inline
+            ? {
+                  PreviewInstructions: step.PromptText,
+                  PreviewParameters: JSON.stringify(parameters),
+                  PreviewPayload: JSON.stringify(payload),
+                  WorkflowPreview: true,
+              }
+            : { ...parameters, _CURRENT_PAYLOAD: JSON.stringify(payload), WorkflowPreview: true };
+        if (params instanceof AIDecisionParams) return this.decision(params, config as TaskGraphNodeConfigMap['Decision'], payload);
+        return { Kind: 'Prompt', Runner: new PreviewPromptRunner(), Params: params };
+    }
+
+    private async prompt(step: AgentStep, id: string): Promise<MJAIPromptEntityExtended> {
+        const cached = this.prompts.get(step);
+        if (cached) return cached;
         const prompts = await this.store.Rows<MJAIPromptEntityExtended>({
             EntityName: 'MJ: AI Prompts',
             ResultType: 'entity_object',
@@ -49,38 +109,19 @@ class PreviewAI {
             Parameters: { id },
         });
         if (prompts.length !== 1) throw new Error('An accessible active preview prompt is required.');
-        const params = node.kind === 'Decision' ? new AIDecisionParams() : new AIPromptParams();
-        params.prompt = prompts[0];
-        params.provider = this.store.Provider;
-        params.contextUser = this.store.User;
-        params.tools = [];
-        params.OmitResultAndMessagesInRunLog = true;
-        const parameters = 'templateParameters' in config ? (config.templateParameters ?? {}) : {};
-        params.data = {
-            ...(inline ? { PreviewInstructions: step.PromptText, PreviewParameters: JSON.stringify(parameters) } : parameters),
-            _CURRENT_PAYLOAD: JSON.stringify(payload),
-            WorkflowPreview: true,
-        };
-        if (params instanceof AIDecisionParams) return this.decide(params, config as TaskGraphNodeConfigMap['Decision'], payload);
-        const result = await new AIPromptRunner().ExecutePrompt(params);
-        if (!result.success) throw new Error('Preview prompt failed.');
-        const raw = typeof result.result === 'string' ? JSON.parse(result.result) : result.result;
-        const Result: WorkflowObject = raw?.payload ?? raw;
-        if (!Result || typeof Result !== 'object' || Array.isArray(Result)) throw new Error('Expected a structured preview response.');
-        return { Result, CostUSD: result.promptRun?.TotalCost ?? result.combinedCost ?? result.cost ?? NaN };
+        ConfigurePreviewPrompt(prompts[0]);
+        this.prompts.set(step, prompts[0]);
+        return prompts[0];
     }
 
-    private async decide(params: AIDecisionParams, config: TaskGraphNodeConfigMap['Decision'], payload: WorkflowObject) {
+    private decision(params: AIDecisionParams, config: TaskGraphNodeConfigMap['Decision'], payload: WorkflowObject): PreviewAIRequest {
         const state = ResolveDecisionState(config.state, payload);
         if ('ErrorMessage' in state) throw new Error(state.ErrorMessage);
         const mapping = AgentDecisionService.ToDecisionQuestions(config.questions);
         if (mapping.Invalid.length) throw new Error('Invalid decision questions.');
         params.State = state.State;
         params.Questions = mapping.Questions;
-        const result = await new AIDecisionRunner().ExecuteDecision(params);
-        if (!result.success) throw new Error('Preview decision failed.');
-        const Result: WorkflowObject = JSON.parse(JSON.stringify(SummarizeDecisionAnswers(result.Answers)));
-        return { Result, CostUSD: result.promptRun?.TotalCost ?? result.cost ?? NaN };
+        return { Kind: 'Decision', Runner: new PreviewDecisionRunner(), Params: params };
     }
 }
 
@@ -126,7 +167,9 @@ async function simulate(
         Names: catalog.Names(Spec),
         ActionMetadata: (name) => catalog.Actions.find((a) => a.Name === name),
         ChildFlow: (_name, id) => children.get(NormalizeUUID(id)),
-        RunAI: (node, payload, _remaining, step) => ai.Run(node, payload, step),
+        EstimateUSD: (node, payload, step) => ai.EstimateUSD(node, payload, step),
+        CanLimitOutput: true,
+        RunAI: (node, payload, remaining, step) => ai.Run(node, payload, remaining, step),
     });
     return preview.Preview(Spec, options);
 }
@@ -137,7 +180,8 @@ export class WorkflowPreviewServerOperation extends BaseRemotableOperation<Workf
     public override get GrantsServerWriteAuthority(): boolean {
         return false;
     }
-    public readonly RequiredScope = 'workflow:read';
+    // The resolver gates the operation before dispatch. All requests share this paid-capable endpoint.
+    public readonly RequiredScope = 'workflow:write';
     public override get DisallowMagicLinkScope(): boolean {
         return true;
     }
@@ -146,8 +190,9 @@ export class WorkflowPreviewServerOperation extends BaseRemotableOperation<Workf
         provider: IMetadataProvider,
         user: UserInfo
     ): Promise<WorkflowPreviewOutput> {
+        CheckPreviewBudget(input.MaxBudgetUSD);
         const store = new WorkflowDraftStore(provider, user);
-        const version = await store.Read(input.ArtifactID, 'Preview');
+        const version = await store.Read(input.ArtifactID, input.AllowAIExecution === true ? 'Edit' : 'Preview');
         if (input.ArtifactVersionID && !UUIDsEqual(input.ArtifactVersionID, version.ArtifactVersionID))
             throw new Error('Preview version changed.');
         return simulate(store, input.ArtifactID, version.Draft, input);
@@ -155,6 +200,11 @@ export class WorkflowPreviewServerOperation extends BaseRemotableOperation<Workf
 }
 
 RegisterWorkflowToolRuntimeHost({
+    async OpenDraft(input, user, provider) {
+        const result = await new WorkflowOpenDraftServerOperation().Execute(input, { user, provider });
+        if (!result.Success || !result.Output) throw new Error(result.ErrorMessage || 'Cannot open workflow draft.');
+        return result.Output;
+    },
     async Preview(request) {
         const store = new WorkflowDraftStore(request.Provider, request.ContextUser);
         await store.Read(request.ArtifactID, 'Preview');

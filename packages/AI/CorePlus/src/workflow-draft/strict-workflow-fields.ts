@@ -52,6 +52,7 @@ const stepFields = [
     'ActionID',
     'SubAgentID',
     'PromptID',
+    'OwnedPromptID',
     'PromptText',
     'PromptName',
     'PromptDescription',
@@ -125,8 +126,19 @@ function validateStep(step: WorkflowDraftStep): void {
         throw new Error('Unsupported step type on ' + step.Name);
     }
     if (step.Status !== undefined && !Object.hasOwn(status, step.Status)) throw new Error('Invalid step status.');
-    if (step.PromptID && step.PromptText) throw new Error('A referenced prompt cannot also have inline text.');
+    if (step.PromptID && (step.PromptText || step.OwnedPromptID)) throw new Error('A referenced prompt cannot also have inline text.');
+    if (step.OwnedPromptID && !step.PromptText?.trim()) throw new Error('An owned prompt needs inline instructions.');
     const cfg = readObject(step.Configuration);
+    if (Object.hasOwn(cfg, 'compensationActionId')) {
+        throw new Error('Use Configuration.compensation.compensationActionId and enable CompensateCompleted.');
+    }
+    if (Object.hasOwn(cfg, 'workflowOwnedPrompt')) throw new Error('Prompt ownership is managed by the server.');
+    if (cfg.compensation != null) {
+        const rollback = cfg.compensation;
+        if (typeof rollback !== 'object' || Array.isArray(rollback) || step.StepType !== 'Action') {
+            throw new Error('Compensation requires an Action step with a nested configuration.');
+        }
+    }
     readObject(step.ActionInputMapping);
     readObject(step.ActionOutputMapping);
     if (step.StepType !== 'ForEach' && step.StepType !== 'While') return;

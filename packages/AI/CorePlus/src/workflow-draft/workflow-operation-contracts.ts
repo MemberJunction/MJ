@@ -12,6 +12,7 @@ export interface WorkflowOpenDraftInput {
     CategoryID?: string;
 }
 export interface WorkflowOpenDraftOutput {
+    VersionNumber?: number;
     ArtifactID: string;
     ArtifactVersionID: string;
     ContentHash: string;
@@ -24,6 +25,15 @@ export interface WorkflowPublishInput extends WorkflowPreparePublishInput {
     ArtifactVersionID: string;
     ContentHash: string;
     LiveFingerprint: string | null;
+}
+export interface WorkflowRebaseDraftInput extends WorkflowPublishInput {
+    /** Omit to preview. Confirmation always repeats the reviewed version, hash and live fingerprint. */
+    Confirm?: boolean;
+    Resolution?: 'keep-draft' | 'take-live';
+}
+export interface WorkflowRebaseDraftOutput {
+    Conflicts: string[];
+    Rebased?: WorkflowOpenDraftOutput & { VersionNumber: number };
 }
 export interface WorkflowAgentChange {
     ID: string;
@@ -91,7 +101,10 @@ export interface WorkflowPreviewTrace {
 export interface WorkflowPreviewOutput {
     Status: 'Completed' | 'Paused' | 'NeedsAIConsent' | 'NeedsInput' | 'Unsupported' | 'Failed' | 'BudgetExceeded';
     UnpinnedAIStepIDs: string[];
-    EstimatedCostUSD: number;
+    /** Null when even one unpinned model cannot be priced in USD. */
+    EstimatedCostUSD: number | null;
+    /** Per-preview server spending ceiling. */
+    BudgetCeilingUSD?: number;
     ActualCostUSD: number;
     Disclaimer: string;
     Trace: WorkflowPreviewTrace[];

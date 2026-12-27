@@ -1503,7 +1503,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/task-graph (21 classes)
+// @memberjunction/task-graph (22 classes)
 import {
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -1524,6 +1524,7 @@ import {
     WorkflowPreparePublishServerOperation,
     WorkflowPreviewServerOperation,
     WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
@@ -3311,6 +3312,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowPreparePublishServerOperation,
     WorkflowPreviewServerOperation,
     WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
     ActionLogRetentionScheduledJobDriver,
@@ -3323,11 +3325,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
-    RunUserRoutineNowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
@@ -3527,11 +3529,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
-    ConditionalAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
@@ -3731,11 +3733,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
-    TextAnalyzerAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TextAnalyzerAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
@@ -3867,7 +3869,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1712;
+export const CLASS_REGISTRATIONS_COUNT = 1713;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

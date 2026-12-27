@@ -1,7 +1,7 @@
 import { BaseAgent } from '@memberjunction/ai-agents';
 import { ExecuteAgentParams, AgentConfiguration, BaseAgentNextStep, AgentSpec } from '@memberjunction/ai-core-plus';
-import { IsValidUUID, RegisterClass } from '@memberjunction/global';
-import { IMetadataProvider, Metadata, LogError } from '@memberjunction/core';
+import { IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { IMetadataProvider, Metadata, LogError, RunView, WellKnownUserSource } from '@memberjunction/core';
 import { MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
 import { CollectAgentActionRefs, ValidateAgentActions } from '../agent-spec-actions';
 import { ComputeAgentSpecDiff, DiagnoseAgentSpec, FormatAgentSpecDiffMarkdown } from '../agent-spec-diagnostics';
@@ -43,6 +43,7 @@ export class AgentBuilderAgent extends BaseAgent {
             if (!params.contextUser) throw new Error('Building an agent requires a context user.');
             const spec = params.payload as AgentSpec;
             if (!spec?.Name) throw new Error('AgentSpec is missing required Name field');
+            await this.requireDirectBuild(spec, params, provider);
             const notes = await this.review(spec, params);
             const sync = new AgentSpecSync(spec, params.contextUser, provider);
             if (IsValidUUID(spec.ID)) sync.MarkLoaded();
@@ -72,6 +73,32 @@ export class AgentBuilderAgent extends BaseAgent {
             if (params.contextUser) await this.recordResult(params, provider, [], message);
             return { finalStep: { terminate: true, step: 'Failed', reasoning: `Failed to save agent: ${message}` }, stepCount: 2 };
         }
+    }
+
+    /** Check root and recursively persisted child agents. A caller-hidden draft is still protected. */
+    private async requireDirectBuild<P>(spec: AgentSpec, params: ExecuteAgentParams<P>, provider: IMetadataProvider): Promise<void> {
+        const reason = 'Use WorkflowToolLibrary to co-author the draft and Workflow.Publish to apply reviewed changes.';
+        if (params.inputArtifacts?.some(artifact => artifact.typeName.trim().toLowerCase() === 'workflow' ||
+            artifact.toolLibraryClass === 'WorkflowToolLibrary')) throw new Error(reason);
+        const ids = new UUIDSet();
+        const collect = (agent: AgentSpec) => {
+            if (IsValidUUID(agent.ID)) ids.Add(agent.ID);
+            for (const child of agent.SubAgents ?? []) if (child.Type === 'child') collect(child.SubAgent);
+        };
+        collect(spec);
+        if (!ids.Size) return;
+        // fls-guard: only check existence of a protected link. No link data is returned to the model or caller.
+        const system = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        const entity = provider.EntityByName('MJ: AI Agents');
+        if (!system || !entity) throw new Error('Cannot verify draft protection. ' + reason);
+        const parameters = Object.fromEntries([...ids].map((id, i) => ['agent' + i, id.toLowerCase()]));
+        const placeholders = Object.keys(parameters).map(name => '@' + name).join(',');
+        const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>({
+            EntityName: 'MJ: Record Artifacts', Fields: ['ID'], ResultType: 'simple', MaxRows: 1,
+            ExtraFilter: "Role='Workflow Draft' AND EntityID=@entity AND LOWER(RecordID) IN (" + placeholders + ')',
+            Parameters: { entity: entity.ID, ...parameters }, BypassCache: true, SkipTotalRowCount: true,
+        }, system);
+        if (!result.Success || result.Results.length) throw new Error(reason);
     }
 
     /** Repeat validation against caller-visible actions and compare edits with the stored agent. */

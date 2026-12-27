@@ -10,7 +10,7 @@ import {
     type FlowCompilerOptions,
     type FlowStepSettings,
 } from '@memberjunction/ai-core-plus';
-import { AuthorizationEvaluator, RunView, type IMetadataProvider, type UserInfo, type RunViewParams } from '@memberjunction/core';
+import { AuthorizationEvaluator, RemoteOperationError, RunView, type IMetadataProvider, type UserInfo, type RunViewParams } from '@memberjunction/core';
 import type {
     MJAIAgentEntity,
     MJAIAgentPermissionEntity,
@@ -34,9 +34,11 @@ export interface WorkflowState {
 }
 type TriggerState = { triggers: WorkflowTrigger[]; ids: string[]; notifications?: WorkflowNotifications };
 type ActionConfig = FlowStepSettings & {
+    /** Old live rows may still carry this before import normalizes them. */
+    compensationActionId?: string;
     steps?: { name: string }[];
     actionName?: string;
-    enqueue?: { actionName?: string };
+    enqueue?: { actionName?: string; subAgentName?: string };
 };
 
 function idList(ids: string[]): string {
@@ -236,7 +238,7 @@ export class WorkflowCatalog {
 
     public Agent(id: string, mode: 'Edit' | 'Instantiate' | 'Preview'): MJAIAgentEntity {
         const agent = this.agents.find((row) => UUIDsEqual(row.ID, id));
-        if (!agent || !UUIDsEqual(agent.TypeID, FLOW_AGENT_TYPE_ID)) throw new Error('A readable Flow agent is required.');
+        if (!agent || !UUIDsEqual(agent.TypeID, FLOW_AGENT_TYPE_ID)) throw new RemoteOperationError('FORBIDDEN', 'Forbidden. A readable Flow agent is required.');
         const access = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, this.agents, this.permissions, this.reader.User);
         const admin = this.reader.IsAdmin();
         const allowed =
@@ -245,7 +247,7 @@ export class WorkflowCatalog {
                 : mode === 'Preview'
                   ? access.canRun && access.canView
                   : access.canRun && access.canInstantiate;
-        if (!allowed && !admin) throw new Error('Insufficient workflow permissions for ' + mode + '.');
+        if (!allowed && !admin) throw new RemoteOperationError('FORBIDDEN', 'Insufficient workflow permissions for ' + mode + '.');
         if (mode === 'Instantiate' && (agent.Status !== 'Active' || (!admin && agent.InstantiationMode === 'None'))) {
             throw new Error('Flow template is not available for instantiation.');
         }
@@ -271,6 +273,43 @@ export class WorkflowCatalog {
         };
     }
 
+    /** Match task submission's active + effective run permission, using the uncached
+     * provider-bound catalog including ancestors. Names must resolve unambiguously. */
+    public AuthorizeSubAgents(spec: AgentSpec): void {
+        const ids = new UUIDSet();
+        const names = new Set<string>();
+        for (const step of spec.Steps ?? []) {
+            if (step.SubAgentID) ids.Add(step.SubAgentID);
+            else if (step.StepType === 'Sub-Agent' || step.LoopBodyType === 'Sub-Agent') {
+                throw new Error('Select a sub-agent for ' + step.Name + ' before publishing.');
+            }
+            const config: ActionConfig =
+                typeof step.Configuration === 'string' ? JSON.parse(step.Configuration) : (step.Configuration ?? {});
+            if (config.enqueue?.subAgentName) names.add(config.enqueue.subAgentName.trim().toLowerCase());
+        }
+        const active = this.agents.filter((row) => row.Status === 'Active');
+        for (const name of names) {
+            const matches = active.filter((row) => row.Name.trim().toLowerCase() === name);
+            if (matches.length !== 1) throw new Error('Missing or ambiguous active sub-agent: ' + name);
+            ids.Add(matches[0].ID);
+        }
+        const authorized = new UUIDSet();
+        for (const row of active) {
+            if (!ids.Has(row.ID)) continue;
+            const access = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(row, this.agents, this.permissions, this.reader.User);
+            if (access.canRun) authorized.Add(row.ID);
+        }
+        for (const id of ids) {
+            if (!authorized.Has(id)) throw new RemoteOperationError('FORBIDDEN', 'Not authorized to run sub-agent ' + id + ' or the agent is inactive.');
+        }
+    }
+
+    public async AuthorizeBindings(spec: AgentSpec): Promise<void> {
+        if (spec.BaseAgentID) this.Base(spec.BaseAgentID);
+        this.AuthorizeSubAgents(spec);
+        await this.AuthorizeActions(spec);
+    }
+
     public async AuthorizeActions(spec: AgentSpec): Promise<void> {
         const ids = CollectWorkflowActionIDs(spec, this.Actions);
         const refusal = await CheckActionRunAuthorization(ids, this.reader.User, this.reader.Provider, this.reader.User);
@@ -286,6 +325,7 @@ export function CollectWorkflowActionIDs(spec: AgentSpec, actions: readonly Pick
         if (step.ActionID) ids.Add(step.ActionID);
         const config: ActionConfig =
             typeof step.Configuration === 'string' ? JSON.parse(step.Configuration) : (step.Configuration ?? {});
+        if (config.compensationActionId) ids.Add(config.compensationActionId);
         if (config.compensation?.compensationActionId) ids.Add(config.compensation.compensationActionId);
         for (const name of [config.actionName, config.enqueue?.actionName, config.compensation?.compensationActionName])
             if (name) named.add(name.trim().toLowerCase());

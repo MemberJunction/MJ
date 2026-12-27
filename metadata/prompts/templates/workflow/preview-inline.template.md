@@ -12,4 +12,4 @@ Return a single JSON object containing the step's output fields. Omit commentary
 
 ## Current payload
 
-{{ _CURRENT_PAYLOAD }}
+{{ PreviewPayload }}

@@ -55,6 +55,15 @@ function makeHealthyLoopSpec(overrides: Partial<AgentSpec> = {}): AgentSpec {
 }
 
 describe('DiagnoseAgentSpec', () => {
+    it.each([{ compensationActionId: ACTION_DELETE_RECORD }, JSON.stringify({ compensationActionId: ACTION_DELETE_RECORD })])(
+        'rejects a flat compensation action that would bypass rollback and authorization', Configuration => {
+            const result = DiagnoseAgentSpec({
+                Name: 'Workflow', ID: '', TypeID: FLOW_AGENT_TYPE_ID, StartingPayloadValidationMode: 'Fail',
+                Steps: [{ ID: 'post', StepType: 'Action', Name: 'Post', ActionID: ACTION_GET_RECORD, StartingStep: true, Configuration }],
+            });
+            expect(result.Healthy).toBe(false);
+            expect(result.Findings).toContainEqual(expect.objectContaining({ Severity: 'error', Code: 'LEGACY_COMPENSATION_ACTION' }));
+        });
     it('reports a healthy least-privilege Loop agent with zero findings', () => {
         const report = DiagnoseAgentSpec(makeHealthyLoopSpec({ Actions: [
             { AgentActionID: '', ActionID: ACTION_INBOX_READ, Status: 'Active' },

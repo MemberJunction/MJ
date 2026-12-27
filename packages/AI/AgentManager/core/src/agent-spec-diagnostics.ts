@@ -15,7 +15,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ResolveActionSideEffectLevel, type ActionSideEffectCandidate } from '@memberjunction/actions-base';
 import type { AgentActionSpec, AgentSpec, AgentStep, AgentStepPath, SubAgentSpec, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
-import { IsValidUUID, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { IsLoopStep, ValidateFlowGraph, ValidateLoopStep } from './flow-step-validation';
 
 /** Well-known seeded Loop Agent Type ID in `MJ: AI Agent Types`. */
@@ -142,6 +142,19 @@ export function DiagnoseAgentSpec(
 
     checkCoreFields(spec, findings);
     checkGroundingIdentifiers(spec, findings);
+    for (const [index, step] of (spec.Steps ?? []).entries()) {
+        const config = typeof step.Configuration === 'string' ? SafeJSONParse<object>(step.Configuration) : step.Configuration;
+        if (config && Object.hasOwn(config, 'compensationActionId')) {
+            findings.push({
+                Code: 'LEGACY_COMPENSATION_ACTION',
+                Severity: 'error',
+                Category: 'flow',
+                Path: `Steps[${index}].Configuration.compensationActionId`,
+                Message: 'The runtime ignores a top-level compensationActionId.',
+                Recommendation: 'Use Configuration.compensation.compensationActionId and the CompensateCompleted failure policy.',
+            });
+        }
+    }
 
     const agentKind = resolveAgentKind(spec.TypeID, options.AgentTypeName);
     if (agentKind === 'Loop') {

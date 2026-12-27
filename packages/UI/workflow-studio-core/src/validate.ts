@@ -145,3 +145,53 @@ export function ValidateWorkflowDraftStructure(d: WorkflowDraftDocument): Workfl
     }
     return issues;
 }
+
+function optionalStrings(...values: (string | undefined)[]): boolean {
+    return values.every(value => value === undefined || typeof value === 'string');
+}
+
+function hasStepShape(step: WorkflowDraftStep): boolean {
+    return typeof step.Name === 'string' && typeof step.StepType === 'string' && typeof step.StartingStep === 'boolean' &&
+        optionalStrings(step.StepTypeID ?? undefined, step.LoopBodyType ?? undefined, step.PromptID, step.OwnedPromptID, step.PromptText,
+            step.ActionID, step.Status, step.SubAgentID) &&
+        [step.PositionX, step.PositionY, step.Width, step.Height, step.Sequence].every(value => value === undefined || Number.isFinite(value)) &&
+        [step.Configuration, step.ActionInputMapping, step.ActionOutputMapping].every(value =>
+            value === undefined || typeof value === 'string' || (value !== null && typeof value === 'object' && !Array.isArray(value)));
+}
+
+function hasTriggerShape(trigger: WorkflowDraftDocument['TriggersByID'][string]): boolean {
+    switch (trigger.Type) {
+        case 'OnDemand': return true;
+        case 'Schedule': return typeof trigger.Cron === 'string' && optionalStrings(trigger.Timezone);
+        case 'EntityEvent':
+            return typeof trigger.EntityName === 'string' && typeof trigger.InvocationType === 'string' &&
+                optionalStrings(trigger.Filter, trigger.ScopeEntityName, trigger.ScopeRecordID);
+        default: return false;
+    }
+}
+
+/** Validate the persisted wire shape. Empty graphs, incomplete settings and unconnected steps are editable drafts. */
+export function HasWorkflowDraftSchema(d: WorkflowDraftDocument): boolean {
+    if (ValidateWorkflowDraftStructure(d).some(issue => issue.Code === 'Schema' || issue.Code === 'InvalidKey')) return false;
+    const agent = d.Agent;
+    return typeof agent.Name === 'string' &&
+        (agent.AgentTypePromptParams == null || typeof agent.AgentTypePromptParams === 'string' ||
+            (typeof agent.AgentTypePromptParams === 'object' && !Array.isArray(agent.AgentTypePromptParams))) &&
+        optionalStrings(agent.Description, agent.TypeID, agent.CategoryID, agent.BaseAgentID ?? undefined, agent.Status,
+            agent.InvocationMode, agent.TypeConfiguration ?? undefined, agent.StartingPayloadValidationMode,
+            d.Base.AgentID, d.Base.ArtifactVersionID, d.Base.LiveFingerprint) &&
+        [d.Unsupported, d.Losses].every(list => list === undefined || (Array.isArray(list) && list.every(item => typeof item === 'string'))) &&
+        Object.values(d.StepsByID).every(hasStepShape) &&
+        Object.values(d.PathsByID).every(path => typeof path.OriginStepID === 'string' && typeof path.DestinationStepID === 'string' &&
+            Number.isSafeInteger(path.Priority) && Number.isSafeInteger(path.Sequence) &&
+            optionalStrings(path.Description, path.Condition, path.PathPoints, path.DependencyType, path.ExclusiveGroup ?? undefined)) &&
+        Object.values(d.TriggersByID).every(hasTriggerShape) &&
+        Object.values(d.ActionsByID).every(action => typeof action.ActionID === 'string') &&
+        Object.values(d.PromptsByID).every(prompt => typeof prompt.PromptID === 'string') &&
+        Object.values(d.SubAgentsByID).every(item => (item.Type === 'child' || item.Type === 'related') &&
+            !!item.SubAgent && typeof item.SubAgent === 'object' && !Array.isArray(item.SubAgent)) &&
+        Object.values(d.FixtureRefsByStepID).every(IsWorkflowFixtureRef) &&
+        (d.Notifications === null || (Array.isArray(d.Notifications?.Recipients) &&
+            d.Notifications.Recipients.every(recipient => typeof recipient === 'string') &&
+            ['Always', 'OnFailure', 'OnChange'].includes(d.Notifications.Condition)));
+}

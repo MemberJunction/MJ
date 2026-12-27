@@ -22,7 +22,7 @@ function setup() {
     const approval = { ArtifactID:'icf', ArtifactVersionID:'v1', ContentHash:'hash', LiveFingerprint:null, CanPublish:true, Drift:[], Diagnostics:[], Diff:[] };
     const session = {
         Prompts:vi.fn().mockResolvedValue([]), Room:vi.fn().mockReturnValue(room), Latest:vi.fn().mockResolvedValue(version),
-        PreparePublish:vi.fn().mockResolvedValue(approval), Publish:vi.fn().mockResolvedValue({...approval,AgentID:'agent',Draft:draft}),
+        RebaseDraft:vi.fn(), PreparePublish:vi.fn().mockResolvedValue(approval), Publish:vi.fn().mockResolvedValue({...approval,AgentID:'agent',Draft:draft}),
         Save:vi.fn().mockResolvedValue(version), Preview:vi.fn()
     };
     TestBed.configureTestingModule({imports:[WorkflowStudioModule]});
@@ -59,6 +59,18 @@ describe('Workflow Studio', () => {
         fixture.detectChanges();
         expect(root.textContent).toContain('Add rule');
         expect(root.textContent).not.toContain('Pinned Sample Data');
+    });
+    it('offers samples instead of an invented amount or a paid action for unknown model pricing', async () => {
+        const {fixture,component,root,session} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        session.Preview.mockResolvedValue({Status:'NeedsAIConsent',UnpinnedAIStepIDs:['brief'],Trace:[],EstimatedCostUSD:null,ActualCostUSD:0});
+        await component.Preview();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.textContent).toContain('Unknown price — cannot auto-estimate');
+        expect(root.textContent).toContain('Use Sample Fixtures');
+        expect(root.textContent).not.toContain('Run with AI Budget');
+        expect(component.Budget).toBe(0);
     });
     it('requests consent before sending a budget and pins the output', async () => {
         const {fixture,component,root,click,session} = setup();
@@ -121,5 +133,37 @@ describe('Workflow Studio', () => {
         await component.Prepare();
         await component.Publish();
         expect(session.Publish).toHaveBeenCalledWith({ArtifactID:'icf',ArtifactVersionID:'v1',ContentHash:'hash',LiveFingerprint:null});
+    });
+    it.each([true, false])('requires confirmation before rebasing, conflicts %s', async (conflict) => {
+        const {fixture,component,session,approval,root,click,draft,remote} = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        const refresh = () => { fixture.changeDetectorRef.markForCheck(); fixture.detectChanges(); };
+        const review = {...approval,CanPublish:false,LiveFingerprint:'live',
+            Diff:[{Section:'StepsByID',Key:'brief',Field:'Name',Kind:'Changed'}],
+            Diagnostics:[{Code:'StaleBase',Severity:'error',Message:'Older draft'}]};
+        session.PreparePublish.mockResolvedValueOnce(review);
+        const Conflicts = conflict ? ['StepsByID.brief.Name'] : [];
+        draft.Agent.Name = 'Rebased workflow';
+        session.RebaseDraft.mockResolvedValueOnce({Conflicts}).mockImplementationOnce(async () => {
+            if (conflict) remote.next(JSON.stringify(draft));
+            return {Conflicts, Rebased:{Draft:draft,ArtifactVersionID:'v3',VersionNumber:3}};
+        });
+        await component.Prepare();
+        refresh();
+        click('Rebase onto Live');
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        refresh();
+        expect(session.RebaseDraft).toHaveBeenCalledWith(expect.objectContaining({Confirm:false,LiveFingerprint:'live'}));
+        expect(root.textContent).toContain(conflict ? 'Changed step · Brief · Name' : 'No conflicts');
+        click(conflict ? 'Rebase and keep draft values' : 'Confirm Rebase');
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        expect(session.RebaseDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+            Confirm:true,Resolution:conflict ? 'keep-draft' : undefined,ContentHash:'hash'
+        }));
+        expect(component.Document?.Agent.Name).toBe('Rebased workflow');
+        expect(component.Version?.VersionID).toBe('v3');
+        expect(component.Dirty).toBe(false);
+        expect(component.Approval).toBeNull();
+        expect(session.Publish).not.toHaveBeenCalled();
     });
 });

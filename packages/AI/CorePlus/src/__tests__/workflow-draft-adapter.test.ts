@@ -4,6 +4,7 @@ import {
     ComputeWorkflowLiveFingerprint,
     WorkflowDraftToAgentSpec,
 } from '../workflow-draft/workflow-draft-adapter';
+import { CompileWorkflowSpec } from '../workflow-draft/compile-workflow';
 import type { AgentSpec } from '../agent-spec';
 import type { WorkflowTrigger } from '../task-graph/workflow-spec';
 
@@ -56,6 +57,27 @@ const triggers: WorkflowTrigger[] = [
     { type: 'OnDemand' },
 ];
 describe('workflow bridge', () => {
+    it.each([false, true])('migrates flat rollback controls on import but refuses them on publish (serialized: %s)', serialized => {
+        const legacy = { compensationActionId: id, compensationFailurePolicy: 'HaltSaga', compensation: { retryCount: 2 } };
+        const Configuration = serialized ? JSON.stringify(legacy) : legacy;
+        const draft = AgentSpecToWorkflowDraft({
+            ID: '', Name: 'Workflow', StartingPayloadValidationMode: 'Fail',
+            Steps: [{ ID: 'post', StepType: 'Action', Name: 'Post', StartingStep: true, ActionID: id, Configuration }],
+        });
+        const materialized = WorkflowDraftToAgentSpec(draft, { StrictForPublish: true });
+        expect(JSON.parse(materialized.Spec.TypeConfiguration!)).toEqual({ failurePolicy: 'CompensateCompleted' });
+        for (const TypeConfiguration of [materialized.Spec.TypeConfiguration, undefined]) {
+            const graph = CompileWorkflowSpec({ ...materialized.Spec, TypeConfiguration }, {
+                ResolveActionName: () => 'Post', ResolveAgentName: () => null, ResolvePromptName: () => null
+            });
+            expect(graph.failurePolicy).toBe('CompensateCompleted');
+            expect(graph.tasks[0]).toMatchObject({ configuration: { compensation: {
+                compensationActionId: id, onCompensationFailure: 'HaltSaga', retryCount: 2
+            } } });
+        }
+        draft.StepsByID.post.Configuration = Configuration;
+        expect(() => WorkflowDraftToAgentSpec(draft, { StrictForPublish: true })).toThrow(/compensation.compensationActionId/);
+    });
     it('round trips references, step types and path order without exposing root ownership', () => {
         const draft = AgentSpecToWorkflowDraft(spec, triggers);
         expect(draft.Agent.OwnerUserID).toBeUndefined();

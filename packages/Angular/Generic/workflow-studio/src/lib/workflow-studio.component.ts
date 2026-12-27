@@ -5,7 +5,7 @@ import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import type { DocumentCollaborationSession } from '@memberjunction/ng-artifacts';
 import { Subscription } from 'rxjs';
 import type {
-    WorkflowPublishOutput, WorkflowPreparePublishOutput, WorkflowPreviewOutput, WorkflowPreviewOptions, WorkflowPreviewTrace
+    WorkflowRebaseDraftInput, WorkflowPublishOutput, WorkflowPreparePublishOutput, WorkflowPreviewOutput, WorkflowPreviewOptions, WorkflowPreviewTrace
 } from '@memberjunction/ai-core-plus';
 import {
     ApplyWorkflowDraftOperation, CanonicalWorkflowJSON, ComputeWorkflowDraftDiff, MergeWorkflowDrafts, ValidateWorkflowDraftStructure,
@@ -74,6 +74,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public Badges: Record<string,string> = {};
     public PreviewResult: WorkflowPreviewOutput | null = null;
     public PreviewOpen = false;
+    public RebaseConflicts: string[] | null = null;
     public Approval: WorkflowPreparePublishOutput | null = null;
     public readonly TriggerLabel = TriggerLabel;
     public readonly DescribeChange = DescribeChange;
@@ -419,7 +420,8 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
                 MaxBudgetUSD: consent ? this.Budget : 0 });
             if (this.destroyed || this.Dirty || this.Version !== version) throw new Error('Draft changed. Preview the updated version.');
             this.PreviewResult = result;
-            this.Budget = Math.ceil(result.EstimatedCostUSD * 100) / 100;
+            const rounded = Math.ceil((result.EstimatedCostUSD ?? 0) * 100) / 100;
+            this.Budget = Math.min(rounded, result.BudgetCeilingUSD ?? rounded);
             this.Badges = Object.fromEntries(result.Trace.map(t => [t.StepID, TraceBadges[t.Status]]));
             for (const id of result.UnpinnedAIStepIDs) if (!this.Badges[id]) this.Badges[id] = 'needs-sample';
             this.mount();
@@ -437,10 +439,57 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             await this.flush();
             const approval = await this.session.PreparePublish({ArtifactID:this.ArtifactID!});
             if (this.Dirty || !UUIDsEqual(approval.ArtifactVersionID,this.Version?.VersionID)) throw new Error('Draft changed. Refresh and review again.');
+            this.RebaseConflicts = null;
             this.Approval = approval;
             this.PreviewOpen = false;
         });
     }
+    public get NeedsRebase(): boolean {
+        return !!this.Approval && (this.Approval.Drift.length > 0 ||
+            this.Approval.Diagnostics.some(issue => issue.Code === 'StaleBase' || issue.Code === 'LiveDrift'));
+    }
+
+    /** Preview first. Only an explicit second click can pin a new baseline. */
+    public Rebase(resolution?: WorkflowRebaseDraftInput['Resolution']): Promise<void> {
+        return this.work('Reconciling changes', async () => {
+            const approval = this.Approval;
+            if (!approval || !this.NeedsRebase || this.ReadOnly || this.Dirty || this.Conflict) return;
+            const {ArtifactID, ArtifactVersionID, ContentHash, LiveFingerprint} = approval;
+            const result = await this.session.RebaseDraft({
+                ArtifactID, ArtifactVersionID, ContentHash, LiveFingerprint,
+                Confirm: this.RebaseConflicts !== null, Resolution: resolution
+            });
+            if (this.destroyed || !UUIDsEqual(this.ArtifactID, ArtifactID)) return;
+            if (!result.Rebased) {
+                if (this.Approval !== approval) return;
+                this.RebaseConflicts = result.Conflicts;
+                return;
+            }
+            const {Draft, ArtifactVersionID: VersionID, VersionNumber} = result.Rebased;
+            // A post-commit room update can arrive before the operation response.
+            // Adopt its receipt only if the editor still shows that exact content.
+            if (this.Approval !== approval && (this.Conflict || !this.Document ||
+                CanonicalWorkflowJSON(this.Document) !== CanonicalWorkflowJSON(Draft))) {
+                this.pendingRefresh = true;
+                return;
+            }
+            this.Approval = null;
+            this.RebaseConflicts = null;
+            this.adopt({Draft, VersionID, Number:VersionNumber, AgentID:Draft.Base.AgentID ?? null, Published:false});
+            this.initial = Draft;
+            this.CloseDrawer();
+            this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(Draft));
+            this.DraftSaved.emit(Draft);
+            this.mount();
+        });
+    }
+
+    public DescribeConflict(location: string, review: WorkflowPreparePublishOutput, draft: WorkflowDraftDocument): string {
+        const change = [...review.Diff, ...review.Drift].find(item =>
+            [item.Section, item.Key, item.Field].filter(Boolean).join('.') === location);
+        return change ? DescribeChange(change, draft) : location;
+    }
+
     public Publish(): Promise<void> {
         return this.work('Publishing',async () => {
             if (!this.Approval?.CanPublish || this.ReadOnly || this.Dirty || this.Conflict || this.Approval.Drift.length) return;

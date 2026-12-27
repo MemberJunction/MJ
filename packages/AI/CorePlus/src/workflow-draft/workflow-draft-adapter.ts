@@ -4,6 +4,8 @@ import {
     CreateWorkflowDraft,
     ValidateWorkflowDraftStructure,
     WorkflowKey,
+    WithWorkflowCompensation,
+    type WorkflowObject,
     CanonicalWorkflowJSON,
     type WorkflowDraftDocument,
     type WorkflowDraftBase,
@@ -104,6 +106,25 @@ function importPaths(d: WorkflowDraftDocument, paths: AgentStepPath[]): void {
     }
 }
 
+/** Older editors put rollback controls at the root of Configuration. Preserve malformed text for repair. */
+function importStep(step: WorkflowDraftStep, draft: WorkflowDraftDocument): WorkflowDraftStep {
+    if (!step.Configuration) return step;
+    const serialized = typeof step.Configuration === 'string';
+    let config: WorkflowObject;
+    try {
+        config = typeof step.Configuration === 'string' ? JSON.parse(step.Configuration) : step.Configuration;
+    } catch {
+        return step;
+    }
+    if (!config || !Object.hasOwn(config, 'compensationActionId')) return step;
+    const migrated = WithWorkflowCompensation(config, {});
+    if (migrated.failurePolicy === 'CompensateCompleted') {
+        const settings: IFlowAgentTypeConfiguration = JSON.parse(draft.Agent.TypeConfiguration || '{}');
+        draft.Agent.TypeConfiguration = CanonicalWorkflowJSON({ ...settings, failurePolicy: 'CompensateCompleted' });
+    }
+    return { ...step, Configuration: serialized ? CanonicalWorkflowJSON(migrated) : migrated };
+}
+
 /** Normalize IDs without copying ownership, foreign graph IDs or mutable arrays into Agent. */
 export function AgentSpecToWorkflowDraft(
     spec: AgentSpec,
@@ -117,7 +138,7 @@ export function AgentSpecToWorkflowDraft(
     const paths = [...(Paths ?? [])];
     for (const [i, { ID: key, Paths: nested, ...step }] of (Steps ?? []).entries()) {
         if (nested?.length) paths.push(...nested);
-        insert(d.StepsByID, key || 'step-' + i, step as WorkflowDraftStep);
+        insert(d.StepsByID, key || 'step-' + i, importStep(step as WorkflowDraftStep, d));
     }
     importPaths(d, paths);
     for (const [i, { AgentActionID, ...action }] of (Actions ?? []).entries())
@@ -219,7 +240,16 @@ export function WorkflowDraftToAgentSpec(d: WorkflowDraftDocument, opts: Workflo
         Name: d.Agent.Name,
         Steps: sorted(d.StepsByID)
             .sort(([, a], [, b]) => (a.Sequence ?? 0) - (b.Sequence ?? 0))
-            .map(([key, { Sequence, ...s }]) => ({ ...s, ID: id(key, 'StepsByID') }) as AgentStep),
+            .map(([key, { Sequence, ...s }]) => {
+                const ID = id(key, 'StepsByID');
+                const owned = opts.ServerBaseline?.StepsByID[WorkflowKey(ID)]?.OwnedPromptID;
+                if (opts.ServerBaseline !== undefined && s.OwnedPromptID && !UUIDsEqual(owned, s.OwnedPromptID)) {
+                    throw new Error('The inline prompt does not belong to this step.');
+                }
+                // Even if the editor omits the marker, a new instruction reuses the server's binding.
+                if (owned && s.PromptText && !s.PromptID) s.OwnedPromptID = owned;
+                return { ...s, ID } as AgentStep;
+            }),
         Paths: [],
         Actions: sorted(d.ActionsByID).map(([k, a]) => ({ ...a, AgentActionID: relation(k, 'ActionsByID') }) as AgentActionSpec),
         Prompts: sorted(d.PromptsByID).map(([k, p]) => ({ ...p, ID: relation(k, 'PromptsByID') }) as AgentPromptSpec),

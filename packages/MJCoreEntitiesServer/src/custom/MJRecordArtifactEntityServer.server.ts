@@ -2,6 +2,7 @@ import {
     BaseEntity,
     BaseEntityResult,
     RunView,
+    WellKnownUserSource,
     type EntityDeleteOptions,
     type EntitySaveOptions,
     type IMetadataProvider,
@@ -37,6 +38,10 @@ export function IsWorkflowDraftRole(role: string): boolean {
 /** Fail closed on failed lookups. Pinning also overrides trusted agent and compaction writes. */
 export async function IsWorkflowReceipt(id: string, provider: IMetadataProvider, user: UserInfo): Promise<boolean> {
     if (!provider || !user || !IsValidUUID(id)) return true;
+    // fls-guard: only a boolean pin check leaves this method. Caller RLS can hide
+    // the link, but must never make a protected workflow receipt mutable.
+    const system = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!system) return true;
     const result = await RunView.FromMetadataProvider(provider).RunView<Pick<MJRecordArtifactEntity, 'ID'>>(
         {
             EntityName: 'MJ: Record Artifacts',
@@ -48,7 +53,7 @@ export async function IsWorkflowReceipt(id: string, provider: IMetadataProvider,
             SkipTotalRowCount: true,
             BypassCache: true,
         },
-        user
+        system
     );
     return !result.Success || result.Results.length > 0;
 }

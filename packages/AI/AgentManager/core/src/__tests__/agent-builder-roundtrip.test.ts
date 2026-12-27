@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { AgentConfiguration, AgentSpec, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { TemplateEngineServer } from '@memberjunction/templates';
@@ -11,6 +11,7 @@ import { AgentSpecSync } from '../agent-spec-sync';
 import { FLOW_WORKFLOW_BASE_TEMPLATE_ID, WorkflowAgentWriter } from '../workflow-agent-writer';
 
 const author = { ID: randomUUID(), Name: 'Claire Dubois' } as UserInfo;
+const system = { ID: randomUUID(), Name: 'System' } as UserInfo;
 const editor = { ID: randomUUID(), Name: 'ICF' } as UserInfo;
 
 function approved(): AgentSpec {
@@ -26,8 +27,9 @@ function approved(): AgentSpec {
 }
 
 class Builder extends AgentBuilderAgent {
-    public async Build(payload: AgentSpec, provider: IMetadataProvider, contextUser = author) {
-        const params = { payload, provider, contextUser } as ExecuteAgentParams<AgentSpec>;
+    public async Build(payload: AgentSpec, provider: IMetadataProvider, contextUser = author, attached = false) {
+        const inputArtifacts = attached ? [{typeName: 'Workflow', name: 'Visible draft', content: '{}'}] : [];
+        const params = { payload, provider, contextUser, inputArtifacts } as ExecuteAgentParams<AgentSpec>;
         return (await this.executeAgentInternal(params, {} as AgentConfiguration)).finalStep;
     }
 }
@@ -35,7 +37,7 @@ class Builder extends AgentBuilderAgent {
 type Row = { ID: string; Name?: string; OwnerUserID?: string; AgentID?: string; ParentID?: string };
 
 /** Snapshot only persisted data at the provider boundary. The Builder, sync and transaction helper are real. */
-function storage() {
+function storage(linked = false) {
     let tables = new Map<string, Row[]>();
     const rows = (name: string) => tables.get(name) ?? [];
     const Commit = vi.fn();
@@ -67,13 +69,18 @@ function storage() {
     }
     function view(params: RunViewParams, user: UserInfo) {
         expect(user).toBeDefined();
+        if (params.EntityName === 'MJ: Record Artifacts') {
+            expect(user).toBe(system);
+            expect(params.ExtraFilter).toContain("Role='Workflow Draft'");
+            return { Success: true, Results: linked ? [{ID: randomUUID()}] : [] };
+        }
         const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.match(/(ParentID|AgentID)='([^']+)'/) : null;
         const Results = params.EntityName === 'MJ: AI Agent Types' ? [{ ID: FLOW_AGENT_TYPE_ID }]
             : rows(params.EntityName).filter(row => !filter || UUIDsEqual(filter[1] === 'ParentID' ? row.ParentID : row.AgentID, filter[2]));
         return { Success: true, Results: structuredClone(Results), RowCount: Results.length };
     }
     const provider = Object.assign({} as IMetadataProvider, {
-        SupportsEntityTransactions: true, BeginEntityTransaction, Refresh: vi.fn(),
+        EntityByName: () => ({ID: randomUUID()}), SupportsEntityTransactions: true, BeginEntityTransaction, Refresh: vi.fn(),
         GetEntityObject: async (name: string, user: UserInfo) => { expect(user).toBeDefined(); return entity(name); },
         RunView: async (params: RunViewParams, user: UserInfo) => view(params, user),
         RunViews: async (params: RunViewParams[], user: UserInfo) => params.map(param => view(param, user)),
@@ -83,10 +90,23 @@ function storage() {
 
 describe('approve, build, reload and compare a Flow', () => {
     beforeEach(() => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(system);
         vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
     });
     afterEach(() => vi.restoreAllMocks());
+
+    it.each(['link', 'attachment', 'child'])('blocks direct Builder persistence for a workflow %s', async mode => {
+        const db = storage(mode !== 'attachment');
+        const spec = approved();
+        if (mode === 'link') spec.ID = randomUUID();
+        if (mode === 'child') spec.SubAgents = [{Type:'child', SubAgent:{...approved(), ID: randomUUID()}}];
+        const result = await new Builder().Build(spec, db.provider, author, mode === 'attachment');
+        expect(result.step).toBe('Failed');
+        expect(result.reasoning).toMatch(/WorkflowToolLibrary.*Workflow.Publish/);
+        expect(db.BeginEntityTransaction).not.toHaveBeenCalled();
+        expect(db.attempts).toHaveLength(0);
+    });
 
     it('persists approved fields and compares a second user’s same-ID edit after reload', async () => {
         const db = storage();

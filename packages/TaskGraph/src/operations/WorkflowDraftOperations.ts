@@ -12,6 +12,8 @@ import {
     type WorkflowPreparePublishOutput,
     type WorkflowPublishInput,
     type WorkflowPublishOutput,
+    type WorkflowRebaseDraftInput,
+    type WorkflowRebaseDraftOutput,
     type WorkflowSpec,
 } from '@memberjunction/ai-core-plus';
 import {
@@ -21,6 +23,7 @@ import {
     type WorkflowDraftDocument,
     type WorkflowValidationIssue,
 } from '@memberjunction/workflow-studio-core';
+import { RebaseWorkflowDraft } from './workflow-rebase';
 import { WorkflowSpecSync } from '../WorkflowSpecSync';
 import { WorkflowDraftStore, type StoredWorkflowDraft } from './workflow-draft-store';
 import type { WorkflowState, WorkflowCatalog } from './workflow-live-state';
@@ -48,8 +51,8 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
         user: UserInfo
     ): Promise<WorkflowOpenDraftOutput> {
         const store = new WorkflowDraftStore(provider, user);
-        const catalog = await store.Catalog();
         if (!input.AgentID) {
+            const catalog = await store.Catalog();
             const BaseAgentID = catalog.Base(input.BaseAgentID);
             const draft = CreateWorkflowDraft({
                 Name: input.Name?.trim() || 'New workflow',
@@ -62,11 +65,13 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
             if (BaseAgentID) await store.ValidateInstantiation(draft);
             return store.Atomic(() => store.Create(draft));
         }
-        const agent = catalog.Agent(input.AgentID, 'Edit');
-        return store.Locked(agent.ID, async () => {
+        return store.Locked(input.AgentID, async () => {
+            const current = await store.Catalog();
+            const agent = current.Agent(input.AgentID, 'Edit');
             const link = await store.Link('RecordID', agent.ID);
             if (link) return store.Read(link.ArtifactID, 'Edit');
             const live = await store.Live(agent.ID);
+            await current.AuthorizeBindings(live.Spec);
             const version = await store.Create(live.Draft);
             await store.Pin(agent.ID, version);
             return version;
@@ -135,12 +140,19 @@ async function review(store: WorkflowDraftStore, artifactID: string): Promise<Re
         Diagnostics: ValidateWorkflowDraftStructure(candidate.Draft),
         CanPublish: false,
     };
-    if (live && baseline?.Base.LiveFingerprint !== live.Fingerprint) {
+    if (live && baseline?.Base?.LiveFingerprint !== live.Fingerprint) {
         approval.Drift = ComputeWorkflowDraftDiff(baseline, live.Draft);
         approval.Diagnostics.push({
             Severity: 'error',
             Code: 'LiveDrift',
-            Message: 'The live workflow changed since the pinned version.',
+            Message: 'The live workflow changed since the pinned version. Use Workflow.RebaseDraft before publishing.',
+        });
+    }
+    if (live && candidate.Draft.Base?.LiveFingerprint !== baseline.Base?.LiveFingerprint) {
+        approval.Diagnostics.push({
+            Severity: 'error',
+            Code: 'StaleBase',
+            Message: 'This draft is based on an older publication. Use Workflow.RebaseDraft before publishing.',
         });
     }
     const result: Review = { approval, candidate, catalog, link };
@@ -166,8 +178,8 @@ async function validate(reviewed: Review, live?: WorkflowState): Promise<void> {
             }
         if (live) approval.AgentDiff = ComputeAgentSpecDiff(live.Spec, result.Spec);
         reviewed.materialized = result;
+        await catalog.AuthorizeBindings(result.Spec);
         reviewed.workflow = compile(result, catalog);
-        await catalog.AuthorizeActions(result.Spec);
         approval.CanPublish = !approval.Diagnostics.some((i) => i.Severity === 'error');
     } catch (error) {
         const issue: WorkflowValidationIssue = {
@@ -210,9 +222,50 @@ export function CheckWorkflowApproval(input: WorkflowPublishInput, current: Work
         throw new Error('The approved workflow version changed. Review the latest version.');
     }
     if (current.LiveFingerprint !== input.LiveFingerprint || current.Diagnostics.some((i) => i.Code === 'LiveDrift')) {
-        throw new Error('Live workflow changed. Review drift: ' + JSON.stringify(current.Drift));
+        throw new Error('Live workflow changed. Use Workflow.RebaseDraft. Review drift: ' + JSON.stringify(current.Drift));
     }
     if (!current.CanPublish) throw new Error(current.Diagnostics.map((i) => i.Message).join('\n'));
+}
+
+@RegisterClass(BaseRemotableOperation, 'Workflow.RebaseDraft')
+export class WorkflowRebaseDraftServerOperation extends BaseRemotableOperation<WorkflowRebaseDraftInput, WorkflowRebaseDraftOutput> {
+    public readonly OperationKey = 'Workflow.RebaseDraft';
+    public readonly RequiredScope = 'workflow:write';
+    public override get DisallowMagicLinkScope(): boolean { return true; }
+
+    protected override async InternalExecute(
+        input: WorkflowRebaseDraftInput, provider: IMetadataProvider, user: UserInfo
+    ): Promise<WorkflowRebaseDraftOutput> {
+        const store = new WorkflowDraftStore(provider, user);
+        const { ArtifactID, Resolution } = input;
+        if (Resolution !== undefined && Resolution !== 'take-live' && Resolution !== 'keep-draft')
+            throw new Error('Invalid rebase resolution.');
+        return store.Locked(ArtifactID, async () => {
+            const candidate = await store.Read(ArtifactID, 'Publish');
+            const link = await store.Link('ArtifactID', ArtifactID);
+            if (!link?.PinnedArtifactVersionID) throw new Error('Rebase requires a pinned live workflow.');
+            const catalog = await store.Catalog();
+            catalog.Agent(link.RecordID, 'Edit');
+            const baseline = await store.Version(ArtifactID, link.PinnedArtifactVersionID);
+            const live = await store.Live(link.RecordID);
+            if (!UUIDsEqual(candidate.ArtifactVersionID, input.ArtifactVersionID) ||
+                candidate.ContentHash !== input.ContentHash || input.LiveFingerprint !== live.Fingerprint) {
+                throw new Error('The draft or live workflow changed. Review again before rebasing.');
+            }
+            const { Draft, Conflicts } = RebaseWorkflowDraft(baseline.Draft, candidate.Draft, live.Draft, Resolution);
+            if (input.Confirm !== true || (Conflicts.length && !Resolution)) return { Conflicts };
+
+            await catalog.AuthorizeBindings(live.Spec);
+            const head = await store.Version(ArtifactID);
+            if (!UUIDsEqual(head.ArtifactVersionID, candidate.ArtifactVersionID) || head.ContentHash !== candidate.ContentHash)
+                throw new Error('Draft changed during rebase. Review again.');
+            const snapshot = await store.Append(ArtifactID, live.Draft, head.VersionNumber + 1);
+            await store.Pin(link.RecordID, snapshot, link);
+            Draft.Base.ArtifactVersionID = snapshot.ArtifactVersionID;
+            const Rebased = await store.Append(ArtifactID, Draft, snapshot.VersionNumber + 1);
+            return { Conflicts, Rebased };
+        });
+    }
 }
 
 @RegisterClass(BaseRemotableOperation, 'Workflow.Publish')
@@ -236,7 +289,11 @@ export class WorkflowPublishServerOperation extends BaseRemotableOperation<Workf
             if (reviewed.link) sync.MarkLoaded();
             const writer = new WorkflowSpecSync({
                 PersistFlowAgent: async () => {
-                    const saved = await sync.SaveToDatabaseOrThrow({ RequireTransaction: true, PreserveReferencedDefinitions: true });
+                    const saved = await sync.SaveToDatabaseOrThrow({
+                        RequireTransaction: true,
+                        PreserveReferencedDefinitions: true,
+                        WorkflowChildWriter: await store.SystemWriter(),
+                    });
                     if (!saved.success || !saved.agentId) throw new Error(saved.errorMessage || 'Could not persist workflow.');
                     return saved.agentId;
                 },

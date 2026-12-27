@@ -1174,7 +1174,7 @@
       "InputTypeName": "WorkflowOpenDraftInput",
       "InputTypeDefinition": "export interface WorkflowOpenDraftInput { AgentID?: string; Name?: string; BaseAgentID?: string; CategoryID?: string; }",
       "OutputTypeName": "WorkflowOpenDraftOutput",
-      "OutputTypeDefinition": "export interface WorkflowOpenDraftOutput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }"
+      "OutputTypeDefinition": "export interface WorkflowOpenDraftOutput { VersionNumber?: number; ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }"
     },
     "primaryKey": {
       "ID": "69508D5B-DBCA-4110-B228-BFE7930AB57A"
@@ -1198,6 +1198,26 @@
     },
     "primaryKey": {
       "ID": "9FBA051D-97BF-49A2-92F4-148A1E807919"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Rebase Workflow Draft",
+      "OperationKey": "Workflow.RebaseDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Reconcile a draft with live changes and pin a fresh baseline after user confirmation.",
+      "ExecutionMode": "Sync",
+      "RequiredScope": "workflow:write",
+      "RequiresSystemUser": "False",
+      "GenerationType": "Manual",
+      "Status": "Active",
+      "InputTypeName": "WorkflowRebaseDraftInput",
+      "InputTypeDefinition": "export interface WorkflowRebaseDraftInput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; Confirm?: boolean; Resolution?: 'keep-draft' | 'take-live'; }",
+      "OutputTypeName": "WorkflowRebaseDraftOutput",
+      "OutputTypeDefinition": "export interface WorkflowRebaseDraftOutput { Conflicts: string[]; Rebased?: { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; VersionNumber: number; }; }"
+    },
+    "primaryKey": {
+      "ID": "E60D5499-D24A-494B-97E7-4054A30FA373"
     }
   },
   {
@@ -1227,14 +1247,14 @@
       "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
       "Description": "Simulate a workflow under the caller identity without dispatching tasks, sending notifications or changing live records.",
       "ExecutionMode": "Sync",
-      "RequiredScope": "workflow:read",
+      "RequiredScope": "workflow:write",
       "RequiresSystemUser": "False",
       "GenerationType": "Manual",
       "Status": "Active",
       "InputTypeName": "WorkflowPreviewInput",
       "InputTypeDefinition": "export interface WorkflowPreviewInput { ArtifactID: string; ArtifactVersionID?: string; Payload?: object; Fixtures?: Record<string, object>; SimulatedFailures?: Record<string, string>; SimulatedHumanAnswers?: Record<string, object>; AuthorizedReadStepIDs?: string[]; TestStepID?: string; StepThrough?: boolean; ThroughStep?: number; AllowAIExecution?: boolean; MaxBudgetUSD?: number; }",
       "OutputTypeName": "WorkflowPreviewOutput",
-      "OutputTypeDefinition": "export interface WorkflowPreviewOutput { Status: string; UnpinnedAIStepIDs: string[]; EstimatedCostUSD: number; ActualCostUSD: number; Disclaimer: string; Trace: object[]; Payload: object; Message?: string; }"
+      "OutputTypeDefinition": "export interface WorkflowPreviewOutput { Status: string; UnpinnedAIStepIDs: string[]; EstimatedCostUSD: number | null; BudgetCeilingUSD?: number; ActualCostUSD: number; Disclaimer: string; Trace: object[]; Payload: object; Message?: string; }"
     },
     "primaryKey": {
       "ID": "276B4848-EE57-439E-B69D-EE73B908A348"

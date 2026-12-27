@@ -73,7 +73,7 @@ describe('Workflow inspector', () => {
             Prompts:[{ID:'brief', Name:'ICF Brief', Models:['ICF primary','ICF fallback']}]});
         click(host,'Configure');
         edit(host,'Multi-model prompt','brief');
-        expect(options.OnStepPatch).toHaveBeenCalledWith({PromptID:'brief'});
+        expect(options.OnStepPatch).toHaveBeenCalledWith({PromptID:'brief', OwnedPromptID:''});
         expect(host.textContent).toContain('ICF primary → ICF fallback');
         edit(host,'Default prompt effort','101');
         expect(options.OnAgentPatch).not.toHaveBeenCalled();
@@ -81,6 +81,36 @@ describe('Workflow inspector', () => {
         expect(options.OnAgentPatch).toHaveBeenCalledWith({DefaultPromptEffortLevel:30});
         widget.Update({...options,Step:{...options.Step,PromptText:'ICF instructions'}});
         expect(host.querySelector('select[aria-label="Multi-model prompt"]:disabled')).toBeTruthy();
+    });
+    it('edits owned prompt instructions in Basic mode without changing the binding', () => {
+        const { host, options } = inspector({
+            Step: { Name: 'Review', StartingStep: true, StepType: 'Prompt', OwnedPromptID: 'existing', PromptText: 'Review input' }
+        });
+        click(host, 'Configure');
+        expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Instructions"]')?.value).toBe('Review input');
+        edit(host, 'Instructions', 'Review expenses');
+        expect(options.OnStepPatch).toHaveBeenCalledWith({ PromptText: 'Review expenses' });
+    });
+    it('saves an authorized rollback binding under compensation and enables the workflow failure policy', () => {
+        const { host, options } = inspector({
+            Mode: 'pro',
+            Step: { Name: 'Post', StartingStep: true, StepType: 'Action',
+                Configuration: { compensation: { compensationActionId: 'before', retryCount: 2 } } },
+            Agent: { Name: 'Submit', TypeConfiguration: '{"traversalMode":"parallel"}' },
+            OnAgentPatch: vi.fn()
+        });
+        click(host, 'Configure');
+        const label = 'Undo on Failure (Rollback)';
+        expect(host.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')?.value).toBe('before');
+        edit(host, label, 'undo');
+        expect(options.OnStepPatch).toHaveBeenCalledWith({ Configuration: {
+            compensation: { compensationActionId: 'undo', retryCount: 2 }, failurePolicy: 'CompensateCompleted'
+        } });
+        expect(options.OnAgentPatch).toHaveBeenCalledWith({
+            TypeConfiguration: '{"traversalMode":"parallel","failurePolicy":"CompensateCompleted"}'
+        });
+        edit(host, label, '');
+        expect(options.OnStepPatch).toHaveBeenLastCalledWith({ Configuration: { compensation: { retryCount: 2 } } });
     });
     it('hides advanced settings until Pro is selected', () => {
         const {host, widget, options} = inspector();

@@ -76,6 +76,7 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
             ...(effort ? { EffortLevel: effort } : {}),
         });
         for (const prompt of prompts) {
+            expect(prompt.fields).toHaveProperty('EffortLevel', null);
             const rows = prompt.relatedEntities['MJ: AI Prompt Models'];
             expect(rows.map(row => row.fields)).toEqual([
                 route('Gemini 4 Neon', 'Google', 20, 50), route('Gemini 4 Neon', 'Vertex AI', 19, 50),

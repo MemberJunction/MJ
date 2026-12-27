@@ -148,10 +148,11 @@ export function EncodeControlSaveVersionFrame(thumbnailDataUrl?: string | null):
   return encoding.toUint8Array(encoder);
 }
 
-/** Returns `true` when `doc` carries any text, slide-deck, or spreadsheet CRDT content. */
+/** Returns `true` when `doc` carries text, workflow, slide-deck, or spreadsheet CRDT content. */
 export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     doc.getText('content').length > 0 ||
+    doc.getMap('workflowDraft').size > 0 ||
     doc.getArray<string>('slideOrder').length > 0 ||
     doc.getMap<string>('worksheetsById').size > 0
   );

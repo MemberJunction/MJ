@@ -126,9 +126,29 @@
             @for (change of review.Diff; track $index) { <li>{{ DescribeChange(change,draft) }}</li> }
             @empty { <li>No workflow changes.</li> }
           </ul>
+          @if (RebaseConflicts; as conflicts) {
+            @if (conflicts.length) {
+              <h4>Conflicting changes ({{ conflicts.length }})</h4>
+              <ul>@for (field of conflicts; track field) { <li>{{ DescribeConflict(field,review,draft) }}</li> }</ul>
+              <p>Choose which values to keep for these conflicts. Rebase saves a new draft. Review it before publishing.</p>
+            } @else {
+              <p>No conflicts. Save the merged changes as a new draft and review it before publishing.</p>
+            }
+          }
           <div class="ws-row">
-            <button mjButton variant="primary" [disabled]="!review.CanPublish || !!review.Drift.length || !!Busy" (click)="Publish()">Confirm Publish</button>
-            <button mjButton variant="flat" (click)="Approval = null">Cancel</button>
+            @if (NeedsRebase) {
+              @if (!RebaseConflicts) {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase()">Rebase onto Live</button>
+              } @else if (RebaseConflicts.length) {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase('keep-draft')">Rebase and keep draft values</button>
+                <button mjButton variant="secondary" [disabled]="!!Busy" (click)="Rebase('take-live')">Rebase and take live values</button>
+              } @else {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase()">Confirm Rebase</button>
+              }
+            } @else {
+              <button mjButton variant="primary" [disabled]="!review.CanPublish || !!Busy" (click)="Publish()">Confirm Publish</button>
+            }
+            <button mjButton variant="flat" [disabled]="!!Busy" (click)="Approval = null">Cancel</button>
           </div>
         </aside>
       }
@@ -147,10 +167,17 @@
         @if (PreviewResult; as result) {
           @if (result.Status === 'NeedsAIConsent') {
             <section class="ws-consent">
-              <p>{{ result.UnpinnedAIStepIDs.length }} AI steps have no sample — run them with AI (est. ${{ result.EstimatedCostUSD.toFixed(2) }}), or enter sample fixtures?</p>
+              @if (result.EstimatedCostUSD == null) {
+                <p>Unknown price — cannot auto-estimate. Use sample fixtures to continue.</p>
+              } @else {
+                <p>{{ result.UnpinnedAIStepIDs.length }} AI steps have no sample. Estimated cost ${{ result.EstimatedCostUSD.toFixed(4) }} using a conservative token count and the maximum output.</p>
+                @if (result.BudgetCeilingUSD != null) { <p>Server limit per preview ${{ result.BudgetCeilingUSD }}.</p> }
+              }
               <div class="ws-row">
-                <label>Budget (USD) <input type="number" min="0" step="0.01" [(ngModel)]="Budget" /></label>
-                <button mjButton variant="primary" [disabled]="!(Budget > 0)" (click)="Consent()">Run with AI Budget</button>
+                @if (result.EstimatedCostUSD != null) {
+                  <label>Budget (USD) <input type="number" min="0" [attr.max]="result.BudgetCeilingUSD" step="0.01" [(ngModel)]="Budget" /></label>
+                  <button mjButton variant="primary" [disabled]="!(Budget > 0) || (result.BudgetCeilingUSD != null && Budget > result.BudgetCeilingUSD)" (click)="Consent()">Run with AI Budget</button>
+                }
                 <button mjButton variant="outline" (click)="FixtureStep=result.UnpinnedAIStepIDs[0]">Use Sample Fixtures</button>
               </div>
               @if (FixtureStep) {

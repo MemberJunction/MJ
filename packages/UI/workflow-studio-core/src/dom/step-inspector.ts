@@ -1,3 +1,4 @@
+import { ReadWorkflowCompensation, WithWorkflowCompensation } from '../compensation.js';
 import type { WorkflowAgentFields, WorkflowDraftStep, WorkflowObject, WorkflowValue } from '../types.js';
 import { Button, Element, Field, Input, JsonField, ObjectValue, Select } from './elements.js';
 
@@ -219,7 +220,7 @@ export class MJWorkflowStepInspectorController {
         control.value = selected?.ID ?? id ?? '';
         control.disabled = !!this.step.PromptText;
         control.onchange = () => {
-            this.patch({ PromptID: control.value || undefined });
+            this.patch({ PromptID: control.value, OwnedPromptID: '' });
             this.render();
         };
         const help = this.step.PromptText ? 'Clear inline instructions before choosing a shared prompt.'
@@ -232,7 +233,8 @@ export class MJWorkflowStepInspectorController {
         const start = Input('', () => this.patch({ StartingStep: start.checked }), 'checkbox');
         start.checked = step.StartingStep;
         body.append(Field('Step name', Input(step.Name, Name => this.patch({ Name }))), Field('Start here', start));
-        if (step.StepType === 'Prompt' && !step.PromptID) {
+        const promptStep = step.StepType === 'Prompt' || step.LoopBodyType === 'Prompt';
+        if (promptStep && !step.PromptID) {
             const prompt = Element('textarea');
             prompt.value = step.PromptText ?? '';
             prompt.onchange = () => {
@@ -244,7 +246,7 @@ export class MJWorkflowStepInspectorController {
         if (step.StepType === 'Human') body.append(Field('Review instructions', Input(String(step.Description ?? ''), Description => this.patch({Description}))));
         if (step.StepType === 'Sub-Agent') body.append(Field('Sub-agent ID', Input(step.SubAgentID ?? '', SubAgentID => this.patch({ SubAgentID }))));
         if (this.options.Mode !== 'pro') return;
-        if (step.StepType === 'Prompt') this.promptModels(body);
+        if (promptStep) this.promptModels(body);
         body.append(Element('small', this.options.Governance ?? 'Field access follows the current user.'),
             Field('On failure', Select(['fail', 'retry', 'continue'], String(step.OnErrorBehavior ?? 'fail'), OnErrorBehavior => this.patch({ OnErrorBehavior }))),
             Field('Retries', Input(String(step.RetryCount ?? 0), v => this.patch({ RetryCount: Number(v) }), 'number')));
@@ -262,11 +264,28 @@ export class MJWorkflowStepInspectorController {
                 Field('Model selection', Select(['Agent Type', 'Agent'], String(agent.ModelSelectionMode ?? 'Agent Type'), ModelSelectionMode => change({ ModelSelectionMode }))),
                 Field('Default prompt effort', effort, '1–100 · Leave empty to inherit'));
         }
+        if (step.StepType === 'Action') this.rollback(body);
+        body.append(Field('Step configuration JSON', JsonField(step.Configuration || {}, Configuration => {
+            this.patch({ Configuration });
+            this.render();
+        })));
+    }
+
+    private rollback(body: HTMLElement): void {
         try {
-            const config = ObjectValue(step.Configuration || {});
-            body.append(Field('Undo on Failure (Rollback)', Input(String(config.compensationActionId ?? ''), id =>
-                this.patch({ Configuration: { ...config, compensationActionId: id || undefined } })), 'Saga compensation action ID'));
-        } catch { /* Leave malformed text editable in the raw editor. */ }
-        body.append(Field('Step configuration JSON', JsonField(step.Configuration || {}, Configuration => this.patch({ Configuration }))));
+            const config = ReadWorkflowCompensation(this.step.Configuration);
+            const typeConfig = ObjectValue(this.options.Agent?.TypeConfiguration || {});
+            const control = Input(String(config.compensationActionId ?? ''), value => {
+                const actionID = value.trim();
+                this.patch({ Configuration: WithWorkflowCompensation(this.step.Configuration, { compensationActionId: actionID }) });
+                if (actionID && this.options.OnAgentPatch) {
+                    this.options.OnAgentPatch({ TypeConfiguration: JSON.stringify({ ...typeConfig, failurePolicy: 'CompensateCompleted' }) });
+                }
+                this.render();
+            });
+            body.append(Field('Undo on Failure (Rollback)', control, 'Action ID to run if a later step fails.'));
+        } catch {
+            body.append(Element('p', 'Repair the workflow or step configuration JSON to edit rollback.'));
+        }
     }
 }

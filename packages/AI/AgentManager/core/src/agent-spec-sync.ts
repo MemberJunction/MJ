@@ -27,6 +27,7 @@ import {
 import type { MJAIPromptEntityExtended, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
+import { BindOwnedPrompt, CheckPromptConfiguration, LoadOwnedPromptText, ReadOwnedPrompt } from './step-owned-prompts';
 
 /**
  * Represents a single database mutation performed by AgentSpecSync
@@ -562,6 +563,8 @@ export class AgentSpecSync {
             pathsResult.Results || []
         );
 
+        await LoadOwnedPromptText(steps, this.Spec.Steps ?? [], md, this._contextUser);
+
         // Step 4: Recursively load sub-agents if requested
         if (includeSubAgents && this.Spec.SubAgents && this.Spec.SubAgents.length > 0) {
             // Recursively load complete specs for all sub-agents
@@ -875,7 +878,7 @@ export class AgentSpecSync {
      */
     public async SaveToDatabase(validate = true, options: { RequireTransaction?: boolean } = {}): Promise<AgentSpecSyncResult> {
         try {
-            return await this.SaveToDatabaseOrThrow({ ...options, Validate: validate });
+            return await this.SaveToDatabaseOrThrow({ RequireTransaction: options.RequireTransaction, Validate: validate });
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             LogError(`AgentSpecSync.SaveToDatabase failed: ${errorMessage}`);
@@ -884,8 +887,18 @@ export class AgentSpecSync {
     }
 
     /** Throw through the provider scope so an enclosing publish can roll back the entire graph. */
-    public async SaveToDatabaseOrThrow(options: { RequireTransaction?: boolean; Validate?: boolean; PreserveReferencedDefinitions?: boolean } = {}): Promise<AgentSpecSyncResult> {
+    public async SaveToDatabaseOrThrow(options: {
+        RequireTransaction?: boolean;
+        Validate?: boolean;
+        PreserveReferencedDefinitions?: boolean;
+        /** Provided only by Workflow.Publish after authorizing the parent and every binding as the caller. */
+        WorkflowChildWriter?: UserInfo;
+    } = {}): Promise<AgentSpecSyncResult> {
         this.ClearMutations();
+        if (options.WorkflowChildWriter && (!options.RequireTransaction || !options.PreserveReferencedDefinitions ||
+            !this._contextUser?.ID || !options.WorkflowChildWriter.ID || options.Validate === false)) {
+            throw new Error('Workflow child writes require an authorized transactional publication.');
+        }
         const provider: IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> = this.providerToUse;
         const transactional = provider?.SupportsEntityTransactions === true && typeof provider.BeginEntityTransaction === 'function';
         if (options.RequireTransaction && !transactional) {
@@ -899,7 +912,9 @@ export class AgentSpecSync {
         const original = this.Spec;
         this.Spec = structuredClone(original);
         try {
-            const agentId = await RunInEntityTransaction(provider, () => this.persistGraph(options.Validate ?? true, options.PreserveReferencedDefinitions === true));
+            const agentId = await RunInEntityTransaction(provider, () =>
+                this.persistGraph(options.Validate ?? true, options.PreserveReferencedDefinitions === true, options.WorkflowChildWriter)
+            );
             this._isDirty = false;
             this._isLoaded = true;
             return { agentId, success: true, mutations: this.GetMutations() };
@@ -911,10 +926,12 @@ export class AgentSpecSync {
     }
 
     /** Root and descendants share the same provider scope. No result-returning catches inside it. */
-    private async persistGraph(validate: boolean, preserveDefinitions = false): Promise<string> {
-        await this.resolveStepSubAgentLinks();
-        if (this._isLoaded && this.Spec.ID) {
-            const state = await this.loadCurrentDatabaseState(this.Spec.ID);
+    private async persistGraph(validate: boolean, preserveDefinitions = false, childWriter?: UserInfo): Promise<string> {
+        // Publication has already resolved and authorized IDs. Never silently bind a different agent by name.
+        if (!childWriter) await this.resolveStepSubAgentLinks();
+        const state = this._isLoaded && this.Spec.ID ? await this.loadCurrentDatabaseState(this.Spec.ID) : undefined;
+        if (childWriter) this.requireOwnedChildren(state);
+        if (state) {
             const orphans = this.identifyOrphans(state, this.Spec);
             // A workflow edits steps, never the agents or reusable prompts they refer to.
             if (preserveDefinitions) {
@@ -922,19 +939,40 @@ export class AgentSpecSync {
                 orphans.relationships = [];
                 orphans.prompts = [];
             }
-            await this.deleteOrphans(orphans);
+            await this.deleteOrphans(orphans, childWriter);
         }
         const agentId = await this.saveAgentEntity(validate);
-        await this.saveActions(agentId);
+        await this.saveActions(agentId, childWriter);
         if (!preserveDefinitions) {
             await this.saveSubAgents(agentId);
             await this.savePrompts(agentId);
         }
-        await this.saveSteps(agentId);
+        await this.saveSteps(agentId, childWriter);
         const originalIDs = this.Spec.Paths?.map(p => p.ID) ?? [];
-        await this.saveStepPaths(agentId);
+        await this.saveStepPaths(agentId, childWriter, state);
         await this.remapPathSettings(originalIDs, validate);
         return agentId;
+    }
+
+    /** Check privileged update identities against the fresh, caller-visible graph before the first write. */
+    private requireOwnedChildren(state?: DatabaseState): void {
+        const stepIDs = new UUIDSet(state?.steps.map(s => s.ID));
+        const pathIDs = new UUIDSet(state?.paths.map(p => p.ID));
+        const actionIDs = new UUIDSet(state?.actions.map(a => a.ID));
+        const endpoints = new UUIDSet(this.Spec.Steps?.map(s => s.ID));
+        for (const step of this.Spec.Steps ?? []) {
+            if (isPersistedUUID(step.ID) && !stepIDs.Has(step.ID)) throw new Error('Step does not belong to the workflow.');
+            if (stepRunsSubAgent(step) && !step.SubAgentID) throw new Error('Unresolved workflow sub-agent.');
+        }
+        for (const path of this.Spec.Paths ?? []) {
+            if ((isPersistedUUID(path.ID) && !pathIDs.Has(path.ID)) ||
+                !endpoints.Has(path.OriginStepID) || !endpoints.Has(path.DestinationStepID)) {
+                throw new Error('Path does not belong to the workflow.');
+            }
+        }
+        for (const action of this.Spec.Actions ?? []) {
+            if (action.AgentActionID && !actionIDs.Has(action.AgentActionID)) throw new Error('Action link does not belong to the workflow.');
+        }
     }
 
     /**
@@ -1091,7 +1129,7 @@ export class AgentSpecSync {
      * @param agentId - The parent agent ID
      * @throws {Error} If any action save fails
      */
-    private async saveActions(agentId: string): Promise<void> {
+    private async saveActions(agentId: string, childWriter?: UserInfo): Promise<void> {
         if (!this.Spec.Actions || this.Spec.Actions.length === 0) {
             return;
         }
@@ -1101,7 +1139,7 @@ export class AgentSpecSync {
         for (const actionSpec of this.Spec.Actions) {
             const actionEntity = await md.GetEntityObject<MJAIAgentActionEntity>(
                 'MJ: AI Agent Actions',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
 
             // Track if this is an update or create
@@ -1112,6 +1150,7 @@ export class AgentSpecSync {
                 throw new Error(`Cannot load agent action ${actionSpec.AgentActionID}`);
             }
 
+            if (childWriter && isUpdate && !UUIDsEqual(actionEntity.AgentID, agentId)) throw new Error('Action link ownership changed.');
             // Map fields
             actionEntity.AgentID = agentId;
             actionEntity.ActionID = actionSpec.ActionID;
@@ -1533,40 +1572,32 @@ export class AgentSpecSync {
         return id;
     }
 
-    /**
-     * Create the AIPrompt for a step whose prompt is written inline as PromptText.
-     *
-     * @private
-     * @returns The new prompt's ID
-     * @throws {Error} If the prompt save fails
-     */
-    private async createInlineStepPrompt(stepSpec: AgentStep): Promise<string> {
-        console.log(`🔷 saveSteps: Creating inline prompt for step "${stepSpec.Name}"`);
-        const promptEntity = await this.providerToUse.GetEntityObject<MJAIPromptEntityExtended>(
-            'MJ: AI Prompts',
-            this._contextUser
-        );
-
-        promptEntity.Name = stepSpec.PromptName || `${stepSpec.Name} Prompt`;
-        promptEntity.Description = stepSpec.PromptDescription || `Prompt for step: ${stepSpec.Name}`;
-        promptEntity.TypeID = CHAT_PROMPT_TYPE_ID;
-        promptEntity.Status = 'Active';
-        promptEntity.ResponseFormat = 'JSON';
-        promptEntity.TemplateText = stepSpec.PromptText ?? '';
-
-        const promptSaved = await promptEntity.Save();
-        if (!promptSaved) {
-            throw new Error(`Failed to save inline prompt for step "${stepSpec.Name}": ${promptEntity.LatestResult?.CompleteMessage ?? 'save failed'}`);
+    /** Update only a provider-verified owned prompt. A shared reference is never a mutation target. */
+    private async saveInlineStepPrompt(
+        step: AgentStep, owned: ReturnType<typeof ReadOwnedPrompt>, childWriter?: UserInfo
+    ): Promise<MJAIPromptEntityExtended> {
+        // fls-guard: server writes only the authorized step's own prompt. Receipt fields are read separately as the caller.
+        const prompt = await this.providerToUse.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', childWriter ?? this._contextUser);
+        if (owned) {
+            if (!await prompt.Load(owned.PromptID) || !UUIDsEqual(prompt.TemplateID, owned.TemplateID)) {
+                throw new Error('The linked inline prompt or its template changed.');
+            }
+        } else {
+            prompt.NewRecord();
+            prompt.TypeID = CHAT_PROMPT_TYPE_ID;
+            prompt.Status = 'Active';
+            prompt.ResponseFormat = 'JSON';
         }
-
-        this.trackMutation(
-            'MJ: AI Prompts',
-            'Create',
-            promptEntity.ID,
-            `Created inline prompt: ${promptEntity.Name}`
-        );
-        console.log(`✅ saveSteps: Created inline AIPrompt with ID: ${promptEntity.ID}`);
-        return promptEntity.ID;
+        if (!step.PromptText?.trim()) throw new Error('Inline prompt instructions must not be empty.');
+        // Studio edits only the instructions. Preserve metadata supplied by the original author.
+        if (!owned || step.PromptName) prompt.Name = step.PromptName || `${step.Name} Prompt`;
+        if (!owned || step.PromptDescription) prompt.Description = step.PromptDescription || `Prompt for step: ${step.Name}`;
+        prompt.TemplateText = step.PromptText;
+        if (!await prompt.Save()) {
+            throw new Error(`Failed to save inline prompt for step "${step.Name}": ${prompt.LatestResult?.CompleteMessage ?? 'save failed'}`);
+        }
+        this.trackMutation('MJ: AI Prompts', owned ? 'Update' : 'Create', prompt.ID, `Saved inline prompt: ${prompt.Name}`);
+        return prompt;
     }
 
     /**
@@ -1579,7 +1610,7 @@ export class AgentSpecSync {
      * @param agentId - The parent agent ID
      * @throws {Error} If any step save fails
      */
-    private async saveSteps(agentId: string): Promise<void> {
+    private async saveSteps(agentId: string, childWriter?: UserInfo): Promise<void> {
         console.log(`🔷 saveSteps: Called with agentId=${agentId}, Steps=${this.Spec.Steps ? this.Spec.Steps.length : 'undefined'}`);
         this._stepIdMap.clear();
 
@@ -1595,7 +1626,7 @@ export class AgentSpecSync {
             const originalStepId = stepSpec.ID;
             const stepEntity = await md.GetEntityObject<MJAIAgentStepEntity>(
                 'MJ: AI Agent Steps',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
 
             // Only load from DB when stepSpec.ID is a real persisted UUID; synthetic IDs
@@ -1609,6 +1640,8 @@ export class AgentSpecSync {
                 stepEntity.NewRecord?.();
             }
 
+            if (childWriter && isUpdate && !UUIDsEqual(stepEntity.AgentID, agentId)) throw new Error('Step ownership changed.');
+            const owned = isUpdate ? ReadOwnedPrompt(stepEntity) : undefined;
             // Map fields
             stepEntity.AgentID = agentId;
             stepEntity.Name = stepSpec.Name;
@@ -1627,6 +1660,7 @@ export class AgentSpecSync {
             // Stored as JSON text even when the model wrote an object, with a Decision step's aliases
             // normalized: the text the Architect's validator compiled.
             stepEntity.Configuration = StepConfigurationText(stepSpec);
+            CheckPromptConfiguration(stepEntity.Configuration);
 
             // Map execution policy and canvas geometry when provided on the spec
             if (stepSpec.TimeoutSeconds !== undefined) {
@@ -1651,17 +1685,13 @@ export class AgentSpecSync {
                 stepEntity.Height = Math.round(stepSpec.Height);
             }
 
-            // A Prompt step, or a loop whose body is a prompt, with an empty PromptID and inline
-            // PromptText gets a new AIPrompt created and linked.
-            if (stepRunsPrompt(stepSpec) && !stepSpec.PromptID) {
-                if (stepSpec.PromptText) {
-                    const promptId = await this.createInlineStepPrompt(stepSpec);
-                    stepEntity.PromptID = promptId;
-                    stepSpec.PromptID = promptId; // Update spec too
-                } else {
-                    console.warn(`⚠️ saveSteps: Step "${stepSpec.Name}" runs a prompt with empty PromptID but no PromptText provided`);
-                    stepEntity.PromptID = null;
-                }
+            if (stepSpec.OwnedPromptID && (!owned || !UUIDsEqual(owned.PromptID, stepSpec.OwnedPromptID))) {
+                throw new Error('The inline prompt does not belong to this step.');
+            }
+            if (stepRunsPrompt(stepSpec) && !stepSpec.PromptID && stepSpec.PromptText) {
+                const prompt = await this.saveInlineStepPrompt(stepSpec, owned, childWriter);
+                BindOwnedPrompt(stepEntity, prompt);
+                stepSpec.OwnedPromptID = prompt.ID;
             } else {
                 stepEntity.PromptID = stepSpec.PromptID || null;
             }
@@ -1753,7 +1783,7 @@ export class AgentSpecSync {
      * @param agentId - The parent agent ID
      * @throws {Error} If any path save fails
      */
-    private async saveStepPaths(agentId: string): Promise<void> {
+    private async saveStepPaths(agentId: string, childWriter?: UserInfo, state?: DatabaseState): Promise<void> {
         console.log(`🔶 saveStepPaths: Called with agentId=${agentId}, Paths=${this.Spec.Paths ? this.Spec.Paths.length : 'undefined'}`);
 
         if (!this.Spec.Paths || this.Spec.Paths.length === 0) {
@@ -1776,10 +1806,11 @@ export class AgentSpecSync {
             }
         }
 
+        const priorSteps = new UUIDSet(state?.steps.map(s => s.ID));
         for (const pathSpec of this.Spec.Paths) {
             const pathEntity = await md.GetEntityObject<MJAIAgentStepPathEntity>(
                 'MJ: AI Agent Step Paths',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
 
             // Only load from DB when pathSpec.ID is a real persisted UUID; synthetic IDs
@@ -1788,6 +1819,7 @@ export class AgentSpecSync {
             if (isPersistedUUID(pathSpec.ID)) {
                 isUpdate = await pathEntity.Load(pathSpec.ID);
                 if (!isUpdate) throw new Error(`Cannot load path ${pathSpec.ID}`);
+                if (childWriter && !priorSteps.Has(pathEntity.OriginStepID)) throw new Error('Path ownership changed.');
             }
             if (!isUpdate) {
                 pathEntity.NewRecord?.();
@@ -2038,27 +2070,27 @@ export class AgentSpecSync {
             {
                 EntityName: 'MJ: AI Agent Actions',
                 ExtraFilter: `AgentID='${agentId}'`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Prompts',
                 ExtraFilter: `AgentID='${agentId}'`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Relationships',
                 ExtraFilter: `AgentID='${agentId}'`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Steps',
                 ExtraFilter: `AgentID='${agentId}'`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agents',
                 ExtraFilter: `ParentID='${agentId}'`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             }
         ], this._contextUser);
 
@@ -2080,7 +2112,7 @@ export class AgentSpecSync {
             pathsResult = await rv.RunView<MJAIAgentStepPathEntity>({
                 EntityName: 'MJ: AI Agent Step Paths',
                 ExtraFilter: `OriginStepID IN (${stepIds})`,
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             }, this._contextUser);
 
             if (!pathsResult.Success) {
@@ -2169,7 +2201,7 @@ export class AgentSpecSync {
      * @param orphans - The orphaned records identified by identifyOrphans
      * @throws {Error} If any delete operation fails
      */
-    private async deleteOrphans(orphans: Orphans): Promise<void> {
+    private async deleteOrphans(orphans: Orphans, childWriter?: UserInfo): Promise<void> {
         const md = this.providerToUse;
 
         // Phase 1: Leaf entities (Paths, Actions)
@@ -2179,12 +2211,13 @@ export class AgentSpecSync {
             console.log(`🗑️ deleteOrphans: Deleting path ${path.ID}...`);
             const entity = await md.GetEntityObject<MJAIAgentStepPathEntity>(
                 'MJ: AI Agent Step Paths',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
             const loaded = await entity.Load(path.ID);
             if (!loaded) {
                 throw new Error(`Failed to load path ${path.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);
             }
+            if (childWriter && !UUIDsEqual(entity.OriginStepID, path.OriginStepID)) throw new Error('Path ownership changed.');
             const deleted = await entity.Delete();
             if (!deleted) {
                 throw new Error(`Failed to delete path ${path.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);
@@ -2197,12 +2230,13 @@ export class AgentSpecSync {
             console.log(`🗑️ deleteOrphans: Deleting action junction ${action.ID} (ActionID: ${action.ActionID})...`);
             const entity = await md.GetEntityObject<MJAIAgentActionEntity>(
                 'MJ: AI Agent Actions',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
             const loaded = await entity.Load(action.ID);
             if (!loaded) {
                 throw new Error(`Failed to load action junction ${action.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);
             }
+            if (childWriter && !UUIDsEqual(entity.AgentID, this.Spec.ID)) throw new Error('Workflow child ownership changed.');
             const deleted = await entity.Delete();
             if (!deleted) {
                 throw new Error(`Failed to delete action junction ${action.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);
@@ -2218,12 +2252,13 @@ export class AgentSpecSync {
             console.log(`🗑️ deleteOrphans: Deleting step ${step.ID} (${step.Name})...`);
             const entity = await md.GetEntityObject<MJAIAgentStepEntity>(
                 'MJ: AI Agent Steps',
-                this._contextUser
+                childWriter ?? this._contextUser
             );
             const loaded = await entity.Load(step.ID);
             if (!loaded) {
                 throw new Error(`Failed to load step ${step.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);
             }
+            if (childWriter && !UUIDsEqual(entity.AgentID, this.Spec.ID)) throw new Error('Workflow child ownership changed.');
             const deleted = await entity.Delete();
             if (!deleted) {
                 throw new Error(`Failed to delete step ${step.ID}: ${entity.LatestResult?.CompleteMessage ?? 'operation failed'}`);

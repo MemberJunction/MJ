@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     HasWorkflowDraftRolePrivilege,
     IsWorkflowDraftRole,
@@ -42,8 +42,10 @@ describe('workflow role guard', () => {
         ).rejects.toThrow('rollback');
         expect(HasWorkflowDraftRolePrivilege(target)).toBe(false);
     });
-    it('checks the authoritative pin as the caller and fails closed on errors', async () => {
+    it('finds a pin hidden by caller RLS with the system identity and fails closed on errors', async () => {
         const user = { ID: id } as UserInfo;
+        const system = { ID: '1b8c3841-b356-4ee1-8d1e-86102631ad09' } as UserInfo;
+        const identity = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(system);
         const query = vi
             .fn()
             .mockResolvedValueOnce({ Success: true, Results: [{ ID: id }] })
@@ -56,7 +58,10 @@ describe('workflow role guard', () => {
         expect(await IsWorkflowReceipt(id, provider, user)).toBe(true);
         expect(await IsWorkflowReceipt(id, provider, user)).toBe(true);
         expect(await IsWorkflowReceipt(id, provider, user)).toBe(false);
-        expect(query).toHaveBeenCalledWith(expect.objectContaining({ Parameters: { id }, BypassCache: true }), user);
+        expect(query).toHaveBeenCalledWith(expect.objectContaining({ Parameters: { id }, BypassCache: true }), system);
+        identity.mockResolvedValue(null);
+        expect(await IsWorkflowReceipt(id, provider, user)).toBe(true);
+        identity.mockRestore();
         spy.mockRestore();
     });
 });
