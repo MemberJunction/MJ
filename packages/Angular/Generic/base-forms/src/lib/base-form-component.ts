@@ -11,7 +11,7 @@ import {
   Metadata, RunViewParams, LogError,
   RecordDependency, BaseEntityEvent, CompositeKey, RunView, RunViewResult
 } from '@memberjunction/core';
-import { DeserializeValidationErrors, MJEventType, MJGlobal, ValidationErrorInfo } from '@memberjunction/global';
+import { DeserializeValidationErrors, MJEventType, MJGlobal, StampClassName, ValidationErrorInfo } from '@memberjunction/global';
 import { FormEditingCompleteEvent, PendingRecordItem, BaseFormComponentEventCodes } from '@memberjunction/ng-base-types';
 import { MJListEntity } from '@memberjunction/core-entities';
 import { GraphQLAIClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -1862,3 +1862,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   // #endregion
 }
+
+// ClassFactory asks for this wildcard before the core forms chunk runs its decorators.
+// Keep the lookup stable when production builds shorten the constructor name.
+StampClassName(BaseFormComponent, 'BaseFormComponent');

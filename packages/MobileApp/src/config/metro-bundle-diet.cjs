@@ -179,6 +179,16 @@ const STUB_MANIFEST = Object.freeze([
       'Action execution runs server-side behind MJAPI; mobile never executes @memberjunction/actions-base directly.',
   }),
   createManifestEntry({
+    id: 'artifacts-core-specifier',
+    stubFile: 'empty-module.cjs',
+    ownerPackage: '@memberjunction/artifacts-core',
+    category: 'desktop-only',
+    matchKind: 'specifier',
+    specifiers: ['@memberjunction/artifacts-core'],
+    rationale:
+      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) are unused on Hermes.',
+  }),
+  createManifestEntry({
     id: 'tours-runtime-specifier',
     stubFile: 'empty-module.cjs',
     ownerPackage: '@memberjunction/tours-runtime',
@@ -441,6 +451,17 @@ const STUB_MANIFEST = Object.freeze([
       'Desktop component compiler, registry, and browser script loaders are unused on mobile; interactive components compile inside DomComponentHost WebView.',
   }),
   createManifestEntry({
+    id: 'artifacts-core-dist',
+    stubFile: 'empty-module.cjs',
+    ownerPackage: '@memberjunction/artifacts-core',
+    category: 'desktop-only',
+    matchKind: 'path',
+    group: 'transitive-server',
+    patterns: [/\/packages\/UI\/artifacts-core\/dist\//],
+    rationale:
+      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) unused on Hermes.',
+  }),
+  createManifestEntry({
     id: 'realtime-client-unused-subtrees',
     stubFile: 'empty-module.cjs',
     ownerPackage: '@memberjunction/ai-realtime-client',
@@ -660,17 +681,6 @@ const STUB_MANIFEST = Object.freeze([
     patterns: [/\/packages\/InteractiveComponents\/dist\/forms\//],
     rationale:
       'Authoring and scaffold form helpers inside interactive-components are unused by the MobileApp runtime.',
-  }),
-  createManifestEntry({
-    id: 'artifacts-core-dist',
-    stubFile: 'empty-module.cjs',
-    ownerPackage: '@memberjunction/artifacts-core',
-    category: 'desktop-only',
-    matchKind: 'path',
-    group: 'transitive-server',
-    patterns: [/\/packages\/UI\/artifacts-core\/dist\//],
-    rationale:
-      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) unused on Hermes; catches workspace dist paths.',
   }),
 ]);
 

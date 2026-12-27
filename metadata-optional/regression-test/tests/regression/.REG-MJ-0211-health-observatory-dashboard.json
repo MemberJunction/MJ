@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0211-health-observatory-dashboard-load.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,health-observatory",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "C2DB2DA5-CE65-4633-A3DB-276AA3F95AF4"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.438Z",
+    "checksum": "de431a187728b27bca654ee1a17b023615f323d625ac1bd3e92c87128db6f0f1"
   }
 }

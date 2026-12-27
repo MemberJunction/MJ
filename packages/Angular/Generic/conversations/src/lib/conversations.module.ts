@@ -59,6 +59,8 @@ import { MessageListComponent } from './components/message/message-list.componen
 import { MessageInputComponent } from './components/message/message-input.component';
 import { DynamicFormsModule } from '@memberjunction/ng-forms';
 import { ActionableCommandsComponent } from './components/message/actionable-commands.component';
+import { ActionableCommandHostComponent } from './components/message/actionable-command-host.component';
+import { ConnectedAccountsWidgetsModule } from '@memberjunction/ng-connected-accounts';
 import { WorkflowPlanCardComponent } from './components/message/workflow-plan-card.component';
 import { TaskGraphEditorModule } from '@memberjunction/ng-task-graph-editor';
 import { ConversationMessageRatingComponent } from './components/message/conversation-message-rating.component';
@@ -185,6 +187,7 @@ const COMPONENTS = [
   MessageInputComponent,
   AiComposerComponent,
   ActionableCommandsComponent,
+  ActionableCommandHostComponent,
   WorkflowPlanCardComponent,
   ConversationMessageRatingComponent,
   ConversationWorkspaceComponent,
@@ -241,6 +244,7 @@ const COMPONENTS = [
     CommonModule,
     FormsModule,
     TaskGraphEditorModule,
+    ConnectedAccountsWidgetsModule,
     ReactiveFormsModule,
     OverlayModule,
     AngularSplitModule,

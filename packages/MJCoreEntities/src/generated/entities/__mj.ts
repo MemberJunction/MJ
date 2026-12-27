@@ -320,6 +320,17 @@ import type {
   MJGraphEntityType,
   MJIdentityClaimTypeEntityType,
   MJIdentityClaimEntityType,
+  MJInboxAccountEntityType,
+  MJInboxAgentExtensionEntityType,
+  MJInboxCategoryEntityType,
+  MJInboxChannelTypeEntityType,
+  MJInboxEntityLinkEntityType,
+  MJInboxEntityResolverEntityType,
+  MJInboxGovernancePolicyEntityType,
+  MJInboxMessageEntityType,
+  MJInboxPromotionSinkEntityType,
+  MJInboxRuleEntityType,
+  MJInboxThreadEntityType,
   MJInstanceConfigurationEntityType,
   MJIntegrationObjectFieldEntityType,
   MJIntegrationObjectEntityType,
@@ -96662,6 +96673,3243 @@ export class MJIdentityClaimEntity extends BaseEntity<MJIdentityClaimEntityType>
     */
     get ClaimedByUser(): string | null {
         return this.Get('ClaimedByUser');
+    }
+}
+
+
+/**
+ * MJ: Inbox Accounts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxAccount
+ * * Base View: vwInboxAccounts
+ * * @description User-owned, org-shared, or native virtual channel accounts bound into the Unified Inbox sync spine. Ties directly to MJ: User Connected Accounts when using delegated OAuth; never stores raw OAuth tokens.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Accounts')
+export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
+    /**
+    * Loads the MJ: Inbox Accounts record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Accounts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxAccountEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ChannelTypeID
+    * * Display Name: Channel Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Channel Types (vwInboxChannelTypes.ID)
+    */
+    get ChannelTypeID(): string {
+        return this.Get('ChannelTypeID');
+    }
+    set ChannelTypeID(value: string) {
+        this.Set('ChannelTypeID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string | null {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string | null) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    */
+    get CredentialID(): string | null {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string | null) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: AccountScope
+    * * Display Name: Account Scope
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Personal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Native Virtual
+    *   * Org Shared
+    *   * Personal
+    * * Description: Ownership scope of the account: Personal (owner-only), Org Shared (RBAC-governed shared mailbox/queue), or Native Virtual (native MJ Collaboration/OpenApp).
+    */
+    get AccountScope(): 'Native Virtual' | 'Org Shared' | 'Personal' {
+        return this.Get('AccountScope');
+    }
+    set AccountScope(value: 'Native Virtual' | 'Org Shared' | 'Personal') {
+        this.Set('AccountScope', value);
+    }
+
+    /**
+    * * Field Name: DisplayLabel
+    * * Display Name: Display Label
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-readable label shown in the Inbox left rail and compose account selector.
+    */
+    get DisplayLabel(): string {
+        return this.Get('DisplayLabel');
+    }
+    set DisplayLabel(value: string) {
+        this.Set('DisplayLabel', value);
+    }
+
+    /**
+    * * Field Name: AddressOrHandle
+    * * Display Name: Address Or Handle
+    * * SQL Data Type: nvarchar(320)
+    * * Description: Email address, workspace handle, or virtual channel identifier for this account.
+    */
+    get AddressOrHandle(): string | null {
+        return this.Get('AddressOrHandle');
+    }
+    set AddressOrHandle(value: string | null) {
+        this.Set('AddressOrHandle', value);
+    }
+
+    /**
+    * * Field Name: SyncCursorJSON
+    * * Display Name: Sync Cursor JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Provider-specific incremental delta sync cursor or watermark JSON.
+    */
+    get SyncCursorJSON(): string | null {
+        return this.Get('SyncCursorJSON');
+    }
+    set SyncCursorJSON(value: string | null) {
+        this.Set('SyncCursorJSON', value);
+    }
+
+    /**
+    * * Field Name: SyncPolicyJSON
+    * * Display Name: Sync Policy JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Per-account sync options JSON (read-sync clamp, folder allowlist, local fixture path/source kind, cache TTL override).
+    */
+    get SyncPolicyJSON(): string | null {
+        return this.Get('SyncPolicyJSON');
+    }
+    set SyncPolicyJSON(value: string | null) {
+        this.Set('SyncPolicyJSON', value);
+    }
+
+    /**
+    * * Field Name: HealthStatus
+    * * Display Name: Health Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Healthy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disconnected
+    *   * Healthy
+    *   * Reauth Required
+    *   * Throttled
+    * * Description: Current sync health status: Healthy, Reauth Required, Throttled, or Disconnected.
+    */
+    get HealthStatus(): 'Disconnected' | 'Healthy' | 'Reauth Required' | 'Throttled' {
+        return this.Get('HealthStatus');
+    }
+    set HealthStatus(value: 'Disconnected' | 'Healthy' | 'Reauth Required' | 'Throttled') {
+        this.Set('HealthStatus', value);
+    }
+
+    /**
+    * * Field Name: LastSyncError
+    * * Display Name: Last Sync Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Sanitized diagnostic error from the most recent failed sync attempt, if any.
+    */
+    get LastSyncError(): string | null {
+        return this.Get('LastSyncError');
+    }
+    set LastSyncError(value: string | null) {
+        this.Set('LastSyncError', value);
+    }
+
+    /**
+    * * Field Name: LastSyncedAt
+    * * Display Name: Last Synced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp with offset of the last successful incremental sync.
+    */
+    get LastSyncedAt(): Date | null {
+        return this.Get('LastSyncedAt');
+    }
+    set LastSyncedAt(value: Date | null) {
+        this.Set('LastSyncedAt', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this connected inbox account is active and participating in sync and stream queries.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: ChannelType
+    * * Display Name: Channel Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ChannelType(): string | null {
+        return this.Get('ChannelType');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
+    }
+}
+
+
+/**
+ * MJ: Inbox Agent Extensions - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxAgentExtension
+ * * Base View: vwInboxAgentExtensions
+ * * @description Opt-in registry of agent extensions attaching strictly above the Unified Inbox primitive via UI Contribution Slots, Principal-Scoped Tools, and Event Hooks (default disabled -> 0px AI chrome).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Agent Extensions')
+export class MJInboxAgentExtensionEntity extends BaseEntity<MJInboxAgentExtensionEntityType> {
+    /**
+    * Loads the MJ: Inbox Agent Extensions record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Agent Extensions record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxAgentExtensionEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical unique name of the inbox agent extension.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-facing extension title shown in the opt-in Agent Extensions menu.
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Description of what this agent extension contributes when explicitly enabled.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory registration key implementing BaseInboxAgentExtension via @RegisterClass.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: AIAgentID
+    * * Display Name: AI Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    */
+    get AIAgentID(): string | null {
+        return this.Get('AIAgentID');
+    }
+    set AIAgentID(value: string | null) {
+        this.Set('AIAgentID', value);
+    }
+
+    /**
+    * * Field Name: UISlotsJSON
+    * * Display Name: UI Slots JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of UI Contribution Slots targeted by this extension (TopBannerSlot, InlineThreadSlot, RightRailSlot).
+    */
+    get UISlotsJSON(): string {
+        return this.Get('UISlotsJSON');
+    }
+    set UISlotsJSON(value: string) {
+        this.Set('UISlotsJSON', value);
+    }
+
+    /**
+    * * Field Name: SubscribedEventsJSON
+    * * Display Name: Subscribed Events JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of typed Inbox lifecycle events subscribed by this extension.
+    */
+    get SubscribedEventsJSON(): string {
+        return this.Get('SubscribedEventsJSON');
+    }
+    set SubscribedEventsJSON(value: string) {
+        this.Set('SubscribedEventsJSON', value);
+    }
+
+    /**
+    * * Field Name: RequiredScopesJSON
+    * * Display Name: Required Scopes JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of principal-scoped permission scopes requested by this extension (never permits bypassing server monotonic governance).
+    */
+    get RequiredScopesJSON(): string {
+        return this.Get('RequiredScopesJSON');
+    }
+    set RequiredScopesJSON(value: string) {
+        this.Set('RequiredScopesJSON', value);
+    }
+
+    /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Slot rendering and event dispatch priority order (lower executes first).
+    */
+    get Priority(): number {
+        return this.Get('Priority');
+    }
+    set Priority(value: number) {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Opt-in enable switch (defaults to 0 so Pure Primitive renders 0px AI chrome when unused).
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: AIAgent
+    * * Display Name: AI Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AIAgent(): string | null {
+        return this.Get('AIAgent');
+    }
+}
+
+
+/**
+ * MJ: Inbox Categories - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxCategory
+ * * Base View: vwInboxCategories
+ * * @description Hierarchical metadata table of standard org/BizApp-shipped (OwnerUserID IS NULL) and user-custom (OwnerUserID IS NOT NULL) Inbox triage categories, injected dynamically into the swappable triage AI prompt.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Categories')
+export class MJInboxCategoryEntity extends BaseEntity<MJInboxCategoryEntityType> {
+    /**
+    * Loads the MJ: Inbox Categories record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Categories record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxCategoryEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Display name of the inbox category (e.g., Action Required, Waiting On, Member Inquiry, Deal / Renewal).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Classification criteria and description passed to triage rules and prompts so categorization stays crisp and consistent.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: ParentID
+    * * Display Name: Parent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Categories (vwInboxCategories.ID)
+    */
+    get ParentID(): string | null {
+        return this.Get('ParentID');
+    }
+    set ParentID(value: string | null) {
+        this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: FontAwesome icon class rendered beside this category in filters and badges.
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: ColorToken
+    * * Display Name: Color Token
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Semantic CSS design token name (e.g., --mj-status-warning, --mj-brand-primary) used for category accents.
+    */
+    get ColorToken(): string | null {
+        return this.Get('ColorToken');
+    }
+    set ColorToken(value: string | null) {
+        this.Set('ColorToken', value);
+    }
+
+    /**
+    * * Field Name: SortOrder
+    * * Display Name: Sort Order
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Display sort order within the category list (lower appears first).
+    */
+    get SortOrder(): number {
+        return this.Get('SortOrder');
+    }
+    set SortOrder(value: number) {
+        this.Set('SortOrder', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string | null {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string | null) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Parent
+    * * Display Name: Parent
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Parent(): string | null {
+        return this.Get('Parent');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+}
+
+
+/**
+ * MJ: Inbox Channel Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxChannelType
+ * * Base View: vwInboxChannelTypes
+ * * @description Metadata type table registering first-party, OpenApp, and custom Unified Inbox channel provider plugins resolved via ClassFactory(BaseInboxChannelProvider, DriverClass).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Channel Types')
+export class MJInboxChannelTypeEntity extends BaseEntity<MJInboxChannelTypeEntityType> {
+    /**
+    * Loads the MJ: Inbox Channel Types record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Channel Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxChannelTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical unique name of the inbox channel type (e.g., Outlook, Teams Delegated Chat, MJ Collaboration, BizApps Community Forum).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-facing label rendered in the Inbox navigation rail and Connected Accounts registry.
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional administrative description of this channel plugin and its operating characteristics.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory registration key implementing BaseInboxChannelProvider via @RegisterClass.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: First Party
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * First Party
+    *   * Open App
+    * * Description: Origin category of the channel plugin: First Party, Open App, or Custom.
+    */
+    get Category(): 'Custom' | 'First Party' | 'Open App' {
+        return this.Get('Category');
+    }
+    set Category(value: 'Custom' | 'First Party' | 'Open App') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: AuthMode
+    * * Display Name: Auth Mode
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: OAuth Delegated
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * Local Fixture
+    *   * Native MJ Auth
+    *   * OAuth Delegated
+    *   * OAuth Org Scoped
+    *   * Socket App Token
+    * * Description: Authentication model required by this channel: OAuth Delegated, OAuth Org Scoped, Native MJ Auth, Socket App Token, Local Fixture, or Custom.
+    */
+    get AuthMode(): 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token' {
+        return this.Get('AuthMode');
+    }
+    set AuthMode(value: 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token') {
+        this.Set('AuthMode', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountTypeID
+    * * Display Name: User Connected Account Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+    */
+    get UserConnectedAccountTypeID(): string | null {
+        return this.Get('UserConnectedAccountTypeID');
+    }
+    set UserConnectedAccountTypeID(value: string | null) {
+        this.Set('UserConnectedAccountTypeID', value);
+    }
+
+    /**
+    * * Field Name: CapabilitiesJSON
+    * * Display Name: Capabilities JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON capability contract declaring channel shape, read-state granularity, push transport, cache policy, deletion semantics, and external audience awareness.
+    */
+    get CapabilitiesJSON(): string {
+        return this.Get('CapabilitiesJSON');
+    }
+    set CapabilitiesJSON(value: string) {
+        this.Set('CapabilitiesJSON', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: FontAwesome icon class or semantic channel icon identifier displayed in Inbox surfaces.
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: BrandToken
+    * * Display Name: Brand Token
+    * * SQL Data Type: nvarchar(100)
+    * * Description: CSS semantic design token name (e.g., --mj-inbox-channel-outlook) for tasteful channel micro-accenting.
+    */
+    get BrandToken(): string | null {
+        return this.Get('BrandToken');
+    }
+    set BrandToken(value: string | null) {
+        this.Set('BrandToken', value);
+    }
+
+    /**
+    * * Field Name: DefaultRetentionDays
+    * * Display Name: Default Retention Days
+    * * SQL Data Type: int
+    * * Default Value: 90
+    * * Description: Default encrypted body cache retention window in days (0 for native no-cache MJ channels).
+    */
+    get DefaultRetentionDays(): number {
+        return this.Get('DefaultRetentionDays');
+    }
+    set DefaultRetentionDays(value: number) {
+        this.Set('DefaultRetentionDays', value);
+    }
+
+    /**
+    * * Field Name: MaxCacheDays
+    * * Display Name: Max Cache Days
+    * * SQL Data Type: int
+    * * Default Value: 180
+    * * Description: Hard ceiling on body cache retention in days enforced by provider policy or terms of service.
+    */
+    get MaxCacheDays(): number {
+        return this.Get('MaxCacheDays');
+    }
+    set MaxCacheDays(value: number) {
+        this.Set('MaxCacheDays', value);
+    }
+
+    /**
+    * * Field Name: ProviderDocsURL
+    * * Display Name: Provider Docs URL
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Documentation URL for configuring or extending this channel provider.
+    */
+    get ProviderDocsURL(): string | null {
+        return this.Get('ProviderDocsURL');
+    }
+    set ProviderDocsURL(value: string | null) {
+        this.Set('ProviderDocsURL', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this channel type is active and available for account provisioning and sync.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountType
+    * * Display Name: User Connected Account Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get UserConnectedAccountType(): string | null {
+        return this.Get('UserConnectedAccountType');
+    }
+}
+
+
+/**
+ * MJ: Inbox Entity Links - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxEntityLink
+ * * Base View: vwInboxEntityLinks
+ * * @description Principal-bound inline T0 entity self-links, owner-only Private Link bindings, and team-visible click-to-redact Shared Snapshot promotions connecting Inbox threads to MJ business records.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Entity Links')
+export class MJInboxEntityLinkEntity extends BaseEntity<MJInboxEntityLinkEntityType> {
+    /**
+    * Loads the MJ: Inbox Entity Links record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Entity Links record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxEntityLinkEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ThreadID
+    * * Display Name: Thread ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Threads (vwInboxThreads.ID)
+    */
+    get ThreadID(): string {
+        return this.Get('ThreadID');
+    }
+    set ThreadID(value: string) {
+        this.Set('ThreadID', value);
+    }
+
+    /**
+    * * Field Name: MessageID
+    * * Display Name: Message ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Messages (vwInboxMessages.ID)
+    */
+    get MessageID(): string | null {
+        return this.Get('MessageID');
+    }
+    set MessageID(value: string | null) {
+        this.Set('MessageID', value);
+    }
+
+    /**
+    * * Field Name: ResolvedForUserID
+    * * Display Name: Resolved For User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get ResolvedForUserID(): string {
+        return this.Get('ResolvedForUserID');
+    }
+    set ResolvedForUserID(value: string) {
+        this.Set('ResolvedForUserID', value);
+    }
+
+    /**
+    * * Field Name: TargetEntityID
+    * * Display Name: Target Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get TargetEntityID(): string {
+        return this.Get('TargetEntityID');
+    }
+    set TargetEntityID(value: string) {
+        this.Set('TargetEntityID', value);
+    }
+
+    /**
+    * * Field Name: TargetRecordID
+    * * Display Name: Target Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Polymorphic target business record primary key paired with TargetEntityID (EntityIDFieldName declared in metadata).
+    */
+    get TargetRecordID(): string {
+        return this.Get('TargetRecordID');
+    }
+    set TargetRecordID(value: string) {
+        this.Set('TargetRecordID', value);
+    }
+
+    /**
+    * * Field Name: TargetDisplayName
+    * * Display Name: Target Display Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Cached display label of the linked target record; always re-verified under live RLS/FLS prior to rendering.
+    */
+    get TargetDisplayName(): string | null {
+        return this.Get('TargetDisplayName');
+    }
+    set TargetDisplayName(value: string | null) {
+        this.Set('TargetDisplayName', value);
+    }
+
+    /**
+    * * Field Name: LinkKind
+    * * Display Name: Link Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Inline T0
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Inline T0
+    *   * Private Link
+    *   * Shared Snapshot
+    * * Description: Visibility and binding tier: Inline T0 (owner overlay), Private Link (owner-only record pointer), or Shared Snapshot (immutable team record).
+    */
+    get LinkKind(): 'Inline T0' | 'Private Link' | 'Shared Snapshot' {
+        return this.Get('LinkKind');
+    }
+    set LinkKind(value: 'Inline T0' | 'Private Link' | 'Shared Snapshot') {
+        this.Set('LinkKind', value);
+    }
+
+    /**
+    * * Field Name: ResolverID
+    * * Display Name: Resolver ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Entity Resolvers (vwInboxEntityResolvers.ID)
+    */
+    get ResolverID(): string {
+        return this.Get('ResolverID');
+    }
+    set ResolverID(value: string) {
+        this.Set('ResolverID', value);
+    }
+
+    /**
+    * * Field Name: TextQuoteAnchorJSON
+    * * Display Name: Text Quote Anchor JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: W3C TextQuoteAnchor JSON (Exact, Prefix, Suffix, and keyed HMAC-SHA-256 CanonicalDigest) surviving message edits via Reanchor().
+    */
+    get TextQuoteAnchorJSON(): string | null {
+        return this.Get('TextQuoteAnchorJSON');
+    }
+    set TextQuoteAnchorJSON(value: string | null) {
+        this.Set('TextQuoteAnchorJSON', value);
+    }
+
+    /**
+    * * Field Name: Confidence
+    * * Display Name: Confidence
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 1.0000
+    * * Description: Normalized match confidence between 0.0000 and 1.0000.
+    */
+    get Confidence(): number {
+        return this.Get('Confidence');
+    }
+    set Confidence(value: number) {
+        this.Set('Confidence', value);
+    }
+
+    /**
+    * * Field Name: State
+    * * Display Name: State
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Confirmed
+    *   * Corrected
+    *   * Dismissed
+    *   * Retracted
+    * * Description: Link lifecycle and user feedback state: Active, Confirmed, Dismissed, Corrected, or Retracted.
+    */
+    get State(): 'Active' | 'Confirmed' | 'Corrected' | 'Dismissed' | 'Retracted' {
+        return this.Get('State');
+    }
+    set State(value: 'Active' | 'Confirmed' | 'Corrected' | 'Dismissed' | 'Retracted') {
+        this.Set('State', value);
+    }
+
+    /**
+    * * Field Name: PromotionSinkID
+    * * Display Name: Promotion Sink ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Promotion Sinks (vwInboxPromotionSinks.ID)
+    */
+    get PromotionSinkID(): string | null {
+        return this.Get('PromotionSinkID');
+    }
+    set PromotionSinkID(value: string | null) {
+        this.Set('PromotionSinkID', value);
+    }
+
+    /**
+    * * Field Name: SinkRecordID
+    * * Display Name: Sink Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record identifier returned by the target BaseInboxPromotionSink upon Shared Snapshot persistence.
+    */
+    get SinkRecordID(): string | null {
+        return this.Get('SinkRecordID');
+    }
+    set SinkRecordID(value: string | null) {
+        this.Set('SinkRecordID', value);
+    }
+
+    /**
+    * * Field Name: RedactedSnapshotText
+    * * Display Name: Redacted Snapshot Text
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Immutable post-redaction snapshot body written for Shared Snapshot promotions (with owner inline links stripped).
+    */
+    get RedactedSnapshotText(): string | null {
+        return this.Get('RedactedSnapshotText');
+    }
+    set RedactedSnapshotText(value: string | null) {
+        this.Set('RedactedSnapshotText', value);
+    }
+
+    /**
+    * * Field Name: RedactionsJSON
+    * * Display Name: Redactions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of applied click-to-redact TextQuoteAnchor spans and replacement labels.
+    */
+    get RedactionsJSON(): string | null {
+        return this.Get('RedactionsJSON');
+    }
+    set RedactionsJSON(value: string | null) {
+        this.Set('RedactionsJSON', value);
+    }
+
+    /**
+    * * Field Name: PreflightWarningsJSON
+    * * Display Name: Preflight Warnings JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of Pre-Flight governance scan findings (Blocking/Warning) and human acknowledgments recorded at promotion time.
+    */
+    get PreflightWarningsJSON(): string | null {
+        return this.Get('PreflightWarningsJSON');
+    }
+    set PreflightWarningsJSON(value: string | null) {
+        this.Set('PreflightWarningsJSON', value);
+    }
+
+    /**
+    * * Field Name: PromotedAt
+    * * Display Name: Promoted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp with offset when this link was promoted to a Shared Snapshot.
+    */
+    get PromotedAt(): Date | null {
+        return this.Get('PromotedAt');
+    }
+    set PromotedAt(value: Date | null) {
+        this.Set('PromotedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: ResolvedForUser
+    * * Display Name: Resolved For User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ResolvedForUser(): string | null {
+        return this.Get('ResolvedForUser');
+    }
+
+    /**
+    * * Field Name: TargetEntity
+    * * Display Name: Target Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get TargetEntity(): string | null {
+        return this.Get('TargetEntity');
+    }
+
+    /**
+    * * Field Name: Resolver
+    * * Display Name: Resolver
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Resolver(): string | null {
+        return this.Get('Resolver');
+    }
+
+    /**
+    * * Field Name: PromotionSink
+    * * Display Name: Promotion Sink
+    * * SQL Data Type: nvarchar(100)
+    */
+    get PromotionSink(): string | null {
+        return this.Get('PromotionSink');
+    }
+}
+
+
+/**
+ * MJ: Inbox Entity Resolvers - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxEntityResolver
+ * * Base View: vwInboxEntityResolvers
+ * * @description Metadata type table registering pluggable Inbox entity-linking resolvers resolved via ClassFactory(BaseInboxEntityResolver, DriverClass), executing strictly under principal RLS/FLS.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Entity Resolvers')
+export class MJInboxEntityResolverEntity extends BaseEntity<MJInboxEntityResolverEntityType> {
+    /**
+    * Loads the MJ: Inbox Entity Resolvers record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Entity Resolvers record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxEntityResolverEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical unique name of the entity resolver (e.g., Deterministic T0 Resolver).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Summary of matching strategy, entity scope, and cost characteristics for this resolver.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory registration key implementing BaseInboxEntityResolver via @RegisterClass.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Execution priority order across active resolvers (lower numbers run first).
+    */
+    get Priority(): number {
+        return this.Get('Priority');
+    }
+    set Priority(value: number) {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this entity resolver is enabled for message hydration and self-linking passes.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: ConfigurationJSON
+    * * Display Name: Configuration JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON configuration controlling candidate entity sets, code regex patterns, or confidence thresholds.
+    */
+    get ConfigurationJSON(): string | null {
+        return this.Get('ConfigurationJSON');
+    }
+    set ConfigurationJSON(value: string | null) {
+        this.Set('ConfigurationJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Inbox Governance Policies - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxGovernancePolicy
+ * * Base View: vwInboxGovernancePolicies
+ * * @description 3-tier monotonic governance policy and Inbox configuration (Organization -> Department/Role -> User). Lower tiers may tighten restrictions or pick preferences within upper ceilings, never weaken upper-tier prohibitions.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Governance Policies')
+export class MJInboxGovernancePolicyEntity extends BaseEntity<MJInboxGovernancePolicyEntityType> {
+    /**
+    * Loads the MJ: Inbox Governance Policies record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Governance Policies record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxGovernancePolicyEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-readable policy name (e.g., Organization Default Policy, Sales Department Policy, User Override).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Administrative summary of the governance rules and intent captured by this policy tier.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: ScopeLevel
+    * * Display Name: Scope Level
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Organization
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Department
+    *   * Organization
+    *   * Role
+    *   * User
+    * * Description: Monotonic hierarchy tier: Organization (highest ceiling), Department, Role, or User (narrowest override).
+    */
+    get ScopeLevel(): 'Department' | 'Organization' | 'Role' | 'User' {
+        return this.Get('ScopeLevel');
+    }
+    set ScopeLevel(value: 'Department' | 'Organization' | 'Role' | 'User') {
+        this.Set('ScopeLevel', value);
+    }
+
+    /**
+    * * Field Name: RoleID
+    * * Display Name: Role ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+    */
+    get RoleID(): string | null {
+        return this.Get('RoleID');
+    }
+    set RoleID(value: string | null) {
+        this.Set('RoleID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string | null {
+        return this.Get('UserID');
+    }
+    set UserID(value: string | null) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: DepartmentKey
+    * * Display Name: Department Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Department identifier targeted when ScopeLevel is Department (NULL for other scope levels).
+    */
+    get DepartmentKey(): string | null {
+        return this.Get('DepartmentKey');
+    }
+    set DepartmentKey(value: string | null) {
+        this.Set('DepartmentKey', value);
+    }
+
+    /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Tie-breaking priority among peer policies within the same tier (lower executes first; monotonic intersection takes the strictest bound across all matching tiers).
+    */
+    get Priority(): number {
+        return this.Get('Priority');
+    }
+    set Priority(value: number) {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: AllowExternalAutoSend
+    * * Display Name: Allow External Auto Send
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether autonomous agents may send messages to external recipients without prior approval (monotonic AND across tiers; defaults to 0).
+    */
+    get AllowExternalAutoSend(): boolean {
+        return this.Get('AllowExternalAutoSend');
+    }
+    set AllowExternalAutoSend(value: boolean) {
+        this.Set('AllowExternalAutoSend', value);
+    }
+
+    /**
+    * * Field Name: AllowInternalAutoSend
+    * * Display Name: Allow Internal Auto Send
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether autonomous agents may send messages to internal recipients (monotonic AND across tiers; defaults to 0).
+    */
+    get AllowInternalAutoSend(): boolean {
+        return this.Get('AllowInternalAutoSend');
+    }
+    set AllowInternalAutoSend(value: boolean) {
+        this.Set('AllowInternalAutoSend', value);
+    }
+
+    /**
+    * * Field Name: AllowAgentDrafting
+    * * Display Name: Allow Agent Drafting
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether agents and the composer Draft Reply button may generate editable reply drafts (monotonic AND across tiers).
+    */
+    get AllowAgentDrafting(): boolean {
+        return this.Get('AllowAgentDrafting');
+    }
+    set AllowAgentDrafting(value: boolean) {
+        this.Set('AllowAgentDrafting', value);
+    }
+
+    /**
+    * * Field Name: RequireApprovalForExternal
+    * * Display Name: Require Approval For External
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether external sends initiated by agents require an explicit human approval request before dispatch (monotonic OR across tiers; defaults to 1).
+    */
+    get RequireApprovalForExternal(): boolean {
+        return this.Get('RequireApprovalForExternal');
+    }
+    set RequireApprovalForExternal(value: boolean) {
+        this.Set('RequireApprovalForExternal', value);
+    }
+
+    /**
+    * * Field Name: MaxAutoSendsPerHour
+    * * Display Name: Max Auto Sends Per Hour
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Hourly cap on agent-initiated sends per user (monotonic MIN across tiers; 0 disables autonomous sends).
+    */
+    get MaxAutoSendsPerHour(): number {
+        return this.Get('MaxAutoSendsPerHour');
+    }
+    set MaxAutoSendsPerHour(value: number) {
+        this.Set('MaxAutoSendsPerHour', value);
+    }
+
+    /**
+    * * Field Name: UndoWindowSeconds
+    * * Display Name: Undo Window Seconds
+    * * SQL Data Type: int
+    * * Default Value: 10
+    * * Description: Minimum Server Undo Outbox grace period in seconds before outbound delivery dispatches (monotonic MAX across tiers; defaults to 10s).
+    */
+    get UndoWindowSeconds(): number {
+        return this.Get('UndoWindowSeconds');
+    }
+    set UndoWindowSeconds(value: number) {
+        this.Set('UndoWindowSeconds', value);
+    }
+
+    /**
+    * * Field Name: ReadDwellMs
+    * * Display Name: Read Dwell Ms
+    * * SQL Data Type: int
+    * * Default Value: 1500
+    * * Description: Dwell duration in milliseconds before opening a thread triggers bidirectional mark-as-read (defaults to 1500ms).
+    */
+    get ReadDwellMs(): number {
+        return this.Get('ReadDwellMs');
+    }
+    set ReadDwellMs(value: number) {
+        this.Set('ReadDwellMs', value);
+    }
+
+    /**
+    * * Field Name: BusyChatCollapseThreshold
+    * * Display Name: Busy Chat Collapse Threshold
+    * * SQL Data Type: int
+    * * Default Value: 5
+    * * Description: Minimum unmentioned chat messages per hour in a room before busy-chat collapse activates (defaults to 5).
+    */
+    get BusyChatCollapseThreshold(): number {
+        return this.Get('BusyChatCollapseThreshold');
+    }
+    set BusyChatCollapseThreshold(value: number) {
+        this.Set('BusyChatCollapseThreshold', value);
+    }
+
+    /**
+    * * Field Name: BodyRetentionDays
+    * * Display Name: Body Retention Days
+    * * SQL Data Type: int
+    * * Default Value: 90
+    * * Description: Maximum encrypted body cache retention days (monotonic MIN across tiers; defaults to 90 days).
+    */
+    get BodyRetentionDays(): number {
+        return this.Get('BodyRetentionDays');
+    }
+    set BodyRetentionDays(value: number) {
+        this.Set('BodyRetentionDays', value);
+    }
+
+    /**
+    * * Field Name: AllowedChannelTypeIDsJSON
+    * * Display Name: Allowed Channel Type I Ds JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON array of InboxChannelType IDs permitted by this policy tier (monotonic set intersection across tiers; NULL = unrestricted at this tier).
+    */
+    get AllowedChannelTypeIDsJSON(): string | null {
+        return this.Get('AllowedChannelTypeIDsJSON');
+    }
+    set AllowedChannelTypeIDsJSON(value: string | null) {
+        this.Set('AllowedChannelTypeIDsJSON', value);
+    }
+
+    /**
+    * * Field Name: EnableAITriage
+    * * Display Name: Enable AI Triage
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the fast swappable MJ: AI Prompts triage pass runs after message hydration (0 = pure $0 deterministic mode; monotonic AND if Org disables AI triage).
+    */
+    get EnableAITriage(): boolean {
+        return this.Get('EnableAITriage');
+    }
+    set EnableAITriage(value: boolean) {
+        this.Set('EnableAITriage', value);
+    }
+
+    /**
+    * * Field Name: DefaultTriagePromptID
+    * * Display Name: Default Triage Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    */
+    get DefaultTriagePromptID(): string | null {
+        return this.Get('DefaultTriagePromptID');
+    }
+    set DefaultTriagePromptID(value: string | null) {
+        this.Set('DefaultTriagePromptID', value);
+    }
+
+    /**
+    * * Field Name: DefaultDraftPromptID
+    * * Display Name: Default Draft Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    */
+    get DefaultDraftPromptID(): string | null {
+        return this.Get('DefaultDraftPromptID');
+    }
+    set DefaultDraftPromptID(value: string | null) {
+        this.Set('DefaultDraftPromptID', value);
+    }
+
+    /**
+    * * Field Name: DefaultEntityLinkPromptID
+    * * Display Name: Default Entity Link Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    */
+    get DefaultEntityLinkPromptID(): string | null {
+        return this.Get('DefaultEntityLinkPromptID');
+    }
+    set DefaultEntityLinkPromptID(value: string | null) {
+        this.Set('DefaultEntityLinkPromptID', value);
+    }
+
+    /**
+    * * Field Name: ConfigJSON
+    * * Display Name: Config JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Additional extensible policy configuration JSON (e.g., internal domain list, custom DLP patterns, quiet hours).
+    */
+    get ConfigJSON(): string | null {
+        return this.Get('ConfigJSON');
+    }
+    set ConfigJSON(value: string | null) {
+        this.Set('ConfigJSON', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this governance policy record is active during effective policy resolution.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Role
+    * * Display Name: Role
+    * * SQL Data Type: nvarchar(50)
+    */
+    get Role(): string | null {
+        return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: DefaultTriagePrompt
+    * * Display Name: Default Triage Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get DefaultTriagePrompt(): string | null {
+        return this.Get('DefaultTriagePrompt');
+    }
+
+    /**
+    * * Field Name: DefaultDraftPrompt
+    * * Display Name: Default Draft Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get DefaultDraftPrompt(): string | null {
+        return this.Get('DefaultDraftPrompt');
+    }
+
+    /**
+    * * Field Name: DefaultEntityLinkPrompt
+    * * Display Name: Default Entity Link Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get DefaultEntityLinkPrompt(): string | null {
+        return this.Get('DefaultEntityLinkPrompt');
+    }
+}
+
+
+/**
+ * MJ: Inbox Messages - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxMessage
+ * * Base View: vwInboxMessages
+ * * @description Individual message, draft, or queued outbound reply inside an InboxThread, including keyed HMAC anchor digest, 10s Server Undo Outbox tracking, External-Audience hash, and agent governance audit trail.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Messages')
+export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
+    /**
+    * Loads the MJ: Inbox Messages record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Messages record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxMessageEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ThreadID
+    * * Display Name: Thread ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Threads (vwInboxThreads.ID)
+    */
+    get ThreadID(): string {
+        return this.Get('ThreadID');
+    }
+    set ThreadID(value: string) {
+        this.Set('ThreadID', value);
+    }
+
+    /**
+    * * Field Name: AccountID
+    * * Display Name: Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)
+    */
+    get AccountID(): string {
+        return this.Get('AccountID');
+    }
+    set AccountID(value: string) {
+        this.Set('AccountID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: ProviderMessageID
+    * * Display Name: Provider Message ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Immutable provider message identifier (e.g., Graph ImmutableId, Gmail message ID, Slack ts, or local fixture ID) scoped to AccountID.
+    */
+    get ProviderMessageID(): string {
+        return this.Get('ProviderMessageID');
+    }
+    set ProviderMessageID(value: string) {
+        this.Set('ProviderMessageID', value);
+    }
+
+    /**
+    * * Field Name: Direction
+    * * Display Name: Direction
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Inbound
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Inbound
+    *   * Outbound
+    * * Description: Message traffic direction: Inbound or Outbound.
+    */
+    get Direction(): 'Inbound' | 'Outbound' {
+        return this.Get('Direction');
+    }
+    set Direction(value: 'Inbound' | 'Outbound') {
+        this.Set('Direction', value);
+    }
+
+    /**
+    * * Field Name: MessageKind
+    * * Display Name: Message Kind
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Original
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Draft
+    *   * Forward
+    *   * Original
+    *   * Reply
+    *   * Reply All
+    * * Description: Composition kind: Original (new compose), Reply, Reply All, Forward, or Draft.
+    */
+    get MessageKind(): 'Draft' | 'Forward' | 'Original' | 'Reply' | 'Reply All' {
+        return this.Get('MessageKind');
+    }
+    set MessageKind(value: 'Draft' | 'Forward' | 'Original' | 'Reply' | 'Reply All') {
+        this.Set('MessageKind', value);
+    }
+
+    /**
+    * * Field Name: AuthoredBy
+    * * Display Name: Authored By
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: External Sender
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent Auto Send
+    *   * Agent Draft Edited
+    *   * Agent Draft Unedited
+    *   * External Sender
+    *   * Human
+    * * Description: Authorship provenance for governance & DLP enforcement: Human, Agent Draft Unedited, Agent Draft Edited, Agent Auto Send, or External Sender.
+    */
+    get AuthoredBy(): 'Agent Auto Send' | 'Agent Draft Edited' | 'Agent Draft Unedited' | 'External Sender' | 'Human' {
+        return this.Get('AuthoredBy');
+    }
+    set AuthoredBy(value: 'Agent Auto Send' | 'Agent Draft Edited' | 'Agent Draft Unedited' | 'External Sender' | 'Human') {
+        this.Set('AuthoredBy', value);
+    }
+
+    /**
+    * * Field Name: SourceChannelKind
+    * * Display Name: Source Channel Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Email
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Collaboration
+    *   * Community
+    *   * Email
+    *   * Other
+    *   * Portal
+    *   * Shared Mailbox
+    *   * Slack
+    *   * Teams
+    *   * Ticket
+    * * Description: Normalized source modality: Email, Calendar, Slack, Teams, Collaboration, Shared Mailbox, Community, Portal, Ticket, or Other.
+    */
+    get SourceChannelKind(): 'Calendar' | 'Collaboration' | 'Community' | 'Email' | 'Other' | 'Portal' | 'Shared Mailbox' | 'Slack' | 'Teams' | 'Ticket' {
+        return this.Get('SourceChannelKind');
+    }
+    set SourceChannelKind(value: 'Calendar' | 'Collaboration' | 'Community' | 'Email' | 'Other' | 'Portal' | 'Shared Mailbox' | 'Slack' | 'Teams' | 'Ticket') {
+        this.Set('SourceChannelKind', value);
+    }
+
+    /**
+    * * Field Name: SenderName
+    * * Display Name: Sender Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Display name of the message sender.
+    */
+    get SenderName(): string | null {
+        return this.Get('SenderName');
+    }
+    set SenderName(value: string | null) {
+        this.Set('SenderName', value);
+    }
+
+    /**
+    * * Field Name: SenderAddress
+    * * Display Name: Sender Address
+    * * SQL Data Type: nvarchar(320)
+    * * Description: Email address, handle, or channel address of the message sender.
+    */
+    get SenderAddress(): string | null {
+        return this.Get('SenderAddress');
+    }
+    set SenderAddress(value: string | null) {
+        this.Set('SenderAddress', value);
+    }
+
+    /**
+    * * Field Name: RecipientsJSON
+    * * Display Name: Recipients JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON object containing To, CC, and BCC recipient arrays with name, address, and external classification.
+    */
+    get RecipientsJSON(): string | null {
+        return this.Get('RecipientsJSON');
+    }
+    set RecipientsJSON(value: string | null) {
+        this.Set('RecipientsJSON', value);
+    }
+
+    /**
+    * * Field Name: Subject
+    * * Display Name: Subject
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Message-level subject line.
+    */
+    get Subject(): string | null {
+        return this.Get('Subject');
+    }
+    set Subject(value: string | null) {
+        this.Set('Subject', value);
+    }
+
+    /**
+    * * Field Name: BodyPlainText
+    * * Display Name: Body Plain Text
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Canonical plain-text body used for deterministic T0 entity anchoring, search, and pre-flight scanning.
+    */
+    get BodyPlainText(): string | null {
+        return this.Get('BodyPlainText');
+    }
+    set BodyPlainText(value: string | null) {
+        this.Set('BodyPlainText', value);
+    }
+
+    /**
+    * * Field Name: BodyHTML
+    * * Display Name: Body HTML
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Sanitized HTML body rendered inside a strict sandboxed container.
+    */
+    get BodyHTML(): string | null {
+        return this.Get('BodyHTML');
+    }
+    set BodyHTML(value: string | null) {
+        this.Set('BodyHTML', value);
+    }
+
+    /**
+    * * Field Name: CanonicalDigest
+    * * Display Name: Canonical Digest
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Keyed HMAC-SHA-256 digest of BodyPlainText used to verify TextQuoteAnchor integrity and trigger re-anchoring on edited messages.
+    */
+    get CanonicalDigest(): string | null {
+        return this.Get('CanonicalDigest');
+    }
+    set CanonicalDigest(value: string | null) {
+        this.Set('CanonicalDigest', value);
+    }
+
+    /**
+    * * Field Name: AttachmentsJSON
+    * * Display Name: Attachments JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of attachment metadata (opaque AttachmentKey, filename, MIME type, byte size, AV scan status).
+    */
+    get AttachmentsJSON(): string | null {
+        return this.Get('AttachmentsJSON');
+    }
+    set AttachmentsJSON(value: string | null) {
+        this.Set('AttachmentsJSON', value);
+    }
+
+    /**
+    * * Field Name: SentAt
+    * * Display Name: Sent At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp with offset when the message was sent by its author.
+    */
+    get SentAt(): Date | null {
+        return this.Get('SentAt');
+    }
+    set SentAt(value: Date | null) {
+        this.Set('SentAt', value);
+    }
+
+    /**
+    * * Field Name: ReceivedAt
+    * * Display Name: Received At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp with offset when the message was received or ingested.
+    */
+    get ReceivedAt(): Date | null {
+        return this.Get('ReceivedAt');
+    }
+    set ReceivedAt(value: Date | null) {
+        this.Set('ReceivedAt', value);
+    }
+
+    /**
+    * * Field Name: IsRead
+    * * Display Name: Is Read
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Per-message read flag synchronized according to the channel provider ReadState capability.
+    */
+    get IsRead(): boolean {
+        return this.Get('IsRead');
+    }
+    set IsRead(value: boolean) {
+        this.Set('IsRead', value);
+    }
+
+    /**
+    * * Field Name: IsDraft
+    * * Display Name: Is Draft
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this record represents an unsent draft (human-authored or AI-drafted).
+    */
+    get IsDraft(): boolean {
+        return this.Get('IsDraft');
+    }
+    set IsDraft(value: boolean) {
+        this.Set('IsDraft', value);
+    }
+
+    /**
+    * * Field Name: OutboxState
+    * * Display Name: Outbox State
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Failed
+    *   * None
+    *   * Pending Approval
+    *   * Queued Undo
+    *   * Sending
+    *   * Sent
+    * * Description: Server Undo Outbox & approval pipeline state: None, Queued Undo, Sent, Cancelled, or Pending Approval.
+    */
+    get OutboxState(): 'Cancelled' | 'Failed' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sending' | 'Sent' {
+        return this.Get('OutboxState');
+    }
+    set OutboxState(value: 'Cancelled' | 'Failed' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sending' | 'Sent') {
+        this.Set('OutboxState', value);
+    }
+
+    /**
+    * * Field Name: OutboxSendsAt
+    * * Display Name: Outbox Sends At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Scheduled dispatch timestamp after the configurable Server Undo Outbox grace window elapses.
+    */
+    get OutboxSendsAt(): Date | null {
+        return this.Get('OutboxSendsAt');
+    }
+    set OutboxSendsAt(value: Date | null) {
+        this.Set('OutboxSendsAt', value);
+    }
+
+    /**
+    * * Field Name: AudienceHash
+    * * Display Name: Audience Hash
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Server-computed HMAC over the normalized recipient set verified at send time to defeat TOCTOU external-recipient changes.
+    */
+    get AudienceHash(): string | null {
+        return this.Get('AudienceHash');
+    }
+    set AudienceHash(value: string | null) {
+        this.Set('AudienceHash', value);
+    }
+
+    /**
+    * * Field Name: ExternalAcknowledged
+    * * Display Name: External Acknowledged
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the human sender explicitly acknowledged the External-Audience Guardrail prior to queueing outbound delivery.
+    */
+    get ExternalAcknowledged(): boolean {
+        return this.Get('ExternalAcknowledged');
+    }
+    set ExternalAcknowledged(value: boolean) {
+        this.Set('ExternalAcknowledged', value);
+    }
+
+    /**
+    * * Field Name: InitiatedByAgentRunID
+    * * Display Name: Initiated By Agent Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    */
+    get InitiatedByAgentRunID(): string | null {
+        return this.Get('InitiatedByAgentRunID');
+    }
+    set InitiatedByAgentRunID(value: string | null) {
+        this.Set('InitiatedByAgentRunID', value);
+    }
+
+    /**
+    * * Field Name: ActionExecutionLogID
+    * * Display Name: Action Execution Log ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Action Execution Logs (vwActionExecutionLogs.ID)
+    */
+    get ActionExecutionLogID(): string | null {
+        return this.Get('ActionExecutionLogID');
+    }
+    set ActionExecutionLogID(value: string | null) {
+        this.Set('ActionExecutionLogID', value);
+    }
+
+    /**
+    * * Field Name: ApprovalRequestID
+    * * Display Name: Approval Request ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+    */
+    get ApprovalRequestID(): string | null {
+        return this.Get('ApprovalRequestID');
+    }
+    set ApprovalRequestID(value: string | null) {
+        this.Set('ApprovalRequestID', value);
+    }
+
+    /**
+    * * Field Name: GovernanceDecisionJSON
+    * * Display Name: Governance Decision JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Immutable JSON snapshot of the resolved 3-tier monotonic governance policy decision recorded at draft/send time.
+    */
+    get GovernanceDecisionJSON(): string | null {
+        return this.Get('GovernanceDecisionJSON');
+    }
+    set GovernanceDecisionJSON(value: string | null) {
+        this.Set('GovernanceDecisionJSON', value);
+    }
+
+    /**
+    * * Field Name: MetadataJSON
+    * * Display Name: Metadata JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Provider-specific structured metadata JSON (e.g., calendar start/end/RSVP, Slack channel/ts, Teams chat ID, quoted history snippet).
+    */
+    get MetadataJSON(): string | null {
+        return this.Get('MetadataJSON');
+    }
+    set MetadataJSON(value: string | null) {
+        this.Set('MetadataJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OutboxClaimedAt
+    * * Display Name: Outbox Claimed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state.
+    */
+    get OutboxClaimedAt(): Date | null {
+        return this.Get('OutboxClaimedAt');
+    }
+    set OutboxClaimedAt(value: Date | null) {
+        this.Set('OutboxClaimedAt', value);
+    }
+
+    /**
+    * * Field Name: OutboxError
+    * * Display Name: Outbox Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher.
+    */
+    get OutboxError(): string | null {
+        return this.Get('OutboxError');
+    }
+    set OutboxError(value: string | null) {
+        this.Set('OutboxError', value);
+    }
+
+    /**
+    * * Field Name: SendAuthorizedByUserID
+    * * Display Name: Send Authorized By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft).
+    */
+    get SendAuthorizedByUserID(): string | null {
+        return this.Get('SendAuthorizedByUserID');
+    }
+    set SendAuthorizedByUserID(value: string | null) {
+        this.Set('SendAuthorizedByUserID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: InitiatedByAgentRun
+    * * Display Name: Initiated By Agent Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get InitiatedByAgentRun(): string | null {
+        return this.Get('InitiatedByAgentRun');
+    }
+
+    /**
+    * * Field Name: ActionExecutionLog
+    * * Display Name: Action Execution Log
+    * * SQL Data Type: nvarchar(425)
+    */
+    get ActionExecutionLog(): string | null {
+        return this.Get('ActionExecutionLog');
+    }
+
+    /**
+    * * Field Name: SendAuthorizedByUser
+    * * Display Name: Send Authorized By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SendAuthorizedByUser(): string | null {
+        return this.Get('SendAuthorizedByUser');
+    }
+}
+
+
+/**
+ * MJ: Inbox Promotion Sinks - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxPromotionSink
+ * * Base View: vwInboxPromotionSinks
+ * * @description Metadata registry of pluggable Attach-to-Record promotion sinks resolved via ClassFactory(BaseInboxPromotionSink, DriverClass).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Promotion Sinks')
+export class MJInboxPromotionSinkEntity extends BaseEntity<MJInboxPromotionSinkEntityType> {
+    /**
+    * Loads the MJ: Inbox Promotion Sinks record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Promotion Sinks record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxPromotionSinkEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical unique name of the promotion sink.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-facing label rendered in the Attach-to-Record sink selector.
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Description of where and how promoted immutable snapshots are persisted by this sink.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory registration key implementing BaseInboxPromotionSink via @RegisterClass.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: TargetEntitiesJSON
+    * * Display Name: Target Entities JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON allowlist of target entity names supported by this sink (NULL allows any readable entity).
+    */
+    get TargetEntitiesJSON(): string | null {
+        return this.Get('TargetEntitiesJSON');
+    }
+    set TargetEntitiesJSON(value: string | null) {
+        this.Set('TargetEntitiesJSON', value);
+    }
+
+    /**
+    * * Field Name: SupportsRedaction
+    * * Display Name: Supports Redaction
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this sink supports click-to-redact TextQuoteAnchor redactions on promoted snapshots.
+    */
+    get SupportsRedaction(): boolean {
+        return this.Get('SupportsRedaction');
+    }
+    set SupportsRedaction(value: boolean) {
+        this.Set('SupportsRedaction', value);
+    }
+
+    /**
+    * * Field Name: SupportsWORM
+    * * Display Name: Supports WORM
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this sink enforces write-once-read-many archival retention semantics.
+    */
+    get SupportsWORM(): boolean {
+        return this.Get('SupportsWORM');
+    }
+    set SupportsWORM(value: boolean) {
+        this.Set('SupportsWORM', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this promotion sink is active and selectable during Attach-to-Record flows.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Inbox Rules - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxRule
+ * * Base View: vwInboxRules
+ * * @description Deterministic zero-AI inbox automation rules (filter -> categorize, tag via MJ: Tagged Items, prioritize, collapse, snooze, archive, or auto-link) evaluated in priority order.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Rules')
+export class MJInboxRuleEntity extends BaseEntity<MJInboxRuleEntityType> {
+    /**
+    * Loads the MJ: Inbox Rules record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Rules record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxRuleEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string | null {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string | null) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: Scope
+    * * Display Name: Scope
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: User
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Org Default
+    *   * Org Lock
+    *   * User
+    * * Description: Rule governance scope: User (personal), Org Default (overridable), or Org Lock (non-overridable).
+    */
+    get Scope(): 'Org Default' | 'Org Lock' | 'User' {
+        return this.Get('Scope');
+    }
+    set Scope(value: 'Org Default' | 'Org Lock' | 'User') {
+        this.Set('Scope', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-readable rule title displayed in the Deterministic Inbox Rules panel.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional explanation of the rule purpose and trigger criteria.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Deterministic evaluation order (lower numbers execute first).
+    */
+    get Priority(): number {
+        return this.Get('Priority');
+    }
+    set Priority(value: number) {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: ConditionsJSON
+    * * Display Name: Conditions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON predicate specification matching sender domain, channel type, subject, headers, or mention flags.
+    */
+    get ConditionsJSON(): string {
+        return this.Get('ConditionsJSON');
+    }
+    set ConditionsJSON(value: string) {
+        this.Set('ConditionsJSON', value);
+    }
+
+    /**
+    * * Field Name: ActionsJSON
+    * * Display Name: Actions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON action list applied deterministically when ConditionsJSON matches.
+    */
+    get ActionsJSON(): string {
+        return this.Get('ActionsJSON');
+    }
+    set ActionsJSON(value: string) {
+        this.Set('ActionsJSON', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this deterministic rule is currently active.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+}
+
+
+/**
+ * MJ: Inbox Threads - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: InboxThread
+ * * Base View: vwInboxThreads
+ * * @description Principal-scoped unified conversation thread spanning mail, calendar, chat, collaboration spaces, and OpenApp channels. Tagged natively via MJ: Tags and MJ: Tagged Items.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Inbox Threads')
+export class MJInboxThreadEntity extends BaseEntity<MJInboxThreadEntityType> {
+    /**
+    * Loads the MJ: Inbox Threads record from the database
+    * @param ID: string - primary key value to load the MJ: Inbox Threads record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJInboxThreadEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AccountID
+    * * Display Name: Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)
+    */
+    get AccountID(): string {
+        return this.Get('AccountID');
+    }
+    set AccountID(value: string) {
+        this.Set('AccountID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: ProviderThreadID
+    * * Display Name: Provider Thread ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Immutable provider-assigned thread or conversation identifier scoped to AccountID.
+    */
+    get ProviderThreadID(): string {
+        return this.Get('ProviderThreadID');
+    }
+    set ProviderThreadID(value: string) {
+        this.Set('ProviderThreadID', value);
+    }
+
+    /**
+    * * Field Name: Subject
+    * * Display Name: Subject
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Display subject or channel conversation title.
+    */
+    get Subject(): string | null {
+        return this.Get('Subject');
+    }
+    set Subject(value: string | null) {
+        this.Set('Subject', value);
+    }
+
+    /**
+    * * Field Name: Snippet
+    * * Display Name: Snippet
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Short plain-text preview snippet of the latest message in the thread.
+    */
+    get Snippet(): string | null {
+        return this.Get('Snippet');
+    }
+    set Snippet(value: string | null) {
+        this.Set('Snippet', value);
+    }
+
+    /**
+    * * Field Name: LastMessageAt
+    * * Display Name: Last Message At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: sysdatetimeoffset()
+    * * Description: Timestamp with offset of the most recent message in this thread, driving stream sort order.
+    */
+    get LastMessageAt(): Date {
+        return this.Get('LastMessageAt');
+    }
+    set LastMessageAt(value: Date) {
+        this.Set('LastMessageAt', value);
+    }
+
+    /**
+    * * Field Name: UnreadCount
+    * * Display Name: Unread Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of unread messages currently in this thread for the owner.
+    */
+    get UnreadCount(): number {
+        return this.Get('UnreadCount');
+    }
+    set UnreadCount(value: number) {
+        this.Set('UnreadCount', value);
+    }
+
+    /**
+    * * Field Name: MessageCount
+    * * Display Name: Message Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total number of messages hydrated or indexed in this thread.
+    */
+    get MessageCount(): number {
+        return this.Get('MessageCount');
+    }
+    set MessageCount(value: number) {
+        this.Set('MessageCount', value);
+    }
+
+    /**
+    * * Field Name: IsRead
+    * * Display Name: Is Read
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether all rendered messages in the thread are marked read.
+    */
+    get IsRead(): boolean {
+        return this.Get('IsRead');
+    }
+    set IsRead(value: boolean) {
+        this.Set('IsRead', value);
+    }
+
+    /**
+    * * Field Name: IsArchived
+    * * Display Name: Is Archived
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the thread has been archived out of the primary Inbox view.
+    */
+    get IsArchived(): boolean {
+        return this.Get('IsArchived');
+    }
+    set IsArchived(value: boolean) {
+        this.Set('IsArchived', value);
+    }
+
+    /**
+    * * Field Name: IsStarred
+    * * Display Name: Is Starred
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the user starred/flagged this thread for quick recall.
+    */
+    get IsStarred(): boolean {
+        return this.Get('IsStarred');
+    }
+    set IsStarred(value: boolean) {
+        this.Set('IsStarred', value);
+    }
+
+    /**
+    * * Field Name: NeedsReply
+    * * Display Name: Needs Reply
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether deterministic rules or optional triage flagged this thread as awaiting a reply.
+    */
+    get NeedsReply(): boolean {
+        return this.Get('NeedsReply');
+    }
+    set NeedsReply(value: boolean) {
+        this.Set('NeedsReply', value);
+    }
+
+    /**
+    * * Field Name: SnoozedUntil
+    * * Display Name: Snoozed Until
+    * * SQL Data Type: datetimeoffset
+    * * Description: Optional timestamp until which a snoozed thread remains hidden from the active Inbox view.
+    */
+    get SnoozedUntil(): Date | null {
+        return this.Get('SnoozedUntil');
+    }
+    set SnoozedUntil(value: Date | null) {
+        this.Set('SnoozedUntil', value);
+    }
+
+    /**
+    * * Field Name: IsExternalAudience
+    * * Display Name: Is External Audience
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether one or more participants are external to the organization, activating the External-Audience Guardrail.
+    */
+    get IsExternalAudience(): boolean {
+        return this.Get('IsExternalAudience');
+    }
+    set IsExternalAudience(value: boolean) {
+        this.Set('IsExternalAudience', value);
+    }
+
+    /**
+    * * Field Name: ExternalParticipantsJSON
+    * * Display Name: External Participants JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of external participant descriptors (name, email, organization) rendered in the External-Audience banner.
+    */
+    get ExternalParticipantsJSON(): string | null {
+        return this.Get('ExternalParticipantsJSON');
+    }
+    set ExternalParticipantsJSON(value: string | null) {
+        this.Set('ExternalParticipantsJSON', value);
+    }
+
+    /**
+    * * Field Name: AssignedUserID
+    * * Display Name: Assigned User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get AssignedUserID(): string | null {
+        return this.Get('AssignedUserID');
+    }
+    set AssignedUserID(value: string | null) {
+        this.Set('AssignedUserID', value);
+    }
+
+    /**
+    * * Field Name: CollapsedCount
+    * * Display Name: Collapsed Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of low-noise messages folded under deterministic busy-chat restraint.
+    */
+    get CollapsedCount(): number {
+        return this.Get('CollapsedCount');
+    }
+    set CollapsedCount(value: number) {
+        this.Set('CollapsedCount', value);
+    }
+
+    /**
+    * * Field Name: TriageCategoryID
+    * * Display Name: Triage Category ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Categories (vwInboxCategories.ID)
+    */
+    get TriageCategoryID(): string | null {
+        return this.Get('TriageCategoryID');
+    }
+    set TriageCategoryID(value: string | null) {
+        this.Set('TriageCategoryID', value);
+    }
+
+    /**
+    * * Field Name: TriagePriority
+    * * Display Name: Triage Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    *   * Urgent
+    * * Description: Optional priority classification produced by triage: Urgent, High, Normal, or Low.
+    */
+    get TriagePriority(): 'High' | 'Low' | 'Normal' | 'Urgent' | null {
+        return this.Get('TriagePriority');
+    }
+    set TriagePriority(value: 'High' | 'Low' | 'Normal' | 'Urgent' | null) {
+        this.Set('TriagePriority', value);
+    }
+
+    /**
+    * * Field Name: TriageSummary
+    * * Display Name: Triage Summary
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Optional concise summary of busy threads produced by the swappable MJ: AI Prompts triage pass.
+    */
+    get TriageSummary(): string | null {
+        return this.Get('TriageSummary');
+    }
+    set TriageSummary(value: string | null) {
+        this.Set('TriageSummary', value);
+    }
+
+    /**
+    * * Field Name: TriagePromptRunID
+    * * Display Name: Triage Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    */
+    get TriagePromptRunID(): string | null {
+        return this.Get('TriagePromptRunID');
+    }
+    set TriagePromptRunID(value: string | null) {
+        this.Set('TriagePromptRunID', value);
+    }
+
+    /**
+    * * Field Name: PromotionState
+    * * Display Name: Promotion State
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * None
+    *   * Private Link
+    *   * Shared Snapshot
+    * * Description: Highest record-attachment governance state on this thread: None, Private Link, or Shared Snapshot.
+    */
+    get PromotionState(): 'None' | 'Private Link' | 'Shared Snapshot' {
+        return this.Get('PromotionState');
+    }
+    set PromotionState(value: 'None' | 'Private Link' | 'Shared Snapshot') {
+        this.Set('PromotionState', value);
+    }
+
+    /**
+    * * Field Name: DeletionState
+    * * Display Name: Deletion State
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Hidden Pending Confirm
+    *   * Purged
+    * * Description: Double-confirmed source deletion lifecycle state: Active, Hidden Pending Confirm, or Purged.
+    */
+    get DeletionState(): 'Active' | 'Hidden Pending Confirm' | 'Purged' {
+        return this.Get('DeletionState');
+    }
+    set DeletionState(value: 'Active' | 'Hidden Pending Confirm' | 'Purged') {
+        this.Set('DeletionState', value);
+    }
+
+    /**
+    * * Field Name: FirstConfirmAt
+    * * Display Name: First Confirm At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp of the first witnessed provider-not-found probe before the 24h second-confirmation purge window.
+    */
+    get FirstConfirmAt(): Date | null {
+        return this.Get('FirstConfirmAt');
+    }
+    set FirstConfirmAt(value: Date | null) {
+        this.Set('FirstConfirmAt', value);
+    }
+
+    /**
+    * * Field Name: LegalHold
+    * * Display Name: Legal Hold
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When set to 1, supersedes all TTL eviction, deletion sweeps, and disconnect purge paths.
+    */
+    get LegalHold(): boolean {
+        return this.Get('LegalHold');
+    }
+    set LegalHold(value: boolean) {
+        this.Set('LegalHold', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Open
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Open
+    *   * Snoozed
+    *   * Trash
+    * * Description: Operational mailbox bucket for this thread: Open, Archived, Snoozed, or Trash.
+    */
+    get Status(): 'Archived' | 'Open' | 'Snoozed' | 'Trash' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Archived' | 'Open' | 'Snoozed' | 'Trash') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: AssignedUser
+    * * Display Name: Assigned User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AssignedUser(): string | null {
+        return this.Get('AssignedUser');
+    }
+
+    /**
+    * * Field Name: TriageCategory
+    * * Display Name: Triage Category
+    * * SQL Data Type: nvarchar(100)
+    */
+    get TriageCategory(): string | null {
+        return this.Get('TriageCategory');
+    }
+
+    /**
+    * * Field Name: TriagePromptRun
+    * * Display Name: Triage Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get TriagePromptRun(): string | null {
+        return this.Get('TriagePromptRun');
     }
 }
 

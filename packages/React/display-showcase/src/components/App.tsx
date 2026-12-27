@@ -34,13 +34,17 @@ import {
   ResolveInitialConnectionSettings,
   type MJAPIConnectionSettings,
 } from '../lib/mjapi-config.js';
+import { BindingRequestShowcasePanel } from './BindingRequestShowcasePanel.js';
 import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
-import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
+import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
+import { HtmlEditorSection } from './HtmlEditorSection.js';
+import { InboxShowcaseTab } from './InboxShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
+import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
 import { StateBanner } from './StateBanner.js';
 
 const DEFAULT_MAX_ROWS = 100; // Sensible initial live preview limit before user increases it
@@ -93,9 +97,38 @@ export function App(props: AppProps) {
     CreateDefaultDisplayConfiguration(),
   );
 
-  const [theme, setTheme] = useState<ShowcaseTheme>('light');
+  const [theme, setTheme] = useState<ShowcaseTheme>(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('theme');
+      if (t === 'dark' || t === 'light') return t;
+    }
+    return 'light';
+  });
+  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>('displays');
+  const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
+    }
+    return false;
+  });
   const [showConnectionBar, setShowConnectionBar] = useState<boolean>(true);
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
+  const [showHtmlEditor, setShowHtmlEditor] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('section') === 'html-editor';
+  });
+
+  const skipAutoConnect = useMemo(() => {
+    if (props.AutoConnect !== undefined) {
+      return !props.AutoConnect;
+    }
+    if (typeof window === 'undefined') {
+      return false;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const autoConnectParam = params.get('autoconnect')?.toLowerCase();
+    return params.get('section') === 'html-editor' || autoConnectParam === '0' || autoConnectParam === 'false';
+  }, [props.AutoConnect]);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
   const [cancelBeforeEvents, setCancelBeforeEvents] = useState<boolean>(false);
   const [formStack, setFormStack] = useState<FormNavigationEntry[]>([]);
@@ -186,11 +219,11 @@ export function App(props: AppProps) {
   );
 
   useEffect(() => {
-    if ((props.AutoConnect ?? true) && !autoConnectedRef.current) {
+    if (!skipAutoConnect && !autoConnectedRef.current) {
       autoConnectedRef.current = true;
       void handleConnect(initialSettings);
     }
-  }, [handleConnect, initialSettings, props.AutoConnect]);
+  }, [handleConnect, initialSettings, skipAutoConnect]);
 
   const handleDisconnect = () => {
     setProvider(null);
@@ -333,7 +366,7 @@ export function App(props: AppProps) {
         <StateBanner
           Tone="neutral"
           Title="Connect to live MJAPI to inspect all 13 React display modalities"
-          Description="This showcase uses zero hardcoded mock fallbacks. Connect to a running MJAPI server to browse live Entities and Queries."
+          Description="Connect to a running MJAPI server to browse live Entities and Queries."
           CodeHint={`Default endpoint: ${settings.BaseUrl}/graphql`}
           Actions={
             <button
@@ -478,14 +511,20 @@ export function App(props: AppProps) {
         EntityCount={entities.length}
         QueryCount={queries.length}
         Theme={theme}
+        ActiveSurfaceTab={activeSurfaceTab}
         ShowConnectionBar={showConnectionBar}
         ShowPropertySheet={showPropertySheet}
+        OnSelectSurfaceTab={setActiveSurfaceTab}
+        ShowBindingRequestDemo={showBindingRequestDemo}
+        OnToggleBindingRequestDemo={() => setShowBindingRequestDemo((v) => !v)}
+        ShowHtmlEditor={showHtmlEditor}
         OnToggleConnectionBar={() => setShowConnectionBar((prev) => !prev)}
         OnToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         OnTogglePropertySheet={() => setShowPropertySheet((prev) => !prev)}
+        OnToggleHtmlEditor={() => setShowHtmlEditor((prev) => !prev)}
       />
 
-      {showConnectionBar ? (
+      {showConnectionBar && !showHtmlEditor ? (
         <ConnectionBar
           Settings={settings}
           IsConnecting={status === 'connecting'}
@@ -495,70 +534,92 @@ export function App(props: AppProps) {
         />
       ) : null}
 
-      <div className="showcase-workspace">
-        <DataSourceSidebar
-          SourceKind={sourceKind}
-          Entities={entities}
-          Queries={queries}
-          SelectedEntityName={selectedEntityName}
-          SelectedQueryId={selectedQueryId}
-          MaxRows={maxRows}
-          ExtraFilter={extraFilter}
-          QueryParams={queryParams}
-          IsLoading={datasetLoading}
-          IsConnected={status === 'connected'}
-          OnSourceKindChange={setSourceKind}
-          OnSelectEntity={handleSelectEntity}
-          OnSelectQuery={handleSelectQuery}
-          OnMaxRowsChange={setMaxRows}
-          OnExtraFilterChange={setExtraFilter}
-          OnQueryParamChange={(name, value) =>
-            setQueryParams((prev) => ({ ...prev, [name]: value }))
-          }
-          OnReload={handleReload}
-        />
+      {showBindingRequestDemo ? (
+        <BindingRequestShowcasePanel />
+      ) : activeSurfaceTab === 'inbox' ? (
+        <div className="showcase-workspace">
+          <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
+      ) : (
+        <>
+          <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
 
-        <main id="showcase-main" className="showcase-main">
-          <ModalityTabs
-            ActiveViewType={activeViewType}
-            Availability={availability}
-            HierarchyMode={hierarchyMode}
-            OnSelectViewType={setActiveViewType}
-            OnHierarchyModeChange={setHierarchyMode}
-          />
-          <div
-            id="showcase-tabpanel"
-            role="tabpanel"
-            aria-labelledby={`tab-${activeViewType}`}
-            className="showcase-stage"
-          >
-            {renderMainStage()}
+          <div className="showcase-workspace">
+            {!showHtmlEditor ? (
+              <DataSourceSidebar
+                SourceKind={sourceKind}
+                Entities={entities}
+                Queries={queries}
+                SelectedEntityName={selectedEntityName}
+                SelectedQueryId={selectedQueryId}
+                MaxRows={maxRows}
+                ExtraFilter={extraFilter}
+                QueryParams={queryParams}
+                IsLoading={datasetLoading}
+                IsConnected={status === 'connected'}
+                OnSourceKindChange={setSourceKind}
+                OnSelectEntity={handleSelectEntity}
+                OnSelectQuery={handleSelectQuery}
+                OnMaxRowsChange={setMaxRows}
+                OnExtraFilterChange={setExtraFilter}
+                OnQueryParamChange={(name, value) =>
+                  setQueryParams((prev) => ({ ...prev, [name]: value }))
+                }
+                OnReload={handleReload}
+              />
+            ) : null}
+
+            <main id="showcase-main" className="showcase-main">
+              {showHtmlEditor ? (
+                <div className="showcase-stage">
+                  <HtmlEditorSection />
+                </div>
+              ) : (
+                <>
+                  <ModalityTabs
+                    ActiveViewType={activeViewType}
+                    Availability={availability}
+                    HierarchyMode={hierarchyMode}
+                    OnSelectViewType={setActiveViewType}
+                    OnHierarchyModeChange={setHierarchyMode}
+                  />
+                  <div
+                    id="showcase-tabpanel"
+                    role="tabpanel"
+                    aria-labelledby={`tab-${activeViewType}`}
+                    className="showcase-stage"
+                  >
+                    {renderMainStage()}
+                  </div>
+                </>
+              )}
+            </main>
+
+            {showPropertySheet && !showHtmlEditor ? (
+              <PropertySheet
+                ActiveViewType={activeViewType}
+                DisplayConfig={displayConfig}
+                ActiveViewConfig={activeViewConfig}
+                Schema={effectiveSchema}
+                Events={events}
+                CancelBeforeEvents={cancelBeforeEvents}
+                OnUpdateViewProperty={(prop, value) =>
+                  setDisplayConfig((prev) => UpdateViewTypeConfigProperty(prev, activeViewType, prop, value))
+                }
+                OnUpdateUniversalSearch={(searchText) =>
+                  setDisplayConfig((prev) => UpdateUniversalSettings(prev, { searchText }))
+                }
+                OnUpdateUniversalSort={handleUniversalSort}
+                OnUpsertFieldOverride={handleUpsertFieldOverride}
+                OnApplySmartDefaults={handleApplySmartDefaults}
+                OnReplaceFullConfig={setDisplayConfig}
+                OnToggleCancelBeforeEvents={setCancelBeforeEvents}
+                OnClearEvents={() => setEvents([])}
+              />
+            ) : null}
           </div>
-        </main>
-
-        {showPropertySheet ? (
-          <PropertySheet
-            ActiveViewType={activeViewType}
-            DisplayConfig={displayConfig}
-            ActiveViewConfig={activeViewConfig}
-            Schema={effectiveSchema}
-            Events={events}
-            CancelBeforeEvents={cancelBeforeEvents}
-            OnUpdateViewProperty={(prop, value) =>
-              setDisplayConfig((prev) => UpdateViewTypeConfigProperty(prev, activeViewType, prop, value))
-            }
-            OnUpdateUniversalSearch={(searchText) =>
-              setDisplayConfig((prev) => UpdateUniversalSettings(prev, { searchText }))
-            }
-            OnUpdateUniversalSort={handleUniversalSort}
-            OnUpsertFieldOverride={handleUpsertFieldOverride}
-            OnApplySmartDefaults={handleApplySmartDefaults}
-            OnReplaceFullConfig={setDisplayConfig}
-            OnToggleCancelBeforeEvents={setCancelBeforeEvents}
-            OnClearEvents={() => setEvents([])}
-          />
-        ) : null}
-      </div>
+        </>
+      )}
 
       {provider && formStack.length > 0 ? (
         <EntityFormDrawer

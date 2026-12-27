@@ -39,6 +39,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public ID = '11111111-1111-4111-8111-111111111111';
         public IsSaved = false;
         public ContextCurrentUser: { ID: string; Type: string | null } | null = null;
+        public ResultHistory: Array<{ Message: string; CompleteMessage?: string }> = [];
+        public get LatestResult(): { Message: string; CompleteMessage: string } | undefined {
+            const last = this.ResultHistory[this.ResultHistory.length - 1];
+            return last ? { Message: last.Message, CompleteMessage: last.CompleteMessage ?? last.Message } : undefined;
+        }
         private fieldState: Record<string, FieldState> = {};
         public SetFieldState(name: string, state: FieldState): void {
             this.fieldState[name] = state;
@@ -218,7 +223,7 @@ describe('P2 — MJAIAgentRequestEntityServer bound approval integrity guards', 
         expect(serverConsume.Success).toBe(true);
     });
 
-    it('allows human approval transition (Requested -> Approved) and server run attachment on pending bound rows', () => {
+    it('allows human approval transition (Requested -> Approved) and server run attachment on pending bound rows', async () => {
         // 1. Server attaches run metadata / ResponseSchema onto pending bound row
         const attachRow = makeRequest();
         attachRow.IsSaved = true;
@@ -242,7 +247,20 @@ describe('P2 — MJAIAgentRequestEntityServer bound approval integrity guards', 
         );
         expect(attachRes.Success).toBe(true);
 
-        // 2. Owner user approves pending bound row (Status: Requested -> Approved, ResponseData: decision)
+        // 2a. Server/agent Update Record-style approval (outside client CRUD boundary) -> refused (N-6)
+        const agentApproveRow = makeRequest();
+        agentApproveRow.IsSaved = true;
+        agentApproveRow.Status = 'Approved';
+        agentApproveRow.SetFieldState('Status', { Dirty: true, OldValue: 'Requested' });
+        agentApproveRow.Request = `Approve email\n\n[approval-binding:${SAMPLE_DIGEST}]`;
+        agentApproveRow.SetFieldState('Request', { Dirty: false, OldValue: agentApproveRow.Request });
+        agentApproveRow.ResponseData = JSON.stringify({ decision: 'approve' });
+        agentApproveRow.SetFieldState('ResponseData', { Dirty: true, OldValue: null });
+        const agentRes = agentApproveRow.Validate();
+        expect(agentRes.Success).toBe(false);
+        expect(agentRes.Errors.some((e) => e.Source === 'Status')).toBe(true);
+
+        // 2b. Owner user approves pending bound row inside direct client CRUD boundary -> allowed (N-6)
         const approveRow = makeRequest();
         approveRow.IsSaved = true;
         approveRow.Status = 'Approved';
@@ -251,7 +269,16 @@ describe('P2 — MJAIAgentRequestEntityServer bound approval integrity guards', 
         approveRow.SetFieldState('Request', { Dirty: false, OldValue: approveRow.Request });
         approveRow.ResponseData = JSON.stringify({ decision: 'approve' });
         approveRow.SetFieldState('ResponseData', { Dirty: true, OldValue: null });
-        expect(approveRow.Validate().Success).toBe(true);
+        const humanRes = ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => approveRow.Validate());
+        expect(humanRes.Success).toBe(true);
+
+        // 2c. Real MJAIAgentRequestEntityServer.Save() refuses non-human approval and allows direct client approval (N-6)
+        await expect(agentApproveRow.Save()).resolves.toBe(false);
+        expect(agentApproveRow.LatestResult?.CompleteMessage ?? '').toMatch(/direct human client request/i);
+        await expect(
+            ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => approveRow.Save())
+        ).resolves.toBe(true);
+        expect(approveRow.ResponseByUserID).toBe(USER_ID);
 
         // 3. Smuggling a binding digest in ResponseData during approval transition is refused
         const smuggled = makeRequest();

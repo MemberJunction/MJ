@@ -131,7 +131,12 @@ export function IsSingleLabelWildcardChromeMatchPattern(rawPattern: string): boo
     if (!host.startsWith('*.')) {
         return false;
     }
-    const suffix = host.slice(2).replace(/\.+$/, '');
+    const rawSuffix = host.slice(2);
+    let end = rawSuffix.length;
+    while (end > 0 && rawSuffix.charCodeAt(end - 1) === 0x2e /* '.' */) {
+        end--;
+    }
+    const suffix = rawSuffix.slice(0, end);
     return suffix.length > 0 && !suffix.includes('.');
 }
 

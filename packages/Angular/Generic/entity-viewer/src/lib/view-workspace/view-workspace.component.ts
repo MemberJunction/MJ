@@ -940,11 +940,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Controls the workspace-level export dialog (the same generic dialog the grid uses). */
   public ShowExportDialog: boolean = false;
 
-  /**
-   * True only when the active view type does NOT provide its own toolbar Export button (e.g. Cards,
-   * Map, Timeline). When Grid is active, the grid toolbar already renders Export, so the top
-   * selector bar suppresses its duplicate Export icon.
-   */
+  /** The workspace offers Export for views without their own export UI, including the unified grid. */
   public ShowFallbackExportButton: boolean = false;
 
   private masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();

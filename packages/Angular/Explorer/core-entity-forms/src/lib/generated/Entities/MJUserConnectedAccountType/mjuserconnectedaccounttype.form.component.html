@@ -180,6 +180,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Inbox Channel Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxChannelTypes"
+        SectionName="Inbox Channel Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxChannelTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Channel Types','UserConnectedAccountTypeID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Channel Types','UserConnectedAccountTypeID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxChannelTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxChannelTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

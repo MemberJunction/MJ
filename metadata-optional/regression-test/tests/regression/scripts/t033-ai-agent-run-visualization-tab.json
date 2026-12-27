@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8cfa5546",
-  "RecordedAt": "2026-12-13T22:06:41.466Z",
+  "RecordedAt": "2026-12-26T23:01:08.756Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The browser is on the Home page. I need to reach the MJ: AI Agent Runs grid. The fastest deterministic route is the URL fallback given in the instructions.",
+      "Instruction": "Dismiss the welcome tour modal and navigate directly to the MJ: AI Agent Runs entity grid in Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Dismiss the welcome tour modal and navigate directly to the MJ: AI Agent Runs entity grid in Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
@@ -22,15 +45,14 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs"
       }
     },
     {
-      "Instruction": "The AI Agent Runs grid is loaded with 1 Completed row (index 64). I will click it to open its preview/record.",
+      "Instruction": "The guided tour popup is dismissed. Now I'll click the Completed row ('Memory Manager') at index 58 to open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs",
       "Action": {
         "Method": "click",
@@ -38,13 +60,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "A1575099-1576-45E9-A6FD-88102FB7E510\n—\nCompleted\nDec 13, 2026\nDec 13, 2026\n$420.00\n$0.00\n—\n—",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "—\nA1575099-1576-45E9-A6FD-88102FB7E510\nMemory Manager\ncu-t033@regression.test\nCompleted\nDec 26, 2026\nDec 26, 2026\n—\n420\n",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[2]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:AI Agent Runs — Grid view",
           "BoundingBox": {
-            "XMin": 288,
-            "YMin": 320,
-            "XMax": 2048,
-            "YMax": 360
+            "XMin": 289,
+            "YMin": 294,
+            "XMax": 1999,
+            "YMax": 334
           }
         }
       },
@@ -52,10 +75,39 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}"
       }
     },
     {
-      "Instruction": "The Completed row is selected and the record inspector drawer is open on the right. I will click 'Open full record' (index 73) to open the full AI Agent Run detail view.",
+      "Instruction": "The preview panel on the right has finished loading. I'll dismiss the 'Explore Data, Views & Smart Filters' guided tour popup by clicking 'Not now' (index 97), and then click the 'Open full record' bu",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The preview panel on the right has finished loading. I'll dismiss the 'Explore Data, Views & Smart Filters' guided tour popup by clicking 'Not now' (index 97), and then click the 'Open full record' bu",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -75,15 +127,40 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The AI Agent Run detail view is now open, showing the Memory Manager run with the COMPLETED badge and the Timeline, Visualization, Analytics, Details tabs. I will click the 'Visualization' tab (index ",
+      "Instruction": "The AI Agent Run full record has loaded with the Memory Manager header, COMPLETED badge, and Timeline/Visualization/Analytics/Details tabs. I will dismiss the 'Working with a Record' guided tour popup",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The AI Agent Run full record has loaded with the Memory Manager header, COMPLETED badge, and Timeline/Visualization/Analytics/Details tabs. I will dismiss the 'Working with a Record' guided tour popup",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -103,8 +180,7 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}"
+        "ReadyBeacon": false
       }
     }
   ],

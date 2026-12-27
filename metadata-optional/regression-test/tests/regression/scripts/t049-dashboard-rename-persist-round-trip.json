@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4849e5a0",
-  "RecordedAt": "2026-11-23T04:59:10.610Z",
+  "RecordedAt": "2026-12-26T23:12:39.165Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The goal instructions state: 'Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and choose the 'Dashboards' application'. Element [1] is the button 'Switch applicatio",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A Welcome to MemberJunction tour modal is open. I need to dismiss it by clicking 'Not now' before interacting with the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown next to the logo to choose the 'Dashboards' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is now open. 'Dashboards' is listed as link/item [8]. I will click on 'Dashboards' to switch to the Dashboards application.",
+      "Instruction": "The application switcher is open and 'Dashboards' is visible at index 13. I will click it to open the Dashboards application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Dashboards",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[8]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 289,
-            "XMax": 492,
-            "YMax": 367
+            "XMin": 502,
+            "YMin": 379,
+            "XMax": 778,
+            "YMax": 458
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I am on the Dashboards Library page. Now I need to click the '+ New' button or 'Create Your First Dashboard' to start creating a new dashboard.",
+      "Instruction": "We are on the Dashboards Library page. I will click the '+ New' button (index 23) to open the creation menu and create a new dashboard.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -96,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The '+ New' menu is expanded showing 'Dashboard' [20]. I will click 'Dashboard' to open the new dashboard dialog.",
+      "Instruction": "The '+ New' dropdown is open and shows 'Dashboard' at index 24. I will click it to open the 'New dashboard' dialog.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -121,11 +141,11 @@
       }
     },
     {
-      "Instruction": "The 'New dashboard' dialog is open. I need to type a name into the 'Name this dashboard' input field (index 23) and click 'Create'. But wait, the instructions say: 'type a name in the 'New dashboard' ",
+      "Instruction": "The 'New dashboard' dialog is open with the Name input focused (index 36). I will type 'Temp Dashboard' and click the 'Create' button to create the dashboard and open it in edit mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "type",
-        "Text": "Initial Dashboard",
+        "Text": "Temp Dashboard",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -133,10 +153,10 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-dashboard-name-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/label[1]/input[1]",
           "Scope": "dialog:New dashboard",
           "BoundingBox": {
-            "XMin": 462,
-            "YMin": 347,
-            "XMax": 818,
-            "YMax": 386
+            "XMin": 460,
+            "YMin": 348,
+            "XMax": 820,
+            "YMax": 387
           }
         }
       },
@@ -147,7 +167,7 @@
       }
     },
     {
-      "Instruction": "The 'New dashboard' dialog is open. I need to type a name into the 'Name this dashboard' input field (index 23) and click 'Create'. But wait, the instructions say: 'type a name in the 'New dashboard' ",
+      "Instruction": "The 'New dashboard' dialog is open with the Name input focused (index 36). I will type 'Temp Dashboard' and click the 'Create' button to create the dashboard and open it in edit mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -163,60 +183,7 @@
       }
     },
     {
-      "Instruction": "The dashboard opened in view mode (or returned to view mode). I need to enter Edit mode to edit the title, or click the Edit button. Looking at the screen, there is an 'Edit' button on the top right.",
-      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[5]",
-          "BoundingBox": {
-            "XMin": 1178,
-            "YMin": 90,
-            "XMax": 1248,
-            "YMax": 124
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
-      }
-    },
-    {
-      "Instruction": "Click on the Edit button (index 13) to enter edit mode so the dashboard name can be changed.",
-      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Edit",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[3]",
-          "BoundingBox": {
-            "XMin": 1176,
-            "YMin": 79,
-            "XMax": 1248,
-            "YMax": 112
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
-      }
-    },
-    {
-      "Instruction": "We are now in edit mode (indicated by 'Editing' badge and editable title field [9]). I will type 'CU Test Rename' into the title box, then click 'Save' [14].",
+      "Instruction": "The new dashboard 'Temp Dashboard' is now open in edit mode. I will change its name in the 'Dashboard name' input (index 11) to 'CU Test Rename' and click the 'Save' button (index 17).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "type",
@@ -227,9 +194,9 @@
           "Name": "Dashboard name",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 126,
+            "XMin": 131,
             "YMin": 72,
-            "XMax": 646,
+            "XMax": 651,
             "YMax": 117
           }
         }
@@ -241,7 +208,7 @@
       }
     },
     {
-      "Instruction": "We are now in edit mode (indicated by 'Editing' badge and editable title field [9]). I will type 'CU Test Rename' into the title box, then click 'Save' [14].",
+      "Instruction": "The new dashboard 'Temp Dashboard' is now open in edit mode. I will change its name in the 'Dashboard name' input (index 11) to 'CU Test Rename' and click the 'Save' button (index 17).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -250,11 +217,11 @@
         "Target": {
           "Role": "button",
           "Name": "Save",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[5]",
           "BoundingBox": {
-            "XMin": 1093,
+            "XMin": 1090,
             "YMin": 90,
-            "XMax": 1170,
+            "XMax": 1168,
             "YMax": 124
           }
         }
@@ -265,7 +232,7 @@
       }
     },
     {
-      "Instruction": "The dashboard has been renamed to 'CU Test Rename' and saved. Now I need to return to the Library list to confirm that the renamed dashboard appears in the list.",
+      "Instruction": "The dashboard has been renamed to 'CU Test Rename', saved, and returned to view mode. I will now click the 'Library' link (index 4) in the top navigation bar to go back to the dashboard list and verif",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -276,10 +243,10 @@
           "Name": "Library",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[1]",
           "BoundingBox": {
-            "XMin": 284,
+            "XMin": 289,
             "YMin": 13,
-            "XMax": 389,
-            "YMax": 46
+            "XMax": 396,
+            "YMax": 47
           }
         }
       },
