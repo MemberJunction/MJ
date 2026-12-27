@@ -229,3 +229,62 @@ describe('app tags', () => {
         expect(problemsOf(root)).toEqual([]);
     });
 });
+
+describe('REG-MJ test IDs', () => {
+    function regMjRecord(number, overrides = {}) {
+        const padded = String(number).padStart(4, '0');
+        const auth = { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: `cu-reg-mj-${padded}@regression.test` } }] };
+        return {
+            fields: {
+                TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
+                Name: `REG-MJ-${padded} - App ${padded}`,
+                Description: 'Checks a REG-MJ app surface.',
+                InputDefinition: JSON.stringify({ goal: 'Open the app and confirm it renders.', startUrl: 'http://localhost:4200/app/sample', auth }),
+                ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['The app renders cleanly'] }),
+                Configuration: { maxSteps: 15 },
+                Status: 'Active',
+                Tags: 'P2,regression',
+                ...overrides.fields,
+            },
+            primaryKey: { ID: uuid(2000 + number) },
+            ...overrides.record,
+        };
+    }
+
+    it('accepts REG-MJ-#### tests alongside T### tests', () => {
+        const tests = {
+            '.T001-sample-1.json': testRecord(1),
+            '.REG-MJ-0194-rubrics-app.json': regMjRecord(194),
+        };
+        expect(problemsOf(makeRepo({ tests }))).toEqual([]);
+    });
+
+    it('does not collide REG-MJ-0194 with T194', () => {
+        const tests = {
+            '.T194-legacy.json': testRecord(194),
+            '.REG-MJ-0194-rubrics-app.json': regMjRecord(194),
+        };
+        expect(problemsOf(makeRepo({ tests }))).toEqual([]);
+    });
+
+    it('reports duplicate REG-MJ test numbers', () => {
+        const other = regMjRecord(194, { fields: { Name: 'REG-MJ-0194 - Duplicate' }, record: { primaryKey: { ID: uuid(3000) } } });
+        const tests = {
+            '.REG-MJ-0194-first.json': regMjRecord(194),
+            '.REG-MJ-0194-second.json': other,
+        };
+        expect(problemsOf(makeRepo({ tests }))).toContainEqual(expect.stringContaining('test number REG-MJ-0194 is used by'));
+    });
+
+    it('reports mismatched Name prefix or dev user on REG-MJ tests', () => {
+        const bad = regMjRecord(195, {
+            fields: {
+                Name: 'REG-MJ-0196 - Wrong',
+                InputDefinition: inputOf(195),
+            },
+        });
+        const problems = problemsOf(makeRepo({ tests: { '.REG-MJ-0195-bad.json': bad } }));
+        expect(problems).toContainEqual(expect.stringContaining('Name must start with "REG-MJ-0195 - "'));
+        expect(problems).toContainEqual(expect.stringContaining('cu-reg-mj-0195@regression.test'));
+    });
+});

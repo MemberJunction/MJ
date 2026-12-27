@@ -647,3 +647,11 @@ This package's `src/generated/entity_subclasses.ts` file is **entirely auto-gene
 ## Contributing
 
 See the [MemberJunction Contributing Guide](../../CONTRIBUTING.md) for development setup and guidelines.
+
+## Related Guides
+
+- [Anchored Conversations & Record Comments Guide](../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [JSONType Guide](../../guides/JSONTYPE_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)
+- [Alternate Base Views Guide](../../guides/ALTERNATE_BASE_VIEWS_GUIDE.md)

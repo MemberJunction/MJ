@@ -2,6 +2,7 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
+import { AIDashboardsModule } from '@memberjunction/ng-dashboards/ai-dashboards.module';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
 import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
@@ -13,6 +14,7 @@ import {
   MJPageBodyComponent,
   MJPageHeaderComponent,
   MJPageLayoutComponent,
+  MjSlidePanelComponent,
 } from '@memberjunction/ng-ui-components';
 
 import { ChatConversationsResource } from './chat-conversations-resource.component';
@@ -46,6 +48,7 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     FormsModule,
     ReactiveFormsModule,
     ConversationsModule,
+    AIDashboardsModule,
     ArtifactsModule,
     FileStorageModule,
     SharedGenericModule,
@@ -56,6 +59,7 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     MJPageBodyComponent,
     MJPageHeaderComponent,
     MJPageLayoutComponent,
+    MjSlidePanelComponent,
   ],
   exports: [
     ChatConversationsResource,

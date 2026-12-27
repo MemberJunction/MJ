@@ -12,8 +12,10 @@ import {
     ApplyCallerSafeWriteFailure,
     GENERIC_MISSING_REFERENCE_MESSAGE,
     GENERIC_UNIQUE_VIOLATION_MESSAGE,
+    IsAccessDenied,
     IsConstraintViolation,
     IsUniqueViolation,
+    ParseAccessDenied,
     ParseConstraintViolation,
     ReadConstraintViolation,
     SingularEntityDisplayName,
@@ -340,6 +342,54 @@ describe('ApplyCallerSafeWriteFailure', () => {
         expect(result.Message).toBe('plain failure');
         expect(result.ConstraintViolation).toBeNull();
         expect(IsConstraintViolation(result)).toBe(false);
+    });
+});
+
+describe('access denied by the database', () => {
+    const BLOCK_PREDICATE =
+        "Error executing SQL\n    Error: The attempted operation failed because the target object 'MJ.__mj.AIAgentRequest' has a block predicate " +
+        'that conflicts with this operation. If the operation is performed on a view, the block predicate might be enforced on the underlying table.';
+
+    it.each([
+        ['SQL Server block predicate (33504)', BLOCK_PREDICATE],
+        ['SQL Server object permission (229)', "The INSERT permission was denied on the object 'AIAgentRequest', database 'MJ', schema '__mj'."],
+        ['SQL Server column permission (230)', "The UPDATE permission was denied on the column 'Status' of the object 'Task', database 'MJ', schema '__mj'."],
+        ['PostgreSQL row-level security', 'new row violates row-level security policy for table "AIAgentRequest"'],
+        ['PostgreSQL permission', 'permission denied for table AIAgentRequest'],
+    ])('recognises %s', (_name, message) => {
+        const result = new BaseEntityResult(false);
+        ApplyCallerSafeWriteFailure(result, new Error(message), context(users(), 'save'));
+        expect(IsAccessDenied(result)).toBe(true);
+    });
+
+    it.each([
+        ['a deadlock', 'Transaction (Process ID 60) was deadlocked on lock resources with another process and has been chosen as the deadlock victim.'],
+        ['a timeout', 'Timeout: Request failed to complete in 15000ms'],
+        ['a duplicate key', SQLSERVER_DUPLICATE_EMAIL],
+        ['no message', ''],
+    ])('does not mistake %s for it', (_name, message) => {
+        const result = new BaseEntityResult(false);
+        ApplyCallerSafeWriteFailure(result, new Error(message), context(users(), 'save'));
+        expect(IsAccessDenied(result)).toBe(false);
+    });
+
+    it('ignores the wording when it only appears in the executed SQL', () => {
+        const result = new BaseEntityResult(false);
+        const message = "Error executing SQL\n    Error: Timeout\n    Query: EXEC [__mj].spCreateUser @Name=N'The INSERT permission was denied on the object'\n    Parameters: None";
+        ApplyCallerSafeWriteFailure(result, new Error(message), context(users(), 'save'));
+        expect(IsAccessDenied(result)).toBe(false);
+    });
+
+    it('is not claimed for the items of a failed transaction group', () => {
+        const result = new BaseEntityResult(false);
+        ApplyCallerSafeWriteFailure(result, new Error(BLOCK_PREDICATE), { ...context(users(), 'save'), SharedFailure: true });
+        expect(IsAccessDenied(result)).toBe(false);
+    });
+
+    it('is false without a result', () => {
+        expect(IsAccessDenied(null)).toBe(false);
+        expect(IsAccessDenied({})).toBe(false);
+        expect(ParseAccessDenied('')).toBe(false);
     });
 });
 

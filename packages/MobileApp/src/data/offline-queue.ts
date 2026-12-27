@@ -41,6 +41,8 @@ export type OfflineMutation = {
     queuedAt: number;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** The most recent replay error, when a prior replay attempt failed transiently. */
     lastError?: string;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
+    /** User ID of the authenticated session that queued this mutation (prevents cross-user replay). */
+    UserID?: string;
 };
 
 /** The caller-supplied shape for {@link enqueue}; `id`/`queuedAt` are assigned here. */

@@ -2213,6 +2213,7 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
                 Get: () => null,
             });
 
+            const progressEvents: Array<{ EntityMapID?: string; EntityName?: string; MapCompleted?: boolean; RecordsProcessedInCurrentMap: number }> = [];
             const outcome = await connector.RunPipeline({
                 CompanyIntegration: {
                     ID: 'ci-hub',
@@ -2225,6 +2226,7 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
                 FieldMapsByEntityMapID: new Map(),
                 FullSync: false,
                 ContextUser: user,
+                OnProgress: (p) => progressEvents.push({ ...p }),
             }).catch((e: Error) => e);
 
             expect(outcome).not.toBeInstanceOf(Error);
@@ -2237,6 +2239,9 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
             const companies = result.EntityMapResults.find((m) => m.EntityName === 'Companies');
             expect(companies?.Success).toBe(true);
             expect(remote.storedRows.has('Companies::comp-one-refused-1')).toBe(true);
+            // A8: Delegated RunPipeline must report live progress per entity map
+            expect(progressEvents.some(e => e.EntityMapID === 'em-comp' && e.MapCompleted === true)).toBe(true);
+            expect(progressEvents.some(e => e.EntityMapID === 'em-cont' && e.MapCompleted === true)).toBe(true);
         });
 
         it('caches PlanPeerEntityOrder across multiple ApplyChangeBatch calls when AllowedEntityNames is empty', async () => {

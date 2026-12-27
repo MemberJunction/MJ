@@ -9,6 +9,12 @@ import {
   type DocumentBlockSpec,
   type SlideDeckSpec,
 } from '@memberjunction/core-entities';
+import {
+  CommentComposerComponent,
+  CommentMentionTextComponent,
+  type CommentComposerSubmitEvent,
+} from '@memberjunction/ng-base-forms';
+import { Subject } from 'rxjs';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import { SlideDeckArtifactViewerComponent } from './slide-deck-artifact-viewer.component';
@@ -65,6 +71,8 @@ function makeDeckFixture(options: { readonly?: boolean; version?: number; custom
   const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
     imports: [
       FormsModule,
+      CommentComposerComponent,
+      CommentMentionTextComponent,
       SlidePluginViewerStubComponent,
       StubArtifactEmbedFrameComponent,
       StubUniversalEmbedPickerComponent,
@@ -171,6 +179,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
       imports: [
         FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         SlidePluginViewerStubComponent,
       StubArtifactEmbedFrameComponent,
       StubUniversalEmbedPickerComponent,
@@ -960,6 +970,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
       imports: [
         FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         SlidePluginViewerStubComponent,
       StubArtifactEmbedFrameComponent,
       StubUniversalEmbedPickerComponent,
@@ -998,6 +1010,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
       imports: [
         FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         SlidePluginViewerStubComponent,
       StubArtifactEmbedFrameComponent,
       StubUniversalEmbedPickerComponent,
@@ -1151,5 +1165,550 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const blockedRows = comp.GetDisplayRowsForBlock(unknownBlock);
     expect(blockedRows.Columns).toEqual([]);
     expect(blockedRows.Rows).toEqual([]);
+  });
+
+  it('renders in-place WYSIWYG <del>/<ins> redlines on slide title and region, toggles Clean Preview, and supports manual Suggest Edit composer', () => {
+    const deck = makeThreeSlideDeck();
+    const slide1 = deck.Slides[0];
+    slide1.Title = 'Sovereign AI Strategy 2026';
+    const region = slide1.Regions[0];
+    region.Kind = 'rich-text';
+    region.MarkdownContent = 'Keep intro sentence. Swap models without rewrites.';
+
+    const f = makeDeckFixture({ readonly: false, customDeck: deck });
+    const comp = f.componentInstance;
+    const cdr = f.debugElement.injector.get(ChangeDetectorRef);
+
+    const initialTitleSug = {
+      SuggestionID: 'sug-title-1',
+      SlideID: slide1.SlideID,
+      Field: 'slide-title' as const,
+      AuthorID: 'agent-deck',
+      AuthorName: 'DeckDesigner',
+      OriginalText: 'Sovereign AI Strategy 2026',
+      SuggestedText: 'Sovereign AI Strategy',
+      Status: 'Pending' as const,
+      CreatedAt: '2026-12-19T12:00:00.000Z',
+    };
+    const initialRegSug = {
+      SuggestionID: 'sug-reg-1',
+      SlideID: slide1.SlideID,
+      RegionID: region.RegionID,
+      Field: 'region-markdown' as const,
+      AuthorID: 'agent-deck',
+      AuthorName: 'DeckDesigner',
+      OriginalText: 'Swap models without rewrites.',
+      SuggestedText: 'Swap frontier models with zero lock-in.',
+      Rationale: 'Punchier keynote framing.',
+      Status: 'Pending' as const,
+      CreatedAt: '2026-12-19T12:01:00.000Z',
+    };
+    comp.SharedSuggestions = [initialTitleSug, initialRegSug];
+    comp.CollaborationSession?.SetSharedSuggestionRaw(
+      initialTitleSug.SuggestionID,
+      JSON.stringify(initialTitleSug),
+    );
+    comp.CollaborationSession?.SetSharedSuggestionRaw(
+      initialRegSug.SuggestionID,
+      JSON.stringify(initialRegSug),
+    );
+    comp.RightDrawerTab = 'comments';
+    cdr.markForCheck();
+    f.detectChanges();
+
+    // Default is Suggesting View (ShowInlineRedlines = true)
+    expect(comp.ShowInlineRedlines).toBe(true);
+    expect(comp.GetPendingTitleSuggestion(slide1.SlideID)?.SuggestionID).toBe('sug-title-1');
+    expect(comp.GetPendingRegionSuggestions(slide1.SlideID, region.RegionID)).toHaveLength(1);
+
+    const titleRedline = query(f, '[data-testid="slide-title-inline-redline"]');
+    expect(titleRedline).not.toBeNull();
+    expect(titleRedline?.querySelector('del.mj-wysiwyg-del')?.textContent).toContain('2026');
+
+    const regionRedline = query(f, `[data-testid="region-inline-redline-${region.RegionID}"]`);
+    expect(regionRedline).not.toBeNull();
+    expect(regionRedline?.textContent).toContain('Keep intro sentence.');
+    expect(regionRedline?.querySelector('del.mj-wysiwyg-del')).not.toBeNull();
+    expect(regionRedline?.querySelector('ins.mj-wysiwyg-ins')).not.toBeNull();
+
+    const regionCard = query(f, `[data-testid="slide-region-${region.RegionID}"]`);
+    expect(regionCard?.classList.contains('mj-slide-region--has-suggestion')).toBe(true);
+
+    // Toggle to Clean Preview hides inline redlines on canvas stage
+    const toggleBtn = query(f, '[data-testid="slides-redlines-toggle"]') as HTMLButtonElement;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.textContent).toContain('Suggesting View');
+    toggleBtn.click();
+    f.detectChanges();
+
+    expect(comp.ShowInlineRedlines).toBe(false);
+    expect(toggleBtn.textContent).toContain('Clean Preview');
+    expect(query(f, '[data-testid="slide-title-inline-redline"]')).toBeNull();
+    expect(query(f, `[data-testid="editable-slide-title"]`)).not.toBeNull();
+    expect(query(f, `[data-testid="region-inline-redline-${region.RegionID}"]`)).toBeNull();
+
+    // Open manual Suggest Edit composer on region and submit a human suggestion
+    comp.OpenSuggestEditForRegion(slide1.SlideID, region.RegionID, region.MarkdownContent);
+    f.detectChanges();
+    expect(query(f, `[data-testid="region-suggest-composer-${region.RegionID}"]`)).not.toBeNull();
+    comp.SuggestEditDraftText = 'Updated crisp keynote message.';
+    comp.SuggestEditRationale = 'Shortened for board readability.';
+    comp.SubmitSuggestEditForRegion();
+    f.detectChanges();
+
+    expect(comp.ShowInlineRedlines).toBe(true);
+    expect(comp.GetPendingRegionSuggestions(slide1.SlideID, region.RegionID)).toHaveLength(2);
+    expect(comp.SuggestEditTarget).toBeNull();
+  });
+
+  it('renders <mj-comment-composer>, <mj-comment-mention-text>, and status filter pills in comments drawer', () => {
+    const f = makeDeckFixture({ readonly: false });
+    const comp = f.componentInstance;
+    const slideId = comp.ActiveSlide.SlideID;
+    const regionId = comp.ActiveSlide.Regions[0].RegionID;
+    const cdr = f.debugElement.injector.get(ChangeDetectorRef);
+
+    comp.RightDrawerTab = 'comments';
+    comp.AnchoredThreads = [
+      {
+        ConversationID: '11111111-1111-4111-8111-111111111101',
+        AnchorKey: `${slideId}:${regionId}`,
+        AnchorLabel: 'Slide 1 · Main',
+        QuotedText: 'Slide 1',
+        Status: 'Open',
+        AgentMode: 'suggest',
+        CreatedAt: '2026-12-19T12:00:00.000Z',
+        Messages: [
+          {
+            DetailID: 'd-1',
+            UserName: 'Sarah',
+            Role: 'User',
+            Message:
+              '@{"type":"agent","id":"22222222-2222-4222-8222-222222222201","name":"DeckDesigner"} tighten this cc @{"type":"user","id":"33333333-3333-4333-8333-333333333301","name":"Alice"}',
+            CreatedAt: '2026-12-19T12:00:00.000Z',
+            Mentions: ['DeckDesigner'],
+          },
+        ],
+      },
+      {
+        ConversationID: '11111111-1111-4111-8111-111111111102',
+        AnchorKey: `${slideId}:${regionId}`,
+        AnchorLabel: 'Slide 1 · Main',
+        QuotedText: 'Slide 1',
+        Status: 'Resolved',
+        AgentMode: 'suggest',
+        CreatedAt: '2026-12-19T11:00:00.000Z',
+        Messages: [
+          {
+            DetailID: 'd-2',
+            UserName: 'Bob',
+            Role: 'User',
+            Message: 'Already addressed.',
+            CreatedAt: '2026-12-19T11:00:00.000Z',
+            Mentions: [],
+          },
+        ],
+      },
+    ];
+    cdr.markForCheck();
+    f.detectChanges();
+
+    // Unified composer and mention text pills render inside drawer
+    expect(query(f, '[data-testid="slide-comments-drawer"] mj-comment-composer')).not.toBeNull();
+    const mentionPills = (f.nativeElement as HTMLElement).querySelectorAll(
+      '[data-testid="slide-comments-drawer"] mj-comment-mention-text .mj-comment-mention-pill',
+    );
+    expect(mentionPills.length).toBe(2);
+    expect(mentionPills[0].textContent).toContain('@DeckDesigner');
+    expect(mentionPills[1].textContent).toContain('@Alice');
+
+    // Status filter pills: All (2), Open (1), Resolved (1)
+    expect(comp.FilteredAnchoredThreads).toHaveLength(2);
+    (query(f, '[data-testid="slides-comment-status-open-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(comp.FilteredAnchoredThreads).toHaveLength(1);
+    expect(comp.FilteredAnchoredThreads[0].Status).toBe('Open');
+
+    (query(f, '[data-testid="slides-comment-status-resolved-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(comp.FilteredAnchoredThreads).toHaveLength(1);
+    expect(comp.FilteredAnchoredThreads[0].Status).toBe('Resolved');
+
+    (query(f, '[data-testid="slides-comment-status-all-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(comp.FilteredAnchoredThreads).toHaveLength(2);
+  });
+
+  it('dispatches @Agent (not @User) via InvokeAgentInCommentThread on BOTH initial comment create and reply, shows shimmer pill, and does not overwrite Deck in suggest mode', async () => {
+    const convId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const agentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const userId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const artEntityId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const status$ = new Subject<string>();
+
+    const convEntity = {
+      ID: convId,
+      NewRecord: vi.fn(),
+      Save: vi.fn().mockResolvedValue(true),
+      Delete: vi.fn().mockResolvedValue(true),
+      Load: vi.fn().mockResolvedValue(true),
+      AnchorMetadata: '',
+      IsResolved: false,
+      IsArchived: false,
+      LatestResult: { Message: '' },
+    };
+    const detailEntity = {
+      ID: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      NewRecord: vi.fn(),
+      Save: vi.fn().mockResolvedValue(true),
+      LatestResult: { Message: '' },
+    };
+    const currentUser = new UserInfo(undefined, { ID: userId, Name: 'Sarah Chen' });
+    const artEntityInfo = new EntityInfo({
+      ID: artEntityId,
+      Name: 'MJ: Artifacts',
+      DisplayName: 'Artifacts',
+      SchemaName: '__mj',
+      BaseTable: 'Artifact',
+      Fields: [],
+    });
+    const provider = {
+      CurrentUser: currentUser,
+      Entities: [artEntityInfo],
+      EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artEntityInfo : undefined),
+      GetEntityObject: vi.fn(async (name: string) =>
+        name === 'MJ: Conversations' ? convEntity : detailEntity,
+      ),
+      RunView: vi.fn(async () => ({
+        Success: true,
+        Results: [],
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+      })),
+      PushStatusUpdates: vi.fn(() => status$.asObservable()),
+    } as unknown as IMetadataProvider;
+
+    const invokeSpy = vi
+      .spyOn(DocumentCollaborationService.prototype, 'InvokeAgentInCommentThread')
+      .mockResolvedValue({
+        HandledByServer: true,
+        Success: true,
+        SessionID: 'sess-slide-1',
+        ConversationID: convId,
+        AgentID: agentId,
+        AgentName: 'DeckDesigner',
+        Status: 'Started',
+      });
+    const legacySyncSpy = vi.spyOn(
+      DocumentCollaborationService.prototype,
+      'ExecuteAnchoredCommentAgentMention',
+    );
+    vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer').mockResolvedValue({
+      ArtifactID: '12345678-1234-4234-8234-123456789012',
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Owner',
+      Reason: 'Owner',
+    });
+
+    const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
+      imports: [
+        FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        SlidePluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+        ArtifactAgentRegionIndicatorComponent,
+      ],
+      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+      inputs: {
+        Provider: provider,
+        artifactVersion: makeSlideVersion(makeThreeSlideDeck(), '12345678-1234-4234-8234-123456789012'),
+        readonly: false,
+      },
+    });
+    const comp = f.componentInstance;
+    const cdr = f.debugElement.injector.get(ChangeDetectorRef);
+    f.detectChanges();
+    comp.ResolvedPermissions = {
+      ArtifactID: '12345678-1234-4234-8234-123456789012',
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Owner',
+      Reason: 'Owner',
+    };
+    comp.RightDrawerTab = 'comments';
+    comp.WorkspaceMode = 'edit';
+    const originalTitle = comp.ActiveSlide.Title;
+    cdr.markForCheck();
+    f.detectChanges();
+
+    // 1) Initial comment with ONLY @User mention must NOT invoke agent
+    const userOnlyEvent: CommentComposerSubmitEvent = {
+      WireText: '@{"type":"user","id":"99999999-9999-4999-8999-999999999999","name":"Alice"} please review',
+      PlainText: '@Alice please review',
+      UserMentions: [{ Type: 'user', ID: '99999999-9999-4999-8999-999999999999', Name: 'Alice' }],
+      AgentMentions: [],
+      AgentMode: 'suggest',
+    };
+    await comp.SubmitSlideRegionComment(userOnlyEvent);
+    expect(invokeSpy).not.toHaveBeenCalled();
+    expect(legacySyncSpy).not.toHaveBeenCalled();
+
+    // 2) Initial comment with @Agent + @User MUST dispatch ONLY @Agent via InvokeAgentInCommentThread
+    const initialAgentEvent: CommentComposerSubmitEvent = {
+      WireText:
+        `@{"type":"agent","id":"${agentId}","name":"DeckDesigner"} tighten copy cc @{"type":"user","id":"99999999-9999-4999-8999-999999999999","name":"Alice"}`,
+      PlainText: '@DeckDesigner tighten copy cc @Alice',
+      UserMentions: [{ Type: 'user', ID: '99999999-9999-4999-8999-999999999999', Name: 'Alice' }],
+      AgentMentions: [{ Type: 'agent', ID: agentId, Name: 'DeckDesigner' }],
+      AgentMode: 'suggest',
+    };
+    await comp.SubmitSlideRegionComment(initialAgentEvent);
+    f.detectChanges();
+
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(invokeSpy.mock.calls[0][0]).toMatchObject({
+      ConversationID: convId,
+      AgentID: agentId,
+      AgentHandle: 'DeckDesigner',
+      AgentMode: 'suggest',
+      AnchorType: 'SlideRegion',
+    });
+    expect(legacySyncSpy).not.toHaveBeenCalled();
+
+    // Calm shimmer pill visible while agent is executing
+    const workingPill = query(f, `[data-testid="agent-working-pill-${convId}"]`);
+    expect(workingPill).not.toBeNull();
+    expect(workingPill?.textContent).toContain('DeckDesigner is working');
+
+    // Completing agent run clears shimmer pill and does NOT overwrite Deck in suggest mode
+    status$.next(
+      JSON.stringify({
+        resolver: 'CommentAgentResolver',
+        data: { sessionId: 'sess-slide-1', type: 'complete', success: true },
+      }),
+    );
+    await Promise.resolve();
+    f.detectChanges();
+    expect(query(f, `[data-testid="agent-working-pill-${convId}"]`)).toBeNull();
+    expect(comp.ActiveSlide.Title).toBe(originalTitle);
+
+    // 3) Reply with @Agent dispatches InvokeAgentInCommentThread (not ExecuteAnchoredCommentAgentMention)
+    invokeSpy.mockClear();
+    const createdThread = comp.AnchoredThreads[0];
+    await comp.SubmitReplyToAnchoredSlideThread(createdThread, initialAgentEvent);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(legacySyncSpy).not.toHaveBeenCalled();
+    expect(comp.ActiveSlide.Title).toBe(originalTitle);
+  });
+
+  it('rolls back conversation via conv.Delete() when initial detail save fails', async () => {
+    const convId = '11112222-3333-4444-8555-666677778888';
+    const artEntityId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const convDeleteSpy = vi.fn().mockResolvedValue(true);
+    const convEntity = {
+      ID: convId,
+      NewRecord: vi.fn(),
+      Save: vi.fn().mockResolvedValue(true),
+      Delete: convDeleteSpy,
+      AnchorMetadata: '',
+      IsResolved: false,
+      LatestResult: { Message: '' },
+    };
+    const failingDetailEntity = {
+      ID: '',
+      NewRecord: vi.fn(),
+      Save: vi.fn().mockResolvedValue(false),
+      LatestResult: { Message: 'Detail save rejected' },
+    };
+    const currentUser = new UserInfo(undefined, { ID: 'u-rb-1', Name: 'Alice' });
+    const artEntityInfo = new EntityInfo({
+      ID: artEntityId,
+      Name: 'MJ: Artifacts',
+      DisplayName: 'Artifacts',
+      SchemaName: '__mj',
+      BaseTable: 'Artifact',
+      Fields: [],
+    });
+    const provider = {
+      CurrentUser: currentUser,
+      Entities: [artEntityInfo],
+      EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artEntityInfo : undefined),
+      GetEntityObject: vi.fn(async (name: string) =>
+        name === 'MJ: Conversations' ? convEntity : failingDetailEntity,
+      ),
+    } as unknown as IMetadataProvider;
+
+    const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
+      imports: [
+        FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        SlidePluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+        ArtifactAgentRegionIndicatorComponent,
+      ],
+      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+      inputs: {
+        Provider: provider,
+        artifactVersion: makeSlideVersion(makeThreeSlideDeck(), '12345678-1234-4234-8234-123456789012'),
+        readonly: false,
+      },
+    });
+    const comp = f.componentInstance;
+    comp.ResolvedPermissions = {
+      ArtifactID: '12345678-1234-4234-8234-123456789012',
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Owner',
+      Reason: 'Owner',
+    };
+    await comp.SubmitSlideRegionComment({
+      WireText: 'Hello world',
+      PlainText: 'Hello world',
+      UserMentions: [],
+      AgentMentions: [],
+      AgentMode: 'suggest',
+    });
+
+    expect(convDeleteSpy).toHaveBeenCalledTimes(1);
+    expect(comp.AnchoredThreads).toHaveLength(0);
+  });
+
+  it('syncs IsResolved + AnchorMetadata.status while preserving restrictedFields and handles NavigationAnchor deep-links', async () => {
+    const convId = '77777777-7777-4777-8777-777777777777';
+    const artEntityInfo = new EntityInfo({
+      ID: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      Name: 'MJ: Artifacts',
+      DisplayName: 'Artifacts',
+      SchemaName: '__mj',
+      BaseTable: 'Artifact',
+      Fields: [],
+    });
+    const convEntity = {
+      ID: convId,
+      IsResolved: false,
+      IsArchived: false,
+      AnchorMetadata: JSON.stringify({
+        slideId: 's-2',
+        regionId: 'r-2',
+        status: 'Open',
+        restrictedFields: ['InternalMargin'],
+      }),
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+      LatestResult: { Message: '' },
+    };
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'u-sync-1', Name: 'Alice' }),
+      Entities: [artEntityInfo],
+      EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artEntityInfo : undefined),
+      GetEntityObject: vi.fn(async () => convEntity),
+      RunView: vi.fn(async () => ({
+        Success: true,
+        Results: [],
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+      })),
+    } as unknown as IMetadataProvider;
+    vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer').mockResolvedValue({
+      ArtifactID: '12345678-1234-4234-8234-123456789012',
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Owner',
+      Reason: 'Owner',
+    });
+
+    const deck = makeThreeSlideDeck();
+    const slide2 = deck.Slides[1];
+    const slide2Region = slide2.Regions[0];
+
+    const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
+      imports: [
+        FormsModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        SlidePluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+        ArtifactAgentRegionIndicatorComponent,
+      ],
+      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+      inputs: {
+        Provider: provider,
+        artifactVersion: makeSlideVersion(deck, '12345678-1234-4234-8234-123456789012'),
+        readonly: false,
+      },
+    });
+    const comp = f.componentInstance;
+    f.detectChanges();
+    comp.AnchoredThreads = [
+      {
+        ConversationID: convId,
+        AnchorKey: `${slide2.SlideID}:${slide2Region.RegionID}`,
+        AnchorLabel: 'Slide 2 · Main',
+        QuotedText: 'Second Slide',
+        Status: 'Open',
+        AgentMode: 'suggest',
+        CreatedAt: '2026-12-19T12:00:00.000Z',
+        Messages: [],
+      },
+    ];
+
+    // Resolve updates IsResolved + AnchorMetadata.status while preserving restrictedFields
+    await comp.ToggleResolveSlideThread(comp.AnchoredThreads[0]);
+    expect(convEntity.IsResolved).toBe(true);
+    expect(convEntity.IsArchived).toBe(false);
+    const savedMeta = JSON.parse(convEntity.AnchorMetadata) as Record<string, unknown>;
+    expect(savedMeta['status']).toBe('Resolved');
+    expect(savedMeta['restrictedFields']).toEqual(['InternalMargin']);
+
+    // Deep-link NavigationAnchor opens drawer, clears restrictive 'open' filter, jumps to Slide 2, focuses thread
+    comp.RightDrawerTab = 'none';
+    comp.CommentStatusFilter = 'open';
+    comp.CommentFilterScope = 'slide';
+    comp.SelectSlide(deck.Slides[0].SlideID);
+
+    f.componentRef.setInput('NavigationAnchor', {
+      SlideID: slide2.SlideID,
+      ElementID: slide2Region.RegionID,
+      ConversationID: convId,
+      OpenComments: true,
+    });
+    f.detectChanges();
+
+    expect(comp.RightDrawerTab).toBe('comments');
+    expect(comp.ActiveSlideID).toBe(slide2.SlideID);
+    expect(comp.CommentStatusFilter).toBe('all');
+    expect(comp.FocusedThreadConversationID).toBe(convId);
+
+    const threadCard = query(f, `[data-conversation-id="${convId}"]`);
+    expect(threadCard).not.toBeNull();
+    expect(threadCard?.classList.contains('active-card')).toBe(true);
+    expect(threadCard?.classList.contains('anchor-pulse')).toBe(true);
   });
 });

@@ -54,7 +54,7 @@ const DISABLED_STATUS = 'disabled';
             </mj-page-body>
         </mj-page-layout>
     `,
-    styles: [`:host { display: block; height: 100%; width: 100%; }`],
+    styles: [`:host { display: block; height: 100%; width: 100%; min-width: 0; } @media (max-width: 768px) { :host { overflow-x: hidden; } }`],
 })
 export class ArchiveConfigResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     /** Reference to the inner admin component — used to read its public load state. */

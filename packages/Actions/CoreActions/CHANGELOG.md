@@ -1,5 +1,292 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 22fe5de: Upgraded the Communications workspace and supporting backend capabilities to the unified Communications compliance infrastructure:
+  - **Communication Types, Engine & SendGrid**: Extended `CreateDomainAuthParams` with `AutomaticSecurity`, `CustomDkimSelector`, `CustomSpf`, and `Default`, updated `SendGridProvider` to forward all DNS provisioning options and map manual-security records (`mail_server`, `dkim`, `subdomain_spf`), and exposed `CommunicationLogID` on `MessageResult`.
+  - **CoreActions (`Send To Audience`)**: Extended `SendToAudienceAction` and its metadata parameters to support `SendingEnvelope` + `MessagePayload` dispatch (`SenderID`, `PreferenceID`, `MessageClass`, `ChannelID`, `ProviderID`, `TemplateID`, `ExcludeSources`, `ScheduledAt`, `IsDryRun`, `DeliveryGuarantee`, `HTMLBody`) alongside redacted `PreviewRecipients` and compliance outcome outputs.
+  - **MJCoreEntitiesServer (`MJJurisdictionMemberEntityServer`)**: Added server-side DAG integrity validation on `MJ: Jurisdiction Members` saves to prevent self-membership, duplicate edges, and multi-hop cycles.
+  - **MJServer (`Communications.EraseEndpointPII`, `Communications.SendTestMessage`, `Communications.InspectJurisdiction`, `Communications.GetLogAggregates`, `Communications.TransitionPrincipalPreference`, Sending Domain DNS, Sandboxed Test Preview Routes)**: Exposed `Communications.EraseEndpointPII` (dry-run preview + live GDPR PII erasure), `Communications.SendTestMessage` (Preview, DryRun, and live single-recipient test sends with template rendering, optional FLS-projected Preview-as-Person hydration, automatic sandboxed preview unsubscribe/preference URLs, and optional compliance gate), `Communications.InspectJurisdiction` (authoritative transitive rollup, effective regimes, active rule counts, and quiet-hours IANA timezones), `Communications.GetLogAggregates` (server-side `count_only` aggregations for Monitor, Providers, and Bulk Runs), `Communications.TransitionPrincipalPreference` (atomic preference state transition + consent audit log write inside `RunInEntityTransaction`), non-mutating `preview` / `preview-<senderId>` token support on `/comms/unsubscribe/:token` and `/comms/preferences/:token` (returning allowlisted sender branding and static sample preferences without querying `MJ: Communication Preferences`), forwarded full DNS provisioning options in `Communications.CreateSendingDomain`, and added live DNS verification fallback (`VerifyDnsRecordsLive`) for custom/manual DNS records in `Communications.VerifySendingDomain`.
+  - **Generic Communications (`@memberjunction/ng-communications`)**: Added `PreviewMode` test-send banner and simulated save/unsubscribe messaging to `CommsPreferenceCenterComponent` so test-send links render the real hosted preference center without mutating consent records.
+  - **Explorer Dashboards (`Communication`)**: Upgraded New Message (with Audience vs. Single/Test Email mode and HTML body support), Monitor, Logs & Threads, Providers & Ingress (with Test Send modal), Templates (with Send Test Email modal), Bulk Runs, and Compliance & Admin (with full Sending Domains & DNS inline editor, provisioning options, custom DNS record CRUD, DMARC helper, copy buttons, validation error diagnostics, revoke confirmation modal, and Hybrid Jurisdictions & Hierarchy inspector with vanilla-form New/Edit links, parent/child membership management, transitive effective regimes/timezones rollup, and Gate Simulator handoff).
+  - **Sending domain, erasure and audience-send hardening**: `MJCommunicationSendingDomainEntityServer` puts a saved sending domain back to `Pending` (clearing `VerifiedAt` and DNS record validation) when its domain name, provider, credential or provider domain ID changes; `Communications.VerifySendingDomain` and `Communications.CreateSendingDomain` refuse a `Revoked` domain, and live-DNS verification of hand-entered records is refused for a provider that issues its own domain-authentication records; `BaseEngine.StartLog` records `RecipientAddress`, and erasure also finds older classic-send logs by the `To` value in `MessageContent`; a templated `SendToAudience` loads and stores only the record fields its template references; Communication tabs embedded in the shell ignore other tabs' query-param changes.
+  - **Sending domain status rules and reinstate**: `MJCommunicationSendingDomainEntityServer` now refuses a save that creates or changes a row to `Verified` outside `Communications.VerifySendingDomain`, refuses any change to a `Revoked` row, resets a row to `Pending` when its DNS records change, and clears a provider domain ID left over from a changed domain name, provider or credential. Added `Communications.ReinstateSendingDomain` (Communications admins only), which moves a `Revoked` domain back to `Pending` with its earlier verification and provider domain ID cleared, and a Reinstate action in the Sending Domains tab; settings and DNS records of a revoked domain are locked there. `Communications.DeleteSendingDomain` reports success for a domain that is already revoked.
+
+- cefd3c7: Extract Section 2 P1–P2 reusable templates (agent tool documentation, diagram spec references, realtime identity verification email, comms confirmation page, MCP OAuth consent page, and skill activation refused note) into declarative `metadata/templates/` records backed by `TemplateEngineServer` with exact built-in fallbacks and parity/XSS-escaping unit tests.
+- 7a6fce5: Extract 10 P1 runtime prompt/directive/judge sites (12 `MJ: AI Prompts` records and Nunjucks `.template.md` files, including `OutputExample` JSON for `Content Pipeline - Answer Eval Pairwise Judge`) into declarative `metadata/prompts/` with a shared synchronous `AIEngine` lookup/render helper (`RenderMetadataPromptTemplate` / `ResolveActivePromptTemplate`), minimal DB-less fallbacks, and byte-for-byte parity unit tests. Four architecturally constrained items (`ai-bridge-base`, `ai-bridge-server`, `ai-openai`, and Layer-1 `computer-use` default header) are documented as intentionally deferred.
+- 2bbabad: Add governed `RuntimeActionBridge` support to `Execute Code` with declared action metadata parameters, explicit language/bridge validation, and `AbortSignal` propagation; wire `actorJwt` verification into `MCPServer` `AuthGate`; and add the typed `includeRuntimeMeter` trailing-message readout backed by `AgentTreeBudget`, `ResolveEffectiveWorkflowCostCap`, `ResolveCumulativeWorkflowCostUsd`, and per-turn conversation context token accounting.
+- 40b434c: Add optional `HTMLBody` input parameter support to the `Send Single Message` action (`__SendSingleMessage`) and its metadata definition in `metadata/actions/.actions.json`, forwarding it to `Message.HTMLBody` so providers deliver HTML content instead of treating it as plain text. Fixes #6761.
+
+### Patch Changes
+
+- e6e8007: Add multi-tenant Canon extension seams:
+  - Add `ReplacesAppLayerRoleFilter` on `ServerSecurityPredicateOptions` (`@memberjunction/core`) and support it in `GenericDatabaseProvider.shouldSkipAppLayerRoleRLS()` (`@memberjunction/generic-database-provider`) so trusted `PreRunView` security hooks enforcing a non-trivial SQL predicate can replace allow-listed stock app-layer `ReadRLSFilter`s when native DB RLS is off on the entity (failing closed on trivial predicates, non-allowlisted custom role filters, active native DB RLS, materialized targets, and always keeping API-key row filters).
+  - Export `GRAPH_PERMISSION_PROVIDER_KEY`, `GetGraphPermissionProvider()` (with runtime `instanceof GraphPermissionProvider` guard), and `HasCustomGraphPermissionProvider()` in `@memberjunction/core-entities`, route all 16 `GraphPermissionProvider` instantiations across `MJCoreEntities`, `MJCoreEntitiesServer`, `CoreActions`, and `ContentPipeline` through `ClassFactory`, and bypass the 3 stock RLS-equivalence fast-paths in `GraphEngine` and `CanonGraphEngine` whenever a custom `GraphPermissionProvider` is registered so host `PreRunView` security hooks always run.
+  - Export all 5 stock Graph Read-RLS filter ID constants (`UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID`, `UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID`) and frozen `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS` in `@memberjunction/core-entities`.
+  - Support opt-in dynamic multi-tenant graph narrowing on non-global scopes (`ScopeConfig.graphIdDimension` requiring `trust: 'ServerDerived'` / `restricts: true` in `SearchContextConfig`, `ScopeConfig.tenantScopedGraphs` / `includeGlobalGraphs`, and `ScopeConfig.graphEntityNames`) in `SearchEngine` and `GraphSearchProvider` with fail-closed defaults, `ExplainScope` diagnostics, and strict intersection against governed `MJ: Search Scope Graphs` rows.
+  - Pass graph IDs (instead of non-unique graph names) from `CanonContextResolver` to `ResolveConceptsSemantic`, support optional `ExplicitCitedConceptIDs` in `RecordCitedCanonConcepts` (strictly intersected with `InjectedConcepts`), and scope `RunCanonRetrospectiveProposals` (with `SkippedContextItemBatchCount`) and `CanonScorecard` (`LoadGraphContextItemMetrics`) context-item queries in SQL using deduplicated 200-ID batched `[GraphConceptID] IN (...)` `RunViews` calls.
+
+- bc3a0b8: Adopt synchronous `defuddle` (`^0.19.13`) backed by `linkedom` (`^0.18.15`) for selector-free HTML main-content extraction (#7825, #7826):
+  - **`@memberjunction/core-actions`**: Update `TransformHtml` to run synchronous `new Defuddle(document, { url, useAsync: false }).parse()` on `linkedom` when `ExtractMainContent: true`, falling back to the legacy selector cascade when output is empty or under 100 trimmed characters on a non-trivial body; preserve all raw `<title>`/`<meta>`/`canonical` metadata keys and layer normalized `author`, `published`, `siteName`, and `description` (preferring structured `<meta>`/OpenGraph/JSON-LD) while keeping `ExtractMainContent: false` output unchanged; pass `Url` from `WebPageContentAction.processHtml()`; opt `SummarizeContentAction` into `ExtractMainContent: true`.
+  - **`@memberjunction/ai-segmentation`**: Add optional `URL?: string` to `ContentCleaningParams` (keeping `BaseContentCleaner.CleanCore()` 100% synchronous) and register opt-in `AutoHtmlContentCleaner` (`'AutoHtml'`) using synchronous `defuddle` + `linkedom` with fallback to `HtmlContentCleaner`.
+  - **`@memberjunction/content-pipeline`**: Forward the item's HTTP(S) `record.Identity.EphemeralID` into `ContentCleaningParams.URL` in `SegmentStage.clean()`.
+  - **`@memberjunction/server-bootstrap`**: Regenerate `mj-class-registrations.ts` so `AutoHtmlContentCleaner` is registered for `ClassFactory` resolution.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [d489c8b]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [f3daadc]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [300cb66]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [20453db]
+- Updated dependencies [7702655]
+- Updated dependencies [e87e567]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [786c6fe]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [40f3897]
+- Updated dependencies [c4c466c]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [29987c6]
+- Updated dependencies [d374cd5]
+- Updated dependencies [87740c8]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [b1eeae8]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/code-execution@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/ai-vector-sync@6.3.0-edge.7
+  - @memberjunction/clustering-engine@6.3.0-edge.7
+  - @memberjunction/core-entities-server@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/search-engine@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/communication-types@6.3.0-edge.7
+  - @memberjunction/communication-engine@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/notifications@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/credentials@6.3.0-edge.7
+  - @memberjunction/ai-mcp-client@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/ai-agent-manager@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/integration-engine@6.3.0-edge.7
+  - @memberjunction/sql-dialect@6.3.0-edge.7
+  - @memberjunction/record-set-processor@6.3.0-edge.7
+  - @memberjunction/ai-bridge-server@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/content-autotagging@6.3.0-edge.7
+  - @memberjunction/content-pipeline-base@6.3.0-edge.7
+  - @memberjunction/external-change-detection@6.3.0-edge.7
+  - @memberjunction/lists@6.3.0-edge.7
+  - @memberjunction/storage@6.3.0-edge.7
+  - @memberjunction/meeting-providers@6.3.0-edge.7
+  - @memberjunction/react-linter@6.3.0-edge.7
+  - @memberjunction/record-cloning-base@6.3.0-edge.7
+  - @memberjunction/record-cloning@6.3.0-edge.7
+  - @memberjunction/record-set-processor-base@6.3.0-edge.7
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.7
+  - @memberjunction/viewing-core@6.3.0-edge.7
+  - @memberjunction/web-search-engine@6.3.0-edge.7
+  - @memberjunction/esignature@6.3.0-edge.7
+  - @memberjunction/geo-core@6.3.0-edge.7
+  - @memberjunction/ai-betty-bot@6.3.0-edge.7
+  - @memberjunction/export-engine@6.3.0-edge.7
+  - @memberjunction/document-parsing@6.3.0-edge.7
+  - @memberjunction/ai-diagrams@6.3.0-edge.7
+  - @memberjunction/lists-base@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 9455f9c: Add scalable clustering capabilities for MemberJunction (#6543):
+  - **Deterministic seeding, sampled silhouette & Auto-K** (`@memberjunction/ai-vectors-memory`, `@memberjunction/clustering-engine`): seeded Mulberry32 PRNG across K-Means++, DBSCAN tie-breaking, Elbow/Silhouette `SuggestK`, X-Means BIC splitting (`AutoK`), bounded sampled silhouette evaluation (`SilhouetteSampled`), and per-stage latency instrumentation (`StageTimingsMs`).
+  - **Pluggable cluster driver seam** (`@memberjunction/clustering-engine`, `@memberjunction/server-bootstrap`, `@memberjunction/server-bootstrap-lite`): `IClusterAlgorithmDriver` / `BaseClusterAlgorithm` registered via `ClassFactory`, default `InProcessClusterDriver`, automatic driver selection by config and corpus size, and regenerated server bootstrap class manifests.
+  - **Large-corpus streaming & remote e-means driver** (`@memberjunction/clustering-engine`): keyset-paged `AfterKey` `StreamVectors` on `EntityDocumentVectorSource`, L2 cosine normalization (`VectorNormalization`), bounded reservoir sampling (`StreamingSampling`), sampled UMAP projection (`UmapSampleSize`), centroid-nearest representative selection, `RemoteEMeansClusterDriver` with SSRF/redirect protections, and optional standalone Python Faiss e-means service (`packages/AI/Clustering/services/emeans/`).
+  - **API & Action wiring** (`@memberjunction/server`, `@memberjunction/core-actions`): expose optional `AutoK`, `Seed`, `SilhouetteSampleSize`, `UmapSampleSize`, `MaxVectors`, and `DriverKey` on `RunClusterAnalysis` GraphQL mutation and `AutoK`, `Seed`, `MaxVectors`, and `DriverKey` on the `Run Cluster Analysis` action while preserving small-corpus defaults.
+
+- 2e1e780: Disable the hardcoded core `Betty` agent (including `ExposeAsAction: false`) and `Betty` action in MJ metadata (preserving their stable UUIDs so existing run history and foreign keys remain intact), refuse inactive agents up front in `Execute Agent` (`AGENT_NOT_ACTIVE`), decouple `Knowledge Base Research Agent` onto `Scoped Search`, and mark `@memberjunction/ai-betty`, `@memberjunction/ai-betty-bot`, and `BettyAction` as `@deprecated` for removal in MemberJunction 7.x.
+
+  **Upgrade note:** Installations that use Betty should install the standalone Betty Local Open App (`mj app install https://github.com/BlueCypress/betty-open-app`) when upgrading.
+
+- 1f4ce82: Documents keep their structure through the content pipeline, and agents can navigate it.
+  - **Pages and headings survive extraction.** PDF text keeps its pages (joined by a form feed) and a trustworthy bookmark outline becomes Markdown headings (`ParsePdfPages`, `BuildStructuredPdfText`, `AssessPdfOutline`); Word keeps headings, lists and tables (`ParseWordToStructuredText`). Set `PreserveStructure: false` in the extractor options for the old flat text.
+  - **Page-aware chunks.** Segments are split at page breaks, so no chunk crosses a page and each chunk records its `PageNumber`. With no segmenter configured, Segment splits headed text by structure and paged text by page; HTML is split by its headings.
+  - **Outlines, section reading, and automatic search hints.** `BuildDocumentOutline`, `LoadDocumentOutline` and `ReadDocumentSection` in `@memberjunction/content-pipeline-base` turn an item's chunks into a numbered section tree with heading paths and page ranges and read it as the calling user. New actions `Get Document Outline` and `Read Document Section` expose them to agents and are granted to the Research, Database Research and File Research agents. `Search` and `Scoped Search` automatically attach optional advisory `DocumentOutline` hints on hits from long/multi-section documents (handling IS-A subtypes and explicit-metadata vector hits, skipped under `Audience`, fail-soft) while leaving the call decision to the agent.
+  - **Section summaries (opt-in, status-driven stage).** Added `SummaryStatus` and `LastSummarizedAt` columns (SQL Server + PostgreSQL) on `MJ: Content Item Chunks`, pluggable `BaseSectionSummarizer` contract and layered `ResolveSectionSummaryConfig` in `@memberjunction/content-pipeline-base`, and `@RegisterClass(BaseSectionSummarizer, 'ManagedPrompt')` `ManagedPromptSectionSummarizer`. `SegmentStage` leaves `SummaryStatus` `NULL` unless `SectionSummaries.Enabled` is `true`, in which case headed chunks start `'Pending'`; `SectionSummaryStage` (`StatusField = 'SummaryStatus'`) writes `Description` + `LastSummarizedAt` on each section's first chunk and settles continuation/short/empty chunks to `'Skipped'`; `Content Pipeline — Section Summary` polls `(SummaryStatus = 'Pending') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())`.
+  - **Per-content-source Document Structure graphs.** A new derived `Contains` edge type and `EnsureContentSourceDocumentStructureGraph` (`@memberjunction/content-pipeline`) provision per-content-source (or multi-source) `Knowledge` graphs walking item → sections → subsections from `ContentItemID` and `ParentChunkID` so graph permissions follow source ownership. `ForeignKeyEdgeProvider` gains `ExtraFilter` and cross-dialect parent-entity `ScopeFilter` (`ForeignKeyScopeFilter`).
+  - Graph extraction now gets each chunk's full heading path ("Policies > Retention") instead of only its nearest heading.
+
+### Patch Changes
+
+- 910f3e1: Raise four dependency floors to the versions that fix open security advisories: `form-data` to `^4.0.6` (doc-utils), `unzipper` to `^0.12.5` (core-actions), `lodash` to `^4.18.1` (ai-agents, code-execution, global; `4.18.1` exactly in mobile-app), and the `esbuild` development dependency to `^0.28.1` (excel-addin, realtime-widget, work-queue-aws, work-queue-azure, work-queue-gcp).
+- cb8024b: Teams Webhook action: accept Teams Workflows webhook URLs (`*.environment.api.powerplatform.com`) and treat `202 Accepted` as success. Retired Office 365 connector URLs (`webhook.office.com`) are now rejected; Microsoft disabled them in May 2026. Message bodies are unchanged: `Card` sends an Adaptive Card and `Message` sends a MessageCard, which Workflows accepts without buttons.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [fb4c0ed]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [b93aba7]
+- Updated dependencies [e028032]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8a0ffcb]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [9db0caf]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [a82ac1f]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/core-entities-server@6.3.0-edge.6
+  - @memberjunction/communication-engine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/content-pipeline-base@6.3.0-edge.6
+  - @memberjunction/clustering-engine@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/integration-engine@6.3.0-edge.6
+  - @memberjunction/ai-betty-bot@6.3.0-edge.6
+  - @memberjunction/document-parsing@6.3.0-edge.6
+  - @memberjunction/ai-bridge-server@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/export-engine@6.3.0-edge.6
+  - @memberjunction/notifications@6.3.0-edge.6
+  - @memberjunction/meeting-providers@6.3.0-edge.6
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.6
+  - @memberjunction/code-execution@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ai-agent-manager@6.3.0-edge.6
+  - @memberjunction/ai-mcp-client@6.3.0-edge.6
+  - @memberjunction/ai-vector-sync@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/content-autotagging@6.3.0-edge.6
+  - @memberjunction/external-change-detection@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+  - @memberjunction/lists@6.3.0-edge.6
+  - @memberjunction/storage@6.3.0-edge.6
+  - @memberjunction/react-linter@6.3.0-edge.6
+  - @memberjunction/record-cloning-base@6.3.0-edge.6
+  - @memberjunction/record-cloning@6.3.0-edge.6
+  - @memberjunction/record-set-processor-base@6.3.0-edge.6
+  - @memberjunction/record-set-processor@6.3.0-edge.6
+  - @memberjunction/search-engine@6.3.0-edge.6
+  - @memberjunction/viewing-core@6.3.0-edge.6
+  - @memberjunction/web-search-engine@6.3.0-edge.6
+  - @memberjunction/esignature@6.3.0-edge.6
+  - @memberjunction/geo-core@6.3.0-edge.6
+  - @memberjunction/sql-dialect@6.3.0-edge.6
+  - @memberjunction/ai-diagrams@6.3.0-edge.6
+  - @memberjunction/lists-base@6.3.0-edge.6
+  - @memberjunction/network-utils@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

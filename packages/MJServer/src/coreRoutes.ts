@@ -20,7 +20,10 @@ import type { ServerExtensionLoader } from '@memberjunction/server-extensions-co
 import { configInfo } from './config.js';
 import { ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
-import { CreateConnectedAccountCorsMiddleware } from './oauth/connectedAccountOrigins.js';
+import {
+    CreateConnectedAccountCorsMiddleware,
+    type ConnectedAccountOriginOptions,
+} from './oauth/connectedAccountOrigins.js';
 import { CreateUserConnectedAccountOAuthRouters } from './oauth/UserConnectedAccountOAuthRoutes.js';
 import { IsNonLoopbackPublicUrl } from './oauth/connectedAccountStateCrypto.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
@@ -32,6 +35,10 @@ import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, Re
 import { CreateWidgetHandler, WIDGET_MOUNT_PATH } from './realtimeWidget/index.js';
 import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSessionVerificationService } from './realtimeSessions/index.js';
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
+import {
+    CreateClientVersionPolicyRouter,
+    CLIENT_VERSION_POLICY_MOUNT_PATH,
+} from './clientVersionPolicy/ClientVersionPolicyRouter.js';
 import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRoute.js';
 import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
@@ -172,13 +179,20 @@ function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: Route
     log.LogIf('verbose', `[LocalDevAuth] Local dev auth routes enabled at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/dev-login (localhost only)`);
 }
 
-function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
+interface ConnectedAccountOriginPolicy {
+    AllowedOrigins: string[];
+    AllowAnyLoopbackOrigin: boolean;
+}
+
+function collectConnectedAccountOriginPolicy(publicUrl: string): ConnectedAccountOriginPolicy {
     const origins = new Set<string>();
+    let hasExplicitOriginConfig = false;
     const addCandidate = (raw: string | undefined): void => {
         const trimmed = raw?.trim();
         if (!trimmed || trimmed === '*') {
             return;
         }
+        hasExplicitOriginConfig = true;
         try {
             const parsed = new URL(trimmed);
             if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -203,8 +217,10 @@ function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
     }
 
     // Local single-instance dev convenience when cors.allowedOrigins defaults to ['*'] on localhost and
-    // no explicit Explorer URL env/config was supplied (never runs in production or non-loopback setups).
+    // no explicit Explorer URL env/config was supplied (never runs in production, non-loopback, or when
+    // any explicit origin setting was provided — even if malformed).
     const isWildcardDev =
+        !hasExplicitOriginConfig &&
         origins.size === 0 &&
         process.env['NODE_ENV']?.trim().toLowerCase() !== 'production' &&
         !IsNonLoopbackPublicUrl(publicUrl) &&
@@ -215,15 +231,21 @@ function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
         addCandidate('http://127.0.0.1:4200');
         addCandidate('http://127.0.0.1:4201');
     }
-    return Array.from(origins);
+    return {
+        AllowedOrigins: Array.from(origins),
+        AllowAnyLoopbackOrigin: isWildcardDev,
+    };
 }
 
 /**
  * Selects strict allowlisted credentialed CORS for `/connected-accounts/*` requests and preserves
  * standard CORS behavior for existing sibling `/oauth/*` endpoints under `ApiRoute('/oauth')`.
  */
-export function CreateOAuthCorsMiddleware(allowedConnectedAccountOrigins: readonly string[]): RequestHandler {
-    const connectedAccountCors = CreateConnectedAccountCorsMiddleware(allowedConnectedAccountOrigins);
+export function CreateOAuthCorsMiddleware(
+    allowedConnectedAccountOrigins: readonly string[],
+    originOptions?: ConnectedAccountOriginOptions
+): RequestHandler {
+    const connectedAccountCors = CreateConnectedAccountCorsMiddleware(allowedConnectedAccountOrigins, originOptions);
     const standardCors = cors<cors.CorsRequest>() as RequestHandler;
     return (req, res, next) => {
         const normalizedPath = req.path.toLowerCase();
@@ -243,8 +265,11 @@ function mountOAuthCallback(
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
-    const connectedAccountAllowedOrigins = collectAllowedConnectedAccountOrigins(publicUrl);
-    const oAuthCors = CreateOAuthCorsMiddleware(connectedAccountAllowedOrigins);
+    const originPolicy = collectConnectedAccountOriginPolicy(publicUrl);
+    const originOptions: ConnectedAccountOriginOptions = {
+        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
+    };
+    const oAuthCors = CreateOAuthCorsMiddleware(originPolicy.AllowedOrigins, originOptions);
     const rateLimits = {
         Callback: configInfo.rateLimiting?.routes?.oauthCallback,
         Authenticated: configInfo.rateLimiting?.routes?.oauthAuthenticated,
@@ -259,7 +284,8 @@ function mountOAuthCallback(
     });
     const connectedAccounts = CreateUserConnectedAccountOAuthRouters({
         ResolveRedirectUri: (slug) => ApiRoute(`/oauth/connected-accounts/${slug}/callback`, { absolute: true }),
-        AllowedFrontendOrigins: connectedAccountAllowedOrigins,
+        AllowedFrontendOrigins: originPolicy.AllowedOrigins,
+        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
         PublicUrl: publicUrl,
         RateLimits: rateLimits,
     });
@@ -340,7 +366,7 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
 function mountRealtimeVerify(app: Application, log: RouteLog): void {
     const verification = RealtimeSessionVerificationService.Instance;
     if (configInfo.realtime?.identityVerification?.enabled && !verification.IsEnabled) {
-        console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider and an hmacSecret of at least 16 characters.');
+        console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider or smsCommunicationProvider and an hmacSecret of at least 16 characters.');
     }
     if (!verification.IsEnabled) {
         return;
@@ -401,6 +427,19 @@ export function MountExtensionHealthRoute(app: Application, loader: ServerExtens
 export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
     app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), cors<cors.CorsRequest>(), CreateAuthProviderCatalogRouter());
     log.LogIf('verbose', `[Auth] Public provider catalog and login screen registered at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/providers and ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/login-screen`);
+}
+
+/**
+ * Public client version policy (`GET /client-version-policy`). Mounted pre-auth via `ApiRoute()` so
+ * mobile and desktop clients can evaluate `minSupportedVersion` / `forceUpdate` on boot.
+ */
+export function MountClientVersionPolicyRoute(app: Application, log: RouteLog): void {
+    app.use(
+        ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH),
+        cors<cors.CorsRequest>(),
+        CreateClientVersionPolicyRouter({ Config: configInfo.clientVersionPolicy })
+    );
+    log.LogIf('verbose', `[ClientVersionPolicy] Public client version policy registered at ${ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH)}`);
 }
 
 /** The routers {@link MountPublicCoreRoutes} returned, mounted AFTER the unified auth middleware. */

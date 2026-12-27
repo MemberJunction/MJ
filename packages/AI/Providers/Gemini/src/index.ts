@@ -409,6 +409,9 @@ export class GeminiLLM extends BaseLLM {
         if (first.cacheWriteTokens || second?.cacheWriteTokens) {
             combined.cacheWriteTokens = (first.cacheWriteTokens ?? 0) + (second?.cacheWriteTokens ?? 0);
         }
+        if (typeof first.thinkingTokens === 'number' || typeof second?.thinkingTokens === 'number') {
+            combined.thinkingTokens = (first.thinkingTokens ?? 0) + (second?.thinkingTokens ?? 0);
+        }
         return combined;
     }
 
@@ -1119,6 +1122,9 @@ export class GeminiLLM extends BaseLLM {
             (metadata?.candidatesTokenCount ?? 0) + (metadata?.thoughtsTokenCount ?? 0)
         );
         usage.cacheReadTokens = cached;
+        if (typeof metadata?.thoughtsTokenCount === 'number') {
+            usage.thinkingTokens = Math.max(0, metadata.thoughtsTokenCount);
+        }
         return usage;
     }
 
@@ -1235,6 +1241,7 @@ export class GeminiLLM extends BaseLLM {
         if (systemInstructionText) {
             requestConfig.systemInstruction = systemInstructionText;
         }
+        this.applyToolParams(requestConfig, params);
         this.applyThinkingConfig(requestConfig, modelName, params.effortLevel);
         this.applyCancellationToken(requestConfig, params.cancellationToken);
 

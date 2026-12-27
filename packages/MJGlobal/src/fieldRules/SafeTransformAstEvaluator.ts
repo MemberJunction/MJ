@@ -21,6 +21,7 @@ import type {
 } from 'acorn';
 import { SAFE_GLOBAL_NAMESPACE_METHODS } from '../SafeExpressionEvaluator';
 import type { CompiledExpression } from './FieldTransformEngine';
+import { SAFE_FORMULA_HELPERS } from './SafeFormulaHelpers';
 
 const MAX_EXPRESSION_LENGTH = 2000;
 const MAX_AST_DEPTH = 64;
@@ -66,6 +67,7 @@ const SAFE_TRANSFORM_CALLABLES: ReadonlyMap<string, SafeCallableFn> = new Map<st
     ['Boolean', (v) => Boolean(v)],
     ['encodeURIComponent', (v) => encodeURIComponent(String(v))],
     ['decodeURIComponent', (v) => decodeURIComponent(String(v))],
+    ...SAFE_FORMULA_HELPERS.entries(),
 ]);
 
 const SAFE_CALLBACK_IDENTIFIERS: ReadonlySet<string> = new Set<string>([

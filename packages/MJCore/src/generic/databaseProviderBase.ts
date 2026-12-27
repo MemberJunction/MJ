@@ -1,6 +1,6 @@
 import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
-import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
+import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, MarkClientSafeRefusal, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
 import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
@@ -223,6 +223,176 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     protected override get TrustLocalCacheCompletely(): boolean {
         return true;
+    }
+
+    private static readonly _sensitiveConnectionKeys: ReadonlySet<string> = new Set([
+        'password',
+        'pwd',
+        'user id',
+        'userid',
+        'uid',
+        'user',
+        'username',
+        'access token',
+        'accesstoken',
+        'access_token',
+        'token',
+        'secret',
+        'client secret',
+        'clientsecret',
+        'client_secret',
+        'sharedaccesskey',
+        'accountkey',
+        'apikey',
+        'api key',
+        'api_key',
+    ]);
+
+    /**
+     * Returns a secret-free connection identifier derived from `InstanceConnectionString`,
+     * safe to embed in shared cache keys, logs, or telemetry without exposing credentials.
+     *
+     * Strips:
+     * - URI userinfo (`scheme://user:password@host...`) and credential query parameters
+     *   (`password`, `pwd`, `user`, `uid`, `access_token`, `token`, `secret`, `api_key`, etc.)
+     * - Key-value (ADO.NET / ODBC) credential pairs (`Password=...`, `Pwd=...`, `User ID=...`,
+     *   `Uid=...`, `Access Token=...`, `Secret=...`, `AccountKey=...`, etc.)
+     *
+     * Degrades safely to `''` if `InstanceConnectionString` is empty or throws before
+     * pool initialization.
+     */
+    public GetSafeConnectionIdentifier(): string {
+        let raw = '';
+        try {
+            raw = this.InstanceConnectionString ?? '';
+        } catch {
+            // Subclasses such as SQLServerDataProvider read pool config without a null guard before Config() completes.
+            raw = '';
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return '';
+        }
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+            return DatabaseProviderBase.sanitizeConnectionUri(trimmed);
+        }
+        return DatabaseProviderBase.sanitizeConnectionKeyValues(trimmed);
+    }
+
+    private static sanitizeConnectionUri(uri: string): string {
+        const schemeSep = uri.indexOf('://');
+        const scheme = uri.slice(0, schemeSep + 3);
+        const rest = uri.slice(schemeSep + 3);
+
+        const hashIdx = rest.indexOf('#');
+        const beforeHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+        const queryIdx = beforeHash.indexOf('?');
+        const authorityAndPath = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+        const rawQuery = queryIdx >= 0 ? beforeHash.slice(queryIdx + 1) : '';
+
+        const pathIdx = authorityAndPath.indexOf('/');
+        const authority = pathIdx >= 0 ? authorityAndPath.slice(0, pathIdx) : authorityAndPath;
+        const path = pathIdx >= 0 ? authorityAndPath.slice(pathIdx) : '';
+        const atIdx = authority.lastIndexOf('@');
+        const safeAuthority = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+
+        if (!rawQuery) {
+            return `${scheme}${safeAuthority}${path}`;
+        }
+        const safeParams = rawQuery
+            .split('&')
+            .filter((pair) => {
+                if (!pair) return false;
+                const eqIdx = pair.indexOf('=');
+                const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+                let decodedKey = rawKey;
+                try {
+                    decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+                } catch {
+                    decodedKey = rawKey;
+                }
+                return !DatabaseProviderBase._sensitiveConnectionKeys.has(decodedKey.trim().toLowerCase());
+            });
+        return safeParams.length > 0
+            ? `${scheme}${safeAuthority}${path}?${safeParams.join('&')}`
+            : `${scheme}${safeAuthority}${path}`;
+    }
+
+    private static sanitizeConnectionKeyValues(connStr: string): string {
+        const safePairs: string[] = [];
+        let start = 0;
+        while (start < connStr.length) {
+            let end = start;
+            let quote: string | null = null;
+            while (end < connStr.length) {
+                const ch = connStr[end];
+                if (quote) {
+                    if (ch === quote) {
+                        if (connStr[end + 1] === quote) {
+                            end += 2;
+                            continue;
+                        }
+                        quote = null;
+                    }
+                } else if (ch === '"' || ch === "'") {
+                    quote = ch;
+                } else if (ch === ';') {
+                    break;
+                }
+                end += 1;
+            }
+            const segment = connStr.slice(start, end).trim();
+            start = end + 1;
+            if (!segment) continue;
+            const eqIdx = segment.indexOf('=');
+            if (eqIdx < 0) {
+                continue;
+            }
+            const key = segment.slice(0, eqIdx).trim().toLowerCase().replace(/\s+/g, ' ');
+            if (DatabaseProviderBase._sensitiveConnectionKeys.has(key)) {
+                continue;
+            }
+            safePairs.push(segment);
+        }
+        return safePairs.join(';');
+    }
+
+    /**
+     * Pure-JS isomorphic 64-bit FNV-1a-style fingerprint (two independent 32-bit lanes)
+     * so `@memberjunction/core` stays free of Node built-in `crypto` imports.
+     */
+    private static hashConnectionIdentifier(input: string): string {
+        let h1 = 0x811c9dc5;
+        let h2 = 0x050c5d1f;
+        for (let i = 0; i < input.length; i += 1) {
+            const code = input.charCodeAt(i);
+            h1 ^= code;
+            h1 = Math.imul(h1, 0x01000193);
+            h2 ^= code ^ (i & 0xff);
+            h2 = Math.imul(h2, 0x85ebca6b);
+        }
+        return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    }
+
+    /**
+     * Scopes local/shared storage keys — including all metadata snapshot keys
+     * (`Timestamps`, `AllMetadata`, `Format`, `DatasetMembership`, `DatasetItems`) — by this
+     * provider's secret-free database connection identity (`GetSafeConnectionIdentifier()`) plus a
+     * 64-bit fingerprint so server processes connected to different databases can share one Redis
+     * logical database without overwriting each other's snapshots or exposing credentials in keys.
+     *
+     * Mirrors `GraphQLDataProvider`'s endpoint-URL prefixing using a trailing `.` separator,
+     * while preserving collision freedom via percent-encoding (with `*` escaped so the prefix
+     * contains no Redis glob metacharacters). Degrades safely to `''` if empty or unavailable.
+     */
+    protected override get LocalStoragePrefix(): string {
+        const safeId = this.GetSafeConnectionIdentifier();
+        if (!safeId) {
+            return '';
+        }
+        const encoded = encodeURIComponent(safeId).replace(/\*/g, '%2A');
+        const fingerprint = DatabaseProviderBase.hashConnectionIdentifier(safeId);
+        return `${encoded}.${fingerprint}.`;
     }
 
     /**
@@ -639,12 +809,15 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     public abstract QuoteSchemaAndView(schemaName: string, objectName: string): string;
 
     /**
-     * Builds a UNION ALL query that checks each child entity's base table for a record
+     * Builds a UNION ALL query that checks each child entity's base view for a record
      * with the given primary key. Used by FindISAChildEntity/FindISAChildEntities.
      * @param childEntities The child entities to search
      * @param recordPKValue The primary key value to find
      */
-    protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
+    protected abstract BuildChildDiscoverySQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): string;
 
     /**
      * Parameterized counterpart to {@link BuildChildDiscoverySQL}. Defaults to calling
@@ -1027,10 +1200,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Discovers which IS-A child entity, if any, has a record with the given primary key.
-     * Executes a single UNION ALL query across all child entity tables for maximum efficiency.
+     * Executes a single UNION ALL query across all child entity base views for maximum efficiency.
      *
      * @param entityInfo The parent entity whose children to search
-     * @param recordPKValue The primary key value to find in child tables
+     * @param recordPKValue The primary key value to find in child base views
      * @param contextUser Optional context user for audit/permission purposes
      * @returns The child entity name if found, or null if no child record exists
      */
@@ -1058,7 +1231,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * children can coexist.
      *
      * @param entityInfo The parent entity whose children to search
-     * @param recordPKValue The primary key value to find in child tables
+     * @param recordPKValue The primary key value to find in child views
      * @param contextUser Optional context user for audit/permission purposes
      * @returns Array of child entity names found (empty if none)
      */
@@ -1993,7 +2166,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      *
      * @param entityName The entity to check permissions for
      * @param contextUser The user whose permissions to check
-     * @throws Error if contextUser is null, entity is not found, or user lacks read permission
+     * @throws Error if contextUser is null, entity is not found, or user lacks read permission. The
+     * read-permission error is marked with {@link MarkClientSafeRefusal}: its message names only the
+     * caller's own email and the entity they asked for.
      */
     protected CheckUserReadPermissions(entityName: string, contextUser: UserInfo): void {
         const entityInfo = this.EntityByName(entityName);
@@ -2001,9 +2176,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (entityInfo) {
             const userPermissions = entityInfo.GetUserPermisions(contextUser);
             if (!userPermissions.CanRead)
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     'User ' + contextUser.Email + ' does not have read permissions on ' + entityInfo.Name,
-                );
+                ));
         } else {
             throw new Error('Entity not found in metadata');
         }
@@ -2822,9 +2997,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 autoNumberTxCommitted = true;
                             }
                         } else {
-                            if (bNewRecord)
+                            if (bNewRecord) {
+                                entityResult.CreatedRowNotReturned = true;
                                 throw new Error(`SQL Error: Error creating new record, no rows returned from SQL: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
-                            else
+                            } else
                                 throw new Error(`SQL Error: Error updating record, no MATCHING rows found within the database: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
                         }
                     } catch (innerErr) {
@@ -3919,8 +4095,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             throw new Error(newRecStatus.Message);
                         }
                     }
-                    // Guard against overlapping-subtype cascades that preserve the parent row when
-                    // soft-deleted sibling rows are still counted (e.g. includeDeleted sibling checks):
+                    // Role-model leaves do not delete their parent when deleted directly, so
                     // if the loser's root row is still live, delete it explicitly.
                     const loserRootCheck: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
                     if (await loserRootCheck.InnerLoad(pksToDelete)) {
@@ -3988,6 +4163,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const parent = queue.shift()!;
             if (parent.ChildEntities.length === 0) continue;
 
+            // Discover live subtypes only; soft-deleted subtypes stay with the deleted loser (#6805).
             const found = await this.FindISAChildEntities(parent, recordPKValue, contextUser);
             for (const entry of found) {
                 const childInfo = this.EntityByName(entry.ChildEntityName);

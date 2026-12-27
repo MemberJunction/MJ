@@ -36,7 +36,8 @@ export * from './lib/services/conversation-tasks-filter';
 export * from './lib/services/conversation-streaming.service';
 export * from './lib/services/dialog.service';
 export * from './lib/services/export.service';
-export * from './lib/services/notification.service';
+// NOTE: OS-level and in-app notifications live in `@memberjunction/ng-notifications`
+// (`OSNotificationService` and `MJNotificationService`).
 export * from './lib/services/toast.service';
 export * from './lib/services/mention-parser.service';
 // AI-aware mention suggestion engine (BaseSingleton — use MentionAutocompleteService.Instance).
@@ -55,6 +56,7 @@ export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
+export * from './lib/services/realtime-desktop-control.service';
 export { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST } from './lib/services/realtime-tab-control.service';
 export type { RealtimeTabNavigationPolicy } from './lib/services/realtime-tab-actions';
 export * from './lib/services/browser-realtime-media-host';
@@ -115,6 +117,10 @@ export * from './lib/components/tasks/task-widget.component';
 export * from './lib/components/agent/agent-process-panel.component';
 export * from './lib/components/agent/active-agent-indicator.component';
 export * from './lib/components/agent/agent-instance-editor-modal.component';
+export * from './lib/components/agent/agent-preview-popover.model';
+export * from './lib/components/agent/agent-preview-data.service';
+export * from './lib/components/agent/agent-preview-popover.component';
+export * from './lib/components/agent/agent-preview-popover.service';
 export * from './lib/components/active-tasks/active-tasks-panel.component';
 export * from './lib/components/notification/notification-badge.component';
 export * from './lib/components/notification/activity-indicator.component';
@@ -141,6 +147,7 @@ export * from './lib/components/export/export-modal.component';
 export * from './lib/components/library/library-full-view.component';
 export * from './lib/components/library/library.models';
 export * from './lib/components/library/library-workspace.component';
+export * from './lib/components/library/library-prefetch.service';
 export * from './lib/components/library/library-remote-drive-pane.component';
 export * from './lib/components/library/library-create-dialog.component';
 export * from './lib/components/members/members-modal.component';
@@ -190,6 +197,7 @@ export * from './lib/components/realtime/realtime-session-timeline-card.componen
 export * from './lib/utils/realtime-session-timeline';
 // Pluggable interactive-channel contract (registry-resolved client plugins) + pane host
 export * from './lib/components/realtime/channels/client-context-channel';
+export * from './lib/components/realtime/channels/tour-channel';
 export * from './lib/components/realtime/channels/realtime-channel-pane.component';
 export * from './lib/components/realtime/channels/channel-onboarding-panel.component';
 // Live whiteboard channel plugin + artifact viewer (thin consumers of the generic board).
@@ -255,3 +263,4 @@ export * from './lib/notetaker/notetaker-live-agent-picker.component';
 export * from './lib/notetaker/notetaker-live-agent-rail.component';
 export * from './lib/notetaker/notetaker-call-agent-tab.component';
 export * from './lib/notetaker/notetaker-studio.component';
+export * from './lib/components/message/actionable-command-host.component';

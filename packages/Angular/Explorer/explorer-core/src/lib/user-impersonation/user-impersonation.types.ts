@@ -110,6 +110,7 @@ export interface MJImpersonationState {
     readonly activeTarget: MJImpersonationCandidate | null;
     readonly mode: MJImpersonationMode;
     readonly readOnly: boolean;
+    readonly scopeMode?: 'target' | 'targetWithinActor';
     readonly apiKeyId: string | null;
     readonly expiresAt: string | null;
     readonly defaultTtlMinutes: number;

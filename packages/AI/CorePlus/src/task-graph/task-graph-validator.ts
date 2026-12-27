@@ -31,7 +31,7 @@ import {
     type RoutedTaskGraphEdge,
     type TaskGraphEdge,
     type TaskGraphNode,
-} from './graph-algorithms';
+} from '@memberjunction/graph';
 import { IsTaskGraphIsolationLevel, TASK_GRAPH_ISOLATION_LEVELS } from '@memberjunction/core';
 import {
     ConfigOf,
@@ -1093,7 +1093,24 @@ export function ValidateTaskGraphSpec(spec: TaskGraphSpec, options?: TaskGraphVa
         });
     }
 
-    const tasks = spec.tasks ?? [];
+    const tasks = [...(spec.tasks ?? []), ...(spec.finallyTasks ?? [])];
+    const cleanupIDs = new Set((spec.finallyTasks ?? []).map((t) => t.tempId));
+    for (const task of tasks) {
+        const cleanup = cleanupIDs.has(task.tempId) || task.isFinallyStep;
+        if (cleanup && (task.kind !== 'Action' || (task.dependsOn ?? []).length > 0)) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Finally steps must be standalone actions.', TempId: task.tempId });
+        }
+        if (task.dependsOn?.some((d) => cleanupIDs.has(NormalizeDependency(d).tempId))) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Forward steps cannot depend on a finally action.', TempId: task.tempId });
+        }
+        const group = task.policy?.concurrencyGroup;
+        const cost = task.policy?.maxCostUsd;
+        if ((group !== undefined && (typeof group?.key !== 'string' || !group.key.trim() || !Number.isSafeInteger(group.maxActive) || group.maxActive < 1)) ||
+            (cost !== undefined && (!Number.isFinite(cost) || cost < 0)) ||
+            (task.joinMode !== undefined && task.joinMode !== 'Any' && task.joinMode !== 'All')) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Invalid concurrency group, step cost limit or join mode.', TempId: task.tempId });
+        }
+    }
     if (tasks.length === 0) {
         errors.push({ Code: 'EmptyGraph', Message: 'A task graph must contain at least one task.' });
         // Nothing further is meaningful without nodes.

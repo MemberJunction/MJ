@@ -13,6 +13,7 @@
  */
 
 import { BaseSingleton } from '@memberjunction/global';
+import { MatchesExternallyConnectable } from '@memberjunction/ai-control-security-core';
 import {
     type ExtensionBrandProfile,
     type ExtensionRunPrivacyMode,
@@ -20,7 +21,6 @@ import {
     ExtensionSessionHandoffCoordinator,
     ExtensionSessionHandoffPayload,
     IChromeDebuggerTransport,
-    MatchesExternallyConnectable,
 } from '@memberjunction/browser-extension-core';
 import { ExtensionOffscreenAudioDaemon } from './offscreen-audio.js';
 import { WebExtensionBrowserBridge } from './web-extension-bridge.js';

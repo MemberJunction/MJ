@@ -1,10 +1,12 @@
 import { ActionResultSimple, AIDirective, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass, NormalizeUUID } from "@memberjunction/global";
+import { IndexByUUID, RegisterClass, SafeJSONParse, UUIDMap } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { QueryEngineServer } from "@memberjunction/core-entities-server";
-import { MJQueryEntity } from "@memberjunction/core-entities";
-import { LogError } from "@memberjunction/core";
+import { MJQueryEntity, MJQueryEntityExtended } from "@memberjunction/core-entities";
+import { IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser } from "@memberjunction/core";
+import { NormalizeBuiltInViewTypeName, QuerySchemaAdapter } from "@memberjunction/viewing-core";
 import { RunSemanticEntitySearch } from "../ai/semantic-entity-search.helper";
+import { CollectQueryDeniedFields, QueryDisplayStateReferencesDeniedField } from "../queries/query-display-validation";
 
 /**
  * Action that searches the saved query catalog using semantic search.
@@ -33,15 +35,28 @@ import { RunSemanticEntitySearch } from "../ai/semantic-entity-search.helper";
  */
 @RegisterClass(BaseAction, "Search Query Catalog")
 export class SearchQueryCatalogAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
+    private static readonly DEFAULT_TOP_K = 10; // Compact default result list for agent turns
+    private static readonly DEFAULT_MIN_SIMILARITY = 0.3; // Cosine similarity floor when unset
+    private static readonly OVERFETCH_MULTIPLIER = 3; // Over-fetch before permission/status filtering
+    private static readonly MIN_OVERFETCH = 30; // Minimum candidate pool when TopK is small
+
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
             // Extract parameters
             const searchText = this.getParamValue(params, 'searchtext');
-            const topK = parseInt(this.getParamValue(params, 'topk') || '10');
-            const minSimilarity = parseFloat(this.getParamValue(params, 'minsimilarity') || '0.3');
+            const parsedTopK = parseInt(this.getParamValue(params, 'topk') || String(SearchQueryCatalogAction.DEFAULT_TOP_K), 10);
+            const topK = Number.isFinite(parsedTopK) && parsedTopK >= 1 ? parsedTopK : SearchQueryCatalogAction.DEFAULT_TOP_K;
+            const parsedMinSim = parseFloat(this.getParamValue(params, 'minsimilarity') || String(SearchQueryCatalogAction.DEFAULT_MIN_SIMILARITY));
+            const minSimilarity = Number.isFinite(parsedMinSim) ? parsedMinSim : SearchQueryCatalogAction.DEFAULT_MIN_SIMILARITY;
             const reusableOnly = this.getBooleanParam(params, 'reusableonly', false);
             const approvedOnly = this.getBooleanParam(params, 'approvedonly', true);
             const includeSQL = this.getBooleanParam(params, 'includesql', false);
+            const viewTypeFilterRaw = this.getParamValue(params, 'viewtypename')?.trim();
+            const viewTypeFilter = viewTypeFilterRaw
+                ? (NormalizeBuiltInViewTypeName(viewTypeFilterRaw) ?? viewTypeFilterRaw).toLowerCase()
+                : undefined;
 
             // Validate required input
             if (!searchText || searchText.trim().length === 0) {
@@ -52,7 +67,7 @@ export class SearchQueryCatalogAction extends BaseAction {
                 };
             }
 
-            if (!params.ContextUser) {
+            if (!params.ContextUser?.ID) {
                 return {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
@@ -60,12 +75,16 @@ export class SearchQueryCatalogAction extends BaseAction {
                 };
             }
 
-            // Rank via the unified SearchEntity pipeline (over-fetch to allow status/reusable filtering)
+            // Rank via the unified SearchEntity pipeline (over-fetch to allow permission/status/reusable filtering)
+            const overFetch = Math.max(
+                topK * SearchQueryCatalogAction.OVERFETCH_MULTIPLIER,
+                SearchQueryCatalogAction.MIN_OVERFETCH
+            );
             const search = await RunSemanticEntitySearch(
                 params,
                 'MJ: Queries',
                 searchText,
-                Math.max(topK * 3, 30),
+                overFetch,
                 minSimilarity
             );
             if (!search.ok) {
@@ -74,31 +93,79 @@ export class SearchQueryCatalogAction extends BaseAction {
 
             // Ensure QueryEngineServer is loaded (uses cached queries, no DB call if already loaded)
             await QueryEngineServer.Instance.Config(false, params.ContextUser);
-            const queriesById = new Map<string, MJQueryEntity>();
+            const queriesById = new UUIDMap<MJQueryEntity>();
             for (const q of QueryEngineServer.Instance.Queries) {
-                queriesById.set(NormalizeUUID(q.ID), q);
+                queriesById.Set(q.ID, q);
             }
 
-            // Hydrate + filter, preserving the search rank order
+            const provider = (params as { Provider?: IMetadataProvider }).Provider ?? Metadata.Provider;
+            const queriesEntityInfo = typeof provider?.EntityByName === 'function'
+                ? provider.EntityByName('MJ: Queries')
+                : undefined;
+            const deniedQueryFields = new Set<string>(
+                queriesEntityInfo && typeof queriesEntityInfo.GetDeniedReadFields === 'function'
+                    ? Array.from(queriesEntityInfo.GetDeniedReadFields(params.ContextUser)).map((f) => f.trim().toLowerCase())
+                    : []
+            );
+
+            const queryInfosById = provider?.Queries ? IndexByUUID(provider.Queries) : null;
+
+            // Hydrate + strictly enforce run permissions & FLS, preserving the search rank order
             const results: Record<string, unknown>[] = [];
             for (const r of search.results) {
-                const q = queriesById.get(NormalizeUUID(r.recordId));
+                const q = queriesById.Get(r.recordId);
                 if (!q) continue;
                 if (approvedOnly && q.Status !== 'Approved') continue;
                 if (reusableOnly && !q.Reusable) continue;
+                if (!this.canUserAccessQuery(q, params.ContextUser)) continue;
 
-                const result: Record<string, unknown> = {
-                    QueryID: q.ID,
+                const viewTypeName = q.ViewType ?? 'Grid';
+                if (viewTypeFilter && viewTypeName.trim().toLowerCase() !== viewTypeFilter) continue;
+
+                const rawRecord: Record<string, unknown> = {
+                    ID: q.ID,
                     Name: q.Name,
                     Description: q.Description,
                     Category: q.Category,
-                    Similarity: Math.round(r.score * 100) / 100,
                     Status: q.Status,
                     Reusable: q.Reusable,
-                    UserQuestion: q.UserQuestion
+                    UserQuestion: q.UserQuestion,
+                    ViewTypeID: q.ViewTypeID ?? null,
+                    ViewType: viewTypeName,
+                    ...(includeSQL ? { SQL: q.SQL } : {}),
                 };
-                if (includeSQL) {
-                    result.SQL = q.SQL;
+                const projected = queriesEntityInfo
+                    ? ProjectEntityValuesForUser(provider, queriesEntityInfo, rawRecord, params.ContextUser)
+                    : rawRecord;
+
+                const result: Record<string, unknown> = {
+                    QueryID: q.ID,
+                    Name: projected['Name'] ?? q.Name,
+                    Description: projected['Description'] ?? null,
+                    Category: projected['Category'] ?? null,
+                    Similarity: Math.round(r.score * 100) / 100,
+                    Status: projected['Status'] ?? q.Status,
+                    Reusable: projected['Reusable'] ?? q.Reusable,
+                    UserQuestion: projected['UserQuestion'] ?? null,
+                    ViewTypeID: projected['ViewTypeID'] ?? null,
+                    ViewType: projected['ViewType'] ?? viewTypeName,
+                };
+                if (q.DisplayState) {
+                    const parsedDisplay = SafeJSONParse<Record<string, unknown>>(q.DisplayState);
+                    const queryInfo = queryInfosById?.Get(q.ID);
+                    const effectiveDenied = new Set(deniedQueryFields);
+                    if (queryInfo) {
+                        const schema = QuerySchemaAdapter.FromQuery(queryInfo, { User: params.ContextUser, Provider: provider });
+                        for (const df of CollectQueryDeniedFields(schema)) {
+                            effectiveDenied.add(df);
+                        }
+                    }
+                    if (parsedDisplay && !QueryDisplayStateReferencesDeniedField(parsedDisplay, effectiveDenied, [])) {
+                        result.DisplayState = parsedDisplay;
+                    }
+                }
+                if (includeSQL && 'SQL' in projected && projected['SQL'] !== undefined) {
+                    result.SQL = projected['SQL'];
                 }
                 results.push(result);
                 if (results.length >= topK) break;
@@ -108,21 +175,13 @@ export class SearchQueryCatalogAction extends BaseAction {
                 return {
                     Success: true,
                     ResultCode: 'NO_MATCHES',
-                    Message: `No matching queries found in the catalog for: "${searchText}". Proceed with schema exploration and fresh SQL.`
+                    Message: `No matching accessible queries found in the catalog for: "${searchText}". Proceed with schema exploration and fresh SQL.`
                 };
             }
 
             // Set output parameters
-            params.Params.push({
-                Name: 'Results',
-                Type: 'Output',
-                Value: results
-            });
-            params.Params.push({
-                Name: 'ResultCount',
-                Type: 'Output',
-                Value: results.length
-            });
+            this.setOutputParam(params, 'Results', results);
+            this.setOutputParam(params, 'ResultCount', results.length);
 
             // Build the full message (preserved for backward compatibility) and
             // structured AI directives for the agent framework.
@@ -158,6 +217,32 @@ export class SearchQueryCatalogAction extends BaseAction {
     private getParamValue(params: RunActionParams, name: string): string | undefined {
         const param = params.Params.find(p => p.Name.toLowerCase() === name.toLowerCase());
         return param?.Value !== undefined && param?.Value !== null ? String(param.Value) : undefined;
+    }
+
+    private setOutputParam(params: RunActionParams, name: string, value: unknown): void {
+        const existing = params.Params.find(p => p.Name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+            existing.Value = value;
+            existing.Type = existing.Type === 'Input' || existing.Type === 'Both' ? 'Both' : 'Output';
+        } else {
+            params.Params.push({ Name: name, Type: 'Output', Value: value });
+        }
+    }
+
+    private canUserAccessQuery(query: MJQueryEntity, user: NonNullable<RunActionParams['ContextUser']>): boolean {
+        const extended = query as MJQueryEntityExtended;
+        try {
+            if (typeof extended.UserHasRunPermissions === 'function' && !extended.UserHasRunPermissions(user)) {
+                return false;
+            }
+            if (typeof extended.UserCanRun === 'function') {
+                return extended.UserCanRun(user).canRun;
+            }
+            return false;
+        } catch {
+            // Fail closed when permission evaluation throws
+            return false;
+        }
     }
 
     /**

@@ -217,6 +217,7 @@ describe('GeminiSpeechToText', () => {
             expect(result.usage?.promptTokens).toBe(1000);
             expect(result.usage?.cacheReadTokens).toBe(200);
             expect(result.usage?.completionTokens).toBe(100);
+            expect(result.usage?.thinkingTokens).toBe(20);
             expect(result.DurationSeconds).toBe(4.2);
 
             const call = generateContentMock.mock.calls[0][0] as GenerateContentCallArg;

@@ -8,6 +8,7 @@ export * from "./generic/baseInfo";
 export * from "./generic/baseEngine";
 export * from "./generic/sharedLoad";
 export * from "./generic/wellKnownUserSource";
+export * from "./generic/systemStamp";
 export * from "./views/runView";
 export * from "./views/decisionReadGuard";
 export * from "./views/viewProperties";
@@ -29,6 +30,7 @@ export * from "./generic/BaseEntitySaveQueue";
 export * from "./generic/EntityFieldRules";
 export * from "./generic/applicationInfo";
 export * from "./generic/providerBase";
+export * from "./generic/entityDocumentSelection";
 export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/recordReadability";
@@ -101,6 +103,7 @@ export * from "./generic/JSONType-interfaces/IEntitySubtypeSelectorConfig";
 export * from "./generic/JSONType-interfaces/IQueryConfiguration";
 export * from "./generic/limitsConfig";
 export * from "./generic/rlsSessionIdentity";
+export * from "./generic/agentExecutionContext";
 export * from "./generic/postMigrationTask";
 export * from "./generic/metadataOverridePolicyRegistry";
 
@@ -110,4 +113,4 @@ export function SetProvider(provider) {
     RunView.Provider = provider;
     RunQuery.Provider = provider;
 }
-
+export * from './generic/bulkEditRequirements';

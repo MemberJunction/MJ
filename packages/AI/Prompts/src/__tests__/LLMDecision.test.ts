@@ -1261,6 +1261,90 @@ describe('LLMDecision', () => {
         });
     });
 
+    describe('thinkingTokens telemetry preservation', () => {
+        const thinkingQuestions: Record<string, DecisionQuestion> = {
+            q1: { Kind: 'Likelihood', Instructions: 'Check' },
+        };
+
+        it('preserves TokensThinkingRollup over TokensThinking (including explicit 0)', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.6 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: 42,
+                            TokensThinking: 10,
+                        }),
+                    }
+                )
+            );
+            const positive = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(positive.Usage?.thinkingTokens).toBe(42);
+
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.6 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: 0,
+                            TokensThinking: 15,
+                        }),
+                    }
+                )
+            );
+            const explicitZero = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(explicitZero.Usage?.thinkingTokens).toBe(0);
+        });
+
+        it('falls back to TokensThinking when TokensThinkingRollup is null and leaves undefined when both are unset', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.7 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: null,
+                            TokensThinking: 25,
+                        }),
+                    }
+                )
+            );
+            const fallback = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(fallback.Usage?.thinkingTokens).toBe(25);
+
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.7 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: null,
+                            TokensThinking: null,
+                        }),
+                    }
+                )
+            );
+            const unreported = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(unreported.Usage?.thinkingTokens).toBeUndefined();
+        });
+    });
+
     describe('reasoning tags, code fences, and cancellation error propagation', () => {
         it('parses JSON wrapped in <think> reasoning tags and markdown code fences', async () => {
             const decision = new LLMDecision('', PROMPT_ID, mockUser);
@@ -1328,6 +1412,20 @@ describe('LLMDecision', () => {
             expect(result.errorMessage).toBe('Chat completion was cancelled');
             expect(result.errorInfo).toMatchObject({ errorType: 'Cancelled', canFailover: false });
         });
+
+        it('declares RequiresAPIKey = false so constructing LLMDecision with an empty key emits no BaseModel warning', () => {
+            expect(LLMDecision.RequiresAPIKey).toBe(false);
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                new LLMDecision('', PROMPT_ID, mockUser);
+                const apiKeyWarnings = warnSpy.mock.calls.filter(call =>
+                    String(call[0] ?? '').includes('API key is empty')
+                );
+                expect(apiKeyWarnings).toHaveLength(0);
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
     });
 });
 
@@ -1335,7 +1433,8 @@ describe('LLMDecision', () => {
 type ChatPromptRun = NonNullable<AIPromptRunResult['promptRun']>;
 
 /** The chat run's cost columns, and whether it was saved: what LLMDecision reads for its cost. */
-type ChatRunCost = Pick<ChatPromptRun, 'Cost' | 'DescendantCost' | 'TotalCost' | 'CostCurrency'> & Partial<Pick<ChatPromptRun, 'IsSaved' | 'ModelID'>>;
+type ChatRunCost = Pick<ChatPromptRun, 'Cost' | 'DescendantCost' | 'TotalCost' | 'CostCurrency'> &
+    Partial<Pick<ChatPromptRun, 'IsSaved' | 'ModelID' | 'TokensThinking' | 'TokensThinkingRollup'>>;
 
 /** The seam onto the full prompt-run entity that `AIPromptRunResult.promptRun` is declared as. */
 function asPromptRun(run: ChatRunCost): ChatPromptRun {

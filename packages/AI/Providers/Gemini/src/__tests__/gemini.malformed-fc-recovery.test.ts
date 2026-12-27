@@ -226,6 +226,7 @@ describe('GeminiLLM — MALFORMED_FUNCTION_CALL / UNEXPECTED_TOOL_CALL recovery 
         expect(params.messages[1].content).toEqual([{ type: 'text', content: 'Go.' }]);
         expect(result.data.usage.promptTokens).toBe(2000);
         expect(result.data.usage.completionTokens).toBe(85);
+        expect(result.data.usage.thinkingTokens).toBe(60);
     });
 
     it('stops after one recovery retry and returns failure with terminal callbacks when retry also fails', async () => {

@@ -31,6 +31,10 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { IsTemplatedSkillInstructions } from '../../skill-instructions-template';
 import { DEFAULT_AGENT_HELPER_KEY, SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
+import {
+    RenderAgentDocTemplate,
+    SKILL_ACTIVATION_REFUSED_TEMPLATE_NAME,
+} from '../agent-doc-templates';
 import type { AgentRunContext } from '../AgentRunContext';
 import { BaseAgentSkillsHelper } from './BaseAgentSkillsHelper';
 
@@ -250,6 +254,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         const droppedExplicit = droppedIds.filter(id => explicitSet.Has(id));
         if (droppedExplicit.length > 0) {
             ctx.Hooks.NotifyDroppedSkillRequests(droppedExplicit, params);
+            await this.applyDroppedSkillRequestTemplate(ctx, droppedExplicit, params);
         }
         const newlyActivated = allowed.filter(s => requestedSet.Has(s.ID) && !activatedSet.Has(s.ID));
         if (newlyActivated.length === 0) {
@@ -451,12 +456,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         droppedIds: string[],
         params: ExecuteAgentParams
     ): void {
-        const skillsById = IndexByUUID(AIEngine.Instance.Skills, s => s.ID);
-        const names = droppedIds.map(id => skillsById.Get(id)?.Name ?? id);
-        const reason =
-            params.agent.AcceptsSkills === 'None'
-                ? `agent '${params.agent.Name}' does not accept skills (AcceptsSkills='None')`
-                : `the skill(s) are not available to agent '${params.agent.Name}' — not Active, not assigned to it (AcceptsSkills='Limited'), or the user lacks Run permission, or the application's skill-availability policy refused it`;
+        const { names, reason } = this.describeDroppedSkills(droppedIds, params);
         LogErrorEx({
             message: `Requested skill activation dropped for [${names.join(', ')}]: ${reason}`,
             severity: 'warning',
@@ -467,12 +467,63 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         }
         params.conversationMessages.push({
             role: 'user',
-            content: `SYSTEM NOTE: The user requested activation of the following skill(s) for this run: ${names.join(', ')}. The request was NOT honored because ${reason}. Briefly inform the user that the requested skill(s) are not available to you and, if appropriate, suggest an agent that accepts skills or that an administrator can grant this capability. Do NOT attempt to build, delegate, or improvise a workaround for the missing capability.`,
+            content: this.buildDroppedSkillRequestFallback(names, reason),
             metadata: {
                 turnAdded: ctx.PromptTurnCount,
                 messageType: 'skill-activation-refused',
             },
         } as AgentChatMessage);
+    }
+
+    private describeDroppedSkills(
+        droppedIds: string[],
+        params: ExecuteAgentParams
+    ): { names: string[]; reason: string } {
+        const skillsById = IndexByUUID(AIEngine.Instance.Skills, s => s.ID);
+        const names = droppedIds.map(id => skillsById.Get(id)?.Name ?? id);
+        const reason =
+            params.agent.AcceptsSkills === 'None'
+                ? `agent '${params.agent.Name}' does not accept skills (AcceptsSkills='None')`
+                : `the skill(s) are not available to agent '${params.agent.Name}' — not Active, not assigned to it (AcceptsSkills='Limited'), or the user lacks Run permission, or the application's skill-availability policy refused it`;
+        return { names, reason };
+    }
+
+    private buildDroppedSkillRequestFallback(names: string[], reason: string): string {
+        return `SYSTEM NOTE: The user requested activation of the following skill(s) for this run: ${names.join(', ')}. The request was NOT honored because ${reason}. Briefly inform the user that the requested skill(s) are not available to you and, if appropriate, suggest an agent that accepts skills or that an administrator can grant this capability. Do NOT attempt to build, delegate, or improvise a workaround for the missing capability.`;
+    }
+
+    private async applyDroppedSkillRequestTemplate(
+        ctx: AgentRunContext,
+        droppedIds: string[],
+        params: ExecuteAgentParams
+    ): Promise<void> {
+        const messages = params.conversationMessages;
+        if (!messages || messages.length === 0) {
+            return;
+        }
+        const target = [...messages].reverse().find(
+            (m) => {
+                const meta = (m as { metadata?: { turnAdded?: number; messageType?: string } }).metadata;
+                return meta?.messageType === 'skill-activation-refused' && meta?.turnAdded === ctx.PromptTurnCount;
+            }
+        );
+        if (!target) {
+            return;
+        }
+        try {
+            await ctx.Hooks.EnsureTemplateEngineConfigured(params.contextUser);
+        } catch {
+            return;
+        }
+        const { names, reason } = this.describeDroppedSkills(droppedIds, params);
+        const rendered = await RenderAgentDocTemplate(
+            SKILL_ACTIVATION_REFUSED_TEMPLATE_NAME,
+            { skillNames: names.join(', '), reason },
+            { contextUser: params.contextUser, autoescape: false }
+        );
+        if (rendered !== null) {
+            target.content = rendered;
+        }
     }
 
     public override ResolveSkillActivations(

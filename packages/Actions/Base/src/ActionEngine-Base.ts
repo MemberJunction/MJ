@@ -531,6 +531,22 @@ export class RunActionParams<TContext = any> {
    public AudienceContract?: SupportsAudienceContract;
 
    /**
+    * Optional ID of the `MJ: Action Execution Logs` record created for this action run.
+    * Populated by `ActionEngine.InternalRunAction` when logging is enabled.
+    * Because the engine persists the initial log INSERT asynchronously, actions that store
+    * a foreign key referencing `ActionExecutionLogID` should await {@link AwaitActionExecutionLog}
+    * before inserting the dependent record.
+    */
+   public ActionExecutionLogID?: string;
+
+   /**
+    * Optional callback set by `ActionEngine.InternalRunAction` that awaits persistence of the
+    * initial `MJ: Action Execution Logs` INSERT and returns its ID only if the row was actually
+    * persisted (or `null` if logging is disabled or the INSERT failed).
+    */
+   public AwaitActionExecutionLog?: () => Promise<string | null>;
+
+   /**
     * Optional per-dispatch receipt-only chat return shaping override.
     */
    public ChatReturnShaping?: ReceiptOnlyReturnShapingPolicy;

@@ -1,3 +1,4 @@
+import { ReportMilestone } from './ActionProgress';
 import {
    ActionResultSimple,
    CreateContractGovernedNamedPersonRequest,
@@ -39,6 +40,16 @@ import {
  * ```
  */
 export abstract class BaseAction {
+   /**
+    * Renew the inherited inactivity window only after this class action verifies a distinct
+    * durable milestone, e.g. a newly completed work item. Use its stable receipt key, never
+    * caller input, timestamps, retries, model output or heartbeats. A repeated key, an
+    * explicit MaxExecutionTimeMS, or an inactive invocation returns false.
+    */
+   protected ReportObjectiveProgress(params: RunActionParams, milestoneKey: string): boolean {
+      return ReportMilestone(this, params, milestoneKey);
+   }
+
    /**
     * Whether this action can bound what it returns to an audience (`RunActionParams.Audience`): everyone
     * besides the caller who will see its output, such as the other participants of a shared conversation.

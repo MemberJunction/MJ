@@ -28,6 +28,7 @@ export interface PreferenceCenterResponse {
   };
   Preferences: PreferenceCenterItem[];
   CanUnsubscribeAll: boolean;
+  PreviewMode?: boolean;
 }
 
 /**
@@ -92,6 +93,7 @@ export class CommsPreferenceCenterComponent implements OnInit {
   public LogoUrl = '';
   public PrimaryColor = '';
   public FooterText = '';
+  public PreviewMode = false;
   public Preferences: PreferenceCenterItem[] = [];
 
   public ngOnInit(): void {
@@ -164,6 +166,7 @@ export class CommsPreferenceCenterComponent implements OnInit {
     this.LogoUrl = this.sanitizeUrl(tc.LogoURL);
     this.PrimaryColor = this.sanitizeColor(tc.PrimaryColor);
     this.FooterText = tc.FooterText ?? '';
+    this.PreviewMode = data.PreviewMode === true;
     this.Preferences = Array.isArray(data.Preferences)
       ? data.Preferences.map((p) => ({ ...p }))
       : [];
@@ -199,6 +202,7 @@ export class CommsPreferenceCenterComponent implements OnInit {
 
       const result = (await res.json()) as {
         Success?: boolean;
+        PreviewMode?: boolean;
         Preferences?: PreferenceCenterItem[];
         error?: string;
         ErrorMessage?: string;
@@ -212,9 +216,14 @@ export class CommsPreferenceCenterComponent implements OnInit {
       } else if (unsubscribeAll) {
         this.Preferences = this.Preferences.map((p) => ({ ...p, State: 'Opted Out' }));
       }
+      const isPreview = result.PreviewMode === true || this.PreviewMode;
       this.StatusMessage = unsubscribeAll
-        ? 'You have been unsubscribed from all communications.'
-        : 'Preferences saved.';
+        ? isPreview
+          ? 'Simulated: unsubscribed from all communications (test preview — no records were modified).'
+          : 'You have been unsubscribed from all communications.'
+        : isPreview
+          ? 'Simulated: preferences saved (test preview — no records were modified).'
+          : 'Preferences saved.';
     } catch (err: unknown) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Unable to save preferences.';
     } finally {

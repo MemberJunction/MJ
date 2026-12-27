@@ -146,6 +146,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         MJGraphConceptEntity: MockMJGraphConceptEntity,
         MJGraphEdgeEntity: MockMJGraphEdgeEntity,
         GraphPermissionProvider: MockGraphPermissionProvider,
+        GetGraphPermissionProvider: () => new MockGraphPermissionProvider(),
     };
 });
 

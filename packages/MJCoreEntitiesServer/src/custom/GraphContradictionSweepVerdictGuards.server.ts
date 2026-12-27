@@ -54,7 +54,7 @@ import {
     CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
     LoadCoreVisibilityRules,
     MJGraphContradictionSweepVerdictEntity,
     NeutralGraphNodeLabel,
@@ -245,7 +245,7 @@ async function resolveUserReadableGraphCheck(
         };
     }
 
-    const permProvider = new GraphPermissionProvider();
+    const permProvider = GetGraphPermissionProvider();
     if (isAdminRole) {
         const distinct = Array.from(new UUIDSet(candidateGraphIds.filter((id) => id.trim().length > 0)));
         if (distinct.length === 0) {

@@ -521,3 +521,22 @@
 .vs-touch-url {
   word-break: break-all;
 }
+
+@media (max-width: 768px) {
+  .vs-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .vs-card {
+    padding: var(--mj-space-3);
+  }
+
+  .vs-card-header-actions {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .vs-facts {
+    grid-template-columns: 1fr;
+  }
+}

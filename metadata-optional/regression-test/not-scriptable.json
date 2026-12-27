@@ -1,1 +1,34 @@
-{}
+{
+  "T013 - Entity Form Delete Record": {
+    "reason": "step 10 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x25 at 1082,326; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T027 - Employee Edit Workflow": {
+    "reason": "step 15 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 36x16 at 1564,166; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T037 - AI Prompt Record Loads": {
+    "reason": "step 4 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 180x25 at 704,254; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T047 - Query Create/Edit Drawer": {
+    "reason": "step 8 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 77x23 at 1206,495; elements under the point: textbox \"SELECT 1 AS Test\" 405x216]",
+    "since": "2026-12-21"
+  },
+  "T078 - Admin ERD Viewer": {
+    "reason": "step 33 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 100x76 at 447,362; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T081 - Admin Developer Tools": {
+    "reason": "step 19 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 38x18 at 1587,261; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T181 - MJ Pages Draft Page And Domain Records": {
+    "reason": "step 9 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x29 at 1082,195; elements under the point: none]",
+    "since": "2026-12-21"
+  },
+  "T182 - Split Tests Experiment And Variants": {
+    "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x21 at 1082,251; elements under the point: none]",
+    "since": "2026-12-21"
+  }
+}

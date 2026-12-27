@@ -590,6 +590,7 @@ export class AIDecisionRunner extends BaseModelRunner {
       run.TokensPrompt = usage.promptTokens;
       run.TokensCompletion = usage.completionTokens;
       run.TokensUsed = usage.totalTokens;
+      run.TokensThinking = usage.thinkingTokens ?? null;
       if (usage.cost !== undefined && !decisionRun.AnsweredThroughChildRun) {
         run.Cost = usage.cost;
       }

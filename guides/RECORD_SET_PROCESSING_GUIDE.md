@@ -379,8 +379,7 @@ column (`*ID` / mapping). The `Infer` work type is the worked example — see th
 
 ---
 
-## See also
-
+## Related Guides & Package References
 - Package READMEs: [base](../packages/RecordSetProcessor/base/README.md) ·
   [engine](../packages/RecordSetProcessor/engine/README.md) ·
   [studio](../packages/Angular/Generic/record-process-studio/README.md) ·
@@ -389,3 +388,5 @@ column (`*ID` / mapping). The `Infer` work type is the worked example — see th
 - [**Remote Operations Guide**](REMOTE_OPERATIONS_GUIDE.md) — the typed API surface (`RecordProcess.*`).
 - [**Keyset Pagination Guide**](KEYSET_PAGINATION_GUIDE.md) — the `AfterKey` mechanism `KeysetSource`/`FilterSource` use.
 - `plans/record-set-processing-and-record-processes.md` (repo root) — the design history + decisions (RO-0 … RO-4).
+- [Transactions, Batching & Entity Graphs](TRANSACTIONS_AND_BATCHING_GUIDE.md) — Batch save semantics for processed records
+- [Work Queue Consumer Guide](WORK_QUEUE_CONSUMER_GUIDE.md) — Running long-lived processing jobs asynchronously

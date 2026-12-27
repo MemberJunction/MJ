@@ -13,8 +13,20 @@ import {
     OnInit,
     OnDestroy,
     ElementRef,
-    HostListener
+    ViewChild
 } from '@angular/core';
+import {
+    TreeViewComponent,
+    type AfterTreeNodeCollapseEventArgs,
+    type AfterTreeNodeDeselectEventArgs,
+    type AfterTreeNodeExpandEventArgs,
+    type AfterTreeNodeSelectEventArgs,
+    type BeforeTreeNodeCollapseEventArgs,
+    type BeforeTreeNodeDeselectEventArgs,
+    type BeforeTreeNodeExpandEventArgs,
+    type BeforeTreeNodeSelectEventArgs,
+    type TreeViewNode
+} from '@memberjunction/ng-tree-view';
 import { RunView } from '@memberjunction/core';
 import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
 import { TreeAgent } from './tree-agent';
@@ -308,8 +320,35 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
     // State
     // ========================================
 
+    @ViewChild('treeView') public TreeView?: TreeViewComponent<Record<string, unknown>>;
+
+    private _nodes: TreeNode[] = [];
     /** Root nodes of the tree */
-    public Nodes: TreeNode[] = [];
+    public get Nodes(): TreeNode[] {
+        return this._nodes;
+    }
+    public set Nodes(value: TreeNode[]) {
+        this._nodes = value || [];
+        this.nodeMap = this.buildNodeMap(this._nodes);
+        this.SelectedNodes = Array.from(this.nodeMap.values()).filter(n => n.Selected);
+        this.syncTreeViewInputs();
+    }
+
+    /** Pure L1A TreeViewNode projection bound to <mj-tree-view> */
+    public ViewNodes: TreeViewNode<Record<string, unknown>>[] = [];
+
+    /** Expanded view node IDs bound to <mj-tree-view> */
+    public EffectiveExpandedViewIDs: string[] = [];
+
+    /** Selected view node IDs bound to <mj-tree-view> */
+    public EffectiveSelectedViewIDs: string[] = [];
+
+    public get ResolvedAriaLabel(): string {
+        return this._branchConfig?.EntityName ? `${this._branchConfig.EntityName} tree` : 'Tree';
+    }
+
+    private viewKeyToNode = new Map<string, TreeNode>();
+    private nodeToViewKey = new WeakMap<TreeNode, string>();
 
     /** All branch nodes (flat) */
     public AllBranches: TreeNode[] = [];
@@ -442,6 +481,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
             }
         }
 
+        this.syncTreeViewInputs();
         // Only emit if selection actually changed
         const newIds = this.SelectedNodes.map(n => n.ID).sort().join(',');
         if (emitChange && previousIds !== newIds) {
@@ -458,6 +498,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
             node.Selected = false;
         }
         this.SelectedNodes = [];
+        this.syncTreeViewInputs();
         this.SelectionChange.emit([]);
         this.cdr.detectChanges();
     }
@@ -467,6 +508,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
      */
     public ExpandAll(): void {
         this.expandAllRecursive(this.Nodes);
+        this.syncTreeViewInputs();
         this.cdr.detectChanges();
     }
 
@@ -475,6 +517,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
      */
     public CollapseAll(): void {
         this.collapseAllRecursive(this.Nodes);
+        this.syncTreeViewInputs();
         this.cdr.detectChanges();
     }
 
@@ -495,6 +538,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
             current = parent;
         }
 
+        this.syncTreeViewInputs();
         this.cdr.detectChanges();
         return target;
     }
@@ -544,6 +588,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
         if (!searchText.trim()) {
             // Reset all nodes to visible
             this.setVisibilityRecursive(this.Nodes, true, false);
+            this.syncTreeViewInputs();
             this.cdr.detectChanges();
             return [];
         }
@@ -564,6 +609,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
 
         // Second pass: make ancestors of matches visible
         this.makeAncestorsVisibleRecursive(this.Nodes);
+        this.syncTreeViewInputs();
 
         this.cdr.detectChanges();
         return matchedNodes;
@@ -661,124 +707,191 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
     }
 
     // ========================================
-    // Keyboard Navigation
+    // L1A <mj-tree-view> Projection & Event Bridges
     // ========================================
 
-    @HostListener('keydown', ['$event'])
-    public onKeyDown(event: KeyboardEvent): void {
-        if (!this._enableKeyboardNavigation) {
-            return;
-        }
+    /** Resolves the MJ TreeNode backing a projected <mj-tree-view> node ID. */
+    public ResolveTreeNodeByViewId(viewId: string): TreeNode | null {
+        return this.viewKeyToNode.get(viewId) ?? this.nodeMap.get(viewId) ?? null;
+    }
 
-        const visibleNodes = this.getVisibleNodesInOrder(this.Nodes);
-        if (visibleNodes.length === 0) {
-            return;
-        }
+    /**
+     * Rebuilds the pure L1A TreeViewNode[] projection and expansion/selection ID lists
+     * from the current TreeNode hierarchy.
+     */
+    private syncTreeViewInputs(): void {
+        this.viewKeyToNode.clear();
+        const expandedIds: string[] = [];
+        const selectedIds: string[] = [];
 
-        const currentIndex = this.FocusedNode
-            ? visibleNodes.indexOf(this.FocusedNode)
-            : -1;
-
-        let targetNode: TreeNode | null = null;
-        let handled = false;
-
-        switch (event.key) {
-            case 'ArrowDown':
-                if (currentIndex < visibleNodes.length - 1) {
-                    targetNode = visibleNodes[currentIndex + 1];
+        const convert = (nodes: TreeNode[], parentViewId: string | null, prefix: string): TreeViewNode<Record<string, unknown>>[] => {
+            return nodes.map((node, index) => {
+                const viewId = node.ID && node.ID.length > 0 ? node.ID : `__mj_tree_node_${prefix}${index}`;
+                this.viewKeyToNode.set(viewId, node);
+                this.nodeToViewKey.set(node, viewId);
+                if (node.Type === 'branch' && node.Expanded) {
+                    expandedIds.push(viewId);
                 }
-                handled = true;
-                break;
-
-            case 'ArrowUp':
-                if (currentIndex > 0) {
-                    targetNode = visibleNodes[currentIndex - 1];
-                } else if (currentIndex === -1 && visibleNodes.length > 0) {
-                    targetNode = visibleNodes[visibleNodes.length - 1];
+                if (node.Selected) {
+                    selectedIds.push(viewId);
                 }
-                handled = true;
-                break;
+                return {
+                    ID: viewId,
+                    Label: node.Label,
+                    Type: node.Type,
+                    ParentID: parentViewId,
+                    Icon: node.Icon,
+                    Color: node.Color,
+                    Description: node.Description,
+                    Badge: node.Badge,
+                    Data: node.Data,
+                    Children: convert(node.Children, viewId, `${prefix}${index}_`),
+                    Expanded: node.Expanded,
+                    Selected: node.Selected,
+                    Level: node.Level,
+                    Visible: node.Visible,
+                    MatchesSearch: node.MatchesSearch
+                };
+            });
+        };
 
-            case 'ArrowRight':
-                if (this.FocusedNode?.Type === 'branch') {
-                    if (!this.FocusedNode.Expanded && this.FocusedNode.Children.length > 0) {
-                        this.expandNode(this.FocusedNode);
-                    } else if (this.FocusedNode.Expanded && this.FocusedNode.Children.length > 0) {
-                        // Move to first child
-                        const firstVisible = this.FocusedNode.Children.find(c => c.Visible);
-                        if (firstVisible) {
-                            targetNode = firstVisible;
-                        }
-                    }
-                }
-                handled = true;
-                break;
+        this.ViewNodes = convert(this._nodes, null, '');
+        this.EffectiveExpandedViewIDs = expandedIds;
+        this.EffectiveSelectedViewIDs = selectedIds;
+    }
 
-            case 'ArrowLeft':
-                if (this.FocusedNode?.Type === 'branch' && this.FocusedNode.Expanded) {
-                    this.collapseNode(this.FocusedNode);
-                } else if (this.FocusedNode?.ParentID) {
-                    // Move to parent
-                    targetNode = this.nodeMap.get(this.FocusedNode.ParentID) || null;
-                }
-                handled = true;
-                break;
-
-            case 'Enter':
-            case ' ':
-                if (this.FocusedNode && this._selectionMode !== 'none' && this.isNodeSelectable(this.FocusedNode)) {
-                    this.handleNodeSelection(this.FocusedNode, event);
-                }
-                handled = true;
-                break;
-
-            case 'Home':
-                if (visibleNodes.length > 0) {
-                    targetNode = visibleNodes[0];
-                }
-                handled = true;
-                break;
-
-            case 'End':
-                if (visibleNodes.length > 0) {
-                    targetNode = visibleNodes[visibleNodes.length - 1];
-                }
-                handled = true;
-                break;
-        }
-
-        if (handled) {
-            event.preventDefault();
+    /**
+     * Handles click inside the projected NodeTemplate: fires BeforeNodeClick (stopping
+     * propagation to MJTreeController if canceled) and AfterNodeClick, while allowing
+     * uncanceled clicks to bubble to MJTreeController's treeitem for selection.
+     */
+    public OnNodeTemplateClick(node: TreeNode, event: MouseEvent): void {
+        const beforeClickEvent = new BeforeNodeClickEventArgs(this, node, event);
+        this.BeforeNodeClick.emit(beforeClickEvent);
+        if (beforeClickEvent.Cancel) {
             event.stopPropagation();
+            return;
         }
+        this.FocusedNode = node;
+        this.AfterNodeClick.emit(new AfterNodeClickEventArgs(this, node, event));
+    }
 
-        if (targetNode && targetNode !== this.FocusedNode) {
-            // Fire before navigate event
-            const beforeEvent = new BeforeKeyboardNavigateEventArgs(
-                this,
-                event,
-                this.FocusedNode,
-                targetNode
-            );
-            this.BeforeKeyboardNavigate.emit(beforeEvent);
+    /** Handles double-click inside the projected NodeTemplate with Before/After hooks. */
+    public OnNodeTemplateDoubleClick(node: TreeNode, event: MouseEvent): void {
+        const beforeEvent = new BeforeNodeDoubleClickEventArgs(this, node, event);
+        this.BeforeNodeDoubleClick.emit(beforeEvent);
+        if (beforeEvent.Cancel) {
+            event.stopPropagation();
+            return;
+        }
+        this.AfterNodeDoubleClick.emit(new AfterNodeDoubleClickEventArgs(this, node, event));
+    }
 
-            if (!beforeEvent.Cancel) {
-                const previousNode = this.FocusedNode;
-                this.FocusedNode = targetNode;
+    public OnViewBeforeNodeExpand(ev: BeforeTreeNodeExpandEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        const args = new BeforeNodeExpandEventArgs(this, node);
+        this.BeforeNodeExpand.emit(args);
+        if (args.Cancel) {
+            ev.Cancel = true;
+            ev.CancelReason = args.CancelReason;
+        }
+    }
 
-                // Fire after navigate event
-                const afterEvent = new AfterKeyboardNavigateEventArgs(
-                    this,
-                    event.key,
-                    previousNode,
-                    this.FocusedNode
-                );
-                this.AfterKeyboardNavigate.emit(afterEvent);
+    public OnViewAfterNodeExpand(ev: AfterTreeNodeExpandEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        node.Expanded = true;
+        this.AfterNodeExpand.emit(new AfterNodeExpandEventArgs(this, node, node.Children.filter(c => c.Visible).length));
+        this.cdr.markForCheck();
+    }
 
-                this.scrollNodeIntoView(targetNode);
-                this.cdr.detectChanges();
+    public OnViewBeforeNodeCollapse(ev: BeforeTreeNodeCollapseEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        const args = new BeforeNodeCollapseEventArgs(this, node);
+        this.BeforeNodeCollapse.emit(args);
+        if (args.Cancel) {
+            ev.Cancel = true;
+            ev.CancelReason = args.CancelReason;
+        }
+    }
+
+    public OnViewAfterNodeCollapse(ev: AfterTreeNodeCollapseEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        node.Expanded = false;
+        this.AfterNodeCollapse.emit(new AfterNodeCollapseEventArgs(this, node));
+        this.cdr.markForCheck();
+    }
+
+    public OnViewBeforeNodeSelect(ev: BeforeTreeNodeSelectEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node || this._selectionMode === 'none' || !this.isNodeSelectable(node)) {
+            ev.Cancel = true;
+            return;
+        }
+        const args = new BeforeNodeSelectEventArgs(this, node, ev.IsAdditive, [...this.SelectedNodes]);
+        this.BeforeNodeSelect.emit(args);
+        if (args.Cancel) {
+            ev.Cancel = true;
+            ev.CancelReason = args.CancelReason;
+        }
+    }
+
+    public OnViewAfterNodeSelect(ev: AfterTreeNodeSelectEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        const previousSelection = [...this.SelectedNodes];
+        const nextSelected = this.applySelectionFromViewIds(ev.SelectedIDs);
+        this.FocusedNode = node;
+        this.AfterNodeSelect.emit(
+            new AfterNodeSelectEventArgs(this, node, this._selectionMode === 'multiple', nextSelected, previousSelection)
+        );
+        this.cdr.detectChanges();
+    }
+
+    public OnViewBeforeNodeDeselect(ev: BeforeTreeNodeDeselectEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        const args = new BeforeNodeDeselectEventArgs(this, node, [...this.SelectedNodes]);
+        this.BeforeNodeDeselect.emit(args);
+        if (args.Cancel) {
+            ev.Cancel = true;
+            ev.CancelReason = args.CancelReason;
+        }
+    }
+
+    public OnViewAfterNodeDeselect(ev: AfterTreeNodeDeselectEventArgs<Record<string, unknown>, TreeViewComponent<Record<string, unknown>>>): void {
+        const node = this.ResolveTreeNodeByViewId(ev.Node.ID);
+        if (!node) return;
+        const previousSelection = [...this.SelectedNodes];
+        const nextSelected = this.applySelectionFromViewIds(ev.SelectedIDs);
+        this.AfterNodeDeselect.emit(new AfterNodeDeselectEventArgs(this, node, nextSelected, previousSelection));
+        this.cdr.detectChanges();
+    }
+
+    public OnViewSelectionChange(viewNodes: TreeViewNode<Record<string, unknown>>[]): void {
+        const nextSelected = this.applySelectionFromViewIds(viewNodes.map(n => n.ID));
+        this.SelectionChange.emit(nextSelected);
+        this.cdr.detectChanges();
+    }
+
+    private applySelectionFromViewIds(viewIds: readonly string[]): TreeNode[] {
+        const selectedNodes: TreeNode[] = [];
+        const selectedSet = new Set<TreeNode>();
+        for (const id of viewIds) {
+            const node = this.ResolveTreeNodeByViewId(id);
+            if (node && this.isNodeSelectable(node) && !selectedSet.has(node)) {
+                selectedSet.add(node);
+                selectedNodes.push(node);
             }
         }
+        for (const node of this.viewKeyToNode.values()) {
+            node.Selected = selectedSet.has(node);
+        }
+        this.SelectedNodes = selectedNodes;
+        return [...selectedNodes];
     }
 
     // ========================================
@@ -1464,6 +1577,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
                 }
             }
         }
+        this.syncTreeViewInputs();
     }
 
     /**
@@ -1484,6 +1598,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
                 this.SelectedNodes.push(node);
             }
         }
+        this.syncTreeViewInputs();
     }
 
     /**
@@ -1558,6 +1673,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
             this.AfterNodeSelect.emit(afterEvent);
         }
 
+        this.syncTreeViewInputs();
         this.SelectionChange.emit([...this.SelectedNodes]);
         this.cdr.detectChanges();
     }
@@ -1589,6 +1705,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
         }
 
         node.Expanded = true;
+        this.syncTreeViewInputs();
 
         const afterEvent = new AfterNodeExpandEventArgs(
             this,
@@ -1616,6 +1733,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
         }
 
         node.Expanded = false;
+        this.syncTreeViewInputs();
 
         const afterEvent = new AfterNodeCollapseEventArgs(this, node);
         this.AfterNodeCollapse.emit(afterEvent);

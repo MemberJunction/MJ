@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useMJ } from '@/providers/mj-provider';
 import { LoadConversations, LoadConversation, type ConversationListItem, type ConversationDetailLoad } from '@/data/services/conversations';
-import { LoadArtifact, LoadConversationArtifacts, type LoadedArtifact, type ArtifactSummary } from '@/data/services/artifacts';
+import { LoadArtifact, LoadConversationArtifacts, type ArtifactSource, type LoadedArtifact, type ArtifactSummary } from '@/data/services/artifacts';
 
 /** Returned state shape for {@link useConversations} (the list screen). */
 export type UseConversationsState = {
@@ -122,7 +122,7 @@ export function useConversation(conversationId: string | undefined): UseConversa
  *   in-flight flag, and last error. No manual refresh handler (re-fetches when
  *   `artifactId` or provider status changes).
  */
-export function UseArtifact(artifactId: string | undefined) {
+export function UseArtifact(artifactId: string | undefined, source?: ArtifactSource) {
     const { status } = useMJ();
     const [artifact, setArtifact] = useState<LoadedArtifact | null>(null);
     const [loading, setLoading] = useState(false);
@@ -135,7 +135,7 @@ export function UseArtifact(artifactId: string | undefined) {
         setError(null);
         (async () => {
             try {
-                const a = await LoadArtifact(artifactId);
+                const a = await LoadArtifact(artifactId, undefined, source);
                 if (!cancelled) setArtifact(a);
             } catch (e) {
                 if (!cancelled) setError(e instanceof Error ? e : new Error(String(e)));
@@ -144,14 +144,14 @@ export function UseArtifact(artifactId: string | undefined) {
             }
         })();
         return () => { cancelled = true; };
-    }, [status, artifactId]);
+    }, [status, artifactId, source]);
 
     return { artifact, loading, error };
 }
 
 /** @deprecated Use {@link UseArtifact}. */
-export function useArtifact(artifactId: string | undefined) {
-    return UseArtifact(artifactId);
+export function useArtifact(artifactId: string | undefined, source?: ArtifactSource) {
+    return UseArtifact(artifactId, source);
 }
 
 /**

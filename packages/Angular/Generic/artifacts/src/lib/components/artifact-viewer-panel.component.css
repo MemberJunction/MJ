@@ -251,7 +251,7 @@
 }
 
 .export-menu {
-  min-width: 240px;
+  --mj-menu-min-width: 240px;
 }
 
 .export-group-label {

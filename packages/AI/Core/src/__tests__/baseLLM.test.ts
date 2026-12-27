@@ -468,6 +468,34 @@ describe('BaseLLM', () => {
             expect(exclusive.promptTokens).toBe(300);
             expect(exclusive.cacheReadTokens).toBe(1200);
             expect(exclusive.cacheWriteTokens).toBe(400);
+            expect(exclusive.thinkingTokens).toBeUndefined();
+            expect(exclusive.totalTokens).toBe(450);
+
+            // Thinking tokens are a subset of completionTokens and must NOT alter totalTokens or default to 0
+            const withThinking = buildUsage({
+                rawPromptTokens: 1000,
+                completionTokens: 500,
+                cacheReadTokens: 200,
+                thinkingTokens: 320,
+            });
+            expect(withThinking.thinkingTokens).toBe(320);
+            expect(withThinking.completionTokens).toBe(500);
+            expect(withThinking.totalTokens).toBe(1300);
+
+            const withZeroThinking = buildUsage({
+                rawPromptTokens: 100,
+                completionTokens: 50,
+                thinkingTokens: 0,
+            });
+            expect(withZeroThinking.thinkingTokens).toBe(0);
+            expect(withZeroThinking.totalTokens).toBe(150);
+
+            const withNegativeThinking = buildUsage({
+                rawPromptTokens: 100,
+                completionTokens: 50,
+                thinkingTokens: -5,
+            });
+            expect(withNegativeThinking.thinkingTokens).toBe(0);
             expect(exclusive.totalInputTokens).toBe(1900);
         });
 

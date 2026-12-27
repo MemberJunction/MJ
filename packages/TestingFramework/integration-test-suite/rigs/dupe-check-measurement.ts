@@ -230,7 +230,7 @@ export function ParseCliArgs(argv: string[]): MeasurementCliOptions {
     const topK = Number.parseInt(readFlag(argv, 'top-k') ?? '5', 10);
     const armsRaw = readFlag(argv, 'arms') ?? 'threshold,decision,prompt';
     const arms = armsRaw.split(',').map(a => a.trim().toLowerCase()).filter(a => a.length > 0);
-    const decisionPrompt = readFlag(argv, 'decision-prompt') ?? 'Default Decision';
+    const decisionPrompt = readFlag(argv, 'decision-prompt') ?? DecisionReasoningProvider.DEFAULT_PROMPT_NAME;
     const decisionModel = readFlag(argv, 'decision-model');
     const dryRun = argv.includes('--dry-run');
 

@@ -98,9 +98,7 @@ export interface PrepareClarifiedTermsPlanInput {
 }
 
 /** Input to {@link ResolveSemanticTermsWithClarifications}. */
-export interface ResolveSemanticTermsWithClarificationsInput extends PrepareClarifiedTermsPlanInput {
-    readonly UsableGraphNames: readonly string[];
-}
+export type ResolveSemanticTermsWithClarificationsInput = PrepareClarifiedTermsPlanInput;
 
 /** Combined output of Phase A exact clarifications, semantic lookup, and Phase B clause/sticky clarifications. */
 export interface SemanticClarifiedResolutionResult {
@@ -511,12 +509,13 @@ export async function ResolveSemanticTermsWithClarifications(
     for (let i = 0; i < input.Terms.length; i++) {
         if (!plan.ExactByTermIndex.has(i)) semanticTermIndices.push(i);
     }
+    const usableGraphIdList = Array.from(input.UsableGraphsById.Values(), (g) => g.ID);
     const semanticResultsList = await Promise.all(
         semanticTermIndices.map((idx) => {
             const term = input.Terms[idx];
             const termKey = term.trim().toLowerCase();
             return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, input.ContextUser, input.Provider, {
-                GraphNames: [...input.UsableGraphNames],
+                GraphNames: usableGraphIdList,
                 AudienceReaders: input.AudienceReaders ? [...input.AudienceReaders] : undefined,
                 IncludeProposed: input.IncludeProposed,
                 AsOfDate: input.EffectiveAsOf,

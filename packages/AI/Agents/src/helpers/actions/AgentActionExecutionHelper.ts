@@ -31,8 +31,9 @@ import {
 import type { ActionResultSpilloverManager } from '../../ActionResultSpilloverManager';
 import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
-import { ClientToolRequestManager } from '../../ClientToolRequestManager';
+import { ClientToolRequestManager, ResolveClientToolOwnerKey } from '../../ClientToolRequestManager';
 import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
+import { PIIAfterActionHook } from '../../hooks/PIIAfterActionHook.js';
 import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
@@ -47,15 +48,12 @@ import { EvaluateReadOnlyActionToolPolicy } from './AgentActionToolPolicyHelper'
 import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
 import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeStepToolAnswer';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
+import { RecordDeterministicBindingRequestFromAction } from '../../actionable-commands/deterministic-binding-request.helper';
 
-/**
- * Execution collaborator owned by {@link AgentActionsHelper}.
- */
+/** Execution collaborator owned by {@link AgentActionsHelper}. */
 export class AgentActionExecutionHelper {
     private _actionWaitSeq = 0;
-    // -------------------------------------------------------------------------
     // Single-Action Dispatch
-    // -------------------------------------------------------------------------
 
     public async ExecuteSingleAction(
         ctx: AgentRunContext,
@@ -155,7 +153,10 @@ export class AgentActionExecutionHelper {
                 ContextUser: contextUser ?? params.contextUser,
                 Provider: ctx.ProviderToUse,
                 AudienceReaders: audience.Readers,
-                ExtraHooks: options?.MiddlewareHooks,
+                ExtraHooks: [
+                    new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted, ctx.AgentConfig),
+                    ...(options?.MiddlewareHooks ?? []),
+                ],
                 BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,
                 Execute: (mergedActionContext) =>
                     AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
@@ -176,6 +177,7 @@ export class AgentActionExecutionHelper {
                     ),
             });
             actionsHelper.RecordDispatchOutcome(ctx, params, action, actionEntity, result, normalizedParams, skipBreaker);
+            RecordDeterministicBindingRequestFromAction(ctx, params, result);
             return result;
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
@@ -710,7 +712,8 @@ export class AgentActionExecutionHelper {
                     params.sessionID,
                     agentRunID,
                     timeoutMs,
-                    tool.Description
+                    tool.Description,
+                    ResolveClientToolOwnerKey(params.clientToolOwnerUser ?? params.contextUser) ?? undefined
                 );
             } finally {
                 ctx.LivenessWatchdog?.ResumeFromExternalWait(`client-tool:${tool.Name}`);

@@ -3,6 +3,9 @@
         <mj-loading text="Loading notification preferences..."></mj-loading>
     } @else {
         <div class="content">
+            <!-- OS-level Desktop & Browser Notifications status and permission control -->
+            <mj-os-notification-permission-banner Mode="settings"></mj-os-notification-permission-banner>
+
             @if (viewModels.length === 0) {
                 <mj-empty-state
                     Icon="fa-solid fa-bell-slash"
@@ -60,6 +63,16 @@
                                                    [attr.aria-label]="'Enable SMS notifications for ' + vm.type.Name">
                                             <i class="fa-solid fa-mobile" aria-hidden="true"></i>
                                             <span>SMS</span>
+                                        </label>
+
+                                        <label class="channel-checkbox">
+                                            <input type="checkbox"
+                                                   [(ngModel)]="vm.pushEnabled"
+                                                   (change)="onChannelChange(vm)"
+                                                   [disabled]="!getAllowUserPreference(vm.type)"
+                                                   [attr.aria-label]="'Enable push notifications for ' + vm.type.Name">
+                                            <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+                                            <span>Push</span>
                                         </label>
 
                                         @if (ShowChatApps) {

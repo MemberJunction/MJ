@@ -69,7 +69,7 @@ graph TD
 See [Gemini Live (realtime)](#gemini-live-realtime) below.
 
 ### Decisions (GeminiDecision)
-- **Typed answers, not text**: answers Likelihood, Choice and Score questions through the Gemini Decisions API with Gemini Decision 1 (`gemini-decision-1`)
+- **Typed answers, not text**: answers Likelihood, Choice and Score questions through the Gemini Decisions API with Gemini Decision 1 (`gemini-decision-1`) and Gemini Decision 2 (`gemini-decision-2`)
 - **One forward pass**: up to 1,000 questions about one shared input (up to 262,144 tokens), with a probability for every option or level
 - **Input tokens only**: no output tokens are billed
 
@@ -216,10 +216,14 @@ const result = await decider.Decide({
 ```
 
 **Two routes.** The `Gemini Decision 1` model (`metadata/ai-models/.gemini-decision-models.json`, type `Decision`, `PowerRank` 61, $0.10 per million input tokens, $0 output) has two Inference Provider rows:
-- **Google** (`GeminiDecision`, `APIName`: `gemini-decision-1`, `Priority`: 2, preferred): takes an `API Key` credential bound to the Google vendor, the model, or its Google row, or `AI_VENDOR_API_KEY__GEMINIDECISION` (note: `AI_VENDOR_API_KEY__GeminiLLM` is keyed to `GeminiLLM` and does not activate `GeminiDecision`). An `API Key with Endpoint` credential (or the constructor's second argument) overrides the endpoint for a gateway. MJ sends text only; the API also accepts images, audio, video and PDFs in `input`, which `DecisionParams` cannot carry yet.
+- **Google** (`GeminiDecision`, `APIName`: `gemini-decision-1`, `Priority`: 2, preferred): takes an `API Key` credential bound to the Google vendor, the model, or its Google row, or `AI_VENDOR_API_KEY__GEMINIDECISION` (note: `AI_VENDOR_API_KEY__GeminiLLM` is keyed to `GeminiLLM` and does not activate `GeminiDecision`). An `API Key with Endpoint` credential (or the constructor's second argument) overrides the endpoint for a gateway. Images, audio, video and PDFs go in `DecisionParams.Media`, which the driver sends as `Content` blocks after the text.
 - **OpenRouter** (`OpenRouterDecision` in [`@memberjunction/ai-openrouter`](../OpenRouter/readme.md), `APIName`: `google/gemini-decision-1-20261111`, `Priority`: 1, 262,144-token context): takes an OpenRouter `API Key` credential or `AI_VENDOR_API_KEY__OPENROUTERDECISION` over OpenRouter's System One Decisions endpoint.
 
-**As a fallback.** `Gemini Decision 1` is not explicitly bound to `Default Decision` (which tries `Jev` and `LLM Decision` first), so without credentials it is skipped. Because it is an active `Decision` model (`PowerRank` 61, distance 4 from `Default Decision`'s target rank 57), any host with a credential bound to the `Google` vendor (for example, an existing Gemini API key bound at the vendor level) or to `OpenRouter` (or `AI_VENDOR_API_KEY__GEMINIDECISION` / `AI_VENDOR_API_KEY__OPENROUTERDECISION`) includes its matching route in `Default Decision`'s power-matched fallback list when the primary models ahead of it fail. To keep `Default Decision` off a route while retaining the vendor credential for other models, set `Status = 'Inactive'` on that `MJ: AI Model Vendors` row (or bind the credential to the specific models it is meant for rather than the vendor).
+**Gemini Decision 2.** `Gemini Decision 2` (same file, `PowerRank` 62, $0.10 per million input tokens, $0 output, released 2026-12-15) is served by the same API and driver. It has one Inference Provider row, **Google** (`GeminiDecision`, `APIName`: `gemini-decision-2`, 262,144 input tokens), which takes the same credentials as Gemini Decision 1's Google row. It has no OpenRouter row yet. Google reports a higher score than Gemini Decision 1 on the Artificial Analysis Decision Index (79 against 66), lower latency (120 to 170 ms), and its largest gains on long-context, rubric-scoring and native multimodal work, at the same price. MJ holds no calibration for it yet.
+
+**In `Default Decision`.** `Gemini Decision 2` is bound first, on Google (binding `Priority` 20), ahead of `Jev` and `LLM Decision`, so a host with a Google credential for `GeminiDecision` uses it. Without one the runner skips it. It has no calibration yet, so the uses that act on a fitted calibration ask `Calibrated Decision` (`Jev`, then `LLM Decision`) instead.
+
+**As a fallback.** `Gemini Decision 1` is not bound to `Default Decision`. It is the first power-matched fallback (`PowerRank` 61, distance 1 from the target rank of 60), on its Google route and then its OpenRouter route, for a host with a credential bound to the `Google` vendor or to `OpenRouter` (or `AI_VENDOR_API_KEY__GEMINIDECISION` / `AI_VENDOR_API_KEY__OPENROUTERDECISION`). It is reached only when the bound models ahead of it are skipped or fail. To keep `Default Decision` off a route while retaining the vendor credential for other models, set `Status = 'Inactive'` on that `MJ: AI Model Vendors` row (or bind the credential to the specific models it is meant for rather than the vendor).
 
 ## Thinking Budget / Effort Level
 

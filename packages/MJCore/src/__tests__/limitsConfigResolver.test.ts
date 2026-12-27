@@ -37,6 +37,7 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(CODE_FALLBACK_LIMITS.MaxTasksPerGraph).toBe(100_000);
         expect(CODE_FALLBACK_LIMITS.BriefingContributorTimeoutMs).toBe(10_000);
         expect(CODE_FALLBACK_LIMITS.BriefingMaxContributorChars).toBe(32_768);
+        expect(CODE_FALLBACK_LIMITS.ResourceGuards.MaxHumanRequestRaiseAttempts).toBe(10);
 
         expect(CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxCostUsd).toBeNull();
         expect(CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxWallClockMs).toBe(7_200_000);
@@ -376,6 +377,15 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(resolved.Limits.Tuning.MaxAgentsOfferedInDraft).toBe(25);
         expect(resolved.Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(2500);
         expect(resolved.Provenance['Tuning.QueryApprovalRecordingWaitMs'].SourceTier).toBe('MjConfig');
+    });
+
+    it('applies every resource guard that has a default when mj.config sets it', () => {
+        // A guard missing from the key list keeps its default and ignores the setting without a word.
+        const guards = LimitsConfigResolver.Resolve().Limits.ResourceGuards;
+        for (const key of Object.keys(guards) as (keyof typeof guards)[]) {
+            const value = guards[key] + 1;
+            expect(LimitsConfigResolver.Resolve({ MjConfig: { ResourceGuards: { [key]: value } } }).Limits.ResourceGuards[key], key).toBe(value);
+        }
     });
 
     it('classifies every key path as PolicyCeiling vs OverridableDefault', () => {

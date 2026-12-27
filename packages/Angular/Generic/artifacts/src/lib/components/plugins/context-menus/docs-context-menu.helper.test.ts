@@ -114,6 +114,7 @@ describe('BuildDocsContextMenu', () => {
     expect(findAction(items, 'duplicate-block')?.Shortcut).toBe('⌘D');
     expect(findAction(items, 'move-block-up')?.Disabled).toBe(false);
     expect(findAction(items, 'move-block-down')?.Disabled).toBe(false);
+    expect(findAction(items, 'add-comment')?.Label).toBe('Add Comment');
     expect(findAction(items, 'add-comment')?.Command).toEqual({
       Type: 'add-comment',
       SegmentID: 'seg-1',

@@ -179,7 +179,8 @@ describe('decision routing', () => {
 
             expect(run).toHaveBeenCalledOnce();
             const params = run.mock.calls[0][0];
-            expect(params.TimeoutMS).toBe(DECISION_ROUTING_TIMEOUT_MS);
+            expect(params.PromptName).toBe('Calibrated Decision');
+        expect(params.TimeoutMS).toBe(DECISION_ROUTING_TIMEOUT_MS);
             expect(params.State).toBe(BuildRoutingState(input()));
             expect(params.Questions).toEqual(BuildRoutingQuestions(input()));
         });

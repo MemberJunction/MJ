@@ -1,0 +1,498 @@
+[
+  {
+    "fields": {
+      "Name": "Welcome to MemberJunction",
+      "TourKey": "core.welcome",
+      "Description": "A quick orientation covering the application switcher, global Omnibar search, workspace tracks, and the tours launcher.",
+      "ApplicationID": null,
+      "RunInAuthenticatedHosts": true,
+      "Status": "Draft",
+      "EstimatedMinutes": 2,
+      "Priority": 100,
+      "DefaultGuideMode": "Visual",
+      "AllowAgentActions": false,
+      "Goal": {
+        "Type": "Navigation",
+        "Description": "User chooses a starting track and learns how to navigate apps, search, and revisit tours."
+      },
+      "StartLocation": {
+        "Application": "Home"
+      },
+      "Configuration": {
+        "localizations": {
+          "es": {
+            "name": "Bienvenido a MemberJunction",
+            "description": "Una orientación rápida sobre el selector de aplicaciones, la búsqueda Omnibar, las rutas de trabajo y el lanzador de recorridos."
+          }
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "1619DA7E-6119-49A9-85DD-683E2B788B40"
+    },
+    "relatedEntities": {
+      "MJ: Tour Steps": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "welcome-card",
+            "Sequence": 1,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Welcome to MemberJunction",
+            "Body": "Take two minutes to see how applications, global search, and workspace tracks fit together.",
+            "Configuration": {
+              "Variant": "welcome",
+              "PrimaryButtonText": "Show me around",
+              "SecondaryButtonText": "Not now",
+              "ShowProgress": true,
+              "localizations": {
+                "es": {
+                  "Title": "Bienvenido a MemberJunction",
+                  "Body": "Tómate dos minutos para conocer las aplicaciones, la búsqueda global y tus espacios de trabajo.",
+                  "NextButtonText": "Empezar"
+                }
+              }
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "9CF718C9-4552-48A2-A921-E8C03FF60111"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.490Z",
+            "checksum": "a500a776810bb250c5146dd97715a200f52f8043b79a9a8a20959fb3e1145e88"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "app-switcher",
+            "Sequence": 2,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Switch Between Applications",
+            "Body": "Open the application switcher anytime to move between Home, Data Explorer, Dashboards, Lists, Integrations, and domain apps.",
+            "Configuration": {
+              "ShowProgress": true,
+              "AllowTargetClick": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.app-switcher"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "D47009CC-33BA-4A05-B626-F261ED046465"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.503Z",
+            "checksum": "ea49d604f2ebcf2cf87b8845c231b170e106f00f4c332f7341628a9eabf9966f"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "omnibar",
+            "Sequence": 3,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Search Anything with the Omnibar",
+            "Body": "Search records, saved views, dashboards, files, or launch guided tours directly from the Omnibar.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.omnibar"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "63A146D0-C904-469E-95FE-3750D63F0FD9"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.515Z",
+            "checksum": "6566cb4cedb414ccf45f1d1055fbaa4201afb8a49f324788cff024a8526f9a0a"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "choose-track",
+            "Sequence": 4,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Choice",
+            "Title": "Choose Your Starting Track",
+            "Body": "Pick what you want to explore first — each track highlights the tools built for that workflow.",
+            "Configuration": {
+              "Question": "Where would you like to focus first?",
+              "Options": [
+                {
+                  "Key": "explore-data",
+                  "Label": "Explore Data & Views",
+                  "Description": "Browse entities, smart filters, saved views, and record relationships in Data Explorer.",
+                  "Icon": "database"
+                },
+                {
+                  "Key": "dashboards-pins",
+                  "Label": "Dashboards & Pinned Workspaces",
+                  "Description": "Pin key dashboards, views, and records to Home for one-click daily access.",
+                  "Icon": "dashboard"
+                },
+                {
+                  "Key": "automate-admin",
+                  "Label": "Automate & Govern",
+                  "Description": "Orchestrate workflows, scheduled jobs, lists, and platform governance.",
+                  "Icon": "automation"
+                }
+              ]
+            },
+            "Placement": "Center",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "FBBAC994-69A1-41C3-AF70-B8CE5BB847DE"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.533Z",
+            "checksum": "087cb83320ea105723192d989f05f25f845926a4031d9e24cf90b4c57ca1352c"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "track-explore-data",
+            "Sequence": 5,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Track: Explore Data & Views",
+            "Body": "Launch **Data Explorer** from your apps to filter records with smart filters, switch seamlessly between Grid, Card, and Timeline modes, save reusable User Views, and inspect related records.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.home.apps"
+            },
+            "Placement": "Top",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "92AAB033-5A99-4CE6-9160-75BFCB2D92F5"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.546Z",
+            "checksum": "a077838be92449772f95f9e09ad372a8c36bf14cef1d97ae4cb65fd2fb112337"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "track-dashboards-pins",
+            "Sequence": 6,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Track: Pin Dashboards & Workspaces",
+            "Body": "Your **Pinned** section keeps daily tools one click away. Open any dashboard, saved view, or record and choose **Pin to Home** from the User Menu to add it directly here.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.home.pinned"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "4AE0BBB8-8BA1-49DB-8F24-0417CDF824ED"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.559Z",
+            "checksum": "b4a09fb97c5adfd9c9e76cdc443f6440c76aa39c5b5f0b74740f7747ca463462"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "track-automate-monitor",
+            "Sequence": 7,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Track: Automate & Monitor",
+            "Body": "Track background jobs, scheduled list refreshes, workflow completions, and platform alerts right from **Notifications & Activity** in the top bar (or the navigation menu on mobile).",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.notifications"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "E017A919-AAD7-4650-B327-3D497579A721"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.571Z",
+            "checksum": "b5cbdd5a3045ad5aa4a740d4520aaa81892e5af0c37c7a9bcc0bf2030b77e056"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "revisit-tours",
+            "Sequence": 8,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Revisit Tours & Learning Paths Anytime",
+            "Body": "Open your User Avatar Menu and choose **Tours** anytime to browse **For This Screen**, **All Apps**, and **Paths**.",
+            "Configuration": {
+              "ShowProgress": true,
+              "NextButtonText": "Finish"
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.user-menu"
+            },
+            "Placement": "Bottom",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "027F51A5-6611-48AB-88A1-46906466728D"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.586Z",
+            "checksum": "9b0c43993a0535d3824d48de0b638528e79fe9d45fb59719f36b993bec54af00"
+          }
+        }
+      ],
+      "MJ: Tour Step Paths": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "FBBAC994-69A1-41C3-AF70-B8CE5BB847DE",
+            "ToStepID": "92AAB033-5A99-4CE6-9160-75BFCB2D92F5",
+            "Condition": {
+              "logic": "and",
+              "filters": [
+                {
+                  "field": "lastChoiceKey",
+                  "operator": "eq",
+                  "value": "explore-data"
+                }
+              ]
+            },
+            "Label": "Explore Data",
+            "Priority": 100,
+            "Sequence": 1,
+            "IsDefault": false
+          },
+          "primaryKey": {
+            "ID": "D3FF8CD4-A87D-4B96-AB49-42119575DCC8"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.599Z",
+            "checksum": "685ccc394679e4ce55571a34412a5ec2d0a261f0b59572529e0cb5039f9a5623"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "FBBAC994-69A1-41C3-AF70-B8CE5BB847DE",
+            "ToStepID": "4AE0BBB8-8BA1-49DB-8F24-0417CDF824ED",
+            "Condition": {
+              "logic": "and",
+              "filters": [
+                {
+                  "field": "lastChoiceKey",
+                  "operator": "eq",
+                  "value": "dashboards-pins"
+                }
+              ]
+            },
+            "Label": "Dashboards & Pins",
+            "Priority": 90,
+            "Sequence": 2,
+            "IsDefault": false
+          },
+          "primaryKey": {
+            "ID": "8079C666-7E44-4293-8508-C27B5153530F"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.605Z",
+            "checksum": "86e2dd9db233a9449362f7772d01181d0cbfe0754d83e0df721c9ea503e15322"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "FBBAC994-69A1-41C3-AF70-B8CE5BB847DE",
+            "ToStepID": "E017A919-AAD7-4650-B327-3D497579A721",
+            "Condition": {
+              "logic": "and",
+              "filters": [
+                {
+                  "field": "lastChoiceKey",
+                  "operator": "eq",
+                  "value": "automate-admin"
+                }
+              ]
+            },
+            "Label": "Automate & Govern",
+            "Priority": 80,
+            "Sequence": 3,
+            "IsDefault": false
+          },
+          "primaryKey": {
+            "ID": "CA9BF501-8446-4426-A334-9DCE51CCBC50"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.611Z",
+            "checksum": "f66add3a91daf68862a75583e09d21009ac7a7d9f0ba6aba04e0be0d40d5f605"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "FBBAC994-69A1-41C3-AF70-B8CE5BB847DE",
+            "ToStepID": "92AAB033-5A99-4CE6-9160-75BFCB2D92F5",
+            "Condition": null,
+            "Label": "Default Track",
+            "Priority": 0,
+            "Sequence": 4,
+            "IsDefault": true
+          },
+          "primaryKey": {
+            "ID": "C9249498-75ED-4306-88CA-B9CB76F34040"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.618Z",
+            "checksum": "246d1b78c7058bf158a77e3acf6cc880a65a3c9dc58d73970d856e41061305c1"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "92AAB033-5A99-4CE6-9160-75BFCB2D92F5",
+            "ToStepID": "027F51A5-6611-48AB-88A1-46906466728D",
+            "Condition": null,
+            "Label": "To Summary",
+            "Priority": 10,
+            "Sequence": 1,
+            "IsDefault": true
+          },
+          "primaryKey": {
+            "ID": "A3476858-C98C-40B5-A119-97FB2CBE8F46"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.625Z",
+            "checksum": "88c683228b94ed5cbf6b69186ac90d6fd5656e7b6edcfcd27876a5e42dc9abd7"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "4AE0BBB8-8BA1-49DB-8F24-0417CDF824ED",
+            "ToStepID": "027F51A5-6611-48AB-88A1-46906466728D",
+            "Condition": null,
+            "Label": "To Summary",
+            "Priority": 10,
+            "Sequence": 1,
+            "IsDefault": true
+          },
+          "primaryKey": {
+            "ID": "4873676C-FF7A-4CEF-A47C-BD17CA91D989"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.632Z",
+            "checksum": "203b2a8da3552642ee1cce75fac9b2e6044f4ed51f79162d312f315f87b22387"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "FromStepID": "E017A919-AAD7-4650-B327-3D497579A721",
+            "ToStepID": "027F51A5-6611-48AB-88A1-46906466728D",
+            "Condition": null,
+            "Label": "To Summary",
+            "Priority": 10,
+            "Sequence": 1,
+            "IsDefault": true
+          },
+          "primaryKey": {
+            "ID": "7AC54073-69AD-4CA3-95AC-DF7721EF89E1"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.641Z",
+            "checksum": "d99487283731c31c5119984b0df5cf2c7acbb5bac73a8d0bede7e5d8b891a6e0"
+          }
+        }
+      ],
+      "MJ: Tour Triggers": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "TriggerType": "FirstVisit",
+            "Configuration": {
+              "Application": "Home"
+            },
+            "Delivery": "Auto",
+            "CooldownDays": 30,
+            "Priority": 100,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "388D88B4-ACA0-4BAA-8764-0D2F41BC262B"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.592Z",
+            "checksum": "d6332f187de0fb72e8411e49f748237d8e94b5c14c9d11fa74ff7dfe3a7e48a3"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:19.477Z",
+      "checksum": "122761f526283a3aa96b83e36ed104988f05484626e2fcdcd8bb09d85739dea1"
+    }
+  }
+]

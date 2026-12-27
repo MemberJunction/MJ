@@ -3,12 +3,20 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
+import { Subject } from 'rxjs';
 import {
   MJArtifactVersionEntity,
+  MJConversationDetailEntity,
+  MJConversationEntity,
   SpreadsheetEngine,
   UserInfoEngine,
   type SpreadsheetProtectedRangeSpec,
 } from '@memberjunction/core-entities';
+import {
+  CommentComposerComponent,
+  CommentMentionTextComponent,
+  type CommentComposerSubmitEvent,
+} from '@memberjunction/ng-base-forms';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import {
@@ -95,6 +103,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -162,6 +172,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -188,6 +200,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -243,6 +257,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -344,6 +360,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -390,6 +408,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1228,6 +1248,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1276,6 +1298,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1741,6 +1765,727 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
       expect(f.componentInstance.FormulaBarInput).toBe('333');
       expect(document.activeElement).toBe(gridContainer);
+    });
+  });
+
+  describe('Wave 2C-Sheets: In-Cell WYSIWYG Suggestions, Anchored Margin Cards & Unified @Agent/@User', () => {
+    function makeMockConversation(overrides: Record<string, object | string | boolean | null | Function>): MJConversationEntity {
+      const conv = Object.create(MJConversationEntity.prototype) as MJConversationEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(conv, descriptors);
+      return conv;
+    }
+
+    function makeMockDetail(overrides: Record<string, object | string | boolean | null | Function>): MJConversationDetailEntity {
+      const detail = Object.create(MJConversationDetailEntity.prototype) as MJConversationDetailEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(detail, descriptors);
+      return detail;
+    }
+
+    it('renders in-cell <del>/<ins> suggestions with numeric delta badge, formula bar hint, and Suggesting/Clean Preview toggle', () => {
+      const f = createEditableWorkbookFixture('InCellWysiwygTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        ws.Name = 'Forecast';
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C4', {
+          Value: 441000,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C5', {
+          Value: 270400,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, true);
+      });
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c4-c5',
+          SheetID: sheet.SheetID,
+          Range: 'C4:C5',
+          ProposedValue: '$470,400',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Reflect 12% Q3 renewal lift',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+        {
+          SuggestionID: 'sug-accepted',
+          SheetID: sheet.SheetID,
+          Range: 'B1',
+          ProposedValue: 'Ignored',
+          CurrentDisplayValue: 'Old',
+          Rationale: 'Already resolved',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'accepted',
+        },
+      ];
+      f.componentInstance.SelectCell(4, 3); // C4
+      f.detectChanges();
+
+      // Helper matches single cell & range case-insensitively and skips accepted suggestions
+      expect(f.componentInstance.GetCellPendingSuggestions(4, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(5, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(1, 2)).toHaveLength(0);
+
+      // Grid cell C4 renders <del>, <ins>, numeric delta badge (+29,400), and pending highlight class
+      const cellC4 = query(f, '[data-testid="sheet-cell-C4"]') as HTMLElement;
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC4.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC4.querySelector('ins')?.textContent?.trim()).toBe('$470,400');
+      expect(cellC4.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+29,400');
+
+      // Formula bar displays proposed value + "(suggested by Analyst; was $441,000)"
+      const formulaHint = query(f, '[data-testid="sheet-formula-suggestion-hint"]') as HTMLElement;
+      expect(formulaHint).not.toBeNull();
+      expect(formulaHint.textContent).toContain('(suggested by Analyst; was $441,000)');
+
+      // Clean Preview toggle hides inline cell redlines while preserving cell value
+      const toggleBtn = query(f, '[data-testid="sheets-redlines-toggle"]') as HTMLButtonElement;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.textContent).toContain('Suggesting');
+      toggleBtn.click();
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowInlineSuggestions).toBe(false);
+      expect(toggleBtn.textContent).toContain('Clean Preview');
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(false);
+      expect(cellC4.querySelector('del')).toBeNull();
+      expect(cellC4.textContent).toContain('$441,000');
+    });
+
+    it('renders <mj-comment-composer>, <mj-comment-mention-text>, and All/Open/Resolved filter pills inside comments drawer', () => {
+      const f = createEditableWorkbookFixture('DrawerUpgradeTest');
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.AnchoredThreads = [
+        {
+          ConversationID: 'conv-open-1',
+          AnchorKey: `${sheet.SheetID}:C4`,
+          AnchorLabel: `${sheet.Name}!C4`,
+          QuotedText: 'C4',
+          Status: 'Open',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-1',
+              UserName: 'Amith',
+              Role: 'User',
+              Message: 'Check @{"type":"agent","id":"ag-1","name":"Analyst"} and @{"type":"user","id":"u-2","name":"Alice"}',
+              CreatedAt: new Date().toISOString(),
+              Mentions: ['Analyst', 'Alice'],
+            },
+          ],
+        },
+        {
+          ConversationID: 'conv-res-1',
+          AnchorKey: `${sheet.SheetID}:D5`,
+          AnchorLabel: `${sheet.Name}!D5`,
+          QuotedText: 'D5',
+          Status: 'Resolved',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-2',
+              UserName: 'Alice',
+              Role: 'User',
+              Message: 'Approved Q4 adjustment',
+              CreatedAt: new Date().toISOString(),
+              Mentions: [],
+            },
+          ],
+        },
+      ];
+      f.componentInstance.ToggleCommentsDrawer();
+      f.detectChanges();
+
+      expect(query(f, '[data-testid="sheets-comments-drawer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-new-comment-composer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-reply-composer-conv-open-1"]')).not.toBeNull();
+
+      // Mention pills rendered via <mj-comment-mention-text>
+      const threadCard = query(f, '[data-conversation-id="conv-open-1"]') as HTMLElement;
+      expect(threadCard.querySelector('mj-comment-mention-text')).not.toBeNull();
+      expect(threadCard.querySelector('.mj-comment-mention-pill--agent')?.textContent).toContain('@Analyst');
+      expect(threadCard.querySelector('.mj-comment-mention-pill--user')?.textContent).toContain('@Alice');
+
+      // Filter pills filter Open vs Resolved vs All
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+      (query(f, '[data-testid="sheet-comments-filter-open"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-open-1']);
+      expect(query(f, '[data-conversation-id="conv-res-1"]')).toBeNull();
+
+      (query(f, '[data-testid="sheet-comments-filter-resolved"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-res-1']);
+
+      (query(f, '[data-testid="sheet-comments-filter-all"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+    });
+
+    it('dispatches ONLY @Agent (never @User) on initial comment create AND reply via InvokeAgentInCommentThread, shows calm shimmer, and refreshes on completion', async () => {
+      const statusStream$ = new Subject<string>();
+      const savedConvs: MJConversationEntity[] = [];
+      const savedDetails: MJConversationDetailEntity[] = [];
+      let nextId = 1;
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@example.com' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-artifacts-1' } : undefined)),
+        PushStatusUpdates: vi.fn(() => statusStream$.asObservable()),
+        RunView: vi.fn(async (params: { EntityName?: string }) => {
+          if (params?.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [...savedConvs], RowCount: savedConvs.length, TotalRowCount: savedConvs.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params?.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [...savedDetails], RowCount: savedDetails.length, TotalRowCount: savedDetails.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: `conv-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+                savedConvs.push(conv);
+                return true;
+              }),
+              Delete: vi.fn(async () => true),
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+              Object.defineProperty(detail, 'ID', { value: `det-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+              savedDetails.push(detail);
+              return true;
+            }),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const invokeSpy = vi
+        .spyOn(DocumentCollaborationService.prototype, 'InvokeAgentInCommentThread')
+        .mockResolvedValue({
+          HandledByServer: true,
+          Success: true,
+          SessionID: 'sess-sheet-agent-1',
+          ConversationID: 'conv-persisted-1',
+          AgentID: 'agent-analyst-id',
+          AgentName: 'Analyst',
+          Status: 'Started',
+        });
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('AgentDispatchTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'AgentDispatchTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. User-only mention (@Alice) on initial comment create MUST NOT invoke agent
+      const userOnlyEvent: CommentComposerSubmitEvent = {
+        WireText: 'cc @{"type":"user","id":"u-alice","name":"Alice"} please review',
+        PlainText: 'cc @Alice please review',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      // 2. Mixed @User + @Agent on initial comment create dispatches ONLY @Agent
+      const mixedCreateEvent: CommentComposerSubmitEvent = {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} update C4 cc @{"type":"user","id":"u-alice","name":"Alice"}',
+        PlainText: '@Analyst update C4 cc @Alice',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(mixedCreateEvent);
+      f.detectChanges();
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          AgentID: 'agent-analyst-id',
+          AgentHandle: 'Analyst',
+          AgentMode: 'suggest',
+          AnchorType: 'SheetRange',
+          LinkedEntityName: 'MJ: Artifacts',
+          LinkedRecordID: ver.ArtifactID,
+        }),
+        fakeProvider,
+      );
+
+      // Calm shimmer pill visible while agent executes
+      const targetThread = f.componentInstance.AnchoredThreads[0];
+      const activeConvId = targetThread.ConversationID;
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBe('Analyst');
+      const workingPill = query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`);
+      expect(workingPill?.textContent).toContain('Analyst is working…');
+
+      // Completion event clears shimmer pill and reloads comments + suggestions
+      const runViewSpy = (fakeProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView;
+      runViewSpy.mockClear();
+      statusStream$.next(JSON.stringify({
+        data: {
+          sessionId: 'sess-sheet-agent-1',
+          type: 'complete',
+          success: true,
+        },
+      }));
+      await Promise.resolve();
+      f.detectChanges();
+
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBeUndefined();
+      expect(query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`)).toBeNull();
+      expect(runViewSpy).toHaveBeenCalled();
+
+      // 3. Reply with @User only does NOT invoke agent; reply with @Agent invokes InvokeAgentInCommentThread
+      invokeSpy.mockClear();
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} stress-test D5',
+        PlainText: '@Analyst stress-test D5',
+        UserMentions: [],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'edit',
+      });
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ConversationID: targetThread.ConversationID,
+          AgentID: 'agent-analyst-id',
+          AgentMode: 'edit',
+        }),
+        fakeProvider,
+      );
+      expect(savedConvs.length).toBeGreaterThanOrEqual(2);
+      expect(savedDetails.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('rolls back saved MJ: Conversations record if initial detail save fails', async () => {
+      const deleteSpy = vi.fn(async () => true);
+      const notifyErr = vi.fn();
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' })),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: 'conv-rollback-1', writable: true, configurable: true, enumerable: true });
+                return true;
+              }),
+              Delete: deleteSpy,
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            LatestResult: { Message: 'Detail save boom' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => false),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('RollbackTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111177', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222277', enumerable: true },
+        Name: { value: 'RollbackTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: notifyErr } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.NewCommentText = 'Should rollback';
+      await f.componentInstance.CreateAnchoredSheetRangeComment();
+
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(0);
+      expect(notifyErr).toHaveBeenCalledWith('Detail save boom', 'error', 4000);
+    });
+
+    it('syncs IsResolved and AnchorMetadata.status on resolve/reopen while preserving restrictedFields, and focuses resolved threads on NavigationAnchor deep link', async () => {
+      const f = createEditableWorkbookFixture('ResolutionAndDeepLinkTest', (wb) => {
+        const s1 = wb.Worksheets[0];
+        s1.Name = 'Main';
+        const s2 = SpreadsheetEngine.Instance.AddWorksheet(wb, 'Risk');
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'D5', { Value: 260000 }, true);
+      });
+      const riskSheet = f.componentInstance.Workbook.Worksheets[1];
+      const saveSpy = vi.fn(async () => true);
+      const mockConv = makeMockConversation({
+        ID: 'conv-sync-1',
+        IsResolved: false,
+        IsArchived: false,
+        AnchorMetadata: JSON.stringify({
+          sheetId: riskSheet.SheetID,
+          range: 'D5',
+          restrictedFields: ['Salary'],
+          status: 'Open',
+        }),
+        Save: saveSpy,
+      });
+
+      const compRecord = f.componentInstance as unknown as {
+        persistedThreadConversations?: Map<string, MJConversationEntity>;
+      };
+      compRecord.persistedThreadConversations?.set('conv-sync-1', mockConv);
+
+      const thread = {
+        ConversationID: 'conv-sync-1',
+        AnchorKey: `${riskSheet.SheetID}:D5`,
+        AnchorLabel: 'Risk!D5',
+        QuotedText: 'D5',
+        Status: 'Open' as const,
+        AgentMode: 'suggest' as const,
+        CreatedAt: new Date().toISOString(),
+        Messages: [],
+      };
+      f.componentInstance.AnchoredThreads = [thread];
+
+      await f.componentInstance.ResolveAnchoredThread(thread);
+      expect(thread.Status).toBe('Resolved');
+      expect(mockConv.IsResolved).toBe(true);
+      const resolvedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(resolvedMeta['status']).toBe('Resolved');
+      expect(resolvedMeta['restrictedFields']).toEqual(['Salary']);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Deep-link to resolved thread while filter is 'open' -> opens drawer, switches filter to 'all', jumps to Risk!D5, focuses card
+      f.componentInstance.ShowCommentsDrawer = false;
+      f.componentInstance.CommentStatusFilter = 'open';
+      f.componentRef.setInput('NavigationAnchor', {
+        Sheet: 'Risk',
+        Range: 'D5',
+        ConversationID: 'conv-sync-1',
+        OpenComments: true,
+      });
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowCommentsDrawer).toBe(true);
+      expect(f.componentInstance.CommentStatusFilter).toBe('all');
+      expect(f.componentInstance.ActiveSheet.Name).toBe('Risk');
+      expect(f.componentInstance.SelectedRange).toBe('D5');
+      expect(f.componentInstance.FocusedConversationID).toBe('conv-sync-1');
+      f.componentInstance.SetCommentStatusFilter('all');
+      f.detectChanges();
+      const focusedCard = query(f, '[data-conversation-id="conv-sync-1"]') as HTMLElement;
+      expect(focusedCard).not.toBeNull();
+      expect(focusedCard.classList.contains('is-focused')).toBe(true);
+
+      // Reopen updates both IsResolved and AnchorMetadata.status while preserving restrictedFields
+      await f.componentInstance.ReopenAnchoredThread(thread);
+      expect(thread.Status).toBe('Open');
+      expect(mockConv.IsResolved).toBe(false);
+      const reopenedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(reopenedMeta['status']).toBe('Open');
+      expect(reopenedMeta['restrictedFields']).toEqual(['Salary']);
+    });
+
+    it('keeps composer compact until focused, renders anchored threads above cell suggestions, resolves friendly sheet names, and resolves d.Agent for AI messages', async () => {
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ForecastWorkbook');
+      const ws = wb.Worksheets[0];
+      ws.SheetID = 'sheet-forecast';
+      ws.Name = 'Forecast';
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 441000 }, false);
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 270400 }, true);
+
+      const now = new Date();
+      const mockConv = makeMockConversation({
+        ID: 'conv-forecast-1',
+        Name: 'sheet-forecast:C2:C3',
+        UserID: 'user-1',
+        LinkedEntityID: '',
+        LinkedRecordID: '',
+        AnchorType: 'SheetRange',
+        AnchorKey: 'sheet-forecast:C2:C3',
+        AnchorMetadata: null,
+        AnchorMetadataObject: null,
+        IsResolved: false,
+        IsArchived: false,
+        __mj_CreatedAt: now,
+      });
+      const aiDetail = makeMockDetail({
+        ID: 'det-ai-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'AI',
+        User: 'Amith',
+        Message: 'Proposed +12% uplift on C2 and +9% on C3.',
+        __mj_CreatedAt: now,
+      });
+      Object.defineProperty(aiDetail, 'Agent', { value: 'Sage', enumerable: true });
+
+      const userDetail = makeMockDetail({
+        ID: 'det-user-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'User',
+        User: 'Amith',
+        Message: '@{"type":"agent","id":"ag-sage","name":"Sage"} check C2:C3',
+        __mj_CreatedAt: now,
+      });
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [mockConv], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [userDetail, aiDetail], RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'ForecastWorkbook', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      await (f.componentInstance as unknown as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.SelectedRange = 'C2:C3';
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c2',
+          SheetID: 'Forecast',
+          Range: 'C2',
+          ProposedValue: '=B2*1.12',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Renewal lift',
+          AuthorName: 'Sage',
+          AuthorUserID: 'ag-sage',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+      ];
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. Real agent name resolved from d.Agent when Role === 'AI' (does not fall back to d.User or 'AI Assistant')
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(1);
+      expect(f.componentInstance.AnchoredThreads[0].Messages[1].UserName).toBe('Sage');
+      expect(f.componentInstance.AnchoredThreads[0].AnchorLabel).toBe('Forecast!C2:C3');
+
+      // 2. Friendly anchor chip shown in composer preview, thread card, and hover bubble
+      const anchorPreview = query(f, '[data-testid="sheet-anchor-preview"]') as HTMLElement;
+      expect(anchorPreview.textContent).toContain('Forecast!C2:C3');
+      expect(anchorPreview.textContent).not.toContain('sheet-forecast:');
+      const threadCard = query(f, '[data-testid="sheet-thread-conv-forecast-1"]') as HTMLElement;
+      expect(threadCard.querySelector('.mj-sheets-thread-anchor-chip')?.textContent?.trim()).toBe('Forecast!C2:C3');
+
+      // 3. Anchored comment thread sits ABOVE paired Cell Suggestions section
+      const threadsList = query(f, '[data-testid="sheet-threads-list"]') as HTMLElement;
+      const sugSection = query(f, '[data-testid="sheet-suggestions-section"]') as HTMLElement;
+      expect(threadsList.contains(threadCard)).toBe(true);
+      expect(threadsList.contains(sugSection)).toBe(true);
+      expect(
+        Boolean(threadCard.compareDocumentPosition(sugSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // 4. Compact unfocused/empty composer expands on focusin and collapses on focusout
+      const composerBox = query(f, '.mj-sheets-new-comment-box') as HTMLElement;
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+      composerBox.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(false);
+      composerBox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+
+      // 5. Cell C2 matches suggestion by sheet name and displays <del>, <ins>, and warning comment corner triangle
+      const cellC2 = query(f, '[data-testid="sheet-cell-C2"]') as HTMLElement;
+      expect(cellC2.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC2.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC2.querySelector('ins')?.textContent?.trim()).toBe('=B2*1.12');
+      expect(cellC2.querySelector('[data-testid="sheet-comment-corner-C2"]')).not.toBeNull();
+      expect(cellC2.querySelector('.mj-sheets-comment-bubble-anchor')?.textContent?.trim()).toBe('Forecast!C2:C3');
     });
   });
 });

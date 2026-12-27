@@ -22,6 +22,7 @@ import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 
 import { ActiveTasksService } from './active-tasks.service';
+import { RealtimeDesktopControlService } from './realtime-desktop-control.service';
 import { RealtimeSessionService } from './realtime-session.service';
 import { RealtimeSessionsAdapter } from './realtime-sessions-adapter';
 
@@ -71,7 +72,8 @@ export class ConversationsRuntimeBootstrap {
     constructor(
         activeTasks: ActiveTasksService,
         voice: RealtimeSessionService,
-        @Optional() agentClient?: AgentClientService
+        @Optional() agentClient?: AgentClientService,
+        @Optional() _desktopControl?: RealtimeDesktopControlService
     ) {
         const runtime = ConversationsRuntime.Instance;
 

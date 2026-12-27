@@ -230,6 +230,8 @@ class EditorStub {
   private shownId: string | null = null;
 
   @Input() Provider: IMetadataProvider | null = null;
+  @Input() BoundRecordKey: string | null = null;
+  @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
   @Input() set DashboardId(id: string | null) {
     if (UUIDsEqual(id, this.shownId)) return;
     this.shownId = id;

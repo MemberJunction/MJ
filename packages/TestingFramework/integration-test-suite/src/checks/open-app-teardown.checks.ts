@@ -8,7 +8,8 @@
  * RecordChange (a NOT-NULL FK to __mj.Entity) plus a link-less, fixed-GUID nav Application. It drives
  * the REAL exported `RemoveAppEntityMetadata` (the `mj app remove` code path) and asserts:
  *   - OAT1: the FK-graph cascade removes ALL of the app's metadata — Entity, EntityField, SchemaInfo,
- *           AND the blocking RecordChange the old hardcoded-list path under-deleted.
+ *           AND the blocking RecordChange the old hardcoded-list path under-deleted. The seeded
+ *           EntityFieldValue is two FK levels below Entity, so it covers a dependent of a dependent.
  *   - OAT2: the migration-declared, link-less Application is removed (Solution 2) and can be re-created
  *           with the SAME fixed GUID without a PK_Application collision (the reinstall path this unblocks).
  *
@@ -59,13 +60,14 @@ export const OpenAppTeardownChecks: NamedCheck[] = [
         Id: 'open-app-teardown.OAT1',
         Name: 'OAT1: FK-graph teardown clears all metadata incl. the blocking RecordChange',
         Fn: async (ctx: IntegrationCheckContext) => {
-            const { AppSchema, EntityID } = fx(ctx);
+            const { AppSchema, EntityID, FieldID } = fx(ctx);
             const { db, lit, count } = sqlHelpers(ctx);
             const user = ctx.User;
 
             // sanity: everything seeded
             AssertEqual(await count('Entity', `SchemaName = ${lit(AppSchema)}`), 1, 'seed: 1 entity');
             AssertEqual(await count('RecordChange', `EntityID = ${lit(EntityID)}`), 1, 'seed: 1 recordchange');
+            AssertEqual(await count('EntityFieldValue', `EntityFieldID = ${lit(FieldID)}`), 1, 'seed: 1 entityfieldvalue');
 
             const result = await RemoveAppEntityMetadata(AppSchema, user, undefined, ctx.Provider, {
                 DatabaseProvider: db,
@@ -76,6 +78,7 @@ export const OpenAppTeardownChecks: NamedCheck[] = [
 
             AssertEqual(await count('Entity', `SchemaName = ${lit(AppSchema)}`), 0, 'Entity rows cleared');
             AssertEqual(await count('EntityField', `EntityID = ${lit(EntityID)}`), 0, 'EntityField rows cleared');
+            AssertEqual(await count('EntityFieldValue', `EntityFieldID = ${lit(FieldID)}`), 0, 'nested EntityFieldValue rows cleared');
             AssertEqual(await count('RecordChange', `EntityID = ${lit(EntityID)}`), 0, 'blocking RecordChange cleared');
             AssertEqual(await count('SchemaInfo', `SchemaName = ${lit(AppSchema)}`), 0, 'SchemaInfo cleared');
         }
@@ -133,6 +136,10 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('open-app-teardown', {
             `INSERT INTO ${T('EntityField')} (ID, EntityID, Sequence, Name, Type) ` +
             `VALUES (${lit(fixture.FieldID)}, ${lit(fixture.EntityID)}, 1, 'ID', 'uniqueidentifier')`,
         );
+        await exec(
+            `INSERT INTO ${T('EntityFieldValue')} (ID, EntityFieldID, Sequence, Value) ` +
+            `VALUES (${lit(randomUUID())}, ${lit(fixture.FieldID)}, 1, 'A')`,
+        );
         // The dependent the old hardcoded list MISSES — a NOT-NULL FK RecordChange.EntityID -> Entity.
         await exec(
             `INSERT INTO ${T('RecordChange')} (ID, EntityID, RecordID, UserID, Type, Source, ChangedAt, ChangesJSON, ChangesDescription, FullRecordJSON, Status, CreatedAt, UpdatedAt) ` +
@@ -152,6 +159,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('open-app-teardown', {
         // Self-cleaning: remove anything still present (order respects FKs: children before parents).
         const safe = async (sql: string): Promise<void> => { try { await exec(sql); } catch { /* best-effort */ } };
         await safe(`DELETE FROM ${T('RecordChange')} WHERE EntityID = ${lit(f.EntityID)}`);
+        await safe(`DELETE FROM ${T('EntityFieldValue')} WHERE EntityFieldID = ${lit(f.FieldID)}`);
         await safe(`DELETE FROM ${T('EntityField')} WHERE EntityID = ${lit(f.EntityID)}`);
         await safe(`DELETE FROM ${T('Entity')} WHERE ID = ${lit(f.EntityID)}`);
         await safe(`DELETE FROM ${T('SchemaInfo')} WHERE SchemaName = ${lit(f.AppSchema)}`);

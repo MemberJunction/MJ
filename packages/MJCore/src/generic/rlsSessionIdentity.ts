@@ -393,10 +393,21 @@ export function ComputeRunQueryRLSScopeKey(user: UserInfo | null | undefined): s
               .sort()
         : null;
 
+    const impCtx = user?.ImpersonationContext;
+    const impersonationScope: [string | null, string] | null = impCtx
+        ? [
+              impCtx.ActorUserID && IsValidUUID(impCtx.ActorUserID)
+                  ? NormalizeUUID(impCtx.ActorUserID)
+                  : impCtx.ActorUserID ?? null,
+              impCtx.ScopeMode ?? 'target',
+          ]
+        : null;
+
     if (
         stamp.UserID === null &&
         !widgetGuest &&
         !tenantId &&
+        !impersonationScope &&
         (!actingCompanyIds || actingCompanyIds.length === 0) &&
         (!apiKeyRowFilters || apiKeyRowFilters.length === 0)
     ) {
@@ -420,6 +431,7 @@ export function ComputeRunQueryRLSScopeKey(user: UserInfo | null | undefined): s
         tenantId,
         actingCompanyIds,
         apiKeyRowFilters,
+        impersonationScope,
     ]);
 }
 

@@ -527,3 +527,47 @@
     align-items: center;
     gap: 8px;
 }
+
+@media (max-width: 768px) {
+    .limits-header-meta,
+    .limits-header-actions,
+    .limits-header-toolbar {
+        flex-wrap: wrap;
+        max-width: 100%;
+    }
+
+    .toolbar-search {
+        min-width: 0;
+        width: 100%;
+        flex: 1 1 100%;
+    }
+
+    .tier-chain-grid,
+    .backstops-grid,
+    .policy-summary-grid,
+    .scopes-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .runs-layout {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .detail-drawer {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .filter-group {
+        width: 100%;
+        flex-wrap: wrap;
+    }
+
+    .mj-select,
+    .mj-input {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+}

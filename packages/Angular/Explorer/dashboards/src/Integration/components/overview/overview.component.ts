@@ -1,36 +1,39 @@
-import { ChangeDetectorRef, Component, OnInit, OnDestroy, AfterViewInit, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { CompositeKey, Metadata } from '@memberjunction/core';
+import { DashboardEngine, MJDashboardEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { RunView, IRunViewProvider } from '@memberjunction/core';
+import { DashboardNavRequestEvent } from '@memberjunction/ng-dashboard-viewer';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { ResourceData } from '@memberjunction/core-entities';
+import { Subscription } from 'rxjs';
+import { DashboardEditorLoadError } from '../../../DashboardEditor/dashboard-editor.types';
+import { AgentToolResult, ValidateStringParam } from '../../../shared/agent-tool-validation';
 import {
-  IntegrationDataService,
-  ResolveIntegrationIcon,
-  IntegrationSummary,
-  IntegrationKPIs,
-  IntegrationRunRow,
-  ActivityFeedItem,
-  DailyRecordCount,
-  EntityMapRow
-} from '../../services/integration-data.service';
-import {
+  BuildIntegrationNotFoundError,
   BuildOverviewAgentContext,
-  ResolveIntegrationSurface,
+  NamedIntegrationRecord,
   NavLabelForSurface,
   ResolveIntegrationRecord,
-  BuildIntegrationNotFoundError,
-  NamedIntegrationRecord,
+  ResolveIntegrationSurface
 } from '../../integration-agent-context';
-import { CompositeKey } from '@memberjunction/core';
-import { AgentToolResult, ValidateStringParam } from '../../../shared/agent-tool-validation';
+import {
+  INTEGRATION_APPLICATION_ID,
+  INTEGRATION_OVERVIEW_DASHBOARD_ID,
+  INTEGRATION_OVERVIEW_DASHBOARD_NAME
+} from '../../integration-constants';
+import { IntegrationDataService } from '../../services/integration-data.service';
+import { IntegrationFeedbackService } from '../../services/integration-feedback.service';
+import {
+  IntegrationOverviewDataService,
+  IntegrationOverviewSnapshot,
+  OverviewActiveRunItem,
+  OverviewWindowDays
+} from '../../services/integration-overview-data.service';
 
-type StatusColorType = 'green' | 'amber' | 'red' | 'gray';
-
-interface NotificationBanner {
-  Type: 'success' | 'error';
-  Message: string;
-}
-
+/**
+ * Integrations -> Overview. Powered by MJ's Unified Dashboard Platform
+ * (<mj-dashboard-editor> in card-grid mode) backed by the metadata "Integrations Overview"
+ * dashboard and standalone compiled BaseDashboardPart widgets.
+ */
 @RegisterClass(BaseResourceComponent, 'IntegrationOverview')
 @Component({
   standalone: false,
@@ -41,134 +44,296 @@ interface NotificationBanner {
 export class OverviewComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
   private static readonly PREFS_SETTING = 'mj.integrations.overview.prefs.v1';
 
-  public SelectedWindowDays = 7;
+  public readonly WindowOptions: ReadonlyArray<OverviewWindowDays> = [7, 14, 30];
+  public SelectedWindowDays: OverviewWindowDays = 7;
 
-  Summaries: IntegrationSummary[] = [];
-  KPIs: IntegrationKPIs = {
-    TotalIntegrations: 0,
-    ActiveSyncs: 0,
-    RecordsSyncedToday: 0,
-    ErrorRate: 0,
-    AverageSyncDurationMs: null
-  };
-  ActivityFeed: ActivityFeedItem[] = [];
-  DailyCounts: DailyRecordCount[] = [];
-  EntityMapCounts: Map<string, number> = new Map();
+  public DashboardId: string | null = null;
+  public DashboardNotSynced = false;
+  public IsLoadingDashboard = true;
+  public IsRefreshing = false;
+  public LoadError: string | null = null;
+  public Snapshot: IntegrationOverviewSnapshot | null = null;
+  public CancellingIntegrationId: string | null = null;
 
-  IsLoading = false;
-  RunningIntegrationID: string | null = null;
-  Notification: NotificationBanner | null = null;
+  private readonly dataService = inject(IntegrationDataService);
+  private readonly overviewService = inject(IntegrationOverviewDataService);
+  private readonly feedback = inject(IntegrationFeedbackService);
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly subs = new Subscription();
+  private isDestroyed = false;
 
-  private dataService = inject(IntegrationDataService);
-  private cdr = inject(ChangeDetectorRef);
-  private notificationTimer: ReturnType<typeof setTimeout> | null = null;
+  public get ActiveRuns(): OverviewActiveRunItem[] {
+    return this.Snapshot?.ActiveRuns ?? [];
+  }
 
-  async ngOnInit(): Promise<void> {
+  public get HealthTone(): 'green' | 'yellow' | 'red' {
+    const snap = this.Snapshot;
+    if (!snap) return 'green';
+    const errCount = snap.Summaries.filter(s => s.StatusColor === 'red').length;
+    if (errCount > 0) return 'red';
+    if (snap.KPIs.RunningCount > 0 || snap.KPIs.QueuedCount > 0 || snap.DriftAlerts.length > 0) return 'yellow';
+    return 'green';
+  }
+
+  public get HealthPillLabel(): string {
+    const snap = this.Snapshot;
+    if (!snap) return 'CHECKING STATUS';
+    const errCount = snap.Summaries.filter(s => s.StatusColor === 'red').length;
+    if (errCount > 0) {
+      return `ATTENTION · ${errCount} Error${errCount === 1 ? '' : 's'}`;
+    }
+    if (snap.KPIs.RunningCount > 0) {
+      return `SYNCING · ${snap.KPIs.RunningCount} Active`;
+    }
+    return `HEALTHY · ${snap.KPIs.ActiveConnections} Active`;
+  }
+
+  public get SuccessTone(): 'success' | 'warning' | 'error' {
+    const rate = this.Snapshot?.KPIs.SuccessRatePct ?? 100;
+    if (rate >= 95) return 'success';
+    if (rate >= 80) return 'warning';
+    return 'error';
+  }
+
+  public FormatCompactNumber(n: number | null | undefined): string {
+    if (n == null) return '—';
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+    return n.toLocaleString();
+  }
+
+  public FormatDuration(ms: number | null | undefined): string {
+    if (ms == null) return '—';
+    const sec = Math.round(ms / 1000);
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${min}m ${rem}s`;
+  }
+
+  public OpenNav(navItemName: string, queryParams?: Record<string, string>): void {
+    void this.navigationService.OpenNavItemByName(navItemName, queryParams ? { queryParams } : undefined);
+  }
+
+  public override async GetResourceDisplayName(_data?: ResourceData): Promise<string> {
+    return 'Overview';
+  }
+
+  public override async GetResourceIconClass(_data?: ResourceData): Promise<string> {
+    return 'fa-solid fa-gauge-high';
+  }
+
+  public async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.dataService.Provider = this.ProviderToUse;
+
     const prefs = ReadUserJsonSetting<{ WindowDays?: number }>(
       OverviewComponent.PREFS_SETTING,
       {},
       (raw) => {
         const d = raw['WindowDays'];
         return d === 7 || d === 14 || d === 30 ? { WindowDays: d } : {};
-      },
+      }
     );
-    if (prefs.WindowDays) {
+    if (prefs.WindowDays === 7 || prefs.WindowDays === 14 || prefs.WindowDays === 30) {
       this.SelectedWindowDays = prefs.WindowDays;
     }
-    const params = this.GetQueryParams();
-    const qpDays = Number(params['days']);
+    const qpDays = Number(this.GetQueryParams()['days']);
     if (qpDays === 7 || qpDays === 14 || qpDays === 30) {
       this.SelectedWindowDays = qpDays;
     }
-    this.dataService.Provider = this.ProviderToUse;
-    await this.LoadData();
+
+    this.overviewService.SetWindowDays(this.SelectedWindowDays);
+
+    this.subs.add(
+      this.overviewService.Snapshot$.subscribe(snap => {
+        this.Snapshot = snap;
+        if (!this.isDestroyed) {
+          this.emitAgentContext();
+          this.cdr.markForCheck();
+        }
+      })
+    );
+    this.subs.add(
+      this.overviewService.Error$.subscribe(err => {
+        if (!this.isDestroyed) {
+          this.LoadError = err;
+          this.cdr.markForCheck();
+        }
+      })
+    );
+
+    await Promise.all([
+      this.resolveDashboard(false),
+      this.loadMetrics(false)
+    ]);
     this.NotifyLoadComplete();
   }
 
-  ngOnDestroy(): void {
+  public ngAfterViewInit(): void {
+    this.emitAgentContext();
+    this.registerAgentTools();
+  }
+
+  public ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.subs.unsubscribe();
     void FlushPendingUserJsonSetting(OverviewComponent.PREFS_SETTING);
     super.ngOnDestroy();
-    this.clearNotificationTimer();
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
     const qpDays = Number(params['days']);
     if ((qpDays === 7 || qpDays === 14 || qpDays === 30) && qpDays !== this.SelectedWindowDays) {
       this.SelectedWindowDays = qpDays;
+      this.overviewService.SetWindowDays(qpDays);
       WriteUserJsonSettingDebounced(OverviewComponent.PREFS_SETTING, { WindowDays: qpDays });
-      void this.LoadData();
+      void this.loadMetrics(true);
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Data Loading
-  // ---------------------------------------------------------------------------
+  public SetWindow(days: OverviewWindowDays): void {
+    if (this.SelectedWindowDays === days) return;
+    this.SelectedWindowDays = days;
+    this.overviewService.SetWindowDays(days);
+    WriteUserJsonSettingDebounced(OverviewComponent.PREFS_SETTING, { WindowDays: days });
+    this.UpdateQueryParams({ days: String(days) });
+    void this.loadMetrics(true);
+  }
 
-  async LoadData(): Promise<void> {
-    this.IsLoading = true;
-    this.cdr.detectChanges();
+  public async Refresh(): Promise<void> {
+    await Promise.all([this.resolveDashboard(true), this.loadMetrics(true)]);
+  }
+
+  public async CancelActiveRun(op: OverviewActiveRunItem): Promise<void> {
+    if (this.CancellingIntegrationId) return;
+    this.CancellingIntegrationId = op.CompanyIntegrationID;
+    this.cdr.markForCheck();
     try {
-      const provider = this.RunViewToUse;
-      const [summaries, activityFeed, dailyCounts] = await Promise.all([
-        this.dataService.LoadIntegrationSummaries(provider),
-        this.dataService.LoadRecentRuns(10, provider),
-        this.dataService.LoadDailyRecordCounts(this.SelectedWindowDays, provider)
-      ]);
-      this.Summaries = summaries;
-      this.KPIs = this.dataService.ComputeKPIs(summaries);
-      this.ActivityFeed = activityFeed;
-      this.DailyCounts = dailyCounts;
-      await this.loadEntityMapCounts(summaries, provider);
-    } catch (err) {
-      console.error('[IntegrationOverview] Failed to load data:', err);
+      const res = await this.dataService.CancelSync(op.CompanyIntegrationID);
+      if (this.feedback.NotifyResult(res, 'Cancel Requested', `Could Not Cancel ${op.ConnectionName}`, `Cancellation signal sent for ${op.ConnectionName}.`)) {
+        await this.loadMetrics(true);
+      }
     } finally {
-      this.IsLoading = false;
-      this.cdr.detectChanges();
-      this.emitAgentContext();
+      this.CancellingIntegrationId = null;
+      this.cdr.markForCheck();
     }
   }
 
-  async Refresh(): Promise<void> {
-    await this.LoadData();
+  public InspectActiveRun(runID: string): void {
+    void this.navigationService.OpenNavItemByName('Activity', { queryParams: { run: runID } });
   }
 
-  // ---------------------------------------------------------------------------
-  // AI Agent Context & Client Tools
-  //
-  // 🔒 SAFETY BOUNDARY: The Overview surface exposes ONLY navigational and
-  // read-only refresh tools to the agent. It deliberately does NOT expose
-  // RunSync() — that triggers a LIVE external sync against a third-party system
-  // and must remain user-driven. Edit-mapping, update-schedule, and
-  // change-credentials are likewise never exposed. The agent observes KPIs and
-  // can navigate / refresh; the user performs every mutating action from the UI.
-  // ---------------------------------------------------------------------------
+  public OnDashboardLoaded(): void {
+    this.IsLoadingDashboard = false;
+    this.NotifyLoadComplete();
+    this.cdr.markForCheck();
+  }
 
-  ngAfterViewInit(): void {
-    this.emitAgentContext();
-    this.registerAgentTools();
+  public OnDashboardLoadFailed(err: DashboardEditorLoadError | null): void {
+    this.IsLoadingDashboard = false;
+    this.LoadError = err?.Message || 'Failed to load Integrations Overview dashboard.';
+    this.NotifyLoadComplete();
+    this.cdr.markForCheck();
+  }
+
+  public OnDashboardNavRequested(event: DashboardNavRequestEvent): void {
+    const req = event?.request;
+    if (!req) return;
+    if (req.type === 'OpenEntityRecord') {
+      const md = this.ProviderToUse ?? Metadata.Provider;
+      const entityInfo = md?.EntityByName(req.entityName);
+      if (!entityInfo) return;
+      this.navigationService.OpenEntityRecord(
+        req.entityName,
+        CompositeKey.FromURLSegment(entityInfo, req.recordId)
+      );
+    } else if (req.type === 'OpenDashboard') {
+      this.navigationService.OpenDashboard(req.dashboardId, 'Dashboard');
+    } else if (req.type === 'OpenQuery') {
+      this.navigationService.OpenQuery(req.queryId, 'Query');
+    } else if (req.type === 'OpenNavItem') {
+      void this.navigationService.SwitchToApp(
+        INTEGRATION_APPLICATION_ID,
+        req.navItemName,
+        req.queryParams
+      );
+    }
+  }
+
+  public OnOpenInDashboards(dashboard: MJDashboardEntity): void {
+    if (dashboard?.ID) {
+      this.navigationService.OpenDashboard(dashboard.ID, dashboard.Name || INTEGRATION_OVERVIEW_DASHBOARD_NAME);
+    }
+  }
+
+  private async resolveDashboard(forceRefresh: boolean): Promise<void> {
+    this.IsLoadingDashboard = true;
+    this.DashboardNotSynced = false;
+    this.cdr.markForCheck();
+    try {
+      await DashboardEngine.Instance.Config(forceRefresh, this.ProviderToUse?.CurrentUser, this.ProviderToUse);
+      if (this.isDestroyed) return;
+
+      const dashboards = DashboardEngine.Instance.Dashboards ?? [];
+      const match =
+        dashboards.find(d => UUIDsEqual(d.ID, INTEGRATION_OVERVIEW_DASHBOARD_ID)) ??
+        dashboards.find(d => d.Name?.trim().toLowerCase() === INTEGRATION_OVERVIEW_DASHBOARD_NAME.toLowerCase() && d.Type === 'Config');
+
+      if (!match) {
+        this.DashboardId = null;
+        this.DashboardNotSynced = true;
+      } else {
+        this.DashboardId = match.ID;
+        this.DashboardNotSynced = false;
+      }
+    } catch (err) {
+      if (!this.isDestroyed) {
+        this.LoadError = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (!this.isDestroyed) {
+        this.IsLoadingDashboard = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private async loadMetrics(forceRefresh: boolean): Promise<void> {
+    this.IsRefreshing = true;
+    this.cdr.markForCheck();
+    try {
+      await this.overviewService.LoadSnapshot(this.SelectedWindowDays, this.RunViewToUse, forceRefresh);
+    } finally {
+      if (!this.isDestroyed) {
+        this.IsRefreshing = false;
+        this.cdr.markForCheck();
+      }
+    }
   }
 
   private emitAgentContext(): void {
+    const snap = this.Snapshot;
+    const summaries = snap?.Summaries ?? [];
     const context = BuildOverviewAgentContext({
       KPIs: {
-        TotalIntegrations: this.KPIs.TotalIntegrations,
-        ActiveSyncs: this.KPIs.ActiveSyncs,
-        RecordsSyncedToday: this.KPIs.RecordsSyncedToday,
-        SyncErrorRate: this.KPIs.ErrorRate,
-        PipelineCount: this.computePipelineCount(),
-        ScheduledSyncCount: 0,
+        TotalIntegrations: snap?.KPIs.TotalConnections ?? 0,
+        ActiveSyncs: (snap?.KPIs.RunningCount ?? 0) + (snap?.KPIs.QueuedCount ?? 0),
+        RecordsSyncedToday: snap?.KPIs.RecordsSyncedToday ?? 0,
+        SyncErrorRate: snap ? Math.round((100 - snap.KPIs.SuccessRatePct) * 10) / 10 : 0,
+        PipelineCount: snap?.KPIs.ActiveEntityMaps ?? 0,
+        ScheduledSyncCount: snap?.Schedules.filter(s => s.Status === 'Active').length ?? 0,
       },
-      IsLoading: this.IsLoading,
-      SuccessRate: this.SuccessRate,
-      HealthyCount: this.countByStatusColor('green'),
-      WarningCount: this.countByStatusColor('amber'),
-      ErrorCount: this.countByStatusColor('red'),
-      InactiveCount: this.countByStatusColor('gray'),
-      AverageSyncDurationMs: this.KPIs.AverageSyncDurationMs,
-      VisibleIntegrationNames: this.Summaries.map(s => s.Integration.Name),
-      ActivityFeedCount: this.ActivityFeed.length,
-      RecentActivity: this.ActivityFeed.map(a => ({
+      IsLoading: this.IsRefreshing,
+      SuccessRate: snap?.KPIs.SuccessRatePct ?? 100,
+      HealthyCount: summaries.filter(s => s.StatusColor === 'green').length,
+      WarningCount: summaries.filter(s => s.StatusColor === 'amber').length,
+      ErrorCount: summaries.filter(s => s.StatusColor === 'red').length,
+      InactiveCount: summaries.filter(s => s.StatusColor === 'gray').length,
+      AverageSyncDurationMs: snap?.KPIs.AverageDurationMs ?? null,
+      VisibleIntegrationNames: summaries.map(s => s.Integration.Name),
+      ActivityFeedCount: snap?.RecentActivity.length ?? 0,
+      RecentActivity: (snap?.RecentActivity ?? []).map(a => ({
         Integration: a.IntegrationName,
         Status: a.Status,
         When: a.RelativeTime,
@@ -193,36 +358,35 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
       },
       {
         Name: 'RefreshIntegrationData',
-        Description: 'Reload the Integration overview KPIs, pipeline cards, and recent activity.',
+        Description: 'Reload the Integration overview KPIs, connection health cards, schedules, and recent activity.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
-          await this.LoadData();
+          await this.Refresh();
           return { Success: true };
         },
       },
     ]);
   }
 
-  /** Resolve a requested surface and route to it via NavigationService. */
   private async toolSwitchSurface(params: Record<string, unknown>): Promise<AgentToolResult> {
     const surface = ResolveIntegrationSurface(params['surface']);
     if (!surface) {
       return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics.' };
     }
-    const tabId = await this.navigationService.OpenNavItemByName(NavLabelForSurface(surface));
+    const tabId = await this.navigationService.OpenNavItemByName(
+      NavLabelForSurface(surface),
+      surface === 'ConnectorAnalytics' ? { queryParams: { view: 'telemetry' } } : undefined
+    );
     if (!tabId) {
       return { Success: false, ErrorMessage: `Could not open the "${surface}" surface.` };
     }
     return { Success: true };
   }
 
-  /** Open a company-integration record (read-only nav) by id or name. */
   private toolOpenIntegrationRecord(params: Record<string, unknown>): AgentToolResult {
     const check = ValidateStringParam(params['integration'], 'integration');
-    if (!check.ok) {
-      return check.result;
-    }
-    const candidates: NamedIntegrationRecord[] = this.Summaries.map(s => ({
+    if (!check.ok) return check.result;
+    const candidates: NamedIntegrationRecord[] = (this.Snapshot?.Summaries ?? []).map(s => ({
       ID: s.Integration.ID,
       Name: s.Integration.Name,
     }));
@@ -233,237 +397,8 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
     this.navigationService.OpenEntityRecord('MJ: Company Integrations', CompositeKey.FromID(match.ID));
     return { Success: true };
   }
-
-  /** Count of integrations whose health-status color matches. */
-  private countByStatusColor(color: StatusColorType): number {
-    return this.Summaries.filter(s => s.StatusColor === color).length;
-  }
-
-  /** Count of entity-map "pipelines" (enabled maps) across all integrations. */
-  private computePipelineCount(): number {
-    let total = 0;
-    for (const value of this.EntityMapCounts.values()) {
-      total += value;
-    }
-    return total;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Sync Actions
-  // ---------------------------------------------------------------------------
-
-  async RunSync(integrationID: string): Promise<void> {
-    if (this.RunningIntegrationID) return;
-    this.RunningIntegrationID = integrationID;
-    this.dismissNotification();
-    this.cdr.detectChanges();
-
-    try {
-      const result = await this.dataService.RunSync(integrationID);
-      if (result.Success) {
-        this.showNotification('success', result.Message || 'Sync started successfully');
-        await this.LoadData();
-      } else {
-        this.showNotification('error', result.Message || 'Sync failed');
-      }
-    } catch (err) {
-      const error = err as Error;
-      this.showNotification('error', `Unexpected error: ${error.message}`);
-      console.error('[IntegrationOverview] RunSync error:', err);
-    } finally {
-      this.RunningIntegrationID = null;
-      this.cdr.detectChanges();
-    }
-  }
-
-  IsRunning(integrationID: string): boolean {
-    return UUIDsEqual(this.RunningIntegrationID, integrationID);
-  }
-
-  // ---------------------------------------------------------------------------
-  // KPI Helpers
-  // ---------------------------------------------------------------------------
-
-  get SuccessRate(): number {
-    if (this.KPIs.ErrorRate == null) return 100;
-    return Math.round((100 - this.KPIs.ErrorRate) * 10) / 10;
-  }
-
-  get SuccessRateGradient(): string {
-    const pct = this.SuccessRate;
-    const angle = (pct / 100) * 360;
-    return `conic-gradient(#10b981 ${angle}deg, #e5e7eb ${angle}deg)`;
-  }
-
-  get ActiveCount(): number {
-    return this.KPIs.ActiveSyncs;
-  }
-
-  FormatDuration(ms: number | null): string {
-    return this.dataService.FormatDuration(ms);
-  }
-
-  FormatNumber(value: number): string {
-    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-    if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-    return value.toLocaleString();
-  }
-
-  // ---------------------------------------------------------------------------
-  // Pipeline Card Helpers
-  // ---------------------------------------------------------------------------
-
-  GetIntegrationIcon(summary: IntegrationSummary): string {
-    if (summary.SourceType?.IconClass) {
-      return summary.SourceType.IconClass;
-    }
-    return ResolveIntegrationIcon(
-      summary.Integration.Integration ?? summary.Integration.Name,
-      summary.Icon
-    );
-  }
-
-  GetStatusDotClass(color: StatusColorType): string {
-    return `status-dot status-dot-${color}`;
-  }
-
-  GetStatusLabel(color: StatusColorType): string {
-    if (color === 'green') return 'Healthy';
-    if (color === 'amber') return 'Warning';
-    if (color === 'red') return 'Error';
-    return 'Inactive';
-  }
-
-  GetEntityMapCount(integrationID: string): number {
-    for (const [key, value] of this.EntityMapCounts) {
-      if (UUIDsEqual(key, integrationID)) return value;
-    }
-    return 0;
-  }
-
-  GetSparklineDotClass(run: { Status: string }): string {
-    if (run.Status === 'Success') return 'spark-dot spark-green';
-    if (run.Status === 'Failed') return 'spark-dot spark-red';
-    // 'Queued' joins the work-outstanding states; 'Cancelled' falls through to neutral gray below.
-    if (run.Status === 'In Progress' || run.Status === 'Pending' || run.Status === 'Queued') return 'spark-dot spark-amber';
-    return 'spark-dot spark-gray';
-  }
-
-  GetSparklineTooltip(run: IntegrationRunRow): string {
-    const when = run.StartedAt ? new Date(run.StartedAt).toLocaleString() : 'N/A';
-    return `${run.Status} - ${when}`;
-  }
-
-  GetCardBorderClass(color: StatusColorType): string {
-    return color === 'red' ? 'pipeline-card pipeline-card-error' : 'pipeline-card';
-  }
-
-  // ---------------------------------------------------------------------------
-  // Bar Chart Helpers
-  // ---------------------------------------------------------------------------
-
-  get MaxDailyRecords(): number {
-    if (this.DailyCounts.length === 0) return 1;
-    const maxVal = Math.max(...this.DailyCounts.map(d => d.Records));
-    return maxVal > 0 ? maxVal : 1;
-  }
-
-  BarHeight(records: number): number {
-    return Math.max((records / this.MaxDailyRecords) * 100, 2);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Activity Feed Helpers
-  // ---------------------------------------------------------------------------
-
-  ActivityStatusIcon(status: string): string {
-    if (status === 'Success') return 'fa-solid fa-circle-check';
-    if (status === 'Failed') return 'fa-solid fa-circle-xmark';
-    if (status === 'In Progress') return 'fa-solid fa-spinner fa-spin';
-    return 'fa-solid fa-clock';
-  }
-
-  // ---------------------------------------------------------------------------
-  // Notification Management
-  // ---------------------------------------------------------------------------
-
-  DismissNotification(): void {
-    this.dismissNotification();
-    this.cdr.detectChanges();
-  }
-
-  // ---------------------------------------------------------------------------
-  // Resource Overrides
-  // ---------------------------------------------------------------------------
-
-  async GetResourceDisplayName(_data: ResourceData): Promise<string> {
-    return 'Overview';
-  }
-
-  async GetResourceIconClass(_data: ResourceData): Promise<string> {
-    return 'fa-solid fa-gauge-high';
-  }
-
-  // ---------------------------------------------------------------------------
-  // Private Helpers
-  // ---------------------------------------------------------------------------
-
-  private async loadEntityMapCounts(
-    summaries: IntegrationSummary[],
-    provider: IRunViewProvider | null
-  ): Promise<void> {
-    if (summaries.length === 0) return;
-    const allMaps = await this.loadAllEntityMaps(provider);
-    this.EntityMapCounts = this.countMapsByIntegration(allMaps);
-  }
-
-  private async loadAllEntityMaps(
-    provider: IRunViewProvider | null
-  ): Promise<EntityMapRow[]> {
-    const rv = new RunView(provider ?? null);
-    const result = await rv.RunView<EntityMapRow>({
-      EntityName: 'MJ: Company Integration Entity Maps',
-      ExtraFilter: '',
-      OrderBy: 'CompanyIntegrationID',
-      Fields: ['ID', 'CompanyIntegrationID'],
-      ResultType: 'simple'
-    });
-    return result.Results;
-  }
-
-  private countMapsByIntegration(maps: EntityMapRow[]): Map<string, number> {
-    const counts = new Map<string, number>();
-    for (const map of maps) {
-      const current = counts.get(map.CompanyIntegrationID) ?? 0;
-      counts.set(map.CompanyIntegrationID, current + 1);
-    }
-    return counts;
-  }
-
-
-  private showNotification(type: 'success' | 'error', message: string): void {
-    this.clearNotificationTimer();
-    this.Notification = { Type: type, Message: message };
-    this.notificationTimer = setTimeout(() => {
-      this.Notification = null;
-      this.cdr.detectChanges();
-    }, 5000);
-  }
-
-  private dismissNotification(): void {
-    this.clearNotificationTimer();
-    this.Notification = null;
-  }
-
-  private clearNotificationTimer(): void {
-    if (this.notificationTimer) {
-      clearTimeout(this.notificationTimer);
-      this.notificationTimer = null;
-    }
-  }
 }
 
-export function LoadOverviewComponent(): void {
-  // Tree-shaking prevention: importing this module causes
-  // @RegisterClass decorators to fire, registering components.
+export function LoadIntegrationOverview(): void {
+  void OverviewComponent;
 }

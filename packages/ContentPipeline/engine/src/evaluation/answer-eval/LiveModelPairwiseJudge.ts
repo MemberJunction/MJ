@@ -12,7 +12,35 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { AIEngine } from '@memberjunction/aiengine';
 import { RoundEvalMetric } from './AnswerEvalScorer.js';
+
+/** Seeded `MJ: AI Prompts` name for the cross-model pairwise answer evaluator system prompt. */
+export const ANSWER_EVAL_PAIRWISE_JUDGE_PROMPT_NAME = 'Content Pipeline - Answer Eval Pairwise Judge';
+
+const FALLBACK_PAIRWISE_JUDGE_SYSTEM_PROMPT =
+    'You are an impartial technical evaluator grading two anonymous answers (Answer A and Answer B) ' +
+    'against a reference ground-truth answer and fact checklist. Ignore answer length or verbosity; ' +
+    'grade strictly on factual accuracy against the reference truth and completeness of required facts. ' +
+    'Penalize hallucinated table/entity names or fabricated relationships. ' +
+    'Return ONLY a compact JSON object with keys: ' +
+    '{"winner":"A"|"B"|"tie","accuracyA":0..1,"completenessA":0..1,"accuracyB":0..1,"completenessB":0..1,"rationale":"brief explanation"}.';
+
+function resolvePairwiseJudgeSystemPrompt(): string {
+    try {
+        const wanted = ANSWER_EVAL_PAIRWISE_JUDGE_PROMPT_NAME.toLowerCase();
+        const prompt = (AIEngine.Instance.Prompts ?? []).find(
+            (p) => p.Name?.trim().toLowerCase() === wanted && p.Status === 'Active',
+        );
+        const text = prompt?.TemplateText;
+        if (text && text.trim().length > 0) {
+            return text;
+        }
+    } catch {
+        // Fall back cleanly when AIEngine metadata is unavailable.
+    }
+    return FALLBACK_PAIRWISE_JUDGE_SYSTEM_PROMPT;
+}
 import {
     ANSWER_EVAL_SCHEMA_VERSION,
     type AnswerCandidate,
@@ -285,13 +313,7 @@ export function BuildPairwiseJudgePrompt(input: PairwiseJudgeCallInput): {
         (f, i) => `${i + 1}. ${f.Label} (expected terms: ${f.RequiredPhrases.join(', ')})`,
     ).join('\n');
 
-    const SystemPrompt =
-        'You are an impartial technical evaluator grading two anonymous answers (Answer A and Answer B) ' +
-        'against a reference ground-truth answer and fact checklist. Ignore answer length or verbosity; ' +
-        'grade strictly on factual accuracy against the reference truth and completeness of required facts. ' +
-        'Penalize hallucinated table/entity names or fabricated relationships. ' +
-        'Return ONLY a compact JSON object with keys: ' +
-        '{"winner":"A"|"B"|"tie","accuracyA":0..1,"completenessA":0..1,"accuracyB":0..1,"completenessB":0..1,"rationale":"brief explanation"}.';
+    const SystemPrompt = resolvePairwiseJudgeSystemPrompt();
 
     const UserPrompt = [
         `Question: ${input.Question.QuestionText}`,

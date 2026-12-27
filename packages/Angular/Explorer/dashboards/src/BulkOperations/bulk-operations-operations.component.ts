@@ -35,7 +35,7 @@ import { BuildStudioAgentContext, ResolveRowByIDOrName } from './bulk-operations
     standalone: false,
     selector: 'mj-bulk-operations-operations',
     template: `<div class="bo-host"><mj-record-process-studio #studio [Provider]="ProviderToUse" [SelectedProcessID]="SelectedProcessID" (SearchChange)="OnSearchChanged($event)" (EditingIDChange)="OnEditingIDChanged($event)"></mj-record-process-studio></div>`,
-    styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box}`],
+    styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box} @media (max-width: 768px){.bo-host{padding:var(--mj-space-3) var(--mj-space-3) calc(96px + env(safe-area-inset-bottom, 0px))}}`],
 })
 export class BulkOperationsOperationsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.bulkOperations.ops.prefs.v1';

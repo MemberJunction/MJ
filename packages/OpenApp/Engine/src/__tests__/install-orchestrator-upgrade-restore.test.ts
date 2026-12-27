@@ -85,7 +85,7 @@ import type { InstalledAppInfo } from '../types/open-app-types.js';
 import { FetchManifestFromGitHub, DownloadMigrations, GetLatestVersion } from '../github/github-client.js';
 import { SchemaExists } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
-import { AddAppPackages, RunPackageInstallAsync } from '../install/package-manager.js';
+import { AddAppPackages, BumpPrefixedDependencies, RunPackageInstallAsync } from '../install/package-manager.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddEntityPackageMapping, ToggleServerDynamicPackages, PruneDynamicPackagesNotInManifest } from '../install/config-manager.js';
 import { RecordInstallHistoryEntry, SetAppStatus, FindInstalledApp, UpdateAppRecord, ListInstalledApps } from '../install/history-recorder.js';
 
@@ -265,6 +265,53 @@ describe('UpgradeApp — a failed package install restores the package files (#5
         const message = DescribeRestoredUpgrade({ AppName: 'app-x', PreviousVersion: '1.0.0', TargetVersion: '2.0.0', ExplicitVersion: '2.0.0', Detail: 'x' });
         expect(message).toContain("'mj app upgrade app-x --version 2.0.0'");
         expect(message).not.toContain('schema is at');
+    });
+
+    it('restores package.json files when BumpPrefixedDependencies throws after AddAppPackages wrote them', async () => {
+        serveManifests({
+            'https://github.com/test/app-x': JSON.stringify({
+                ...JSON.parse(v2Manifest()),
+                packages: {
+                    prefix: '@test/',
+                    server: [{ name: '@test/app-x-server', role: 'bootstrap', startupExport: 'Load' }],
+                    client: [{ name: '@test/app-x-client', role: 'bootstrap', startupExport: 'LoadClient' }],
+                },
+            }),
+        });
+        vi.mocked(BumpPrefixedDependencies).mockImplementationOnce(() => {
+            throw new Error('Invalid JSON in workspace package.json');
+        });
+
+        const result = await UpgradeApp({ AppName: 'app-x' }, upContext);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorPhase).toBe('Packages');
+        expect(result.ErrorMessage).toContain('Invalid JSON in workspace package.json');
+        expect(read('packages/MJAPI/package.json')).toBe(SERVER_PKG);
+        expect(read('packages/MJExplorer/package.json')).toBe(CLIENT_PKG);
+        expect(vi.mocked(UpdateAppRecord)).not.toHaveBeenCalled();
+        expect(vi.mocked(SetAppStatus)).toHaveBeenLastCalledWith(expect.anything(), 'app-x-id', 'Active');
+    });
+
+    it('restores Explorer class-registrations-manifest.ts and public-pages.generated.ts if a failed install modified them', async () => {
+        const generatedDir = join(repo, 'packages', 'MJExplorer', 'src', 'app', 'generated');
+        mkdirSync(generatedDir, { recursive: true });
+        const originalManifest = "import * as __openAppClient0 from '@test/app-x-client';\n";
+        const originalPublicPages = "export const PUBLIC_PAGES = [{ Slug: 'app-x' }] as const;\n";
+        writeFileSync(join(generatedDir, 'class-registrations-manifest.ts'), originalManifest);
+        writeFileSync(join(generatedDir, 'public-pages.generated.ts'), originalPublicPages);
+
+        vi.mocked(RunPackageInstallAsync).mockImplementation(async () => {
+            writeFileSync(join(generatedDir, 'class-registrations-manifest.ts'), "// '@test/app-x-client' disabled\n");
+            writeFileSync(join(generatedDir, 'public-pages.generated.ts'), 'export const PUBLIC_PAGES = [] as const;\n');
+            return { Success: false, Added: [], Removed: [], ErrorMessage: 'npm install failed (exit code 1): E401' };
+        });
+
+        const result = await UpgradeApp({ AppName: 'app-x' }, upContext);
+
+        expect(result.Success).toBe(false);
+        expect(read('packages/MJExplorer/src/app/generated/class-registrations-manifest.ts')).toBe(originalManifest);
+        expect(read('packages/MJExplorer/src/app/generated/public-pages.generated.ts')).toBe(originalPublicPages);
     });
 });
 

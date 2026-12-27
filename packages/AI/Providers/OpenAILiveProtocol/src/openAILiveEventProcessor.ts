@@ -18,6 +18,8 @@ export interface OpenAILiveEventHandlers {
     OnTranscript(transcript: RealtimeTranscript): void;
     OnStarted?(sessionID?: string): void;
     OnClosed?(reason?: string): void;
+    OnPaused?(): void;
+    OnResumed?(): void;
     OnAudio?(base64: string): void;
     OnToolCall?(call: RealtimeToolCall): void;
     /** The host decides whether delegation is local work or just a remote lifecycle notice. */
@@ -58,7 +60,9 @@ export class OpenAILiveEventProcessor extends BaseRealtimeEventProcessor<string>
     /** Probe a replacement connection without letting early events mutate the running session. */
     public static ReadHandshake(raw: string): { Started: true; SessionID?: string } | { Started: false; Error: string } | undefined {
         const event = this.parse(raw);
-        if (event?.type === 'session.started') return { Started: true, SessionID: text(event.session_id) };
+        if (event?.type === 'session.started') {
+            return { Started: true, SessionID: text(event.session_id) ?? text(record(event.session)?.id) };
+        }
         if (event?.type === 'error') return { Started: false, Error: text(record(event.error)?.message) || 'OpenAI Live reconnect error' };
         return undefined;
     }
@@ -68,7 +72,13 @@ export class OpenAILiveEventProcessor extends BaseRealtimeEventProcessor<string>
         if (!event) return;
         switch (event.type) {
             case 'session.started':
-                this.handlers.OnStarted?.(text(event.session_id));
+                this.handlers.OnStarted?.(text(event.session_id) ?? text(record(event.session)?.id));
+                break;
+            case 'session.paused':
+                this.handlers.OnPaused?.();
+                break;
+            case 'session.resumed':
+                this.handlers.OnResumed?.();
                 break;
             case 'session.input_transcript.delta':
             case 'session.output_transcript.delta':

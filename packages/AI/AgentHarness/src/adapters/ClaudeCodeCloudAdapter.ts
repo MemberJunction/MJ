@@ -422,7 +422,10 @@ export class ClaudeCodeCloudAdapter extends BaseCloudHarnessAdapter {
 
         const inputTokens = ReadCloudNumber(usageObj, 'input_tokens') ?? 0;
         const outputTokens = ReadCloudNumber(usageObj, 'output_tokens') ?? 0;
-        const thinkingTokens = ReadCloudNumber(usageObj, 'thinking_tokens');
+        const detailsObj = ReadCloudObject(usageObj, 'output_tokens_details');
+        const thinkingTokens =
+            ReadCloudNumber(detailsObj, 'thinking_tokens') ??
+            ReadCloudNumber(usageObj, 'thinking_tokens');
         const costUsd =
             ReadCloudNumber(json, 'total_cost_usd') ??
             ReadCloudNumber(json, 'cost_usd') ??

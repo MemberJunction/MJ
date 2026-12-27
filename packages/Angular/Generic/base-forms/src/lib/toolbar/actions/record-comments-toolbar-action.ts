@@ -19,7 +19,7 @@ import {
     MenuLabel: 'Notes & suggestions',
     Description: 'View notes and field suggestions on this record',
     Icon: 'fa-regular fa-comment-dots',
-    Mode: 'read',
+    Mode: 'both',
     Placement: 'actions',
     Order: 62,
     Pinnable: true

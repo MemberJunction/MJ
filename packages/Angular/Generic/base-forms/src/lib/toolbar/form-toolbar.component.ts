@@ -920,7 +920,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
         Icon: 'fa-regular fa-comment-dots',
         Badge: this.CommentCount > 0 ? this.CommentCount : undefined,
         Variant: 'default',
-        Mode: 'read',
+        Mode: 'both',
         Placement: 'actions',
         Order: 62,
         Visible: this.Config.ShowCommentsButton !== false && (this.Record?.IsSaved ?? false) && (this.EntityInfo?.AllowRecordComments !== false),

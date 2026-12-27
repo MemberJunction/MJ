@@ -1089,6 +1089,26 @@ export class FieldSecurityError extends Error {
 }
 
 /**
+ * Key that marks a refusal whose message is written for the client: a field-security refusal or
+ * a read-permission refusal. It marks the thrown error or the failed view result (or cache-check
+ * item) that carries it, so a transport that replaces failure messages with a fixed one can let
+ * it through. A symbol key is never serialized and cannot be produced by database text; it is
+ * enumerable so an object spread keeps it.
+ */
+export const ClientSafeRefusalKey: unique symbol = Symbol.for('MemberJunction.ClientSafeRefusal');
+
+/** Marks `target` (an error, a failed result or a cache-check item) as a client-safe refusal and returns it. */
+export function MarkClientSafeRefusal<T extends object>(target: T): T {
+    (target as Record<symbol, unknown>)[ClientSafeRefusalKey] = true;
+    return target;
+}
+
+/** True when `target` was marked by {@link MarkClientSafeRefusal}. */
+export function IsClientSafeRefusal(target: unknown): boolean {
+    return typeof target === 'object' && target !== null && (target as Record<symbol, unknown>)[ClientSafeRefusalKey] === true;
+}
+
+/**
  * Field-level (column-level) security settings. Maps an entity FIELD to a role, carrying three
  * independent trinary verbs — Read, Update and Create. One row per (field, role).
  *
@@ -3565,6 +3585,9 @@ export class EntityInfo extends BaseInfo {
                         };
                         if (parsed['AutoEnsureOnSave'] !== undefined && parsed['AutoEnsureOnSave'] !== null) {
                             config.AutoEnsureOnSave = this.parseSubtypeSelectorBooleanFlag(parsed, 'AutoEnsureOnSave');
+                        }
+                        if (parsed['RequireResolvedSubtype'] !== undefined && parsed['RequireResolvedSubtype'] !== null) {
+                            config.RequireResolvedSubtype = this.parseSubtypeSelectorBooleanFlag(parsed, 'RequireResolvedSubtype');
                         }
                         if (parsed['OnSubtypeChange'] !== undefined && parsed['OnSubtypeChange'] !== null) {
                             config.OnSubtypeChange = this.parseSubtypeSelectorChangeBehavior(parsed);
@@ -6225,7 +6248,69 @@ export class EntityInfo extends BaseInfo {
         if (keyClause && keyClause.length > 0) {
             layers.push(`(${keyClause})`);
         }
+        // Always evaluate the actor ceiling when targetWithinActor is active — even when
+        // options?.SkipRoleClause is true — because native DB RLS stamps the target user,
+        // never the impersonating actor.
+        if (user?.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorClause = this.getImpersonationActorCeilingClause(user, type, binder, platform, options);
+            if (actorClause === '(1=0)') {
+                return '(1=0)';
+            }
+            if (actorClause && actorClause.length > 0) {
+                layers.push(`(${actorClause})`);
+            }
+        }
         return layers.join(' AND ');
+    }
+
+    /**
+     * Evaluates the impersonating actor's effective RLS ceiling for `targetWithinActor` sessions.
+     * Fails closed to `'(1=0)'` when the actor user reference is missing, carries its own nested
+     * impersonation context, or lacks permission for `type` on this entity.
+     */
+    private getImpersonationActorCeilingClause(
+        targetUser: UserInfo,
+        type: EntityPermissionType,
+        binder: RowFilterParameterBinder | null,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
+    ): string {
+        const actorUser = targetUser.ImpersonationActorUser;
+        if (!actorUser || actorUser.ImpersonationContext) {
+            return '(1=0)';
+        }
+        if (!this.userHasActorPermissionForType(actorUser, type)) {
+            return '(1=0)';
+        }
+        return this.effectiveRowFilterClause(
+            actorUser,
+            type,
+            binder,
+            platform,
+            options?.HasNativePolicy !== undefined ? { HasNativePolicy: options.HasNativePolicy } : undefined
+        );
+    }
+
+    private userHasActorPermissionForType(actorUser: UserInfo, type: EntityPermissionType): boolean {
+        if (!this.Permissions || this.Permissions.length === 0) {
+            return true;
+        }
+        const perms = this.GetUserPermisions(actorUser);
+        if (!perms) {
+            return false;
+        }
+        switch (type) {
+            case EntityPermissionType.Read:
+                return perms.CanRead;
+            case EntityPermissionType.Create:
+                return perms.CanCreate;
+            case EntityPermissionType.Update:
+                return perms.CanUpdate;
+            case EntityPermissionType.Delete:
+                return perms.CanDelete;
+            default:
+                return false;
+        }
     }
 
     /**

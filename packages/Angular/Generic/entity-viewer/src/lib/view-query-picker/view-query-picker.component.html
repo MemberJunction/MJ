@@ -1,0 +1,227 @@
+<div class="mj-vqp" [class.mj-vqp--disabled]="Disabled" [class.mj-vqp--open]="IsListboxExpanded">
+  <!-- Selected Summary Chip (when closed with a selection) -->
+  @if (SelectedItem; as sel) {
+    <div class="mj-vqp__selected" data-testid="vqp-selected">
+      <i [class]="sel.Icon" class="mj-vqp__selected-icon" aria-hidden="true"></i>
+      <span class="mj-vqp__selected-name">{{ sel.Name }}</span>
+      @if (ShowPreviewMotifs) {
+        <span class="mj-vqp__motif-badge" data-testid="vqp-selected-motif">{{ sel.PreviewBadgeLabel }}</span>
+      }
+      @if (!Disabled) {
+        <button
+          type="button"
+          class="mj-vqp__icon-btn"
+          aria-label="Clear selection"
+          data-testid="vqp-clear-selection"
+          (click)="ClearSelection()"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      }
+    </div>
+  }
+
+  <!-- Combobox Search Input -->
+  <div class="mj-vqp__search-wrap">
+    <i
+      class="mj-vqp__search-icon"
+      [class]="IsSearchingSemantic || IsLoading ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-magnifying-glass'"
+      aria-hidden="true"
+    ></i>
+    <input
+      [id]="ComboboxId"
+      type="text"
+      class="mj-vqp__input"
+      role="combobox"
+      aria-autocomplete="list"
+      [attr.aria-label]="AriaLabel"
+      [attr.aria-expanded]="IsListboxExpanded"
+      [attr.aria-controls]="ListboxId"
+      [attr.aria-activedescendant]="ActiveDescendantId"
+      [placeholder]="Placeholder"
+      [disabled]="Disabled"
+      [value]="SearchText"
+      data-testid="vqp-search-input"
+      (focus)="OnFocus()"
+      (input)="OnSearchInputEvent($event)"
+      (keydown)="OnKeydown($event)"
+    />
+    @if (SearchText && !Disabled) {
+      <button
+        type="button"
+        class="mj-vqp__icon-btn"
+        aria-label="Clear search"
+        data-testid="vqp-clear-search"
+        (mousedown)="$event.preventDefault()"
+        (click)="ClearSearch()"
+      >
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    }
+  </div>
+
+  <!-- Expandable Discovery Panel -->
+  @if (IsListboxExpanded) {
+    <div class="mj-vqp__panel" tabindex="-1" data-testid="vqp-panel">
+      @if (ShowScopeTabs && AvailableScopeTabs.length > 1) {
+        <div class="mj-vqp__scopes" role="group" aria-label="Filter by scope">
+          @for (tab of AvailableScopeTabs; track tab.Value) {
+            <button
+              type="button"
+              class="mj-vqp__scope-chip"
+              [class.mj-vqp__scope-chip--active]="ScopeFilter === tab.Value"
+              [attr.aria-pressed]="ScopeFilter === tab.Value"
+              [attr.data-testid]="'vqp-scope-' + tab.Value"
+              (mousedown)="$event.preventDefault()"
+              (click)="SelectScope(tab.Value)"
+            >
+              <span>{{ tab.Label }}</span>
+              <span class="mj-vqp__scope-count">{{ GetScopeCount(tab.Value) }}</span>
+            </button>
+          }
+        </div>
+      }
+
+      @if (ShowFilters) {
+        <div class="mj-vqp__filters" role="group" aria-label="Filter views and queries">
+          @if (EntityOptions.length > 0 && Mode !== 'queries') {
+            <label class="mj-vqp__filter">
+              <span class="mj-vqp__sr-only">Filter by Entity</span>
+              <select
+                class="mj-vqp__select"
+                aria-label="Filter by Entity"
+                data-testid="vqp-filter-entity"
+                [value]="EntityFilter"
+                (change)="OnEntitySelectEvent($event)"
+              >
+                <option value="">All Entities</option>
+                @for (entity of EntityOptions; track entity) {
+                  <option [value]="entity">{{ entity }}</option>
+                }
+              </select>
+            </label>
+          }
+
+          @if (CategoryOptions.length > 0) {
+            <label class="mj-vqp__filter">
+              <span class="mj-vqp__sr-only">Filter by Category</span>
+              <select
+                class="mj-vqp__select"
+                aria-label="Filter by Category"
+                data-testid="vqp-filter-category"
+                [value]="CategoryFilter"
+                (change)="OnCategorySelectEvent($event)"
+              >
+                <option value="">All Categories</option>
+                @for (category of CategoryOptions; track category) {
+                  <option [value]="category">{{ category }}</option>
+                }
+              </select>
+            </label>
+          }
+
+          <label class="mj-vqp__filter">
+            <span class="mj-vqp__sr-only">Filter by View Type</span>
+            <select
+              class="mj-vqp__select"
+              aria-label="Filter by View Type"
+              data-testid="vqp-filter-viewtype"
+              [value]="ViewTypeFilter"
+              (change)="OnViewTypeSelectEvent($event)"
+            >
+              <option value="">All View Types</option>
+              @for (vt of AllViewTypes; track vt) {
+                <option [value]="vt">{{ vt }}</option>
+              }
+            </select>
+          </label>
+
+          @if (HasActiveFilters) {
+            <button
+              type="button"
+              class="mj-vqp__reset-btn"
+              data-testid="vqp-reset-filters"
+              (mousedown)="$event.preventDefault()"
+              (click)="ResetFilters()"
+            >
+              Reset
+            </button>
+          }
+        </div>
+      }
+
+      <div
+        [id]="ListboxId"
+        class="mj-vqp__listbox"
+        role="listbox"
+        [attr.aria-label]="AriaLabel + ' results'"
+        data-testid="vqp-listbox"
+      >
+        @if (IsLoading) {
+          <div class="mj-vqp__empty">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+            <span>Loading accessible views &amp; queries...</span>
+          </div>
+        } @else if (LoadError) {
+          <div class="mj-vqp__empty mj-vqp__empty--error">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>{{ LoadError }}</span>
+          </div>
+        } @else if (DisplayedItems.length === 0) {
+          <div class="mj-vqp__empty" data-testid="vqp-empty">
+            <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+            <span>No matching accessible items found.</span>
+          </div>
+        } @else {
+          @for (item of DisplayedItems; track TrackItem($index, item); let i = $index) {
+            <div
+              [id]="GetOptionId(i)"
+              role="option"
+              class="mj-vqp__option"
+              [class.mj-vqp__option--active]="i === ActiveOptionIndex"
+              [class.mj-vqp__option--selected]="IsItemSelected(item)"
+              [attr.aria-selected]="IsItemSelected(item)"
+              [attr.data-testid]="'vqp-option-' + item.Kind + '-' + item.Id"
+              (mouseenter)="ActiveOptionIndex = i"
+              (mousedown)="$event.preventDefault()"
+              (click)="SelectItem(item)"
+            >
+              <span class="mj-vqp__option-icon" aria-hidden="true">
+                <i [class]="item.Icon"></i>
+              </span>
+              <span class="mj-vqp__option-body">
+                <span class="mj-vqp__option-title-row">
+                  <span class="mj-vqp__option-name">{{ item.Name }}</span>
+                  @if (ShowPreviewMotifs) {
+                    <span class="mj-vqp__motif-badge" [attr.data-testid]="'vqp-motif-' + item.Id">
+                      {{ item.PreviewBadgeLabel }}
+                    </span>
+                  }
+                  @if (item.MatchType === 'hybrid') {
+                    <span class="mj-vqp__match-badge mj-vqp__match-badge--hybrid">Hybrid</span>
+                  } @else if (item.MatchType === 'semantic') {
+                    <span class="mj-vqp__match-badge mj-vqp__match-badge--semantic">Semantic</span>
+                  }
+                </span>
+                <span class="mj-vqp__option-meta">
+                  <span class="mj-vqp__kind-label">{{ item.Kind === 'view' ? (item.IsOwned ? 'My View' : 'Shared View') : 'Query' }}</span>
+                  @if (item.EntityName) {
+                    <span aria-hidden="true">·</span>
+                    <span>{{ item.EntityName }}</span>
+                  }
+                  @if (item.CategoryName) {
+                    <span aria-hidden="true">·</span>
+                    <span>{{ item.CategoryName }}</span>
+                  }
+                </span>
+                @if (item.Description) {
+                  <span class="mj-vqp__option-desc">{{ item.Description }}</span>
+                }
+              </span>
+            </div>
+          }
+        }
+      </div>
+    </div>
+  }
+</div>

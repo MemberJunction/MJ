@@ -1,3 +1,6 @@
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { RegisterObjectiveProgressAgent } from '../helpers/limits/ObjectiveProgress';
+import { AgentLimitsHelper } from '../helpers/limits/AgentLimitsHelper';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as CoreModule from '@memberjunction/core';
 import { UserInfo } from '@memberjunction/core';
@@ -574,7 +577,7 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
             'failure'
         );
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'AwaitingFeedback' }) }))).toBe(
-            'success'
+            'awaiting_feedback'
         );
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'Completed' }) }))).toBe(
             'success'
@@ -792,6 +795,37 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(waiter).toHaveBeenCalledWith(null);
         expect(endCtx.CooperativePauseState).toBeNull();
         expect(finalizeRun).toHaveBeenCalledWith('success');
+    });
+
+    it('enforces the host receipt window in setup despite a suspended action wait, retaining explicit deadlines', async () => {
+        const hour = 3_600_000;
+        const id = '24b69b7e-85d3-4e30-bd41-972d04e31ab8';
+        RegisterObjectiveProgressAgent(id, { InactivityTimeoutMs: hour });
+        vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
+        vi.useFakeTimers();
+        try {
+            for (const seconds of [null, 30]) {
+                const params = makeParams({ agent: makeAgent({ ID: id, MaxTimePerRun: seconds }) });
+                const ctx = CreateMockAgentRunContext();
+                ctx.Hooks.ResolveFullRunLimits = () => new AgentLimitsHelper().ResolveFullRunLimits(ctx, params);
+                const snapshots: Array<[number | null | undefined, number | undefined, boolean | undefined]> = [];
+                ctx.Hooks.ExecuteAgentInternal = async current => {
+                    ctx.LivenessWatchdog?.SuspendForExternalWait('action', 'controlled action');
+                    await vi.advanceTimersByTimeAsync(seconds ? 29_000 : 45 * 60_000);
+                    snapshots.push([ctx.ActiveBudgets?.PerRun.MaxWallClockMs, ctx.LivenessWatchdog?.OuterMaxWallClockMs, current.cancellationToken?.aborted]);
+                    await vi.advanceTimersByTimeAsync(seconds ? 1000 : 15 * 60_000);
+                    snapshots.push([ctx.ActiveBudgets?.PerRun.MaxWallClockMs, ctx.LivenessWatchdog?.OuterMaxWallClockMs, current.cancellationToken?.aborted]);
+                    return { finalStep: { step: 'Success', terminate: true }, stepCount: 1 };
+                };
+                await new AgentRunSetupHelper().ExecuteRun(ctx, params);
+                const cap = seconds ? seconds * 1000 : null;
+                expect(snapshots).toEqual([[cap,cap ?? 0,false],[cap,cap ?? 0,true]]);
+                expect(params.cancellationToken).toBeUndefined();
+                expect(ctx.LivenessWatchdog).toBeNull();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('C-R1-3: resets all per-run state across sequential ExecuteRun() calls while preserving caller hierarchy inputs', async () => {
@@ -1392,5 +1426,113 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
 
         expect(res.responseForm?.approval?.agentRequestId).toBeUndefined();
         expect(ValidateAndSanitizeAskUserResponseForm(null).retryError).toContain('must be an object');
+    });
+
+
+    it('records a failed final pause save', async () => {
+        const run = makeRun();
+        const attempts: string[] = [];
+        run.Save = async () => {
+            attempts.push(String(run.Status));
+            return run.Status !== 'AwaitingFeedback';
+        };
+        const ctx = CreateMockAgentRunContext({ AgentRun: run });
+        const out = await new AgentRunSetupHelper().FinalizeAgentRun(ctx, { step: 'Chat', terminate: true });
+
+        expect(out.success).toBe(false);
+        expect(attempts).toContain('Failed');
+    });
+
+    it('P1-12: awaits confirmed persistence for child AwaitingFeedback pauses and propagates persistence failure', async () => {
+        let resolveSave!: (ok: boolean) => void;
+        const attempts: string[] = [];
+        const childRun = makeRun({ ID: '20000000-0000-4000-8000-000000000777' });
+        childRun.Save = async () => {
+            attempts.push(String(childRun.Status));
+            if (childRun.Status === 'AwaitingFeedback') {
+                return await new Promise<boolean>((r) => {
+                    resolveSave = r;
+                });
+            }
+            return true;
+        };
+
+        const { AgentRunPersistenceCoordinator } = await import('../AgentRunPersistenceCoordinator');
+        const { Coordinator } = AgentRunPersistenceCoordinator.AcquireForRun();
+        try {
+            const ctx = CreateMockAgentRunContext({
+                AgentRun: childRun,
+                TreePersistence: Coordinator,
+                OwnsTreePersistence: false,
+            });
+            let settled = false;
+            const finalizePromise = new AgentRunSetupHelper()
+                .FinalizeAgentRun(ctx, { step: 'Chat', terminate: true })
+                .then((res) => {
+                    settled = true;
+                    return res;
+                });
+
+            await new Promise((r) => setTimeout(r, 15));
+            // Must NOT return success=true while child pause save is still pending!
+            expect(settled).toBe(false);
+
+            resolveSave(false);
+            const out = await finalizePromise;
+            expect(settled).toBe(true);
+            expect(out.success).toBe(false);
+            expect(childRun.Status).toBe('Failed');
+            expect(attempts).toContain('Failed');
+        } finally {
+            Coordinator.Dispose();
+        }
+    });
+
+    it('snapshots TotalThinkingTokensUsed and forwards ThinkingTokens to TreePersistence.RecordChildRunTotals', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const recordChildRunTotals = vi.fn();
+        const childRun = makeRun({
+            ID: '20000000-0000-4000-8000-000000000601',
+            TotalTokensUsed: 150,
+            TotalPromptTokensUsed: 100,
+            TotalCompletionTokensUsed: 50,
+            TotalCacheReadTokensUsed: 0,
+            TotalCacheWriteTokensUsed: 0,
+            TotalThinkingTokensUsed: 32,
+            TotalCost: 0.02,
+        });
+        let capturedApply: ((target: MJAIAgentRunEntityExtended) => void) | undefined;
+        const ctx = CreateMockAgentRunContext({
+            AgentRun: childRun,
+            OwnsTreePersistence: false,
+            ExecuteParams: { parentRun: { ID: 'parent-run-601' } } as never,
+            TreePersistence: {
+                RecordChildRunTotals: recordChildRunTotals,
+                RegisterStepFlusher: vi.fn(),
+                RegisterPromptFlusher: vi.fn(),
+                QueueRunUpdate: vi.fn((_run: unknown, apply: (target: MJAIAgentRunEntityExtended) => void) => {
+                    capturedApply = apply;
+                    return Promise.resolve({ Saved: true });
+                }),
+            } as never,
+        });
+
+        await (finalizer as unknown as {
+            persistFinalRunAndFlush(c: unknown, r: unknown, s: unknown): Promise<{ Saved: boolean }>;
+        }).persistFinalRunAndFlush(ctx, childRun, null);
+
+        expect(recordChildRunTotals).toHaveBeenCalledWith(
+            'parent-run-601',
+            '20000000-0000-4000-8000-000000000601',
+            expect.objectContaining({
+                CompletionTokens: 50,
+                TotalTokens: 150,
+                ThinkingTokens: 32,
+                TotalCost: 0.02,
+            })
+        );
+        const replayed = makeRun({});
+        capturedApply?.(replayed);
+        expect(replayed.TotalThinkingTokensUsed).toBe(32);
     });
 });

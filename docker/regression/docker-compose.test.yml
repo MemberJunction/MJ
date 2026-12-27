@@ -295,8 +295,8 @@ services:
       # entrypoint; overridden by `mj test regression remote` via the target
       # profile's "suite" field. Used by the BYO overlay too.
       TEST_SUITE_NAME: "${TEST_SUITE_NAME:-}"
-      # Comma-separated exact test names. When set, only those suite tests run
-      # (`mj test regression up --test`).
+      # Exact test names (JSON array or legacy comma-separated list). When set,
+      # only those suite tests run (`mj test regression up --test`).
       TEST_NAMES: "${TEST_NAMES:-}"
       # Replay script run switches (all optional). SCRIPTED_LOGIN=true logs in
       # one time with a script. The CU_* switches are read by the Computer Use
@@ -307,6 +307,26 @@ services:
       CU_REPLAY_HEAL: "${CU_REPLAY_HEAL:-}"
       CU_RECORD_REPLAY_SCRIPT: "${CU_RECORD_REPLAY_SCRIPT:-}"
       CU_FORCE_TIER: "${CU_FORCE_TIER:-}"
+      # Stored prompt overrides for this run. Empty values keep prompt and test defaults.
+      CU_CONTROLLER_MODEL: "${CU_CONTROLLER_MODEL:-}"
+      CU_JUDGE_MODEL: "${CU_JUDGE_MODEL:-}"
+      CU_HEAL_MODEL: "${CU_HEAL_MODEL:-}"
+      CU_MODEL_VENDOR: "${CU_MODEL_VENDOR:-}"
+      CU_CONTROLLER_EFFORT_LEVEL: "${CU_CONTROLLER_EFFORT_LEVEL:-}"
+      CU_JUDGE_EFFORT_LEVEL: "${CU_JUDGE_EFFORT_LEVEL:-}"
+      # Deterministic grounding, opt-in logprob self-heal, and veto-only safety gate switches.
+      MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING: "${MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING:-}"
+      MJ_COMPUTER_USE_LOGPROB_HEAL: "${MJ_COMPUTER_USE_LOGPROB_HEAL:-}"
+      MJ_COMPUTER_USE_LOGPROB_MODEL: "${MJ_COMPUTER_USE_LOGPROB_MODEL:-}"
+      MJ_COMPUTER_USE_LOGPROB_ENDPOINT: "${MJ_COMPUTER_USE_LOGPROB_ENDPOINT:-}"
+      MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS: "${MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS:-}"
+      MJ_COMPUTER_USE_LOGPROB_PROVIDER: "${MJ_COMPUTER_USE_LOGPROB_PROVIDER:-}"
+      MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE: "${MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE:-}"
+      MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN: "${MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN:-}"
+      MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER: "${MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER:-}"
+      MJ_COMPUTER_USE_VETO_SAFETY: "${MJ_COMPUTER_USE_VETO_SAFETY:-}"
+      MJ_COMPUTER_USE_VETO_THRESHOLD: "${MJ_COMPUTER_USE_VETO_THRESHOLD:-}"
+      MJ_COMPUTER_USE_VETO_FAIL_CLOSED: "${MJ_COMPUTER_USE_VETO_FAIL_CLOSED:-}"
       EXTRA_METADATA_DIRS: "${EXTRA_METADATA_DIRS:-}"
       # Variable-substitution payload for `{{baseUrl}}`, `{{authUsername}}`,
       # etc. inside test JSONs. Mode A leaves these empty; the entrypoint
@@ -317,6 +337,10 @@ services:
       MJ_TEST_VAR_authUsername: "${MJ_TEST_VAR_authUsername:-}"
       MJ_TEST_VAR_authPassword: "${MJ_TEST_VAR_authPassword:-}"
       MJ_TEST_VAR_authDomains: "${MJ_TEST_VAR_authDomains:-}"
+      # Optional world-manifest.json path inside the container (e.g. /app/world-manifest/world-manifest.json).
+      # When set, both entrypoints validate the manifest and substitute {{world.*}} placeholders in
+      # suite name, baseUrl, test names, and metadata copies before `mj sync push` (fails closed on unknown keys).
+      WORLD_MANIFEST_PATH: "${WORLD_MANIFEST_PATH:-}"
       # Entrypoint dispatcher — picks which script the test-runner container
       # actually runs. Mode A keeps the default (full-stack entrypoint);
       # `mj test regression remote` sets this to the remote variant.
@@ -343,6 +367,9 @@ services:
       # Target profile JSONs for Modes B/C/D (read-only — the runner only
       # consumes them, the loader runs on the host).
       - ./targets:/app/docker/regression/targets:ro
+      # Optional host directory containing world-manifest.json (defaults to ./targets so
+      # compose stays valid when no manifest is supplied).
+      - ${WORLD_MANIFEST_DIR:-./targets}:/app/world-manifest:ro
       - ../../metadata:/app/metadata
       # Regression tests + suite live in the opt-in metadata-optional sibling
       # root; the entrypoint pushes it via

@@ -9,6 +9,8 @@
  * judge has to guess at from blank pixels.
  *
  * Config (all optional):
+ * - `failOnWarning?: boolean` — also fail on console warnings when true.
+ *   Defaults to false. The ignore list still applies to warnings.
  * - `ignore: string[]` — substrings; a diagnostic whose message OR url contains
  *   any of them is treated as benign and excluded (for known-noisy requests).
  *
@@ -32,7 +34,12 @@ export class NoConsoleErrorsOracle implements IOracle {
         const isIgnored = (d: BrowserDiagnosticEvent): boolean =>
             ignore.some(pat => (d.message ?? '').includes(pat) || (d.url ?? '').includes(pat));
 
-        const offending = diagnostics.filter(d => !isIgnored(d));
+        const offending = diagnostics.filter(d => {
+            if (d.type === 'console' && d.level === 'warning' && config.failOnWarning !== true) {
+                return false;
+            }
+            return !isIgnored(d);
+        });
 
         if (offending.length === 0) {
             return {
@@ -41,7 +48,7 @@ export class NoConsoleErrorsOracle implements IOracle {
                 score: 1.0,
                 message: diagnostics.length === 0
                     ? 'No browser errors during the run'
-                    : `No browser errors (all ${diagnostics.length} diagnostic(s) matched the ignore list)`,
+                    : `No browser errors (${diagnostics.length} diagnostic(s) excluded by configuration)`,
             };
         }
 

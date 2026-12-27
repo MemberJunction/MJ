@@ -303,6 +303,10 @@
           },
           "primaryKey": {
             "ID": "D379185C-05A6-447C-AF45-EE8049C36305"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:02.131Z",
+            "checksum": "f54df4611e0cb940a755104d13a63ed4b93b035d7b9431152e090eecfea7ad22"
           }
         },
         {

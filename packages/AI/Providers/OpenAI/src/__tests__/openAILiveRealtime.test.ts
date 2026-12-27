@@ -16,6 +16,8 @@ import {
     OpenAILiveSession,
     ILiveWebSocketLike,
     DescribeOpenAILiveTurnDetection,
+    MapOpenAILiveSpeechEagerness,
+    ResolveOpenAILiveSpeechEagerness,
 } from '../models/openAILiveRealtime';
 import { OpenAIRealtime } from '../models/openAIRealtime';
 
@@ -1176,38 +1178,84 @@ describe('OpenAILiveRealtime turn detection', () => {
 
     const turnDetection = { Mode: 'serverVad', Eagerness: 'low', Threshold: 0.55, SilenceDurationMs: 800 };
 
-    it('names every requested setting, since session.start has no turn-detection block', () => {
+    it('names unapplied turn-detection settings while leaving Eagerness out (mapped to speech_eagerness)', () => {
         const line = DescribeOpenAILiveTurnDetection({ turnDetection });
         expect(line).toContain('[OpenAILiveRealtime]');
         expect(line).toContain('Mode="serverVad"');
-        expect(line).toContain('Eagerness="low"');
+        expect(line).not.toContain('Eagerness=');
         expect(line).toContain('Threshold=0.55');
         expect(line).toContain('SilenceDurationMs=800');
     });
 
-    it('says nothing when no turn detection was requested', () => {
+    it('says nothing when no unapplied turn detection was requested', () => {
         expect(DescribeOpenAILiveTurnDetection(undefined)).toBeUndefined();
         expect(DescribeOpenAILiveTurnDetection({ turnDetection: { Mode: 'default' } })).toBeUndefined();
+        expect(DescribeOpenAILiveTurnDetection({ turnDetection: { Eagerness: 'low' } })).toBeUndefined();
     });
 
-    it('warns once at session.start and sends no turn-detection field', async () => {
+    it('maps normalized Eagerness and explicit speechEagerness to session.speech_eagerness', () => {
+        expect(MapOpenAILiveSpeechEagerness(undefined)).toBeUndefined();
+        expect(MapOpenAILiveSpeechEagerness('low')).toBe('low');
+        expect(MapOpenAILiveSpeechEagerness('auto')).toBe('medium');
+        expect(MapOpenAILiveSpeechEagerness('high')).toBe('high');
+
+        expect(ResolveOpenAILiveSpeechEagerness(undefined)).toBeUndefined();
+        expect(ResolveOpenAILiveSpeechEagerness({ turnDetection: { Eagerness: 'auto' } })).toBe('medium');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'high', turnDetection: { Eagerness: 'low' } })).toBe('high');
+        expect(ResolveOpenAILiveSpeechEagerness({ speech_eagerness: 'low' })).toBe('low');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'invalid', turnDetection: { Eagerness: 'high' } })).toBe('high');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'invalid' })).toBeUndefined();
+    });
+
+    it('warns once at session.start for unapplied fields and sends speech_eagerness for gpt-live-1.2', async () => {
         const driver = new TestableOpenAILiveRealtime('test-key');
-        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1', SystemPrompt: 'Hi', Config: { turnDetection } });
+        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi', Config: { turnDetection } });
         const socket = driver.lastMockSocket!;
         socket.triggerOpen();
         const startFrame = JSON.parse(socket.sentFrames[0]);
-        expect(JSON.stringify(startFrame)).not.toContain('turn');
+        expect(startFrame.session.model).toBe('gpt-live-1.2');
+        expect(startFrame.session.speech_eagerness).toBe('low');
+        expect(startFrame.session).not.toHaveProperty('turnDetection');
         socket.triggerMessage(JSON.stringify({ type: 'session.started', session_id: 'live-td' }));
-        await sessionPromise;
+        const session = await sessionPromise;
+        expect(session.Capabilities.SupportedTurnSettings).toEqual({ Eagerness: 'exact' });
         const turnWarnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('Turn-detection'));
         expect(turnWarnings).toHaveLength(1);
+        expect(String(turnWarnings[0][0])).not.toContain('Eagerness=');
     });
 
-    it('warns when minting a client-direct session and keeps turnDetection out of the session config', async () => {
+    it('omits speech_eagerness when not configured', async () => {
+        const driver = new TestableOpenAILiveRealtime('test-key');
+        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi' });
+        const socket = driver.lastMockSocket!;
+        socket.triggerOpen();
+        const startFrame = JSON.parse(socket.sentFrames[0]);
+        expect(startFrame.session.model).toBe('gpt-live-1.2');
+        expect(startFrame.session).not.toHaveProperty('speech_eagerness');
+        socket.triggerMessage(JSON.stringify({ type: 'session.started', session_id: 'live-default-eagerness' }));
+        await sessionPromise;
+    });
+
+    it('warns when minting a client-direct session, maps speech_eagerness, and keeps turnDetection out of session config', async () => {
         const driver = new OpenAILiveRealtime('test-key');
-        const clientConfig = await driver.CreateClientSession({ Model: 'gpt-live-1', SystemPrompt: 'Hi', Config: { turnDetection } });
+        const clientConfig = await driver.CreateClientSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi', Config: { turnDetection } });
+        expect(clientConfig.Model).toBe('gpt-live-1.2');
         expect(clientConfig.SessionConfig).not.toHaveProperty('turnDetection');
+        expect((clientConfig.SessionConfig as Record<string, unknown>)['speech_eagerness']).toBe('low');
         expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Turn-detection setting(s) not applied'));
+    });
+
+    it('forwards explicit speechEagerness without warning on CreateClientSession', async () => {
+        const driver = new OpenAILiveRealtime('test-key');
+        const clientConfig = await driver.CreateClientSession({
+            Model: 'gpt-live-1.2',
+            SystemPrompt: 'Hi',
+            Config: { speechEagerness: 'high' },
+        });
+        expect((clientConfig.SessionConfig as Record<string, unknown>)['speech_eagerness']).toBe('high');
+        expect(clientConfig.SessionConfig).not.toHaveProperty('speechEagerness');
+        const turnWarnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('Turn-detection'));
+        expect(turnWarnings).toHaveLength(0);
     });
 
     it('reconnects in place with a fresh WebSocket and seeds memory via session.thinking.append (#21)', async () => {
@@ -1268,6 +1316,62 @@ describe('OpenAILiveRealtime turn detection', () => {
         expect(carrying[0].type).toBe('session.commentary.append');
         expect(carrying[0].delegation_id).toBeNull();
         await session.Close();
+    });
+});
+
+describe('OpenAILiveRealtime Instant Connect tickets', () => {
+    it('creates a ticket via /v1/live/connections with scrubbed session config and optional app metadata', async () => {
+        let capturedPayload: Record<string, unknown> | undefined;
+        class TicketMockDriver extends OpenAILiveRealtime {
+            protected override async postLiveConnections(payload: unknown) {
+                capturedPayload = payload as Record<string, unknown>;
+                return { id: 'conn_abc', expires_at: 1800000000, transport: { type: 'webrtc', sdp: 'v=0\r\nanswer' } };
+            }
+        }
+        const driver = new TicketMockDriver('test-key');
+        const ticket = await driver.CreateInstantConnectTicket(
+            'v=0\r\noffer',
+            { model: 'gpt-live-1.2', connectionMaxSeconds: 600 },
+            { tenant: 'demo' }
+        );
+
+        expect(ticket).toEqual({ TicketId: 'conn_abc', ExpiresAt: 1800000000, AnswerSdp: 'v=0\r\nanswer' });
+        expect(capturedPayload).toEqual({
+            transport: { type: 'webrtc', sdp: 'v=0\r\noffer' },
+            session: { model: 'gpt-live-1.2' },
+            app: { tenant: 'demo' },
+        });
+    });
+
+    it('handles both 200 OK (kept) and 201 Created (replaced) on RefreshInstantConnectTicket', async () => {
+        let nextResponse: { status: number; data: { id: string; expires_at: number; transport?: { type: string; sdp?: string } } } = {
+            status: 200,
+            data: { id: 'conn_abc', expires_at: 1800003600 },
+        };
+        let capturedId = '';
+        class RefreshMockDriver extends OpenAILiveRealtime {
+            protected override async postLiveConnectionRefresh(ticketId: string, _payload: unknown) {
+                capturedId = ticketId;
+                return nextResponse;
+            }
+        }
+        const driver = new RefreshMockDriver('test-key');
+
+        const kept = await driver.RefreshInstantConnectTicket('conn_abc', 'v=0\r\noffer2', { model: 'gpt-live-1.2' });
+        expect(capturedId).toBe('conn_abc');
+        expect(kept).toEqual({ Status: 'kept', TicketId: 'conn_abc', ExpiresAt: 1800003600 });
+
+        nextResponse = {
+            status: 201,
+            data: { id: 'conn_def', expires_at: 1800007200, transport: { type: 'webrtc', sdp: 'v=0\r\nnew_answer' } },
+        };
+        const replaced = await driver.RefreshInstantConnectTicket('conn_abc', 'v=0\r\noffer3', { model: 'gpt-live-1.2' });
+        expect(replaced).toEqual({
+            Status: 'replaced',
+            TicketId: 'conn_def',
+            ExpiresAt: 1800007200,
+            AnswerSdp: 'v=0\r\nnew_answer',
+        });
     });
 });
 

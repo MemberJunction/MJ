@@ -25,6 +25,17 @@ import type {
 import type { CommunicationStructuredError } from "./StructuredError";
 
 /**
+ * Attachment payload supplied when composing, replying to, or forwarding an outbound message.
+ */
+export type OutboundMessageAttachment = {
+    ID?: string;
+    FileName: string;
+    ContentType: string;
+    ContentBase64: string;
+    SizeBytes?: number;
+};
+
+/**
  * Information about a single recipient
  */
 export class MessageRecipient {
@@ -77,6 +88,13 @@ export class Message {
     public To: string;
 
     /**
+     * Optional full list of primary `To` recipients when sending to multiple `To` addresses.
+     * Providers that support multiple `To` recipients deliver to every address in this list
+     * (falling back to `[To]` when unset or empty).
+     */
+    public ToRecipients?: string[];
+
+    /**
      * Recipients to send a copy of the message to, typically an email address
      */
     public CCRecipients?: string[];
@@ -85,6 +103,11 @@ export class Message {
      * Recipients to send a copy of the message to without revealing their email addresses to the other recipients, typically an email address
      */
     public BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include when dispatching the message.
+     */
+    public Attachments?: OutboundMessageAttachment[];
 
     /**
      * The date and time to send the message, if not provided the message will be sent immediately
@@ -230,6 +253,22 @@ export class MessageResult {
      */
     public ProviderMessageID?: string;
     /**
+     * Optional provider-assigned thread/conversation identifier (for example Microsoft Graph `conversationId`).
+     */
+    public ProviderThreadID?: string;
+    /**
+     * Optional RFC 5322 Message-ID (for example Microsoft Graph `internetMessageId`) captured at send time.
+     */
+    public InternetMessageID?: string;
+    /**
+     * ID of the `MJ: Communication Logs` row created for this send, when logging was performed.
+     */
+    public CommunicationLogID?: string;
+    /**
+     * True when the send was blocked by the Communications compliance gate prior to provider dispatch.
+     */
+    public ComplianceBlocked?: boolean;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.
@@ -239,6 +278,11 @@ export class MessageResult {
      * Optional standardized structured error details for permission, auth, policy, or provider failures.
      */
     public StructuredError?: CommunicationStructuredError;
+    /**
+     * Error details when writing or updating the `MJ: Communication Logs` audit row failed.
+     * Populated without turning an accepted provider send into a failure or thrown error.
+     */
+    public AuditError?: string;
 };
 
 export type BaseMessageResult = {
@@ -687,6 +731,14 @@ export type ForwardMessageParams = {
      * An optional message to go along with the forwarded message
      */
     Message?: string;
+    /**
+     * Optional HTML message body to prepend when forwarding.
+     */
+    HTMLMessage?: string;
+    /**
+     * Optional subject override for the forwarded message.
+     */
+    Subject?: string;
     /*
     * The recipients to forward the message to
     */
@@ -701,6 +753,11 @@ export type ForwardMessageParams = {
     * The recipients to send a blind copy of the forwarded message to
     */
     BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include on the forwarded message.
+     */
+    Attachments?: OutboundMessageAttachment[];
 
     /**
      * Provider-specific context data, as on the other message operations. MS Graph reads

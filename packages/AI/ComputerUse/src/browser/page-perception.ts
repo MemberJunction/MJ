@@ -22,6 +22,7 @@
  */
 
 import type { Page } from 'playwright';
+import { PlaywrightSelector } from './selector-resolution.js';
 import { AccessibilityNode, ElementInfo, BoundingBox } from '../types/browser.js';
 
 /**
@@ -175,7 +176,7 @@ export async function QueryElement(
     }
 
     try {
-        const locator = page.locator(selector);
+        const locator = page.locator(PlaywrightSelector(selector));
         const count = await locator.count();
         if (count === 0) {
             return info; // Exists:false, Visible:false, Text:''

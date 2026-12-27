@@ -294,7 +294,7 @@ async function readerEmailRuleExists(ctx: IntegrationCheckContext): Promise<bool
  * nothing. MJAPI's own save of the entity record schedules a metadata reload, so turning the
  * flag off and on again reconciles from the rows that actually exist.
  */
-async function enableOverWire(ctx: IntegrationCheckContext, entityId: string): Promise<void> {
+export async function EnableOverWire(ctx: IntegrationCheckContext, entityId: string): Promise<void> {
     for (let attempt = 1; ; attempt++) {
         await setFlagOverWire(ctx, entityId, true);
         if (await readerEmailRuleExists(ctx)) {
@@ -497,7 +497,7 @@ export async function SetupFlsClientFixture(ctx: IntegrationCheckContext): Promi
     const multiId = await findUserId(ctx, SEEDED_FLS_MULTI_EMAIL);
 
     try {
-        await enableOverWire(ctx, entity.ID);
+        await EnableOverWire(ctx, entity.ID);
         if (multiId) {
             // Write the denier's Phone rule BEFORE tightenReaderEmail so that when
             // WaitForWirePropagation observes the reader's Email rule enforced on MJAPI,

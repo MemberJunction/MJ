@@ -31,6 +31,14 @@ describe('PublicPageContext', () => {
     expect(navigate).toHaveBeenCalledWith('/');
   });
 
+  it('asks for Explorer explicitly when the hostname root is routed to a public page', () => {
+    const navigate = vi.fn<(url: string) => void>();
+    new PublicPageContext({
+      Slug: 'lumen', SubPath: '', Search: '', Pathname: '/p/lumen', MJAPIURL: 'https://host/api', Navigate: navigate, ForceSignIn: true,
+    }).StartSignIn();
+    expect(navigate).toHaveBeenCalledWith('/?signin=1');
+  });
+
   it('has no brand until one is set', () => {
     const context = makeContext();
     expect(context.Brand()).toBeNull();

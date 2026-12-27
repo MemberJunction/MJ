@@ -2,7 +2,7 @@ import { Component, ChangeDetectionStrategy, HostListener, Input, Output, EventE
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import { CompositeKey, DataSnapshot, LogError, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MentionSuggestion } from '@memberjunction/ng-composer';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ApplyDocumentDesignConfigToMarkdown,
   ArtifactMetadataEngine,
@@ -52,6 +52,21 @@ import {
 } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
+  ApplyThreadResolvedState,
+  BuildArtifactSuggestionCardSummary,
+  ParseAnchorMetadataRecord,
+  ReadThreadResolvedState,
+  type ArtifactSuggestionCardSummary,
+} from '../../utils/artifact-comment-sync.util';
+import {
+  CommentComposerComponent,
+  ExtractCommentMentionsByType,
+  FormatCommentMentionsPlainText,
+  type CommentAgentMode,
+  type CommentComposerSubmitEvent,
+  type CommentMentionItem,
+} from '@memberjunction/ng-base-forms';
+import {
   BuildCanonicalDocumentSuggestionRecord,
   NormalizeDocumentSuggestion,
   ParseSuggestionsFromConfiguration,
@@ -79,7 +94,9 @@ import {
   DocumentCollaborationSession,
   ExtractAnchoredCommentMentions,
   MERGE_CONFLICT_WARNING_MESSAGE,
+  SubscribeCommentAgentCompletion,
   type CollaborationConnectionStatus,
+  type CommentAgentCompletionEvent,
   type CollaborationMergeConflictEvent,
   type CollaborationResetConflictDraft,
   type CollaboratorPresence,
@@ -262,6 +279,24 @@ export interface FrozenBlockDriftComparison {
   FrozenRowCount: number;
 }
 
+export interface DocsMarginCardGroup {
+  GroupKey: string;
+  AnchorKey: string;
+  Thread: DocumentAnchoredThread | null;
+  Suggestions: DocumentSuggestionItem[];
+}
+
+export interface DocsInlineRedlineSegmentPart {
+  Text: string;
+  Highlighted: boolean;
+}
+
+export interface DocsInlineRedlineDisplay {
+  Prefix: string;
+  Spans: DocumentWordDiffResult['Spans'];
+  Suffix: string;
+}
+
 export interface DocsSelectionSnapshot {
   segmentId: string;
   listItemIndex?: number;
@@ -365,6 +400,25 @@ interface DocsInlineToken {
               </button>
             </div>
           }
+
+          <!-- Suggesting View / Clean Preview Inline Redlines Toggle -->
+          <button
+            type="button"
+            class="mj-docs-redlines-toggle"
+            [class.mj-docs-redlines-toggle--active]="ShowInlineRedlines"
+            [attr.aria-pressed]="ShowInlineRedlines"
+            [title]="ShowInlineRedlines ? 'Showing inline WYSIWYG track-changes — click for Clean Preview' : 'Showing Clean Preview — click for Suggesting View'"
+            data-testid="docs-redlines-toggle"
+            (mousedown)="OnToolbarActionMousedown($event)"
+            (click)="ToggleInlineRedlines()"
+          >
+            <span
+              class="mj-docs-redlines-toggle__dot"
+              [class.mj-docs-redlines-toggle__dot--active]="ShowInlineRedlines"
+              aria-hidden="true"
+            ></span>
+            <span>{{ ShowInlineRedlines ? 'Suggesting View' : 'Clean Preview' }}</span>
+          </button>
 
           <!-- Active Non-Default Mode / Editing Style Chips (revealed only when active & not pinned) -->
           @if (CanUserEdit && (ViewMode === 'suggest' || PendingSuggestionsCount > 0) && !IsToolbarItemShownOnBar('suggest-mode')) {
@@ -1381,6 +1435,9 @@ interface DocsInlineToken {
                     class="mj-docs-segment"
                     [class.mj-docs-segment--selected]="SelectedAnchorKey === seg.SegmentID && !IsSimpleNoteMode"
                     [class.mj-docs-segment--simple]="IsSimpleNoteMode"
+                    [class.mj-docs-segment--has-open-comment]="HasOpenThreadsForBlock(seg.SegmentID)"
+                    [class.mj-docs-segment--has-pending-suggestion]="HasPendingSuggestionForBlock(seg.SegmentID)"
+                    [class.mj-docs-segment--anchor-pulse]="HighlightedBlockID === seg.SegmentID"
                     [attr.data-segment-id]="seg.SegmentID"
                     [hidden]="IsSegmentHiddenByCollapsedHeading(seg)"
                     (focusin)="OnSegmentFocusIn(seg)"
@@ -1478,7 +1535,85 @@ interface DocsInlineToken {
 
                     <div class="mj-docs-segment__body">
                       @if (seg.Kind === 'markdown') {
-                        @if (IsInteractiveCanvasMode) {
+                        @if (ShouldRenderInlineRedlineInBlock(seg)) {
+                          @let activeSug = GetPrimaryPendingSuggestionForBlock(seg.SegmentID)!;
+                          @if (GetInlineRedlineDisplayForSegment(seg, activeSug); as inlineRedline) {
+                            <div
+                              class="mj-docs-wysiwyg-redline-block"
+                              [class.mj-docs-wysiwyg-redline-block--heading]="seg.BlockKind === 'heading'"
+                              [ngClass]="seg.BlockKind === 'heading' ? 'mj-docs-editable-heading--h' + (seg.HeadingLevel || 1) : ''"
+                              [attr.data-testid]="'inline-wysiwyg-redline-' + seg.SegmentID"
+                              [attr.data-suggestion-id]="activeSug.SuggestionID"
+                              (click)="FocusPairedMarginCard(seg.SegmentID, activeSug.SuggestionID)"
+                              (dblclick)="BeginEditingRedlineSegment(seg, $event)"
+                              (contextmenu)="OnDocsSuggestionContextMenu($event, activeSug)"
+                            >
+                              <p class="mj-docs-wysiwyg-prose">
+                                @if (inlineRedline.Prefix) {
+                                  @for (part of SplitProseByOpenQuotes(inlineRedline.Prefix, seg.SegmentID); track $index) {
+                                    @if (part.Highlighted) {
+                                      <mark class="mj-docs-wysiwyg-anchor-hl">{{ part.Text }}</mark>
+                                    } @else {
+                                      <span>{{ part.Text }}</span>
+                                    }
+                                  }
+                                }
+                                @for (span of inlineRedline.Spans; track $index) {
+                                  @if (span.Type === 'equal') {
+                                    @for (part of SplitProseByOpenQuotes(span.Text, seg.SegmentID); track $index) {
+                                      @if (part.Highlighted) {
+                                        <mark class="mj-docs-wysiwyg-anchor-hl">{{ part.Text }}</mark>
+                                      } @else {
+                                        <span>{{ part.Text }}</span>
+                                      }
+                                    }
+                                  } @else if (span.Type === 'delete') {
+                                    <del class="mj-docs-wysiwyg-del">{{ span.Text }}</del>
+                                  } @else {
+                                    <ins class="mj-docs-wysiwyg-ins">{{ span.Text }}</ins>
+                                  }
+                                }
+                                @if (inlineRedline.Suffix) {
+                                  @for (part of SplitProseByOpenQuotes(inlineRedline.Suffix, seg.SegmentID); track $index) {
+                                    @if (part.Highlighted) {
+                                      <mark class="mj-docs-wysiwyg-anchor-hl">{{ part.Text }}</mark>
+                                    } @else {
+                                      <span>{{ part.Text }}</span>
+                                    }
+                                  }
+                                }
+                              </p>
+                              <div class="mj-docs-wysiwyg-meta">
+                                @if (GetThreadCountForAnchor(seg.SegmentID) > 0) {
+                                  <button
+                                    type="button"
+                                    class="mj-docs-wysiwyg-meta__chip mj-docs-wysiwyg-meta__chip--comment"
+                                    (click)="FocusPairedMarginCard(seg.SegmentID, null); $event.stopPropagation()"
+                                  >
+                                    <i class="fa-regular fa-comment"></i>
+                                    {{ GetThreadCountForAnchor(seg.SegmentID) }}
+                                    {{ GetThreadCountForAnchor(seg.SegmentID) === 1 ? 'thread' : 'threads' }}
+                                  </button>
+                                }
+                                <span class="mj-docs-wysiwyg-meta__chip mj-docs-wysiwyg-meta__chip--edit">
+                                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                  Suggested edit by {{ activeSug.AuthorName }}
+                                </span>
+                                @if (CanUserEdit && CanEditSegment(seg)) {
+                                  <button
+                                    type="button"
+                                    class="mj-docs-wysiwyg-meta__edit-btn"
+                                    title="Edit underlying block text"
+                                    [attr.data-testid]="'edit-redline-block-btn-' + seg.SegmentID"
+                                    (click)="BeginEditingRedlineSegment(seg, $event)"
+                                  >
+                                    <i class="fa-solid fa-pen"></i> Edit
+                                  </button>
+                                }
+                              </div>
+                            </div>
+                          }
+                        } @else if (IsInteractiveCanvasMode) {
                           <!-- In-Place Interactive WYSIWYG Block Surfaces (Edit & Suggest Modes, § 4.1) -->
                           @switch (seg.BlockKind) {
                             @case ('heading') {
@@ -2227,119 +2362,29 @@ interface DocsInlineToken {
                         </div>
                       }
 
-                      <!-- Pending Suggestion Cards attached to this Segment (Word / Google-Docs Granular Redline) -->
-                      @for (sug of GetSuggestionsForBlock(seg.SegmentID); track sug.SuggestionID) {
-                        @if (GetSuggestionWordDiff(sug); as wordDiff) {
-                          <div
-                            class="mj-docs-suggestion-card"
-                            [attr.data-testid]="'suggestion-card-' + sug.SuggestionID"
-                            [attr.data-suggestion-id]="sug.SuggestionID"
-                            (contextmenu)="OnDocsSuggestionContextMenu($event, sug)"
-                          >
-                            <div class="mj-docs-suggestion-card__header">
-                              <span>
-                                <i class="fa-solid fa-code-pull-request"></i>
-                                Suggestion by <strong>{{ sug.AuthorName }}</strong>
-                                @if (wordDiff.Hunks.length > 0) {
-                                  <span class="mj-docs-suggestion-count-pill">
-                                    {{ wordDiff.Hunks.length }} word/phrase {{ wordDiff.Hunks.length === 1 ? 'edit' : 'edits' }}
-                                  </span>
-                                }
-                              </span>
-                              <span class="mj-docs-badge">{{ sug.Status }}</span>
-                            </div>
-
-                            <!-- 1. Inline Tracked-Changes Redline Preview in Context -->
-                            <div
-                              class="mj-docs-inline-redline"
-                              [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
-                            >
-                              @for (span of wordDiff.Spans; track $index) {
-                                @if (span.Type === 'equal') {
-                                  <span class="mj-docs-redline-eq">{{ span.Text }}</span>
-                                } @else if (span.Type === 'delete') {
-                                  <del class="mj-docs-redline-del">{{ span.Text }}</del>
-                                } @else {
-                                  <ins class="mj-docs-redline-ins">{{ span.Text }}</ins>
-                                }
-                              }
-                            </div>
-
-                            <!-- 2. Google-Docs-Style Granular Word / Phrase Hunk List -->
-                            @if (wordDiff.Hunks.length > 0) {
-                              <div class="mj-docs-hunk-list" [attr.data-testid]="'suggestion-hunks-' + sug.SuggestionID">
-                                @for (hunk of wordDiff.Hunks; track hunk.HunkID) {
-                                  <div class="mj-docs-hunk-item" [attr.data-testid]="'suggestion-hunk-' + hunk.HunkID">
-                                    <div class="mj-docs-hunk-item__summary">
-                                      @if (hunk.Kind === 'replace') {
-                                        <span class="mj-docs-hunk-verb">Replace</span>
-                                        <del class="mj-docs-redline-del">{{ hunk.DeletedText }}</del>
-                                        <span class="mj-docs-hunk-verb">with</span>
-                                        <ins class="mj-docs-redline-ins">{{ hunk.InsertedText }}</ins>
-                                      } @else if (hunk.Kind === 'insert') {
-                                        <span class="mj-docs-hunk-verb">Insert</span>
-                                        <ins class="mj-docs-redline-ins">{{ hunk.InsertedText }}</ins>
-                                      } @else {
-                                        <span class="mj-docs-hunk-verb">Delete</span>
-                                        <del class="mj-docs-redline-del">{{ hunk.DeletedText }}</del>
-                                      }
-                                    </div>
-
-                                    @if (sug.Status === 'Pending' && CanUserEdit && wordDiff.Hunks.length > 1) {
-                                      <div class="mj-docs-hunk-item__actions">
-                                        <button
-                                          type="button"
-                                          class="mj-docs-btn mj-docs-btn--xs mj-docs-btn--primary"
-                                          [disabled]="!CanEditSuggestionTarget(sug)"
-                                          title="Accept only this word/phrase edit"
-                                          [attr.data-testid]="'accept-hunk-btn-' + sug.SuggestionID + '-' + hunk.HunkID"
-                                          (click)="AcceptSuggestionHunk(sug, hunk)"
-                                        >
-                                          <i class="fa-solid fa-check"></i>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          class="mj-docs-btn mj-docs-btn--xs"
-                                          [disabled]="!CanEditSuggestionTarget(sug)"
-                                          title="Reject only this word/phrase edit"
-                                          [attr.data-testid]="'reject-hunk-btn-' + sug.SuggestionID + '-' + hunk.HunkID"
-                                          (click)="RejectSuggestionHunk(sug, hunk)"
-                                        >
-                                          <i class="fa-solid fa-xmark"></i>
-                                        </button>
-                                      </div>
-                                    }
-                                  </div>
-                                }
-                              </div>
-                            }
-
-                            @if (sug.Status === 'Pending' && CanUserEdit) {
-                              <div class="mj-docs-suggestion-card__actions">
-                                <button
-                                  type="button"
-                                  class="mj-docs-btn mj-docs-btn--primary"
-                                  [disabled]="!CanEditSuggestionTarget(sug)"
-                                  [attr.data-testid]="'accept-suggestion-btn-' + sug.SuggestionID"
-                                  (click)="AcceptSuggestion(sug)"
-                                >
-                                  <i class="fa-solid fa-check"></i>
-                                  {{ wordDiff.Hunks.length > 1 ? 'Accept All (' + wordDiff.Hunks.length + ')' : 'Accept' }}
-                                </button>
-                                <button
-                                  type="button"
-                                  class="mj-docs-btn"
-                                  [disabled]="!CanEditSuggestionTarget(sug)"
-                                  [attr.data-testid]="'reject-suggestion-btn-' + sug.SuggestionID"
-                                  (click)="RejectSuggestion(sug)"
-                                >
-                                  <i class="fa-solid fa-xmark"></i>
-                                  {{ wordDiff.Hunks.length > 1 ? 'Reject All' : 'Reject' }}
-                                </button>
-                              </div>
-                            }
-                          </div>
-                        }
+                      <!-- Subtle inline indicator chip when margin rail is collapsed -->
+                      @if (HasPendingSuggestionForBlock(seg.SegmentID) && !IsCommentsRailVisible) {
+                        @let collapsedSug = GetPrimaryPendingSuggestionForBlock(seg.SegmentID)!;
+                        <button
+                          type="button"
+                          class="mj-docs-collapsed-review-chip"
+                          [attr.data-testid]="'review-suggestion-chip-' + collapsedSug.SuggestionID"
+                          (click)="FocusPairedMarginCard(seg.SegmentID, collapsedSug.SuggestionID)"
+                        >
+                          <i class="fa-solid fa-wand-magic-sparkles"></i>
+                          <span>Suggested edit · Review</span>
+                        </button>
+                      }
+                      @if (GetThreadCountForAnchor(seg.SegmentID) > 0 && !HasPendingSuggestionForBlock(seg.SegmentID)) {
+                        <button
+                          type="button"
+                          class="mj-docs-open-thread-inline-chip"
+                          [attr.data-testid]="'open-thread-chip-' + seg.SegmentID"
+                          (click)="FocusPairedMarginCard(seg.SegmentID, null)"
+                        >
+                          <i class="fa-regular fa-comment"></i>
+                          <span>{{ GetThreadCountForAnchor(seg.SegmentID) }}</span>
+                        </button>
                       }
                     </div>
                   </div>
@@ -2374,11 +2419,23 @@ interface DocsInlineToken {
           }
         </main>
 
-        <!-- Right Collapsible Anchored DocBlock Comments & @mention Drawer -->
-        @if (ShowCommentsDrawer) {
-          <aside class="mj-docs-comments-drawer" data-testid="docs-comments-drawer">
+        <!-- Right Floating Anchored Margin Rail (Desktop ≥1100px) / Graceful Drawer (Narrow) -->
+        @if (IsCommentsRailVisible) {
+          <aside class="mj-docs-comments-drawer mj-docs-margin-rail" data-testid="docs-comments-drawer">
             <div class="mj-docs-comments-drawer__header">
-              <h4><i class="fa-solid fa-comments"></i> Anchored Comments</h4>
+              <div class="mj-docs-comments-drawer__title-row">
+                <h4><i class="fa-solid fa-comments"></i> Comments &amp; Edits</h4>
+                <button
+                  type="button"
+                  class="mj-docs-rail-close-btn"
+                  title="Hide comments rail"
+                  aria-label="Hide comments rail"
+                  data-testid="close-comments-drawer-btn"
+                  (click)="CloseCommentsDrawer()"
+                >
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              </div>
               <div class="mj-docs-comments-filter">
                 <button
                   type="button"
@@ -2404,111 +2461,310 @@ interface DocsInlineToken {
                 >
                   Resolved
                 </button>
+                @if (PendingSuggestionsCount > 0 && CanUserEdit && ViewMode !== 'suggest') {
+                  <button
+                    type="button"
+                    class="mj-docs-filter-pill mj-docs-filter-pill--accept-all"
+                    data-testid="commit-all-suggestions-btn"
+                    (click)="CommitPendingSuggestions()"
+                  >
+                    Accept All ({{ PendingSuggestionsCount }})
+                  </button>
+                }
               </div>
             </div>
 
-            <!-- New Anchored Comment / @mention Agent Composer -->
-            <div class="mj-docs-comment-composer" data-testid="anchored-comment-composer">
-              <div class="mj-docs-comment-composer__anchor">
-                <i class="fa-solid fa-anchor"></i>
-                <span>Anchor: <strong>{{ SelectedAnchorLabel || SelectedAnchorKey || 'Document Root' }}</strong></span>
-              </div>
+            <!-- New Anchored Comment / Unified @User + @Agent Composer -->
+            <div
+              class="mj-docs-comment-composer mj-docs-margin-card"
+              [class.mj-docs-comment-composer--collapsed]="IsTopComposerCollapsed"
+              data-testid="anchored-comment-composer"
+              (focusin)="OnTopComposerFocusIn()"
+              (focusout)="OnTopComposerFocusOut($event)"
+            >
+              @if (!IsTopComposerCollapsed) {
+                <div class="mj-docs-comment-composer__anchor">
+                  <i class="fa-solid fa-crosshairs"></i>
+                  <span>Anchor: <strong>{{ SelectedAnchorLabel || SelectedAnchorKey || 'Document Root' }}</strong></span>
+                </div>
+              }
               @if (SelectedAnchorQuote) {
                 <blockquote class="mj-docs-comment-composer__quote">"{{ SelectedAnchorQuote }}"</blockquote>
               }
-              <textarea
-                rows="3"
-                class="mj-docs-comment-input"
-                placeholder="Add a comment or @mention an AI assistant to collaborate..."
-                [(ngModel)]="NewCommentText"
-                data-testid="new-anchored-comment-input"
-              ></textarea>
-              <div class="mj-docs-comment-composer__footer">
-                <label class="mj-docs-agent-mode-label" title="Control how @mentioned agents apply changes">
-                  <span>Agent Mode:</span>
-                  <select [(ngModel)]="NewCommentAgentMode" data-testid="comment-agent-mode-select">
-                    <option value="suggest">Suggest Card</option>
-                    <option value="edit">Direct Edit</option>
-                    <option value="comment">Comment Reply</option>
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  class="mj-docs-btn mj-docs-btn--primary"
-                  [disabled]="IsPostingComment || !NewCommentText.trim()"
-                  data-testid="post-anchored-comment-btn"
-                  (click)="PostAnchoredComment()"
-                >
-                  <i class="fa-solid fa-paper-plane"></i> Post
-                </button>
-              </div>
+              <mj-comment-composer
+                #docsNewCommentComposer
+                [Provider]="ProviderToUse"
+                [InputId]="'docs-new-comment-input'"
+                [ShowAgentMode]="true"
+                [Compact]="true"
+                [Rows]="1"
+                [Disabled]="IsPostingComment"
+                [DefaultAgentMode]="NewCommentAgentMode"
+                [DraftText]="NewCommentText"
+                Placeholder="Add a comment… @ for Agent or Person"
+                [SubmitLabel]="IsPostingComment ? 'Posting…' : 'Post'"
+                (DraftChange)="NewCommentText = $event"
+                (Submitted)="OnNewCommentComposerSubmitted($event)"
+              ></mj-comment-composer>
             </div>
 
-            <!-- Thread List -->
+            <!-- Paired Margin Cards: Thread Card + Paired Suggestion Card Directly Underneath -->
             <div class="mj-docs-threads-list" data-testid="anchored-threads-list">
-              @if (FilteredThreads.length === 0) {
+              @if (MarginCardGroups.length === 0) {
                 <div class="mj-docs-threads-empty">
-                  No anchored threads in this view. Click any block's comment icon or post above.
+                  No anchored comments or edits in this view. Select any block or post above.
                 </div>
               } @else {
-                @for (thread of FilteredThreads; track thread.ConversationID) {
+                @for (group of MarginCardGroups; track group.GroupKey) {
                   <div
-                    class="mj-docs-thread-card"
-                    [class.mj-docs-thread-card--resolved]="thread.Status === 'Resolved'"
-                    [attr.data-testid]="'anchored-thread-' + thread.ConversationID"
+                    class="mj-docs-margin-pair"
+                    [class.mj-docs-margin-pair--active]="SelectedAnchorKey === group.AnchorKey"
                   >
-                    <div class="mj-docs-thread-card__header">
-                      <span class="mj-docs-thread-anchor" (click)="FocusAnchorBlock(thread.AnchorKey)">
-                        <i class="fa-solid fa-crosshairs"></i> {{ thread.AnchorLabel }}
-                      </span>
-                      <button
-                        type="button"
-                        class="mj-docs-btn"
-                        [attr.data-testid]="'resolve-thread-btn-' + thread.ConversationID"
-                        (click)="ToggleResolveThread(thread)"
+                    @if (group.Thread; as thread) {
+                      <div
+                        class="mj-docs-thread-card mj-docs-margin-card"
+                        [class.mj-docs-thread-card--resolved]="thread.Status === 'Resolved'"
+                        [class.mj-docs-margin-card--pulse]="HighlightedConversationID === thread.ConversationID"
+                        [attr.data-testid]="'anchored-thread-' + thread.ConversationID"
+                        [attr.data-conversation-id]="thread.ConversationID"
                       >
-                        {{ thread.Status === 'Resolved' ? 'Reopen' : 'Resolve' }}
-                      </button>
-                    </div>
-                    @if (thread.QuotedText) {
-                      <div class="mj-docs-thread-card__quote">"{{ thread.QuotedText }}"</div>
-                    }
-                    <div class="mj-docs-thread-messages">
-                      @for (msg of thread.Messages; track msg.DetailID + '::' + $index) {
-                        <div
-                          class="mj-docs-thread-msg"
-                          [class.mj-docs-thread-msg--agent]="msg.Role === 'Agent'"
-                        >
-                          <div class="mj-docs-thread-msg__meta">
-                            <strong>{{ msg.UserName }}</strong>
-                            @if (msg.Role === 'Agent') {
-                              <span class="mj-docs-badge mj-docs-badge--brand">AI Agent</span>
-                            }
+                        <div class="mj-docs-thread-card__header">
+                          <span class="mj-docs-thread-anchor" (click)="FocusAnchorBlock(thread.AnchorKey)">
+                            <i class="fa-solid fa-crosshairs"></i> {{ thread.AnchorLabel }}
+                          </span>
+                          <button
+                            type="button"
+                            class="mj-docs-icon-action-btn"
+                            [class.mj-docs-icon-action-btn--active]="thread.Status === 'Resolved'"
+                            [title]="thread.Status === 'Resolved' ? 'Reopen thread' : 'Resolve thread'"
+                            [attr.aria-label]="thread.Status === 'Resolved' ? 'Reopen thread' : 'Resolve thread'"
+                            [attr.data-testid]="'resolve-thread-btn-' + thread.ConversationID"
+                            (click)="ToggleResolveThread(thread)"
+                          >
+                            <i class="fa-solid" [ngClass]="thread.Status === 'Resolved' ? 'fa-rotate-left' : 'fa-check'"></i>
+                          </button>
+                        </div>
+                        @if (thread.QuotedText) {
+                          <div class="mj-docs-thread-card__quote">"{{ thread.QuotedText }}"</div>
+                        }
+                        <div class="mj-docs-thread-messages">
+                          @for (msg of thread.Messages; track msg.DetailID + '::' + $index; let msgIdx = $index) {
+                            <div
+                              class="mj-docs-thread-msg"
+                              [class.mj-docs-thread-msg--agent]="msg.Role === 'Agent'"
+                            >
+                              <div class="mj-docs-thread-msg__row">
+                                <span
+                                  class="mj-docs-thread-avatar"
+                                  [class.mj-docs-thread-avatar--agent]="msg.Role === 'Agent'"
+                                  aria-hidden="true"
+                                >
+                                  @if (msg.Role === 'Agent') {
+                                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                  } @else {
+                                    {{ GetInitials(msg.UserName) }}
+                                  }
+                                </span>
+                                <div class="mj-docs-thread-msg__content">
+                                  <div class="mj-docs-thread-msg__meta">
+                                    <strong>{{ msg.UserName }}</strong>
+                                    <span class="mj-docs-thread-msg__time">{{ GetRelativeTimestamp(msg.CreatedAt) }}</span>
+                                    @if (IsLatestUnreadAgentReply(thread, msgIdx)) {
+                                      <span class="mj-docs-thread-unread-dot" title="Latest AI reply" aria-label="Latest AI reply"></span>
+                                    }
+                                  </div>
+                                  <div class="mj-docs-thread-msg__body">
+                                    <mj-comment-mention-text
+                                      [Text]="msg.Message"
+                                      [Provider]="ProviderToUse"
+                                    ></mj-comment-mention-text>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          }
+                        </div>
+                        @if (GetWorkingAgentName(thread.ConversationID); as workingAgent) {
+                          <div
+                            class="mj-docs-agent-working-pill"
+                            role="status"
+                            [attr.data-testid]="'thread-working-pill-' + thread.ConversationID"
+                          >
+                            <span class="mj-docs-agent-working-pill__sparkle" aria-hidden="true">✦</span>
+                            <span>{{ workingAgent }} is working…</span>
                           </div>
-                          <div class="mj-docs-thread-msg__body">{{ msg.Message }}</div>
+                        }
+                        <div class="mj-docs-thread-reply" [attr.data-testid]="'thread-reply-box-' + thread.ConversationID">
+                          <mj-comment-composer
+                            [Provider]="ProviderToUse"
+                            [Compact]="true"
+                            [ShowAgentMode]="true"
+                            [Rows]="1"
+                            [Disabled]="ReplyingThreadIds.has(thread.ConversationID)"
+                            [DefaultAgentMode]="thread.AgentMode"
+                            [DraftText]="GetThreadReplyDraft(thread.ConversationID)"
+                            Placeholder="Reply… type @ for Agent or Person"
+                            SubmitLabel="Reply"
+                            (DraftChange)="SetThreadReplyDraft(thread.ConversationID, $event)"
+                            (Submitted)="OnThreadComposerSubmitted(thread, $event)"
+                          ></mj-comment-composer>
+                        </div>
+                      </div>
+                    }
+
+                    @for (sug of group.Suggestions; track sug.SuggestionID) {
+                      @if (GetSuggestionWordDiff(sug); as wordDiff) {
+                        @let cardSummary = GetSuggestionCardSummary(sug);
+                        <div
+                          class="mj-docs-suggestion-card mj-docs-margin-card"
+                          [class.mj-docs-margin-card--pulse]="HighlightedSuggestionID === sug.SuggestionID"
+                          [attr.data-testid]="'suggestion-card-' + sug.SuggestionID"
+                          [attr.data-suggestion-id]="sug.SuggestionID"
+                          (click)="FocusAnchorBlock(sug.BlockID)"
+                          (contextmenu)="OnDocsSuggestionContextMenu($event, sug)"
+                        >
+                          <div class="mj-docs-suggestion-card__header">
+                            <div class="mj-docs-suggestion-card__author-row">
+                              <span class="mj-docs-thread-avatar mj-docs-thread-avatar--agent" aria-hidden="true">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                              </span>
+                              <div class="mj-docs-suggestion-card__author-meta">
+                                <strong>{{ sug.AuthorName }}</strong>
+                                <span class="mj-docs-suggestion-card__time">
+                                  {{ GetRelativeTimestamp(sug.CreatedAt) }} · Suggested edit
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              class="mj-docs-suggestion-status-pill"
+                              [class.mj-docs-suggestion-status-pill--pending]="sug.Status === 'Pending'"
+                            >
+                              {{ sug.Status }}
+                            </span>
+                          </div>
+
+                          @if (cardSummary.HasChange) {
+                            <div
+                              class="mj-docs-suggestion-summary"
+                              [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
+                            >
+                              @if (cardSummary.OriginalPreview) {
+                                <div class="mj-docs-suggestion-summary__old">{{ cardSummary.OriginalPreview }}</div>
+                              }
+                              @if (cardSummary.ProposedPreview) {
+                                <div class="mj-docs-suggestion-summary__new">{{ cardSummary.ProposedPreview }}</div>
+                              }
+                            </div>
+                          } @else {
+                            <div
+                              class="mj-docs-suggestion-summary"
+                              [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
+                            >
+                              @for (span of wordDiff.Spans; track $index) {
+                                @if (span.Type === 'equal') {
+                                  <span class="mj-docs-redline-eq">{{ span.Text }}</span>
+                                } @else if (span.Type === 'delete') {
+                                  <del class="mj-docs-redline-del">{{ span.Text }}</del>
+                                } @else {
+                                  <ins class="mj-docs-redline-ins">{{ span.Text }}</ins>
+                                }
+                              }
+                            </div>
+                          }
+
+                          <!-- Expandable Granular Word/Phrase Hunks when multiple edits exist -->
+                          @if (wordDiff.Hunks.length > 1) {
+                            <div class="mj-docs-hunks-wrap">
+                              <button
+                                type="button"
+                                class="mj-docs-hunks-toggle"
+                                [attr.aria-expanded]="IsSuggestionHunksExpanded(sug.SuggestionID)"
+                                [attr.data-testid]="'toggle-hunks-btn-' + sug.SuggestionID"
+                                (click)="ToggleSuggestionHunksExpanded(sug.SuggestionID); $event.stopPropagation()"
+                              >
+                                <i
+                                  class="fa-solid"
+                                  [ngClass]="IsSuggestionHunksExpanded(sug.SuggestionID) ? 'fa-chevron-down' : 'fa-chevron-right'"
+                                ></i>
+                                <span>{{ wordDiff.Hunks.length }} word/phrase edits</span>
+                              </button>
+                              @if (IsSuggestionHunksExpanded(sug.SuggestionID)) {
+                                <div class="mj-docs-hunk-list" [attr.data-testid]="'suggestion-hunks-' + sug.SuggestionID">
+                                  @for (hunk of wordDiff.Hunks; track hunk.HunkID) {
+                                    <div class="mj-docs-hunk-item" [attr.data-testid]="'suggestion-hunk-' + hunk.HunkID">
+                                      <div class="mj-docs-hunk-item__summary">
+                                        @if (hunk.Kind === 'replace') {
+                                          <span class="mj-docs-hunk-verb">Replace</span>
+                                          <del class="mj-docs-redline-del">{{ hunk.DeletedText }}</del>
+                                          <span class="mj-docs-hunk-verb">with</span>
+                                          <ins class="mj-docs-redline-ins">{{ hunk.InsertedText }}</ins>
+                                        } @else if (hunk.Kind === 'insert') {
+                                          <span class="mj-docs-hunk-verb">Insert</span>
+                                          <ins class="mj-docs-redline-ins">{{ hunk.InsertedText }}</ins>
+                                        } @else {
+                                          <span class="mj-docs-hunk-verb">Delete</span>
+                                          <del class="mj-docs-redline-del">{{ hunk.DeletedText }}</del>
+                                        }
+                                      </div>
+
+                                      @if (sug.Status === 'Pending' && CanUserEdit) {
+                                        <div class="mj-docs-hunk-item__actions">
+                                          <button
+                                            type="button"
+                                            class="mj-docs-btn mj-docs-btn--xs mj-docs-btn--accept"
+                                            [disabled]="!CanEditSuggestionTarget(sug)"
+                                            title="Accept only this word/phrase edit"
+                                            [attr.data-testid]="'accept-hunk-btn-' + sug.SuggestionID + '-' + hunk.HunkID"
+                                            (click)="AcceptSuggestionHunk(sug, hunk); $event.stopPropagation()"
+                                          >
+                                            <i class="fa-solid fa-check"></i>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            class="mj-docs-btn mj-docs-btn--xs"
+                                            [disabled]="!CanEditSuggestionTarget(sug)"
+                                            title="Reject only this word/phrase edit"
+                                            [attr.data-testid]="'reject-hunk-btn-' + sug.SuggestionID + '-' + hunk.HunkID"
+                                            (click)="RejectSuggestionHunk(sug, hunk); $event.stopPropagation()"
+                                          >
+                                            <i class="fa-solid fa-xmark"></i>
+                                          </button>
+                                        </div>
+                                      }
+                                    </div>
+                                  }
+                                </div>
+                              }
+                            </div>
+                          }
+
+                          @if (sug.Status === 'Pending' && CanUserEdit) {
+                            <div class="mj-docs-suggestion-card__actions">
+                              <button
+                                type="button"
+                                class="mj-docs-btn mj-docs-btn--accept"
+                                [disabled]="!CanEditSuggestionTarget(sug)"
+                                [attr.data-testid]="'accept-suggestion-btn-' + sug.SuggestionID"
+                                (click)="AcceptSuggestion(sug); $event.stopPropagation()"
+                              >
+                                <i class="fa-solid fa-check"></i>
+                                Accept edit
+                              </button>
+                              <button
+                                type="button"
+                                class="mj-docs-btn"
+                                [disabled]="!CanEditSuggestionTarget(sug)"
+                                [attr.data-testid]="'reject-suggestion-btn-' + sug.SuggestionID"
+                                (click)="RejectSuggestion(sug); $event.stopPropagation()"
+                              >
+                                <i class="fa-solid fa-xmark"></i>
+                                Reject
+                              </button>
+                            </div>
+                          }
                         </div>
                       }
-                    </div>
-                    <div class="mj-docs-thread-reply" [attr.data-testid]="'thread-reply-box-' + thread.ConversationID">
-                      <input
-                        type="text"
-                        class="mj-docs-thread-reply__input"
-                        placeholder="Reply in thread (use @Agent to mention)…"
-                        [ngModel]="GetThreadReplyDraft(thread.ConversationID)"
-                        (ngModelChange)="SetThreadReplyDraft(thread.ConversationID, $event)"
-                        (keydown.enter)="ReplyToAnchoredThread(thread)"
-                        [attr.data-testid]="'thread-reply-input-' + thread.ConversationID"
-                      />
-                      <button
-                        type="button"
-                        class="mj-docs-btn mj-docs-btn--xs mj-docs-btn--primary"
-                        [disabled]="!GetThreadReplyDraft(thread.ConversationID).trim() || ReplyingThreadIds.has(thread.ConversationID)"
-                        [attr.data-testid]="'thread-reply-submit-' + thread.ConversationID"
-                        (click)="ReplyToAnchoredThread(thread)"
-                      >
-                        <i class="fa-solid fa-reply"></i> Reply
-                      </button>
-                    </div>
+                    }
                   </div>
                 }
               }
@@ -5004,20 +5260,314 @@ interface DocsInlineToken {
         color: var(--mj-text-muted);
       }
 
+      .mj-docs-redlines-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 999px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-secondary);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+      }
+
+      .mj-docs-redlines-toggle:hover {
+        border-color: var(--mj-border-focus);
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-redlines-toggle--active {
+        border-color: color-mix(in srgb, var(--mj-status-success) 50%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-redlines-toggle__dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--mj-text-muted);
+        flex-shrink: 0;
+      }
+
+      .mj-docs-redlines-toggle__dot--active {
+        background: var(--mj-status-success);
+      }
+
+      .mj-docs-segment--has-open-comment {
+        border-left: 2px solid color-mix(in srgb, var(--mj-status-warning) 60%, transparent);
+        padding-left: 10px;
+      }
+
+      .mj-docs-segment--has-pending-suggestion {
+        background: color-mix(in srgb, var(--mj-status-success) 3%, transparent);
+        border-radius: 8px;
+      }
+
+      .mj-docs-segment--anchor-pulse {
+        animation: mjDocsAnchorPulse 1.4s ease-out;
+        border-radius: 8px;
+      }
+
+      @keyframes mjDocsAnchorPulse {
+        0% {
+          box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+        }
+        70% {
+          box-shadow: 0 0 0 8px transparent;
+        }
+        100% {
+          box-shadow: 0 0 0 0 transparent;
+        }
+      }
+
+      .mj-docs-wysiwyg-redline-block {
+        cursor: pointer;
+        padding: 4px 6px;
+        margin: -4px -6px;
+        border-radius: 8px;
+        transition: background-color 140ms ease;
+      }
+
+      .mj-docs-wysiwyg-redline-block:hover {
+        background: color-mix(in srgb, var(--mj-text-primary) 3%, transparent);
+      }
+
+      .mj-docs-wysiwyg-prose {
+        margin: 0;
+        font-size: inherit;
+        line-height: 1.72;
+        color: var(--mj-text-primary);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .mj-docs-wysiwyg-ins {
+        color: var(--mj-status-success);
+        background: color-mix(in srgb, var(--mj-status-success) 10%, transparent);
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, transparent);
+        text-decoration-thickness: 1.5px;
+        text-underline-offset: 3px;
+        border-radius: 3px;
+        padding: 0 2px;
+        font-weight: 500;
+        transition: background-color 180ms ease;
+      }
+
+      .mj-docs-wysiwyg-del {
+        color: var(--mj-text-muted);
+        text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 80%, transparent);
+        text-decoration-thickness: 1.5px;
+        opacity: 0.88;
+        padding: 0 1px;
+        transition: opacity 180ms ease;
+      }
+
+      .mj-docs-wysiwyg-anchor-hl {
+        background: color-mix(in srgb, var(--mj-status-warning) 18%, transparent);
+        border-bottom: 1.5px solid color-mix(in srgb, var(--mj-status-warning) 55%, transparent);
+        color: inherit;
+        border-radius: 3px;
+        padding: 0 2px;
+      }
+
+      .mj-docs-wysiwyg-meta {
+        margin-top: 6px;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 11px;
+        color: var(--mj-text-muted);
+      }
+
+      .mj-docs-wysiwyg-meta__chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border: 0;
+        background: transparent;
+        padding: 0;
+        font-size: 11px;
+        font-weight: 500;
+      }
+
+      .mj-docs-wysiwyg-meta__chip--comment {
+        color: var(--mj-status-warning);
+        cursor: pointer;
+      }
+
+      .mj-docs-wysiwyg-meta__chip--edit {
+        color: var(--mj-status-success);
+      }
+
+      .mj-docs-wysiwyg-meta__edit-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-secondary);
+        border-radius: 999px;
+        padding: 1px 8px;
+        font-size: 11px;
+        cursor: pointer;
+        opacity: 0.78;
+        transition: opacity 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+
+      .mj-docs-wysiwyg-meta__edit-btn:hover {
+        opacity: 1;
+        border-color: var(--mj-border-focus);
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-collapsed-review-chip,
+      .mj-docs-open-thread-inline-chip {
+        margin-top: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border-radius: 999px;
+        padding: 2px 9px;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .mj-docs-collapsed-review-chip {
+        border: 1px solid color-mix(in srgb, var(--mj-status-success) 45%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
+        color: var(--mj-status-success);
+      }
+
+      .mj-docs-open-thread-inline-chip {
+        border: 1px solid color-mix(in srgb, var(--mj-status-warning) 45%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-warning) 12%, var(--mj-bg-surface));
+        color: var(--mj-status-warning);
+      }
+
       .mj-docs-suggestion-card {
-        margin-top: 8px;
-        padding: 10px 12px;
-        border: 1px solid var(--mj-brand-primary);
-        border-radius: 6px;
-        background: var(--mj-bg-surface-card);
+        padding: 9px 12px;
+        border: 1px solid color-mix(in srgb, var(--mj-status-success) 30%, var(--mj-border-subtle));
+        border-radius: 12px;
+        background: var(--mj-bg-surface);
+        cursor: pointer;
+        transition: border-color 160ms ease, box-shadow 160ms ease;
+      }
+
+      .mj-docs-suggestion-card:hover {
+        border-color: color-mix(in srgb, var(--mj-status-success) 58%, var(--mj-border-subtle));
       }
 
       .mj-docs-suggestion-card__header {
         display: flex;
         justify-content: space-between;
-        align-items: center;
+        align-items: flex-start;
+        gap: 8px;
         font-size: 12px;
         margin-bottom: 8px;
+      }
+
+      .mj-docs-suggestion-card__author-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .mj-docs-suggestion-card__author-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+      }
+
+      .mj-docs-suggestion-card__author-meta strong {
+        font-size: 12px;
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-suggestion-status-pill {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+        white-space: nowrap;
+      }
+
+      .mj-docs-suggestion-status-pill--pending {
+        background: color-mix(in srgb, var(--mj-status-success) 14%, transparent);
+        color: var(--mj-status-success);
+      }
+
+      .mj-docs-suggestion-summary {
+        margin-bottom: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-sunken);
+        font-family: inherit;
+        font-size: 12px;
+        line-height: 1.52;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .mj-docs-suggestion-summary__old {
+        color: var(--mj-text-muted);
+        text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 75%, transparent);
+        word-break: break-word;
+      }
+
+      .mj-docs-suggestion-summary__new {
+        color: var(--mj-status-success);
+        font-weight: 500;
+        word-break: break-word;
+      }
+
+      .mj-docs-hunks-wrap {
+        margin-bottom: 8px;
+      }
+
+      .mj-docs-hunks-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: 0;
+        background: transparent;
+        color: var(--mj-text-secondary);
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 0 6px;
+        cursor: pointer;
+      }
+
+      .mj-docs-hunks-toggle:hover {
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-btn--accept {
+        background: var(--mj-status-success);
+        border-color: var(--mj-status-success);
+        color: var(--mj-status-on-success);
+        font-weight: 600;
+      }
+
+      .mj-docs-btn--accept:hover:not(:disabled) {
+        background: var(--mj-status-success-hover, var(--mj-status-success));
+        border-color: var(--mj-status-success-hover, var(--mj-status-success));
       }
 
       .mj-docs-suggestion-card__author {
@@ -5063,20 +5613,21 @@ interface DocsInlineToken {
       }
 
       .mj-docs-redline-del {
-        color: var(--mj-status-error);
-        background: color-mix(in srgb, var(--mj-status-error) 14%, transparent);
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        padding: 1px 3px;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 78%, transparent);
+        padding: 0 2px;
         border-radius: 3px;
         font-weight: 500;
       }
 
       .mj-docs-redline-ins {
         color: var(--mj-status-success);
-        background: color-mix(in srgb, var(--mj-status-success) 15%, transparent);
+        background: color-mix(in srgb, var(--mj-status-success) 10%, transparent);
         text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, transparent);
         text-underline-offset: 2px;
-        padding: 1px 3px;
+        padding: 0 2px;
         border-radius: 3px;
         font-weight: 600;
       }
@@ -5221,52 +5772,194 @@ interface DocsInlineToken {
       }
 
       .mj-docs-comments-drawer {
-        width: 320px;
+        width: 356px;
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
-        background: var(--mj-bg-surface-card);
-        border-left: 1px solid var(--mj-border-default);
+        gap: 10px;
+        padding: 12px 14px;
+        background: var(--mj-bg-page);
+        border-left: 1px solid var(--mj-border-subtle);
         overflow-y: auto;
+        box-sizing: border-box;
+      }
+
+      @media (max-width: 1099px) {
+        .mj-docs-comments-drawer {
+          width: min(320px, 100%);
+          padding: 10px;
+        }
+      }
+
+      @media (max-width: 767px) {
+        .mj-docs-body {
+          flex-direction: column;
+        }
+        .mj-docs-comments-drawer {
+          width: 100%;
+          max-height: 45vh;
+          border-left: 0;
+          border-top: 1px solid var(--mj-border-default);
+        }
       }
 
       .mj-docs-comments-drawer__header {
-        padding: 12px;
-        border-bottom: 1px solid var(--mj-border-default);
+        padding: 2px 2px 8px;
+        border-bottom: 1px solid var(--mj-border-subtle);
+      }
+
+      .mj-docs-comments-drawer__title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
       }
 
       .mj-docs-comments-drawer__header h4 {
-        margin: 0 0 8px 0;
+        margin: 0;
         font-size: 13px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
       }
 
       .mj-docs-comments-filter {
         display: flex;
+        flex-wrap: wrap;
         gap: 4px;
       }
 
       .mj-docs-filter-pill {
-        padding: 3px 8px;
+        padding: 3px 9px;
         font-size: 11px;
+        font-weight: 500;
         border-radius: 999px;
         border: 1px solid var(--mj-border-default);
         background: var(--mj-bg-surface);
         color: var(--mj-text-secondary);
         cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+      }
+
+      .mj-docs-filter-pill:hover {
+        border-color: var(--mj-border-focus);
+        color: var(--mj-text-primary);
       }
 
       .mj-docs-filter-pill--active {
         background: var(--mj-brand-primary);
-        color: var(--mj-text-inverse);
+        color: var(--mj-brand-on-primary);
         border-color: var(--mj-brand-primary);
       }
 
-      .mj-docs-comment-composer {
-        padding: 12px;
-        border-bottom: 1px solid var(--mj-border-default);
+      .mj-docs-filter-pill--accept-all {
+        border-color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-border-default));
+        color: var(--mj-status-success);
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
+      }
+
+      .mj-docs-margin-card {
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-subtle);
+        border-radius: 12px;
+        box-shadow: 0 2px 12px color-mix(in srgb, var(--mj-text-primary) 5%, transparent);
+        transition: border-color 160ms ease, box-shadow 160ms ease;
+      }
+
+      .mj-docs-margin-card--pulse {
+        border-color: var(--mj-brand-primary);
+        animation: mjDocsAnchorPulse 1.4s ease-out;
+      }
+
+      .mj-docs-margin-pair {
         display: flex;
         flex-direction: column;
         gap: 8px;
+      }
+
+      .mj-docs-margin-pair--active > .mj-docs-margin-card {
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 42%, var(--mj-border-subtle));
+        box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-brand-primary) 9%, transparent);
+      }
+
+      .mj-docs-comment-composer {
+        padding: 9px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .mj-docs-comment-composer--collapsed {
+        padding: 4px 8px;
+        gap: 0;
+        background: var(--mj-bg-surface-card);
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer {
+        padding: 2px 0 0;
+        gap: 6px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer:focus-within {
+        border-color: transparent;
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__textarea {
+        font-size: 12px;
+        line-height: 1.45;
+        min-height: 24px;
+        padding: 2px 0;
+        resize: none;
+      }
+
+      :host ::ng-deep .mj-docs-comment-composer--collapsed .mj-comment-composer {
+        padding: 0;
+        gap: 0;
+      }
+
+      :host ::ng-deep .mj-docs-comment-composer--collapsed .mj-comment-composer__footer {
+        display: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__footer {
+        flex-wrap: nowrap;
+        gap: 6px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__footer-left {
+        width: 100%;
+        flex-wrap: nowrap;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__submit-btn {
+        padding: 4px 9px;
+        font-size: 11px;
+        gap: 4px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__mode-toggle {
+        flex-wrap: nowrap;
+        flex-shrink: 1;
+        min-width: 0;
+        padding: 2px;
+        gap: 1px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__mode-pill {
+        padding: 2px 6px;
+        font-size: 10.5px;
+        gap: 3px;
+        white-space: nowrap;
       }
 
       .mj-docs-comment-composer__anchor {
@@ -5282,41 +5975,17 @@ interface DocsInlineToken {
         padding: 4px 8px;
         font-size: 11px;
         font-style: italic;
-        border-left: 3px solid var(--mj-brand-primary);
-        background: var(--mj-bg-surface);
-        color: var(--mj-text-muted);
-      }
-
-      .mj-docs-comment-input {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 8px;
-        border: 1px solid var(--mj-border-default);
-        border-radius: 6px;
-        font-size: 12px;
-        background: var(--mj-bg-surface);
-        color: var(--mj-text-primary);
-      }
-
-      .mj-docs-comment-composer__footer {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-
-      .mj-docs-agent-mode-label {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        font-size: 11px;
+        border-left: 3px solid var(--mj-status-warning);
+        background: color-mix(in srgb, var(--mj-status-warning) 8%, var(--mj-bg-surface));
         color: var(--mj-text-secondary);
+        border-radius: 0 4px 4px 0;
       }
 
       .mj-docs-threads-list {
-        padding: 12px;
+        padding: 0 0 12px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 14px;
         flex: 1;
         overflow-y: auto;
       }
@@ -5329,52 +5998,116 @@ interface DocsInlineToken {
       }
 
       .mj-docs-thread-card {
-        padding: 10px;
-        border: 1px solid var(--mj-border-default);
-        border-radius: 8px;
-        background: var(--mj-bg-surface);
+        padding: 9px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
       }
 
       .mj-docs-thread-card--resolved {
-        opacity: 0.65;
+        opacity: 0.68;
       }
 
       .mj-docs-thread-card__header {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: 6px;
+        gap: 8px;
         font-size: 11px;
       }
 
       .mj-docs-thread-anchor {
         font-weight: 600;
-        color: var(--mj-brand-primary);
+        color: var(--mj-text-secondary);
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .mj-docs-thread-anchor:hover {
+        color: var(--mj-brand-primary);
+      }
+
+      .mj-docs-icon-action-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--mj-text-muted);
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+
+      .mj-docs-icon-action-btn:hover {
+        background: var(--mj-bg-surface-hover);
+        border-color: var(--mj-border-default);
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-icon-action-btn--active {
+        color: var(--mj-status-success);
       }
 
       .mj-docs-thread-card__quote {
         font-size: 11px;
         font-style: italic;
-        color: var(--mj-text-muted);
-        margin-bottom: 6px;
+        color: var(--mj-text-secondary);
+        padding-left: 8px;
+        border-left: 2px solid color-mix(in srgb, var(--mj-status-warning) 55%, transparent);
       }
 
       .mj-docs-thread-messages {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 10px;
       }
 
       .mj-docs-thread-msg {
-        padding: 6px 8px;
-        border-radius: 6px;
-        background: var(--mj-bg-surface-card);
         font-size: 12px;
       }
 
-      .mj-docs-thread-msg--agent {
-        border-left: 3px solid var(--mj-brand-primary);
+      .mj-docs-thread-msg + .mj-docs-thread-msg {
+        padding-top: 10px;
+        border-top: 1px solid var(--mj-border-subtle);
+      }
+
+      .mj-docs-thread-msg__row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+
+      .mj-docs-thread-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        font-size: 10px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .mj-docs-thread-avatar--agent {
+        background: color-mix(in srgb, var(--mj-status-warning) 18%, var(--mj-bg-surface));
+        color: var(--mj-status-warning);
+      }
+
+      .mj-docs-thread-msg__content {
+        min-width: 0;
+        flex: 1;
       }
 
       .mj-docs-thread-msg__meta {
@@ -5382,7 +6115,74 @@ interface DocsInlineToken {
         align-items: center;
         gap: 6px;
         font-size: 11px;
-        margin-bottom: 2px;
+        margin-bottom: 3px;
+      }
+
+      .mj-docs-thread-msg__meta strong {
+        color: var(--mj-text-primary);
+        font-weight: 600;
+      }
+
+      .mj-docs-thread-msg__time {
+        color: var(--mj-text-muted);
+        font-size: 11px;
+      }
+
+      .mj-docs-thread-unread-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--mj-brand-primary);
+        flex-shrink: 0;
+      }
+
+      .mj-docs-thread-msg__body {
+        line-height: 1.5;
+        color: var(--mj-text-primary);
+      }
+
+      .mj-docs-agent-working-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        align-self: flex-start;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        color: var(--mj-brand-primary);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-subtle));
+        background: linear-gradient(
+          90deg,
+          color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 0%,
+          color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-bg-surface)) 50%,
+          color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 100%
+        );
+        background-size: 200% 100%;
+        animation: mjDocsShimmerMove 1.6s infinite linear;
+      }
+
+      .mj-docs-agent-working-pill i,
+      .mj-docs-agent-working-pill__sparkle {
+        font-size: 11px;
+        line-height: 1;
+        flex-shrink: 0;
+        margin-right: 1px;
+      }
+
+      @keyframes mjDocsShimmerMove {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+
+      .mj-docs-thread-reply {
+        padding-top: 8px;
+        border-top: 1px solid var(--mj-border-subtle);
       }
 
       .mj-docs-modal-backdrop {
@@ -6253,10 +7053,8 @@ interface DocsInlineToken {
       }
 
       .mj-docs-thread-reply {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-top: 8px;
+        display: block;
+        margin-top: 2px;
         padding-top: 8px;
         border-top: 1px solid var(--mj-border-subtle);
       }
@@ -6284,6 +7082,7 @@ export class MarkdownArtifactViewerComponent
   @ViewChild('moreMenuWrap') public MoreMenuWrap?: ElementRef<HTMLElement>;
   @ViewChild('moreMenuPanel') public MoreMenuPanel?: ElementRef<HTMLElement>;
   @ViewChild('exportDialog') public ExportDialogRef?: ElementRef<HTMLDialogElement>;
+  @ViewChild('docsNewCommentComposer') private docsNewCommentComposer?: CommentComposerComponent;
 
   /**
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
@@ -6373,6 +7172,18 @@ export class MarkdownArtifactViewerComponent
 
   public ShowOutlineRail = true;
   public ShowCommentsDrawer = false;
+  public ShowInlineRedlines = true;
+  public EditingRedlineSegmentID: string | null = null;
+  public HighlightedBlockID: string | null = null;
+  public HighlightedConversationID: string | null = null;
+  public HighlightedSuggestionID: string | null = null;
+  public WorkingAgentByConversationId = new Map<string, string>();
+  public IsTopComposerFocused = false;
+  private commentsDrawerUserExplicitlyClosed = false;
+  private readonly agentCompletionCleanups = new Map<string, () => void>();
+  private readonly expandedSuggestionHunkIds = new Set<string>();
+  private highlightPulseTimer: ReturnType<typeof setTimeout> | null = null;
+  private topComposerBlurTimer: ReturnType<typeof setTimeout> | null = null;
   public ShowFormattingRibbon = false;
   public ShowMoreToolsMenu = false;
   public ShowDesignPopover = false;
@@ -6890,6 +7701,69 @@ export class MarkdownArtifactViewerComponent
     return this.AnchoredThreads;
   }
 
+  public get IsCommentsRailVisible(): boolean {
+    if (this.ShowCommentsDrawer) {
+      return true;
+    }
+    if (this.commentsDrawerUserExplicitlyClosed) {
+      return false;
+    }
+    return this.OpenThreadsCount > 0 || this.PendingSuggestionsCount > 0;
+  }
+
+  public get MarginCardGroups(): DocsMarginCardGroup[] {
+    const groups: DocsMarginCardGroup[] = [];
+    const pairedSuggestionIds = new Set<string>();
+    const threads = this.FilteredThreads;
+
+    for (const thread of threads) {
+      const effectiveThreadAnchor = this.resolveEffectiveSegmentIdForThread(thread);
+      const matchingSuggestions = this.Suggestions.filter((sug) => {
+        if (pairedSuggestionIds.has(sug.SuggestionID)) {
+          return false;
+        }
+        const matchesFilter =
+          this.CommentFilter === 'all' ||
+          (this.CommentFilter === 'open' ? sug.Status === 'Pending' : sug.Status !== 'Pending');
+        if (!matchesFilter) {
+          return false;
+        }
+        const effectiveSugAnchor = this.resolveEffectiveSegmentIdForSuggestion(sug);
+        return (
+          sug.BlockID === thread.AnchorKey ||
+          (effectiveSugAnchor.length > 0 && effectiveSugAnchor === effectiveThreadAnchor) ||
+          this.suggestionMatchesThreadQuote(sug, thread)
+        );
+      });
+      for (const sug of matchingSuggestions) {
+        pairedSuggestionIds.add(sug.SuggestionID);
+      }
+      groups.push({
+        GroupKey: `thread:${thread.ConversationID}`,
+        AnchorKey: effectiveThreadAnchor,
+        Thread: thread,
+        Suggestions: matchingSuggestions,
+      });
+    }
+
+    const unmatchedSuggestions = this.Suggestions.filter(
+      (sug) =>
+        !pairedSuggestionIds.has(sug.SuggestionID) &&
+        (this.CommentFilter === 'all' ||
+          (this.CommentFilter === 'open' ? sug.Status === 'Pending' : sug.Status !== 'Pending')),
+    );
+    for (const sug of unmatchedSuggestions) {
+      groups.push({
+        GroupKey: `suggestion:${sug.SuggestionID}`,
+        AnchorKey: this.resolveEffectiveSegmentIdForSuggestion(sug),
+        Thread: null,
+        Suggestions: [sug],
+      });
+    }
+
+    return groups;
+  }
+
   public ngOnInit(): void {
     this.lastCheckedReadonly = this.readonly;
     this.isInitialized = true;
@@ -6947,6 +7821,12 @@ export class MarkdownArtifactViewerComponent
     this.editableSafeHtmlCache.clear();
     this.docLinkAccessFlushScheduled = false;
     this.clearPendingSocketSaveTimeout();
+    this.clearAgentCompletionWatchers();
+    this.clearHighlightPulseTimer();
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+      this.topComposerBlurTimer = null;
+    }
     this.detachTouchPointerListeners();
     this.touchMenuMonitor.Destroy();
     this.stopMoreMenuDocumentListeners();
@@ -7150,37 +8030,137 @@ export class MarkdownArtifactViewerComponent
   }
 
   /**
-   * Focuses and scrolls to a target block or heading when {@link NavigationAnchor} updates (`NW-6`).
+   * Focuses and scrolls to a target block/heading and opens/focuses the matching anchored thread
+   * or suggestion margin card when {@link NavigationAnchor} updates (`NW-6`).
    */
   protected override onNavigationAnchorChanged(anchor: ArtifactNavigationAnchor): void {
+    const wantsComments = Boolean(anchor.OpenComments || anchor.ConversationID || anchor.SuggestionID);
+    if (wantsComments) {
+      this.ShowCommentsDrawer = true;
+      this.commentsDrawerUserExplicitlyClosed = false;
+      if (anchor.ConversationID) {
+        const targetThread = this.AnchoredThreads.find((t) =>
+          UUIDsEqual(t.ConversationID, anchor.ConversationID),
+        );
+        if (targetThread && targetThread.Status === 'Resolved' && this.CommentFilter === 'open') {
+          this.CommentFilter = 'all';
+        }
+        this.HighlightedConversationID = anchor.ConversationID;
+      }
+      if (anchor.SuggestionID) {
+        const targetSug = this.Suggestions.find((s) => UUIDsEqual(s.SuggestionID, anchor.SuggestionID));
+        if (targetSug && targetSug.Status !== 'Pending' && this.CommentFilter === 'open') {
+          this.CommentFilter = 'all';
+        }
+        this.HighlightedSuggestionID = anchor.SuggestionID;
+      }
+    }
+
+    const resolvedBlockId = this.resolveNavigationBlockId(anchor);
+    if (resolvedBlockId) {
+      this.HighlightedBlockID = resolvedBlockId;
+      this.FocusSegmentByAnchorKey(resolvedBlockId);
+    } else if (anchor.Heading) {
+      const normalized = anchor.Heading.trim().toLowerCase();
+      const outlineMatch = this.OutlineItems.find(
+        (item) => item.Title.trim().toLowerCase() === normalized,
+      );
+      if (outlineMatch) {
+        this.HighlightedBlockID = outlineMatch.ID;
+        this.SelectOutlineItem(outlineMatch);
+      } else {
+        const segMatch = this.DocumentSegments.find(
+          (s) => (s.HeadingText ?? '').trim().toLowerCase() === normalized,
+        );
+        if (segMatch) {
+          this.HighlightedBlockID = segMatch.SegmentID;
+          this.FocusSegmentByAnchorKey(segMatch.SegmentID);
+        }
+      }
+    }
+
+    if (wantsComments || resolvedBlockId) {
+      this.scheduleHighlightPulseClear(anchor.HighlightMs);
+      this.scrollMarginCardIntoView(anchor.ConversationID ?? null, anchor.SuggestionID ?? null);
+    }
+    this.cdr.markForCheck();
+  }
+
+  private resolveNavigationBlockId(anchor: ArtifactNavigationAnchor): string | null {
     if (anchor.BlockID) {
       const targetSeg = this.DocumentSegments.find(
         (s) =>
           UUIDsEqual(s.Descriptor?.BlockID, anchor.BlockID) ||
           UUIDsEqual(s.SegmentID, anchor.BlockID),
       );
-      if (targetSeg) {
-        this.FocusSegmentByAnchorKey(targetSeg.SegmentID);
-        return;
-      }
-      this.FocusSegmentByAnchorKey(anchor.BlockID);
-      return;
+      return targetSeg?.SegmentID ?? anchor.BlockID;
     }
-    if (anchor.Heading) {
-      const normalized = anchor.Heading.trim().toLowerCase();
-      const outlineMatch = this.OutlineItems.find(
-        (item) => item.Title.trim().toLowerCase() === normalized,
-      );
-      if (outlineMatch) {
-        this.SelectOutlineItem(outlineMatch);
+    if (anchor.ConversationID) {
+      const thread = this.AnchoredThreads.find((t) => UUIDsEqual(t.ConversationID, anchor.ConversationID));
+      if (thread?.AnchorKey) {
+        return thread.AnchorKey;
+      }
+    }
+    if (anchor.SuggestionID) {
+      const sug = this.Suggestions.find((s) => UUIDsEqual(s.SuggestionID, anchor.SuggestionID));
+      if (sug?.BlockID) {
+        return sug.BlockID;
+      }
+    }
+    return null;
+  }
+
+  private scheduleHighlightPulseClear(highlightMs?: number): void {
+    this.clearHighlightPulseTimer();
+    const duration = highlightMs && highlightMs > 0 ? highlightMs : 2200; // 2.2s gentle pulse duration after deep-link scroll
+    this.highlightPulseTimer = setTimeout(() => {
+      this.highlightPulseTimer = null;
+      this.HighlightedBlockID = null;
+      this.HighlightedConversationID = null;
+      this.HighlightedSuggestionID = null;
+      this.cdr.markForCheck();
+    }, duration);
+  }
+
+  private clearHighlightPulseTimer(): void {
+    if (this.highlightPulseTimer !== null) {
+      clearTimeout(this.highlightPulseTimer);
+      this.highlightPulseTimer = null;
+    }
+  }
+
+  private clearAgentCompletionWatchers(): void {
+    for (const cleanup of this.agentCompletionCleanups.values()) {
+      cleanup();
+    }
+    this.agentCompletionCleanups.clear();
+    this.WorkingAgentByConversationId.clear();
+  }
+
+  private scrollMarginCardIntoView(conversationId: string | null, suggestionId: string | null): void {
+    const runScroll = (): void => {
+      const host = this.hostElement?.nativeElement;
+      if (!host) {
         return;
       }
-      const segMatch = this.DocumentSegments.find(
-        (s) => (s.HeadingText ?? '').trim().toLowerCase() === normalized,
-      );
-      if (segMatch) {
-        this.FocusSegmentByAnchorKey(segMatch.SegmentID);
+      if (conversationId) {
+        const cardEl = host.querySelector<HTMLElement>(`[data-conversation-id="${conversationId}"]`);
+        if (cardEl && typeof cardEl.scrollIntoView === 'function') {
+          cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
       }
+      if (suggestionId) {
+        const sugEl = host.querySelector<HTMLElement>(`[data-suggestion-id="${suggestionId}"]`);
+        if (sugEl && typeof sugEl.scrollIntoView === 'function') {
+          sugEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => runScroll());
+    } else {
+      setTimeout(() => runScroll(), 0);
     }
   }
 
@@ -7890,7 +8870,7 @@ export class MarkdownArtifactViewerComponent
         Category: 'collab',
         Order: 90,
         Visible: true,
-        Active: this.ShowCommentsDrawer,
+        Active: this.IsCommentsRailVisible,
         Badge: openThreads > 0 ? openThreads : undefined,
         TestId: 'toggle-comments-btn',
         MenuTestId: 'menu-toggle-comments-btn',
@@ -8184,8 +9164,354 @@ export class MarkdownArtifactViewerComponent
   }
 
   public ToggleCommentsDrawer(): void {
-    this.ShowCommentsDrawer = !this.ShowCommentsDrawer;
+    if (this.IsCommentsRailVisible) {
+      this.ShowCommentsDrawer = false;
+      this.commentsDrawerUserExplicitlyClosed = true;
+    } else {
+      this.ShowCommentsDrawer = true;
+      this.commentsDrawerUserExplicitlyClosed = false;
+    }
     this.cdr.markForCheck();
+  }
+
+  public CloseCommentsDrawer(): void {
+    this.ShowCommentsDrawer = false;
+    this.commentsDrawerUserExplicitlyClosed = true;
+    this.cdr.markForCheck();
+  }
+
+  public ToggleInlineRedlines(): void {
+    this.ShowInlineRedlines = !this.ShowInlineRedlines;
+    if (this.ShowInlineRedlines) {
+      this.EditingRedlineSegmentID = null;
+    }
+    this.cdr.markForCheck();
+  }
+
+  public get IsTopComposerCollapsed(): boolean {
+    return (
+      !this.IsTopComposerFocused &&
+      !this.NewCommentText.trim() &&
+      !this.SelectedAnchorQuote.trim()
+    );
+  }
+
+  public OnTopComposerFocusIn(): void {
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+      this.topComposerBlurTimer = null;
+    }
+    if (!this.IsTopComposerFocused) {
+      this.IsTopComposerFocused = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnTopComposerFocusOut(event: FocusEvent): void {
+    const container = event.currentTarget as HTMLElement | null;
+    const nextFocused = event.relatedTarget as Node | null;
+    if (container && nextFocused && container.contains(nextFocused)) {
+      return;
+    }
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+    }
+    this.topComposerBlurTimer = setTimeout(() => {
+      this.topComposerBlurTimer = null;
+      if (!this.isComponentDestroyed) {
+        this.IsTopComposerFocused = false;
+        this.cdr.markForCheck();
+      }
+    }, 120);
+  }
+
+  private normalizeMatchText(text: string): string {
+    return (text ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  private segmentMatchesNeedle(seg: DocumentRenderSegment, needle: string): boolean {
+    if (seg.Kind !== 'markdown' || !needle) {
+      return false;
+    }
+    if (seg.RawMarkdown.includes(needle)) {
+      return true;
+    }
+    const normalizedNeedle = this.normalizeMatchText(needle);
+    if (!normalizedNeedle) {
+      return false;
+    }
+    return this.normalizeMatchText(seg.RawMarkdown).includes(normalizedNeedle);
+  }
+
+  private findMatchingSegmentForText(
+    needle: string,
+    heading: string | undefined,
+    segments: DocumentRenderSegment[],
+  ): DocumentRenderSegment | undefined {
+    const trimmed = needle.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    if (heading) {
+      const targetHeading = heading.trim().toLowerCase();
+      const headingIdx = segments.findIndex(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === targetHeading,
+      );
+      if (headingIdx >= 0) {
+        const headingLevel = segments[headingIdx].HeadingLevel ?? 6;
+        for (let i = headingIdx; i < segments.length; i++) {
+          const seg = segments[i];
+          if (i > headingIdx && seg.HeadingLevel && seg.HeadingLevel <= headingLevel) {
+            break;
+          }
+          if (this.segmentMatchesNeedle(seg, trimmed)) {
+            return seg;
+          }
+        }
+      }
+    }
+    let best: DocumentRenderSegment | undefined;
+    for (const seg of segments) {
+      if (this.segmentMatchesNeedle(seg, trimmed)) {
+        if (!best || seg.RawMarkdown.length < best.RawMarkdown.length) {
+          best = seg;
+        }
+      }
+    }
+    return best;
+  }
+
+  private resolveEffectiveSegmentIdForSuggestion(sug: DocumentSuggestionItem): string {
+    const segments = this.DocumentSegments;
+    if (sug.BlockID && segments.some((s) => s.SegmentID === sug.BlockID)) {
+      return sug.BlockID;
+    }
+    const needle = (sug.OriginalMarkdown || sug.Quote || '').trim();
+    const match = this.findMatchingSegmentForText(needle, sug.Heading, segments);
+    return match ? match.SegmentID : sug.BlockID;
+  }
+
+  private resolveEffectiveSegmentIdForThread(thread: DocumentAnchoredThread): string {
+    const segments = this.DocumentSegments;
+    if (thread.AnchorKey && segments.some((s) => s.SegmentID === thread.AnchorKey)) {
+      return thread.AnchorKey;
+    }
+    const quote = (thread.QuotedText ?? '').trim();
+    if (quote) {
+      const match = this.findMatchingSegmentForText(quote, undefined, segments);
+      if (match) {
+        return match.SegmentID;
+      }
+    }
+    const label = (thread.AnchorLabel ?? '').trim().toLowerCase();
+    if (label) {
+      const headingMatch = segments.find(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === label,
+      );
+      if (headingMatch) {
+        return headingMatch.SegmentID;
+      }
+    }
+    return thread.AnchorKey;
+  }
+
+  private suggestionMatchesThreadQuote(
+    sug: DocumentSuggestionItem,
+    thread: DocumentAnchoredThread,
+  ): boolean {
+    const quote = this.normalizeMatchText(thread.QuotedText).toLowerCase();
+    if (quote.length < 4) {
+      return false;
+    }
+    const orig = this.normalizeMatchText(sug.OriginalMarkdown).toLowerCase();
+    const prop = this.normalizeMatchText(sug.ProposedMarkdown).toLowerCase();
+    return orig.includes(quote) || prop.includes(quote);
+  }
+
+  public GetPrimaryPendingSuggestionForBlock(blockId: string): DocumentSuggestionItem | null {
+    return (
+      this.Suggestions.find(
+        (s) => s.Status === 'Pending' && this.resolveEffectiveSegmentIdForSuggestion(s) === blockId,
+      ) ?? null
+    );
+  }
+
+  public GetInlineRedlineDisplayForSegment(
+    seg: DocumentRenderSegment,
+    sug: DocumentSuggestionItem,
+  ): DocsInlineRedlineDisplay {
+    const wordDiff = this.GetSuggestionWordDiff(sug);
+    const raw = seg.RawMarkdown ?? '';
+    const original = sug.OriginalMarkdown ?? '';
+    if (!raw || !original || raw === original) {
+      return { Prefix: '', Spans: wordDiff.Spans, Suffix: '' };
+    }
+    let idx = raw.indexOf(original);
+    let matchLen = original.length;
+    if (idx === -1) {
+      const trimmed = original.trim();
+      if (trimmed) {
+        idx = raw.indexOf(trimmed);
+        matchLen = trimmed.length;
+      }
+    }
+    if (idx === -1) {
+      return { Prefix: '', Spans: wordDiff.Spans, Suffix: '' };
+    }
+    return {
+      Prefix: raw.slice(0, idx),
+      Spans: wordDiff.Spans,
+      Suffix: raw.slice(idx + matchLen),
+    };
+  }
+
+  public HasPendingSuggestionForBlock(blockId: string): boolean {
+    return this.GetPrimaryPendingSuggestionForBlock(blockId) !== null;
+  }
+
+  public HasOpenThreadsForBlock(blockId: string): boolean {
+    return this.AnchoredThreads.some(
+      (t) => t.Status === 'Open' && this.resolveEffectiveSegmentIdForThread(t) === blockId,
+    );
+  }
+
+  public ShouldRenderInlineRedlineInBlock(seg: DocumentRenderSegment): boolean {
+    if (!this.ShowInlineRedlines || seg.Kind !== 'markdown') {
+      return false;
+    }
+    if (this.EditingRedlineSegmentID === seg.SegmentID) {
+      return false;
+    }
+    return this.GetPrimaryPendingSuggestionForBlock(seg.SegmentID) !== null;
+  }
+
+  public BeginEditingRedlineSegment(seg: DocumentRenderSegment, event?: Event): void {
+    if (event) {
+      event.stopPropagation();
+    }
+    if (!this.CanUserEdit || !this.CanEditSegment(seg)) {
+      return;
+    }
+    this.EditingRedlineSegmentID = seg.SegmentID;
+    if (this.ViewMode === 'preview') {
+      this.SetViewMode('edit', true);
+    }
+    this.cdr.markForCheck();
+    setTimeout(() => this.FocusEditableSegment(seg.SegmentID, 'start'), 0);
+  }
+
+  public FocusPairedMarginCard(blockId: string, suggestionId: string | null): void {
+    this.SelectedAnchorKey = blockId;
+    this.ShowCommentsDrawer = true;
+    this.commentsDrawerUserExplicitlyClosed = false;
+    const thread =
+      this.AnchoredThreads.find(
+        (t) => this.resolveEffectiveSegmentIdForThread(t) === blockId && t.Status === 'Open',
+      ) ?? this.AnchoredThreads.find((t) => this.resolveEffectiveSegmentIdForThread(t) === blockId);
+    if (thread) {
+      this.SelectedAnchorLabel = thread.AnchorLabel;
+      this.HighlightedConversationID = thread.ConversationID;
+    }
+    if (suggestionId) {
+      this.HighlightedSuggestionID = suggestionId;
+    }
+    this.scheduleHighlightPulseClear(1600);
+    this.scrollMarginCardIntoView(thread?.ConversationID ?? null, suggestionId);
+    this.cdr.markForCheck();
+  }
+
+  public GetSuggestionCardSummary(sug: DocumentSuggestionItem): ArtifactSuggestionCardSummary {
+    return BuildArtifactSuggestionCardSummary(sug.OriginalMarkdown, sug.ProposedMarkdown);
+  }
+
+  public IsSuggestionHunksExpanded(suggestionId: string): boolean {
+    return this.expandedSuggestionHunkIds.has(suggestionId);
+  }
+
+  public ToggleSuggestionHunksExpanded(suggestionId: string): void {
+    if (this.expandedSuggestionHunkIds.has(suggestionId)) {
+      this.expandedSuggestionHunkIds.delete(suggestionId);
+    } else {
+      this.expandedSuggestionHunkIds.add(suggestionId);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public GetWorkingAgentName(conversationId: string): string | null {
+    return this.WorkingAgentByConversationId.get(conversationId) ?? null;
+  }
+
+  public IsLatestUnreadAgentReply(thread: DocumentAnchoredThread, msgIdx: number): boolean {
+    if (thread.Status === 'Resolved' || thread.Messages.length === 0) {
+      return false;
+    }
+    return msgIdx === thread.Messages.length - 1 && thread.Messages[msgIdx].Role === 'Agent';
+  }
+
+  public GetRelativeTimestamp(isoTimestamp: string | null | undefined): string {
+    if (!isoTimestamp) {
+      return '';
+    }
+    const ms = Date.parse(isoTimestamp);
+    if (!Number.isFinite(ms)) {
+      return '';
+    }
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 45) {
+      return 'Now';
+    }
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+      return `${diffMin}m`;
+    }
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) {
+      return `${diffHr}h`;
+    }
+    const diffDay = Math.floor(diffHr / 24);
+    return `${diffDay}d`;
+  }
+
+  public SplitProseByOpenQuotes(text: string, blockId: string): DocsInlineRedlineSegmentPart[] {
+    if (!text) {
+      return [];
+    }
+    const quotes = this.AnchoredThreads
+      .filter(
+        (t) =>
+          this.resolveEffectiveSegmentIdForThread(t) === blockId &&
+          t.Status === 'Open' &&
+          t.QuotedText.trim().length > 0,
+      )
+      .map((t) => t.QuotedText.trim());
+    if (quotes.length === 0) {
+      return [{ Text: text, Highlighted: false }];
+    }
+    let parts: DocsInlineRedlineSegmentPart[] = [{ Text: text, Highlighted: false }];
+    for (const quote of quotes) {
+      const nextParts: DocsInlineRedlineSegmentPart[] = [];
+      for (const part of parts) {
+        if (part.Highlighted) {
+          nextParts.push(part);
+          continue;
+        }
+        let cursor = 0;
+        let idx = part.Text.indexOf(quote, cursor);
+        while (idx !== -1) {
+          if (idx > cursor) {
+            nextParts.push({ Text: part.Text.slice(cursor, idx), Highlighted: false });
+          }
+          nextParts.push({ Text: part.Text.slice(idx, idx + quote.length), Highlighted: true });
+          cursor = idx + quote.length;
+          idx = part.Text.indexOf(quote, cursor);
+        }
+        if (cursor < part.Text.length) {
+          nextParts.push({ Text: part.Text.slice(cursor), Highlighted: false });
+        }
+      }
+      parts = nextParts;
+    }
+    return parts;
   }
 
   public ToggleSlashMenu(): void {
@@ -13155,40 +14481,24 @@ export class MarkdownArtifactViewerComponent
     sug: DocumentSuggestionItem,
     segments: DocumentRenderSegment[],
   ): string {
-    if (sug.BlockID) {
+    if (sug.BlockID && segments.some((s) => s.SegmentID === sug.BlockID)) {
       return sug.BlockID;
     }
     const needle = (sug.OriginalMarkdown || sug.Quote || '').trim();
+    const matched = this.findMatchingSegmentForText(needle, sug.Heading, segments);
+    if (matched) {
+      return matched.SegmentID;
+    }
     if (sug.Heading) {
       const targetHeading = sug.Heading.trim().toLowerCase();
-      const headingIdx = segments.findIndex(
-        (s) =>
-          s.HeadingText &&
-          s.HeadingText.trim().toLowerCase() === targetHeading,
+      const headingSeg = segments.find(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === targetHeading,
       );
-      if (headingIdx >= 0) {
-        const headingLevel = segments[headingIdx].HeadingLevel ?? 6;
-        if (needle) {
-          for (let i = headingIdx; i < segments.length; i++) {
-            const seg = segments[i];
-            if (i > headingIdx && seg.HeadingLevel && seg.HeadingLevel <= headingLevel) {
-              break;
-            }
-            if (seg.RawMarkdown.includes(needle)) {
-              return seg.SegmentID;
-            }
-          }
-        }
-        return segments[headingIdx].SegmentID;
+      if (headingSeg) {
+        return headingSeg.SegmentID;
       }
     }
-    if (needle) {
-      const matchingSeg = segments.find((s) => s.RawMarkdown.includes(needle));
-      if (matchingSeg) {
-        return matchingSeg.SegmentID;
-      }
-    }
-    return '';
+    return sug.BlockID || '';
   }
 
   public get EffectiveAncestorArtifactIDs(): ReadonlySet<string> {
@@ -15195,7 +16505,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public GetSuggestionsForBlock(blockId: string): DocumentSuggestionItem[] {
-    return this.Suggestions.filter((s) => s.BlockID === blockId);
+    return this.Suggestions.filter((s) => this.resolveEffectiveSegmentIdForSuggestion(s) === blockId);
   }
 
   /**
@@ -15705,18 +17015,59 @@ export class MarkdownArtifactViewerComponent
           ? rawSelection.slice(0, 240)
           : '';
     this.ShowCommentsDrawer = true;
+    this.commentsDrawerUserExplicitlyClosed = false;
+    this.OnTopComposerFocusIn();
     if (this.session) {
       this.session.SetActiveBlock(seg.SegmentID);
     }
     this.cdr.markForCheck();
+    setTimeout(() => {
+      if (!this.isComponentDestroyed) {
+        this.focusNewCommentComposer();
+      }
+    }, 0);
+  }
+
+  private focusNewCommentComposer(): void {
+    if (typeof this.docsNewCommentComposer?.Focus === 'function') {
+      this.docsNewCommentComposer.Focus();
+      return;
+    }
+    if (typeof document !== 'undefined') {
+      const input = document.getElementById('docs-new-comment-input') as HTMLTextAreaElement | null;
+      input?.focus();
+    }
+  }
+
+  /**
+   * Handles submission from the new anchored comment `<mj-comment-composer>`.
+   */
+  public OnNewCommentComposerSubmitted(event: CommentComposerSubmitEvent): void {
+    this.NewCommentAgentMode = event.AgentMode;
+    this.NewCommentText = event.PlainText;
+    void this.PostAnchoredComment(event);
+  }
+
+  /**
+   * Handles submission from an inline thread reply `<mj-comment-composer>`.
+   */
+  public OnThreadComposerSubmitted(
+    thread: DocumentAnchoredThread,
+    event: CommentComposerSubmitEvent,
+  ): void {
+    thread.AgentMode = event.AgentMode;
+    void this.ReplyToAnchoredThread(thread, event.WireText, event);
   }
 
   /**
    * Posts a new anchored `DocBlock` comment thread (`MJ: Conversations` with `AnchorType='DocBlock'`,
    * `AnchorKey=<blockId>`) persisting only the user's real `Role = 'User'` comment to the server.
+   *
+   * Strictly separates `@User` mentions (handled server-side via `MJ: Notifications`) from
+   * `@Agent` mentions (dispatched fire-and-forget via `InvokeAgentInCommentThread`).
    */
-  public async PostAnchoredComment(): Promise<void> {
-    const message = this.NewCommentText.trim();
+  public async PostAnchoredComment(composerEvent?: CommentComposerSubmitEvent): Promise<void> {
+    const message = (composerEvent?.WireText ?? this.NewCommentText).trim();
     if (!message || this.IsPostingComment) {
       return;
     }
@@ -15725,7 +17076,8 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
     try {
       const user = this.getSafeCurrentUser();
-      const mentions = ExtractAnchoredCommentMentions(message);
+      const { userMentions, agentMentions, displayHandles, legacyPlainHandles } =
+        this.partitionCommentMentions(message, composerEvent);
       const selectedQuote = this.SelectedAnchorQuote.trim();
       const nowIso = new Date().toISOString();
       const newThread: DocumentAnchoredThread = {
@@ -15734,7 +17086,7 @@ export class MarkdownArtifactViewerComponent
         AnchorLabel: this.SelectedAnchorLabel,
         QuotedText: selectedQuote,
         Status: 'Open',
-        AgentMode: this.NewCommentAgentMode,
+        AgentMode: composerEvent?.AgentMode ?? this.NewCommentAgentMode,
         CreatedAt: nowIso,
         Messages: [
           {
@@ -15743,7 +17095,7 @@ export class MarkdownArtifactViewerComponent
             Role: 'User',
             Message: message,
             CreatedAt: nowIso,
-            Mentions: mentions,
+            Mentions: displayHandles,
           },
         ],
       };
@@ -15762,8 +17114,15 @@ export class MarkdownArtifactViewerComponent
       this.StatusBannerMessage = 'Posted anchored comment.';
       this.cdr.markForCheck();
 
-      if (artifactId && mentions.length > 0) {
-        await this.dispatchThreadMention(newThread, mentions[0], message, selectedQuote || undefined);
+      if (artifactId) {
+        await this.dispatchSeparatedCommentMentions(
+          newThread,
+          message,
+          selectedQuote || undefined,
+          userMentions,
+          agentMentions,
+          legacyPlainHandles,
+        );
       }
     } finally {
       this.IsPostingComment = false;
@@ -15782,12 +17141,16 @@ export class MarkdownArtifactViewerComponent
   public async ReplyToAnchoredThread(
     thread: DocumentAnchoredThread,
     explicitText?: string,
+    composerEvent?: CommentComposerSubmitEvent,
   ): Promise<void> {
     const convId = thread.ConversationID;
     if (!convId || this.ReplyingThreadIds.has(convId)) {
       return;
     }
-    const rawDraft = explicitText !== undefined ? explicitText : this.GetThreadReplyDraft(convId);
+    const rawDraft =
+      composerEvent?.WireText ?? (explicitText !== undefined ? explicitText : this.GetThreadReplyDraft(convId));
+    const plainDraft =
+      composerEvent?.PlainText ?? FormatCommentMentionsPlainText(rawDraft);
     const message = rawDraft.trim();
     if (!message) {
       return;
@@ -15795,7 +17158,8 @@ export class MarkdownArtifactViewerComponent
 
     const user = this.getSafeCurrentUser();
     const provider = this.getSafeProvider();
-    const mentions = ExtractAnchoredCommentMentions(message);
+    const { userMentions, agentMentions, displayHandles, legacyPlainHandles } =
+      this.partitionCommentMentions(message, composerEvent);
     const nowIso = new Date().toISOString();
     let detailId = this.nextUniqueId('msg');
 
@@ -15814,7 +17178,7 @@ export class MarkdownArtifactViewerComponent
         detail.Message = message;
         const ok = await detail.Save();
         if (!ok) {
-          this.threadReplyDrafts.set(convId, rawDraft);
+          this.threadReplyDrafts.set(convId, plainDraft);
           const msg = detail.LatestResult?.Message || 'Failed to save thread reply.';
           LogError(msg);
           this.notifyError(msg);
@@ -15831,22 +17195,180 @@ export class MarkdownArtifactViewerComponent
         Role: 'User',
         Message: message,
         CreatedAt: nowIso,
-        Mentions: mentions,
+        Mentions: displayHandles,
       });
       this.StatusBannerMessage = 'Replied to comment thread.';
       this.cdr.markForCheck();
 
-      if (artifactId && mentions.length > 0) {
-        await this.dispatchThreadMention(thread, mentions[0], message, thread.QuotedText || undefined);
+      if (artifactId) {
+        await this.dispatchSeparatedCommentMentions(
+          thread,
+          message,
+          thread.QuotedText || undefined,
+          userMentions,
+          agentMentions,
+          legacyPlainHandles,
+        );
       }
     } catch (err) {
-      this.threadReplyDrafts.set(convId, rawDraft);
+      this.threadReplyDrafts.set(convId, plainDraft);
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to post thread reply.');
     } finally {
       this.ReplyingThreadIds.delete(convId);
       this.cdr.markForCheck();
     }
+  }
+
+  private partitionCommentMentions(
+    message: string,
+    composerEvent?: CommentComposerSubmitEvent,
+  ): {
+    userMentions: CommentMentionItem[];
+    agentMentions: CommentMentionItem[];
+    displayHandles: string[];
+    legacyPlainHandles: string[];
+  } {
+    const parsed = ExtractCommentMentionsByType(message);
+    const userMentions = composerEvent?.UserMentions ?? parsed.UserMentions;
+    const agentMentions = composerEvent?.AgentMentions ?? parsed.AgentMentions;
+    const hasStructuredWireMentions = userMentions.length > 0 || agentMentions.length > 0;
+
+    if (hasStructuredWireMentions) {
+      const displayHandles = [...agentMentions, ...userMentions].map((m) => m.Name);
+      return { userMentions, agentMentions, displayHandles, legacyPlainHandles: [] };
+    }
+
+    const legacyPlainHandles = ExtractAnchoredCommentMentions(FormatCommentMentionsPlainText(message));
+    return {
+      userMentions: [],
+      agentMentions: [],
+      displayHandles: legacyPlainHandles,
+      legacyPlainHandles,
+    };
+  }
+
+  private async dispatchSeparatedCommentMentions(
+    thread: DocumentAnchoredThread,
+    message: string,
+    quotedText: string | undefined,
+    userMentions: CommentMentionItem[],
+    agentMentions: CommentMentionItem[],
+    legacyPlainHandles: string[],
+  ): Promise<void> {
+    // @User mentions are delivered server-side via MJConversationDetailEntityServer -> MJ: Notifications.
+    // Never pass @User mentions to the agent resolver.
+    if (agentMentions.length > 0) {
+      for (const agent of agentMentions) {
+        await this.invokeAgentMentionInThread(thread, agent, message, quotedText);
+      }
+      return;
+    }
+    if (userMentions.length > 0) {
+      return;
+    }
+    if (legacyPlainHandles.length > 0) {
+      const syntheticAgent: CommentMentionItem = {
+        Type: 'agent',
+        ID: '',
+        Name: legacyPlainHandles[0],
+      };
+      await this.invokeAgentMentionInThread(thread, syntheticAgent, message, quotedText);
+    }
+  }
+
+  private async invokeAgentMentionInThread(
+    thread: DocumentAnchoredThread,
+    agent: CommentMentionItem,
+    message: string,
+    quotedText?: string,
+  ): Promise<void> {
+    const artifactId = this.artifactVersion?.ArtifactID;
+    if (!artifactId) {
+      return;
+    }
+    const provider = this.getSafeProvider();
+    if (typeof this.collabService.InvokeAgentInCommentThread !== 'function') {
+      await this.dispatchThreadMention(thread, agent.Name, message, quotedText);
+      return;
+    }
+
+    const result = await this.collabService.InvokeAgentInCommentThread(
+      {
+        ConversationID: thread.ConversationID,
+        CommentBody: message,
+        AgentID: agent.ID || undefined,
+        AgentHandle: agent.Name,
+        AgentMode: thread.AgentMode,
+        LinkedEntityName: 'MJ: Artifacts',
+        LinkedRecordID: artifactId,
+        AnchorType: 'DocBlock',
+        AnchorKey: thread.AnchorKey,
+        QuotedText: quotedText,
+      },
+      provider,
+    );
+    if (this.isComponentDestroyed) {
+      return;
+    }
+
+    if (!result.HandledByServer) {
+      await this.dispatchThreadMention(thread, agent.Name, message, quotedText);
+      return;
+    }
+
+    if (!result.Success || !result.SessionID) {
+      const errStatus =
+        result.ErrorMessage || `Failed to run @${agent.Name} in ${thread.AgentMode} mode.`;
+      this.notifyError(errStatus);
+      this.StatusBannerMessage = errStatus;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const displayName = result.AgentName || agent.Name;
+    this.WorkingAgentByConversationId.set(thread.ConversationID, displayName);
+    this.cdr.markForCheck();
+    this.subscribeThreadAgentCompletion(thread.ConversationID, result.SessionID, displayName);
+  }
+
+  private subscribeThreadAgentCompletion(
+    conversationId: string,
+    sessionId: string,
+    agentName: string,
+  ): void {
+    const previousCleanup = this.agentCompletionCleanups.get(conversationId);
+    if (previousCleanup) {
+      previousCleanup();
+      this.agentCompletionCleanups.delete(conversationId);
+    }
+
+    const cleanup = SubscribeCommentAgentCompletion({
+      SessionID: sessionId,
+      Provider: this.ProviderToUse,
+      OnComplete: (event: CommentAgentCompletionEvent) => {
+        this.agentCompletionCleanups.delete(conversationId);
+        this.WorkingAgentByConversationId.delete(conversationId);
+        if (this.isComponentDestroyed) {
+          return;
+        }
+        if (!event.Success && event.ErrorMessage) {
+          this.notifyError(event.ErrorMessage);
+          this.StatusBannerMessage = event.ErrorMessage;
+        } else {
+          this.StatusBannerMessage = `${agentName} finished updating the thread.`;
+        }
+        const artifactId = this.artifactVersion?.ArtifactID;
+        const user = this.getSafeCurrentUser();
+        const provider = this.getSafeProvider();
+        if (artifactId && user && provider) {
+          void this.hydrateAnchoredThreadsFromServer(artifactId, user, provider, this.sessionInitGeneration);
+        }
+        this.syncSuggestionsFromSession();
+        this.cdr.markForCheck();
+      },
+    });
+    this.agentCompletionCleanups.set(conversationId, cleanup);
   }
 
   private async dispatchThreadMention(
@@ -15939,12 +17461,7 @@ export class MarkdownArtifactViewerComponent
       if (!loaded) {
         return;
       }
-      conv.AnchorMetadata = JSON.stringify({
-        label: thread.AnchorLabel,
-        quote: thread.QuotedText,
-        agentMode: thread.AgentMode,
-        status: thread.Status,
-      });
+      ApplyThreadResolvedState(conv, thread.Status === 'Resolved');
       const ok = await conv.Save();
       if (!ok) {
         thread.Status = previousStatus;
@@ -15962,10 +17479,22 @@ export class MarkdownArtifactViewerComponent
   }
 
   public GetThreadCountForAnchor(anchorKey: string): number {
-    return this.AnchoredThreads.filter((t) => t.AnchorKey === anchorKey && t.Status === 'Open').length;
+    return this.AnchoredThreads.filter(
+      (t) => this.resolveEffectiveSegmentIdForThread(t) === anchorKey && t.Status === 'Open',
+    ).length;
   }
 
   public FocusAnchorBlock(anchorKey: string): void {
+    const matchedThread = this.AnchoredThreads.find((t) => t.AnchorKey === anchorKey);
+    if (matchedThread) {
+      this.FocusSegmentByAnchorKey(this.resolveEffectiveSegmentIdForThread(matchedThread));
+      return;
+    }
+    const matchedSug = this.Suggestions.find((s) => s.BlockID === anchorKey);
+    if (matchedSug) {
+      this.FocusSegmentByAnchorKey(this.resolveEffectiveSegmentIdForSuggestion(matchedSug));
+      return;
+    }
     this.FocusSegmentByAnchorKey(anchorKey);
   }
 
@@ -17364,6 +18893,8 @@ export class MarkdownArtifactViewerComponent
         AnchorType?: MJConversationEntity['AnchorType'];
         AnchorKey?: string | null;
         AnchorMetadata?: string | null;
+        IsResolved?: boolean | null;
+        IsArchived?: boolean | null;
         __mj_CreatedAt?: string;
       }>(
         {
@@ -17396,27 +18927,21 @@ export class MarkdownArtifactViewerComponent
       }
 
       const convIds = convRows.filter((c) => Boolean(c.ID)).map((c) => `'${EscapeSQLString(c.ID)}'`);
-      const detailsByConv = new Map<
-        string,
-        Array<{
-          ID: string;
-          ConversationID: string;
-          User?: string | null;
-          Role: string;
-          Message: string;
-          __mj_CreatedAt?: string;
-        }>
-      >();
+      type HydratedDetailRow = {
+        ID: string;
+        ConversationID: string;
+        User?: string | null;
+        AgentID?: string | null;
+        Agent?: string | null;
+        Role: string;
+        Message: string;
+        __mj_CreatedAt?: string;
+      };
+      const detailsByConv = new Map<string, HydratedDetailRow[]>();
+      let allDetailRows: HydratedDetailRow[] = [];
 
       if (convIds.length > 0) {
-        const detailRes = await rv.RunView<{
-          ID: string;
-          ConversationID: string;
-          User?: string | null;
-          Role: string;
-          Message: string;
-          __mj_CreatedAt?: string;
-        }>(
+        const detailRes = await rv.RunView<HydratedDetailRow>(
           {
             EntityName: 'MJ: Conversation Details',
             ExtraFilter: `ConversationID IN (${convIds.join(',')})`,
@@ -17429,38 +18954,55 @@ export class MarkdownArtifactViewerComponent
         if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
           return;
         }
-        for (const d of detailRes.Results ?? []) {
+        allDetailRows = detailRes.Results ?? [];
+        for (const d of allDetailRows) {
           const list = detailsByConv.get(d.ConversationID) ?? [];
           list.push(d);
           detailsByConv.set(d.ConversationID, list);
         }
       }
 
+      const agentNameById = await this.resolveAgentNamesForHydratedDetails(
+        allDetailRows,
+        rv,
+        user,
+      );
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+
       this.AnchoredThreads = convRows.map((c) => {
-        const meta = c.AnchorMetadata
-          ? (SafeJSONParse<{
-              label?: string;
-              quote?: string;
-              agentMode?: 'suggest' | 'edit' | 'comment';
-              status?: 'Open' | 'Resolved';
-            }>(c.AnchorMetadata) ?? {})
-          : {};
-        const msgs = (detailsByConv.get(c.ID) ?? []).map((d) => ({
+        const meta = ParseAnchorMetadataRecord(c.AnchorMetadata);
+        const label = typeof meta['label'] === 'string' ? meta['label'] : '';
+        const quote = typeof meta['quote'] === 'string' ? meta['quote'] : '';
+        const rawMode = meta['agentMode'];
+        const agentMode: CommentAgentMode =
+          rawMode === 'edit' ? 'edit' : rawMode === 'comment' ? 'comment' : 'suggest';
+        const isResolved = ReadThreadResolvedState(
+          { IsResolved: Boolean(c.IsResolved), IsArchived: Boolean(c.IsArchived) },
+          meta,
+        );
+        const convDetails = detailsByConv.get(c.ID) ?? [];
+        const anchorKey = c.AnchorKey || 'doc-root';
+        const msgs = convDetails.map((d) => ({
           DetailID: d.ID,
-          UserName: d.Role === 'AI' ? 'AI Assistant' : d.User || 'Unknown User',
+          UserName:
+            d.Role === 'AI'
+              ? this.resolveHydratedAgentDisplayName(d, convDetails, agentNameById, anchorKey, quote)
+              : d.User || 'Unknown User',
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt ?? new Date().toISOString(),
-          Mentions: ExtractAnchoredCommentMentions(d.Message ?? ''),
+          Mentions: ExtractAnchoredCommentMentions(FormatCommentMentionsPlainText(d.Message ?? '')),
         }));
 
         return {
           ConversationID: c.ID,
-          AnchorKey: c.AnchorKey || 'doc-root',
-          AnchorLabel: meta.label || c.Name.replace(/^DocComment:\s*/i, '') || c.AnchorKey || 'Document Block',
-          QuotedText: meta.quote || '',
-          Status: meta.status === 'Resolved' ? 'Resolved' : 'Open',
-          AgentMode: meta.agentMode === 'edit' ? 'edit' : meta.agentMode === 'comment' ? 'comment' : 'suggest',
+          AnchorKey: anchorKey,
+          AnchorLabel: label || c.Name.replace(/^DocComment:\s*/i, '') || c.AnchorKey || 'Document Block',
+          QuotedText: quote,
+          Status: isResolved ? 'Resolved' : 'Open',
+          AgentMode: agentMode,
           CreatedAt: c.__mj_CreatedAt ?? new Date().toISOString(),
           Messages: msgs,
         };
@@ -17469,6 +19011,87 @@ export class MarkdownArtifactViewerComponent
     } catch (err) {
       LogError(err);
     }
+  }
+
+  private async resolveAgentNamesForHydratedDetails(
+    details: Array<{ Role: string; Agent?: string | null; AgentID?: string | null }>,
+    rv: RunView,
+    user: NonNullable<ReturnType<MarkdownArtifactViewerComponent['getSafeCurrentUser']>>,
+  ): Promise<UUIDMap<string>> {
+    const agentNameById = new UUIDMap<string>();
+    const missingById = new UUIDMap<string>();
+    for (const d of details) {
+      if (d.Role === 'AI' && !d.Agent?.trim() && d.AgentID && IsValidUUID(d.AgentID) && !agentNameById.Has(d.AgentID)) {
+        missingById.Set(d.AgentID, d.AgentID);
+      }
+    }
+    const missingIds = [...missingById.Values()];
+    if (missingIds.length === 0) {
+      return agentNameById;
+    }
+    try {
+      const idFilter = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+      const agentRes = await rv.RunView<{ ID: string; Name: string }>(
+        {
+          EntityName: 'MJ: AI Agents',
+          Fields: ['ID', 'Name'],
+          ExtraFilter: `ID IN (${idFilter})`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (agentRes.Success) {
+        for (const row of agentRes.Results ?? []) {
+          if (row.ID && row.Name?.trim()) {
+            agentNameById.Set(row.ID, row.Name.trim());
+          }
+        }
+      }
+    } catch {
+      // Fall back to mention handle / suggestion author when agent lookup is unavailable
+    }
+    return agentNameById;
+  }
+
+  private resolveHydratedAgentDisplayName(
+    detail: { Agent?: string | null; AgentID?: string | null },
+    convDetails: Array<{ Role: string; Message: string }>,
+    agentNameById: UUIDMap<string>,
+    anchorKey: string,
+    quote: string,
+  ): string {
+    const directAgent = detail.Agent?.trim();
+    if (directAgent) {
+      return directAgent;
+    }
+    if (detail.AgentID) {
+      const lookedUp = agentNameById.Get(detail.AgentID);
+      if (lookedUp) {
+        return lookedUp;
+      }
+    }
+    for (const msg of convDetails) {
+      if (msg.Role === 'User' && msg.Message) {
+        const { AgentMentions } = ExtractCommentMentionsByType(msg.Message);
+        const firstStructured = AgentMentions[0]?.Name?.trim();
+        if (firstStructured) {
+          return firstStructured;
+        }
+      }
+    }
+    const normalizedQuote = this.normalizeMatchText(quote).toLowerCase();
+    const matchedSuggestion = this.Suggestions.find(
+      (s) =>
+        s.AuthorName?.trim() &&
+        (s.BlockID === anchorKey ||
+          (normalizedQuote.length >= 4 &&
+            (this.normalizeMatchText(s.OriginalMarkdown).toLowerCase().includes(normalizedQuote) ||
+              this.normalizeMatchText(s.ProposedMarkdown).toLowerCase().includes(normalizedQuote)))),
+    );
+    if (matchedSuggestion?.AuthorName?.trim()) {
+      return matchedSuggestion.AuthorName.trim();
+    }
+    return 'AI Assistant';
   }
 
   private async persistAnchoredThreadToServer(thread: DocumentAnchoredThread): Promise<boolean> {
@@ -17495,6 +19118,7 @@ export class MarkdownArtifactViewerComponent
       conv.LinkedRecordID = artifactId;
       conv.AnchorType = 'DocBlock';
       conv.AnchorKey = thread.AnchorKey;
+      conv.IsResolved = thread.Status === 'Resolved';
       conv.AnchorMetadata = JSON.stringify({
         label: thread.AnchorLabel,
         quote: thread.QuotedText,

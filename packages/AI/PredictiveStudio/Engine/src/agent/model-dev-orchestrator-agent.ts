@@ -28,7 +28,10 @@
  */
 import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EntityFieldTSType, LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { BaseAgent } from '@memberjunction/ai-agents';
+import { BaseAgent, RenderMetadataPromptTemplate } from '@memberjunction/ai-agents';
+
+/** Seeded `MJ: AI Prompts` name for the Goal Analyst task request framing. */
+export const GOAL_ANALYST_REQUEST_PROMPT_NAME = 'Predictive Studio - Goal Analyst Request';
 import type { ChatMessage } from '@memberjunction/ai';
 import type {
   AgentConfiguration, BaseAgentNextStep, ExecuteAgentParams, MJAIAgentEntityExtended, SecondaryScopeConfig, SecondaryScopeValue,
@@ -1103,9 +1106,12 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const request = this.personRequestOf(params);
     if (!request) return null;
     this.goalAnalystConsulted = true;
+    const message =
+      RenderMetadataPromptTemplate(GOAL_ANALYST_REQUEST_PROMPT_NAME, { personRequest: request }) ??
+      AgentControlPath.GoalAnalystRequest(request);
     const step = this.codeStep<P>({
       step: 'Sub-Agent', terminate: false,
-      subAgent: { name: GOAL_ANALYST, message: AgentControlPath.GoalAnalystRequest(request), terminateAfter: false },
+      subAgent: { name: GOAL_ANALYST, message, terminateAfter: false },
       previousPayload: decided.newPayload ?? decided.previousPayload,
     }, payload);
     return this.withCatalog<P>(payload, step, step);

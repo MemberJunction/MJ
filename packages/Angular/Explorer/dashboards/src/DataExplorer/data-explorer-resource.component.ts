@@ -185,7 +185,7 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
 
         // Extract configuration options
         this.EntityFilter = config['entityFilter'] as DataExplorerFilter || null;
-        this.ContextName = config['appName'] as string || null;
+        this.ContextName = this.resolveAppDisplayName(config['appName'] as string | undefined);
         this.ContextIcon = config['appIcon'] as string || null;
 
         // Build initial query params: start with workspace-saved params, then let
@@ -239,6 +239,23 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
                 this.NotifyLoadComplete();
             }
         }, 0);
+    }
+
+    /**
+     * Normalizes an application name or URL route slug (e.g. `data-explorer`) from tab
+     * configuration into the application's human-readable `Name` (e.g. `Data Explorer`).
+     */
+    private resolveAppDisplayName(rawName: string | undefined): string | null {
+        const trimmed = rawName?.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const lowered = trimmed.toLowerCase();
+        const apps = this.ProviderToUse?.Applications ?? [];
+        const matched = apps.find(
+            a => a.Path?.trim().toLowerCase() === lowered || a.Name?.trim().toLowerCase() === lowered
+        );
+        return matched?.Name || trimmed;
     }
 
     // ========================================

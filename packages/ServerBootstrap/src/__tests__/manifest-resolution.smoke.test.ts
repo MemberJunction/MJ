@@ -19,10 +19,12 @@
  * dependency tree) and is the closest unit-tier analog to the integration tier's
  * class-resolution bundle (CR1–CR5), which covers the DB-driven half of the same seam.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { MJGlobal } from '@memberjunction/global';
+import { BaseEntity } from '@memberjunction/core';
+import { BaseCommunicationProvider, ProcessedMessage } from '@memberjunction/communication-types';
 import { ElevenLabsRealtime } from '@memberjunction/ai-elevenlabs';
 import { GeminiRealtime } from '@memberjunction/ai-gemini';
 import { InworldRealtime } from '@memberjunction/ai-inworld';
@@ -86,6 +88,53 @@ describe('class-registration manifest (real generated module)', () => {
         expect(manifestSource).not.toContain('GraphTestListEntity');
         expect(manifestSource).not.toContain('@memberjunction/integration-test-suite');
         expect(manifestSource).not.toMatch(/__tests__|__mocks__|\.(?:test|spec)\b/);
+    });
+
+    it('registers ExpoPushProvider (Expo Push) and MJUserPushDeviceEntity and dispatches via fetch boundary', async () => {
+        const provider = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationProvider>(
+            BaseCommunicationProvider,
+            'Expo Push'
+        );
+        expect(provider).toBeTruthy();
+        expect(provider?.constructor.name).toBe('ExpoPushProvider');
+
+        const pushDeviceRegistration = MJGlobal.Instance.ClassFactory.GetRegistration(
+            BaseEntity,
+            'MJ: User Push Devices'
+        );
+        expect(pushDeviceRegistration).toBeTruthy();
+        expect(pushDeviceRegistration?.SubClass?.name).toBe('MJUserPushDeviceEntity');
+
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            json: async () => ({ data: { status: 'ok', id: 'ticket-smoke-1' } }),
+            text: async () => '',
+        } as unknown as Response);
+
+        try {
+            const message = new ProcessedMessage();
+            message.To = 'ExponentPushToken[smoke-test-token]';
+            message.Subject = 'Smoke Title';
+            message.Body = 'Smoke Body';
+            message.ProcessedSubject = 'Smoke Title';
+            message.ProcessedBody = 'Smoke Body';
+            message.ContextData = { pushData: { notificationType: 'Agent Completion' } };
+
+            const result = await provider!.SendSingleMessage(message);
+            expect(result.Success).toBe(true);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            const [, init] = fetchSpy.mock.calls[0];
+            expect(JSON.parse(String(init?.body))).toEqual({
+                to: 'ExponentPushToken[smoke-test-token]',
+                title: 'Smoke Title',
+                body: 'Smoke Body',
+                data: { notificationType: 'Agent Completion' },
+            });
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 });
 

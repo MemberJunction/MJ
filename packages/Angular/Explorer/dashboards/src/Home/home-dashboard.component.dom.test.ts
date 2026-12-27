@@ -38,6 +38,7 @@ import {
   DashboardPropertiesDialogComponent,
   PropertyDefaultEditorComponent,
   ResolveLayeredCardGridLayout,
+  WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
@@ -924,6 +925,7 @@ describe('HomeDashboardComponent (DOM)', () => {
         DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
+        WidgetNamespaceBrowserComponent,
       ],
       declarations: [
         HomeDashboardComponent,
@@ -3195,7 +3197,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 
@@ -3233,7 +3234,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
       expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
       expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
@@ -3370,7 +3370,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 

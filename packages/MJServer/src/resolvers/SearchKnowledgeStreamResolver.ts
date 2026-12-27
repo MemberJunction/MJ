@@ -142,6 +142,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
         const streamID = uuidv4();
         const startTime = Date.now();
         try {
+            await this.CheckAPIKeyScopeAuthorization('search:execute', '*', userPayload);
             const currentUser = this.GetUserFromPayload(userPayload);
             if (!currentUser) {
                 return { Success: false, StreamID: streamID, ErrorMessage: 'Unable to determine current user' };

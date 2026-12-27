@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, RunViewParams } from '@memberjunction/core';
 import type { EntityInfo } from '@memberjunction/core';
 import type { BaseEntity } from '@memberjunction/core';
 import type { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterDataLoadEventArgs } from '@memberjunction/ng-entity-viewer';
-import { renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
+import { CreateFakeProvider, renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
 import { ExplorerEntityDataGridComponent } from './explorer-entity-data-grid.component';
 import { RELATED_GRID_HSCROLLBAR_PX, RelatedGridHeightPx } from './related-grid-height';
 import { FormRecordRefreshCoordinator } from './form-record-refresh.coordinator';
@@ -20,6 +20,7 @@ import { FormRecordRefreshCoordinator } from './form-record-refresh.coordinator'
 
 @Component({ standalone: true, selector: 'mj-entity-data-grid', template: '' })
 class StubInnerGrid {
+  @Input() Provider: IMetadataProvider | null = null;
   @Input() Params: RunViewParams | null = null;
   @Input() NewRecordValues: Record<string, unknown> = {};
   @Input() AllowLoad = false;
@@ -58,8 +59,10 @@ const inner = (f: ReturnType<typeof render>) => f.debugElement.query(By.directiv
 
 describe('ExplorerEntityDataGridComponent (DOM)', () => {
   it('forwards inputs to the inner grid and pins AllowColumnToggle off', () => {
-    const f = render({ ShowToolbar: true, SelectionMode: 'multiple' });
+    const provider = CreateFakeProvider();
+    const f = render({ Provider: provider, ShowToolbar: true, SelectionMode: 'multiple' });
     const g = inner(f);
+    expect(g.Provider).toBe(provider);
     expect(g.Params).toBe(PARAMS);
     expect(g.ShowToolbar).toBe(true);
     expect(g.ShowSearch).toBe(true);

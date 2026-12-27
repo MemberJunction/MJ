@@ -27,7 +27,7 @@ function thinkingLevel(params: RealtimeSessionParams): string {
     const profile = ResolveGeminiLiveProfile(params.Model);
     const result = ResolveGeminiThinkingLevel(typeof requested === 'string' ? requested : undefined, profile);
     if (result.Warning) console.warn('[Gemini Duplex] ' + result.Warning);
-    return result.Level ?? 'medium';
+    return result.Level ?? profile.DefaultThinkingLevel ?? 'low';
 }
 
 /** Deliberate allowlist. Bidi generation config, VAD, response scheduling and history_config are invalid here. */

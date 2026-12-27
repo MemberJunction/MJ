@@ -4,7 +4,8 @@ import { FrozenViewProjection } from './frozenViewProjection';
 import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { PickPreferredEntityDocument, type EntityDocumentCandidate } from "./entityDocumentSelection";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, MarkClientSafeRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
@@ -38,6 +39,7 @@ import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { ComputeRunQueryRLSScopeKey, RLSSessionContext } from "./rlsSessionIdentity";
+import { AgentExecutionContext } from "./agentExecutionContext";
 
 
 
@@ -3020,8 +3022,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * this (calling `super`) to fold in additional per-call scope such as async-local tenant state.
      */
     protected ComputeRunViewDedupContextScope(contextUser?: UserInfo): string | null {
-        if (!contextUser) return '';
         const segments: string[] = [];
+
+        const activeAgent = AgentExecutionContext.Instance.GetCurrent();
+        if (activeAgent?.AgentID) {
+            segments.push(`agent:${ProviderBase.normalizeDedupScalarString(activeAgent.AgentID)}`);
+        }
+
+        if (!contextUser) return segments.join('|');
 
         if (contextUser.TenantContext) {
             const scalarEntries: string[] = [];
@@ -3098,6 +3106,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 .sort()
                 .join(',');
             segments.push(`mla:1:${roles}`);
+        }
+
+        if (contextUser.ImpersonationContext) {
+            const imp = contextUser.ImpersonationContext;
+            const actorKey = imp.ActorUserID ? NormalizeUUID(imp.ActorUserID) : 'legacy';
+            const scopeMode = imp.ScopeMode ?? 'target';
+            segments.push(`imp:${actorKey}:${scopeMode}`);
         }
 
         return segments.join('|');
@@ -3359,7 +3374,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Caller supplies an explicit ID override; otherwise we filter for an
      * Active EntityDocument joined to the 'Search' type via the denormalized
      * `Type` column on `vwEntityDocuments` (avoids a SQL subquery and keeps
-     * this metadata-layer code provider-agnostic).
+     * this metadata-layer code provider-agnostic). An entity can have more than one;
+     * {@link PickPreferredEntityDocument} decides, not the order the database returns rows in.
      *
      * Returns just the EntityDocument PK and its AIModelID; concrete semantic-pass
      * implementations look up the model from `AIEngine` to recover the driver
@@ -3375,19 +3391,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const filter = explicitId
             ? `ID='${explicitId.replace(/'/g, "''")}'`
             : `EntityID='${entityID.replace(/'/g, "''")}' AND Status='Active' AND Type='Search'`;
-        const r = await this.RunView<{
-            ID: string;
-            AIModelID: string | null;
-        }>({
+        const r = await this.RunView<EntityDocumentCandidate & { AIModelID: string | null }>({
             EntityName: 'MJ: Entity Documents',
             ExtraFilter: filter,
+            Fields: ['ID', 'AIModelID', 'VectorIndexID', '__mj_CreatedAt'],
             ResultType: 'simple',
-            MaxRows: 1,
             SkipTotalRowCount: true,
         }, contextUser);
 
-        if (!r.Success || (r.Results?.length ?? 0) === 0) return null;
-        const row = r.Results![0];
+        if (!r.Success) {
+            LogError(`SearchEntity: could not load the Entity Document for entity ${entityID}: ${r.ErrorMessage}`);
+            return null;
+        }
+        const row = PickPreferredEntityDocument(r.Results ?? []);
+        if (!row) return null;
         return {
             id: row.ID,
             aiModelId: row.AIModelID ?? null,
@@ -3684,7 +3701,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 user.IsMagicLinkAnonymous === true ||
                 user.WidgetGuestContext ||
                 user.TenantContext ||
-                user.SupportAccessScope)
+                user.SupportAccessScope ||
+                user.ImpersonationContext)
         );
     }
 
@@ -3854,7 +3872,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // authorizes with the proper error message. Query metadata missing from the
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
-                    if (cached && serveFromSlot && executionUser) {
+                    if (
+                        cached &&
+                        serveFromSlot &&
+                        executionUser &&
+                        executionUser.ImpersonationContext?.ScopeMode !== 'targetWithinActor'
+                    ) {
                         if (queryAuth.resolvable) {
                             // Metadata can answer — enforce it. `authorized` comes from the
                             // provider's STRONGEST available check (B45): the base enforces
@@ -5058,7 +5081,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (!(error instanceof Error) || (!(error instanceof FieldSecurityError) && error.name !== FieldSecurityError.ErrorName)) {
             throw error;
         }
-        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message };
+        return MarkClientSafeRefusal<RunViewResult<T>>({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message });
     }
 
     /**

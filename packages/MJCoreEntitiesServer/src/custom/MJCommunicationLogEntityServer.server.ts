@@ -12,6 +12,8 @@ import {
 import { MJCommunicationLogEntity } from '@memberjunction/core-entities';
 import {
     ContainsReservedIngressAttestation,
+    ERASABLE_LOG_COLUMNS,
+    IsTrustedCommsErasureActive,
     IsTrustedInboundCommsIngressActive,
 } from '@memberjunction/communication-engine';
 import { RegisterClass } from '@memberjunction/global';
@@ -36,6 +38,11 @@ function asMetadataProvider(
  * the verified server inbound ingress pipeline (`InboundCommsProcessor` executing as the
  * System user inside {@link RunWithTrustedInboundCommsIngress}), never by client callers,
  * regular users, or agents through generic entity saves or deletes.
+ *
+ * One other write to an inbound row is allowed: erasure of the sender's personal data
+ * (`CommsActivityWorker.EraseEndpointPII`, as the System user inside
+ * `RunWithTrustedCommsErasure`), and only when the save does nothing but null personal-data
+ * columns of an existing row.
  */
 @RegisterClass(BaseEntity, 'MJ: Communication Logs')
 export class MJCommunicationLogEntityServer extends MJCommunicationLogEntity {
@@ -73,7 +80,8 @@ export class MJCommunicationLogEntityServer extends MJCommunicationLogEntity {
             this.isReceivingDirection(this.Direction) || this.isReceivingDirection(priorDirection);
 
         if (touchesReceiving) {
-            if (!isSystem || isClientCrud || !isTrustedIngress) {
+            const isTrustedWrite = isTrustedIngress || this.isErasureScrub();
+            if (!isSystem || isClientCrud || !isTrustedWrite) {
                 return `[${INBOUND_LOG_FORGERY_REFUSED}] Inbound MJ: Communication Logs rows (Direction='Receiving') can only be written by the verified server inbound ingress pipeline.`;
             }
             return null;
@@ -105,6 +113,21 @@ export class MJCommunicationLogEntityServer extends MJCommunicationLogEntity {
         }
 
         return null;
+    }
+
+    /**
+     * True when this save is erasure scrubbing this exact row: inside the erasure scope, on a row
+     * that already exists, changing nothing but personal-data columns, each to null. Anything
+     * else inside the scope (a new row, another column, a value written) is not a scrub.
+     */
+    private isErasureScrub(): boolean {
+        if (!IsTrustedCommsErasureActive(this) || !this.IsSaved) {
+            return false;
+        }
+        const erasable: ReadonlyArray<string> = ERASABLE_LOG_COLUMNS;
+        return this.Fields.filter((field) => field.Dirty).every(
+            (field) => erasable.includes(field.Name) && field.Value === null
+        );
     }
 
     private isReceivingDirection(direction: string | null | undefined): boolean {

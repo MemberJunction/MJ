@@ -22,7 +22,10 @@ vi.mock('node:fs', async () => {
 });
 
 import {
+    BuildCommsPreviewToken,
+    BuildCommsPreviewUrls,
     CreateCommsWebhookHandler,
+    ParseCommsPreviewToken,
     type CommsWebhookHandlerOptions,
     type ConfirmOptInResult,
     type PreferenceCenterData,
@@ -496,6 +499,176 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                 expect(res.status).toBe(200);
                 expect(res.headers.get('content-security-policy')).toContain("'nonce-confirm-nonce'");
                 expect(res.headers.get('cache-control')).toBe('no-store');
+            });
+        });
+    });
+
+    describe('Sandboxed test-send preview routes (/comms/preview/*)', () => {
+        const SENDER_ID = '11111111-2222-4333-8444-555555555555';
+
+        const previewDataFor = (senderId: string | null): PreferenceCenterData => ({
+            Token: BuildCommsPreviewToken(senderId),
+            Sender: {
+                ID: '',
+                Name: senderId ? 'Acme Marketing' : 'Communications',
+                TemplateContext: { BrandName: senderId ? 'Acme Brand' : 'Communications' },
+            },
+            Preferences: [
+                { ID: 'preview-pref-product-updates', Name: 'Product Updates', MessageClass: 'Marketing', State: 'Opted In' },
+                { ID: 'preview-pref-events', Name: 'Events & Webinars', MessageClass: 'Marketing', State: 'Opted Out' },
+            ],
+            CanUnsubscribeAll: true,
+            PreviewMode: true,
+        });
+
+        it('builds and parses preview tokens and unified route URLs cleanly', () => {
+            expect(BuildCommsPreviewToken()).toBe('preview');
+            expect(BuildCommsPreviewToken('not-a-uuid')).toBe('preview');
+            expect(BuildCommsPreviewToken(SENDER_ID)).toBe(`preview-${SENDER_ID}`);
+
+            expect(ParseCommsPreviewToken('preview')).toEqual({ IsPreview: true, SenderID: null });
+            expect(ParseCommsPreviewToken(`preview-${SENDER_ID}`)).toEqual({ IsPreview: true, SenderID: SENDER_ID });
+            expect(ParseCommsPreviewToken(VALID_TOKEN)).toBeNull();
+            expect(ParseCommsPreviewToken('preview-not-a-uuid')).toBeNull();
+
+            expect(BuildCommsPreviewUrls('https://api.example.com/comms/', SENDER_ID)).toEqual({
+                UnsubscribeUrl: `https://api.example.com/comms/unsubscribe/preview-${SENDER_ID}`,
+                PreferenceCenterUrl: `https://api.example.com/comms/preferences/preview-${SENDER_ID}`,
+            });
+            expect(BuildCommsPreviewUrls('https://api.example.com/comms', null)).toEqual({
+                UnsubscribeUrl: 'https://api.example.com/comms/unsubscribe/preview',
+                PreferenceCenterUrl: 'https://api.example.com/comms/preferences/preview',
+            });
+        });
+
+        it('redirects GET /unsubscribe/preview(-<senderId>) to /preferences/preview(-<senderId>) and does not expose separate /preview/* routes', async () => {
+            const resolveRedirect = vi.fn(async () => 'https://should-not-be-called.example');
+            await withServer({ ResolveUnsubscribeRedirect: resolveRedirect }, async (baseUrl) => {
+                const withSender = await fetch(`${baseUrl}/unsubscribe/preview-${SENDER_ID}`, { redirect: 'manual' });
+                expect(withSender.status).toBe(302);
+                expect(withSender.headers.get('location')).toBe(`/comms/preferences/preview-${SENDER_ID}`);
+
+                const generic = await fetch(`${baseUrl}/unsubscribe/preview`, { redirect: 'manual' });
+                expect(generic.status).toBe(302);
+                expect(generic.headers.get('location')).toBe('/comms/preferences/preview');
+
+                const queryForm = await fetch(`${baseUrl}/unsubscribe?token=preview-${SENDER_ID}`, { redirect: 'manual' });
+                expect(queryForm.status).toBe(302);
+                expect(queryForm.headers.get('location')).toBe(`/comms/preferences/preview-${SENDER_ID}`);
+
+                const removedPref = await fetch(`${baseUrl}/preview/preferences`);
+                expect(removedPref.status).toBe(404);
+                const removedUnsub = await fetch(`${baseUrl}/preview/unsubscribe`);
+                expect(removedUnsub.status).toBe(404);
+
+                expect(resolveRedirect).not.toHaveBeenCalled();
+            });
+        });
+
+        it('simulates POST /unsubscribe/preview(-<senderId>) without publishing activity or querying tokens', async () => {
+            const publish = vi.fn(async () => undefined);
+            const verify = vi.fn(async () => true);
+            await withServer({ PublishActivity: publish, VerifyToken: verify }, async (baseUrl) => {
+                const res1 = await fetch(`${baseUrl}/unsubscribe/preview-${SENDER_ID}`, { method: 'POST' });
+                expect(res1.status).toBe(200);
+                expect(await res1.json()).toMatchObject({ unsubscribed: true, previewMode: true });
+
+                const res2 = await fetch(`${baseUrl}/unsubscribe/preview`, { method: 'POST' });
+                expect(res2.status).toBe(200);
+                expect(await res2.json()).toMatchObject({ unsubscribed: true, previewMode: true });
+
+                expect(publish).not.toHaveBeenCalled();
+                expect(verify).not.toHaveBeenCalled();
+            });
+        });
+
+        it('serves preview preference center HTML + JSON on /preferences/:token and simulates POST choices with zero DB writes', async () => {
+            const saveSpy = vi.fn(async (): Promise<SavePreferenceChoicesResult> => ({
+                Found: true,
+                Success: true,
+                UnsubscribedAll: false,
+                Preferences: [],
+            }));
+            const resolvePreview = vi.fn(async (sid: string | null) => previewDataFor(sid));
+            await withServer(
+                {
+                    ResolvePreviewPreferenceCenterData: resolvePreview,
+                    SavePreferenceCenterChoices: saveSpy,
+                    GenerateNonce: () => 'preview-nonce',
+                },
+                async (baseUrl) => {
+                    const htmlRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
+                        headers: { Accept: 'text/html' },
+                    });
+                    expect(htmlRes.status).toBe(200);
+                    const html = await htmlRes.text();
+                    expect(html).toContain(`data-token="preview-${SENDER_ID}"`);
+                    expect(html).toContain('Test Send Preview');
+
+                    const jsonRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
+                        headers: { Accept: 'application/json' },
+                    });
+                    expect(jsonRes.status).toBe(200);
+                    expect(await jsonRes.json()).toMatchObject({
+                        PreviewMode: true,
+                        Sender: { ID: '', Name: 'Acme Marketing' },
+                    });
+
+                    const saveChoicesRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({
+                            Preferences: [
+                                { PreferenceID: 'preview-pref-product-updates', State: 'Opted Out' },
+                                { PreferenceID: 'preview-pref-events', State: 'Opted In' },
+                            ],
+                        }),
+                    });
+                    expect(saveChoicesRes.status).toBe(200);
+                    expect(await saveChoicesRes.json()).toMatchObject({
+                        Found: true,
+                        Success: true,
+                        PreviewMode: true,
+                        UnsubscribedAll: false,
+                        Preferences: [
+                            { ID: 'preview-pref-product-updates', State: 'Opted Out' },
+                            { ID: 'preview-pref-events', State: 'Opted In' },
+                        ],
+                    });
+
+                    const unsubAllRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({ UnsubscribeAll: true }),
+                    });
+                    expect(unsubAllRes.status).toBe(200);
+                    expect(await unsubAllRes.json()).toMatchObject({
+                        Found: true,
+                        Success: true,
+                        PreviewMode: true,
+                        UnsubscribedAll: true,
+                        Preferences: [
+                            { ID: 'preview-pref-product-updates', State: 'Opted Out' },
+                            { ID: 'preview-pref-events', State: 'Opted Out' },
+                        ],
+                    });
+
+                    expect(saveSpy).not.toHaveBeenCalled();
+                },
+            );
+        });
+
+        it('returns static sample preferences and a generic sender for bare /preferences/preview', async () => {
+            await withServer({ GenerateNonce: () => 'preview-nonce' }, async (baseUrl) => {
+                const jsonRes = await fetch(`${baseUrl}/preferences/preview`, {
+                    headers: { Accept: 'application/json' },
+                });
+                expect(jsonRes.status).toBe(200);
+                const payload = (await jsonRes.json()) as PreferenceCenterData;
+                expect(payload.PreviewMode).toBe(true);
+                expect(payload.Sender).toEqual({ ID: '', Name: 'Communications', TemplateContext: {} });
+                expect(payload.Preferences.length).toBeGreaterThanOrEqual(2);
+                expect(payload.Preferences.every((p) => p.ID.startsWith('preview-pref-'))).toBe(true);
             });
         });
     });

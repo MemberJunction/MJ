@@ -14,8 +14,9 @@
  */
 
 import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
-import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
+import { setupSQLServerClient } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -29,6 +30,8 @@ import { InitConfig, ConfigInfo, MCPServerActionToolInfo, MCPServerPromptToolInf
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
 import { LoadAgentManagementTools } from './tools/agentManagementTools.js';
 import { BuildAgentRunStepExportData } from './tools/agentRunStepExport.js';
+import { BuildProviderConfig } from './ProviderSetup.js';
+import { AddFileTools, FILE_TOOL_NAMES } from './tools/fileTools.js';
 import { AddEntityCreateTool, AddEntityDeleteTool, AddEntityGetTool, AddEntityRunViewTool, AddEntityUpdateTool } from './tools/entityTools.js';
 import { AgentRunner } from "@memberjunction/ai-agents";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
@@ -37,6 +40,7 @@ import * as path from 'path';
 import { AIEngine } from "@memberjunction/aiengine";
 import { ChatMessage } from "@memberjunction/ai";
 import { CredentialEngine } from "@memberjunction/credentials";
+import { FileStorageEngine } from "@memberjunction/storage";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import * as http from 'http';
 import { MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
@@ -491,6 +495,29 @@ async function authorizeToolCall(
 }
 
 /**
+ * Authorizes a tool call that needs every one of `scopes`.
+ *
+ * @param sessionContext - The authenticated session context
+ * @param scopes - The scopes the call needs; an empty list is refused, since it would check nothing
+ * @returns The first scope refused and why, or null when all are allowed
+ */
+async function firstDeniedScope(
+    sessionContext: MCPSessionContext,
+    scopes: ToolScopeInfo[]
+): Promise<{ scopeInfo?: ToolScopeInfo; error?: string } | null> {
+    if (scopes.length === 0) {
+        return { error: 'The tool declares no scope to authorize' };
+    }
+    for (const scopeInfo of scopes) {
+        const result = await authorizeToolCall(sessionContext, scopeInfo);
+        if (!result.allowed) {
+            return { scopeInfo, error: result.error };
+        }
+    }
+    return null;
+}
+
+/**
  * Authorizes an API key-authenticated tool call against the key's scope permissions.
  * Uses the two-level scope evaluation (application ceiling + key scopes).
  *
@@ -773,9 +800,10 @@ export interface ToolConfig {
      * Scope information for authorization. Can be:
      * - Static object: { scopePath: 'action:execute', resource: 'MyAction' }
      * - Function: (props) => ({ scopePath: 'entity:read', resource: props.entityName })
+     * - An array, static or returned by the function: the caller needs every scope in it
      * If not provided, no authorization check is performed.
      */
-    scopeInfo?: ToolScopeInfo | ((props: Record<string, unknown>) => ToolScopeInfo);
+    scopeInfo?: ToolScopeInfo | ToolScopeInfo[] | ((props: Record<string, unknown>) => ToolScopeInfo | ToolScopeInfo[]);
 }
 
 /**
@@ -815,6 +843,7 @@ function computeCompiledToolCacheKey(): string {
         queryTools: _config?.mcpServerSettings?.queryTools ?? null,
         promptTools: _config?.mcpServerSettings?.promptTools ?? null,
         communicationTools: _config?.mcpServerSettings?.communicationTools ?? null,
+        fileTools: _config?.mcpServerSettings?.fileTools ?? null,
         entityCount,
         actionCount,
         actionParamCount,
@@ -901,6 +930,7 @@ export async function GetOrBuildCompiledToolConfigs(
     loadQueryTools(collectTool, fallbackSessionContext);
     await loadPromptTools(collectTool, systemUser, fallbackSessionContext);
     loadCommunicationTools(collectTool, fallbackSessionContext);
+    AddFileTools(collectTool, _config?.mcpServerSettings?.fileTools);
 
     const postLoadKey = computeCompiledToolCacheKey();
     _compiledToolConfigsCache = { key: postLoadKey, tools: compiledTools };
@@ -953,14 +983,14 @@ export function CreateSessionToolRegistrar(
                             ? config.scopeInfo(params)
                             : config.scopeInfo;
 
-                        const authResult = await authorizeToolCall(sessionContext, scopeInfo);
-                        if (!authResult.allowed) {
+                        const denial = await firstDeniedScope(sessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
+                        if (denial) {
                             return {
                                 content: [{ type: "text" as const, text: JSON.stringify({
                                     error: 'Authorization denied',
-                                    reason: authResult.error,
-                                    scope: scopeInfo.scopePath,
-                                    resource: scopeInfo.resource
+                                    reason: denial.error,
+                                    scope: denial.scopeInfo?.scopePath,
+                                    resource: denial.scopeInfo?.resource
                                 }) }]
                             };
                         }
@@ -1083,7 +1113,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         await pool.connect();
 
         // Setup SQL Server client
-        const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
+        const sqlConfig = BuildProviderConfig(pool, _config.mjCoreSchema, _config.rlsEnforcement);
         await setupSQLServerClient(sqlConfig);
         console.log("Database connection setup completed.");
 
@@ -1111,6 +1141,12 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         console.log('Loading credentials into cache...');
         await CredentialEngine.Instance.Config(false, systemUser);
         console.log('Credentials loaded successfully.');
+
+        // The file tools read storage through this engine, which otherwise loads its accounts and
+        // starts every driver as whichever user calls first, on that user's request.
+        if (_config.mcpServerSettings?.fileTools?.enabled) {
+            await FileStorageEngine.Instance.Config(false, systemUser);
+        }
 
         // Initialize API Key engine for scope-based authorization
         console.log('Initializing API Key engine...');
@@ -2167,13 +2203,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
                 filter += ` AND Status = '${props.status}'`;
             }
 
-            const result = await rv.RunView({
+            const result = await RunViewForClient(rv.RunView({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: filter,
                 OrderBy: 'StartedAt DESC',
                 MaxRows: props.limit as number,
                 Fields: ['ID', 'AgentID', 'Agent', 'Status', 'StartedAt', 'CompletedAt', 'TotalTokensUsed', 'TotalCost', 'ErrorMessage']
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
                 return JSON.stringify({ error: result.ErrorMessage });
@@ -2204,13 +2240,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             // Load all steps for this run
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2269,12 +2305,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2330,12 +2366,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2768,11 +2804,11 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             async execute(_props, activeSessionContext) {
                 const sessionUser = (activeSessionContext ?? sessionContext).user;
                 const rv = new RunView();
-                const result = await rv.RunView({
+                const result = await RunViewForClient(rv.RunView({
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name',
                     Fields: ['ID', 'Name', 'Description', 'Status', 'SupportsSending']
-                }, sessionUser);
+                }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
                     return JSON.stringify({ error: result.ErrorMessage });
@@ -3082,7 +3118,7 @@ export async function ListAvailableTools(filterOptions: ToolFilterOptions = {}):
         await pool.connect();
 
         try {
-            const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
+            const sqlConfig = BuildProviderConfig(pool, _config.mjCoreSchema, _config.rlsEnforcement);
             await setupSQLServerClient(sqlConfig);
 
             // Register all tools (they won't actually be added to server, just tracked)
@@ -3109,6 +3145,9 @@ export async function ListAvailableTools(filterOptions: ToolFilterOptions = {}):
             // Load tools to populate registeredToolNames
             await loadEntityToolsForListing(systemUser);
             await loadAgentToolsForListing(systemUser);
+            if (_config.mcpServerSettings.fileTools?.enabled) {
+                registeredToolNames.push(...FILE_TOOL_NAMES);
+            }
 
             // Apply filters to the list if specified
             let toolsToShow = registeredToolNames;

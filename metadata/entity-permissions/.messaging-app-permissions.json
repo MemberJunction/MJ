@@ -137,6 +137,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging App User Conversations&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:24.844Z",
+      "checksum": "df2e5d96f8a728cc63f868213003ee6448de69129719d2c58f9e687f90220242"
     }
   },
   {
@@ -151,6 +155,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging App User Conversations&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:24.853Z",
+      "checksum": "04de9ce6b94b0c3f59cf370c88185d708d8dfe58ce5ac68db8dabee19ebaa81b"
     }
   },
   {
@@ -165,6 +173,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging App User Conversations&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:24.870Z",
+      "checksum": "3cb91adeb4e2f8612c8d17e059b16e1688c4aef26a2e76374b9fc432a8524af5"
     }
   },
   {
@@ -179,6 +191,10 @@
     },
     "primaryKey": {
       "ID": "7A3C9E21-4B8F-4D15-9E6A-2C8F0D1B4E93"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:24.963Z",
+      "checksum": "42fbe83721cc671c353487ed0bee7ae7838ec53ed1bd44bd749412ccd66ae314"
     }
   }
 ]

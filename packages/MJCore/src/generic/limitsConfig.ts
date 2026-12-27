@@ -272,6 +272,11 @@ export interface MJLimitsResourceGuardsConfig {
     MaxReinvokeDepth: number;
     /** Maximum inline provider signal raise attempts per waiting step. */
     MaxProviderRaiseAttempts: number;
+    /**
+     * Maximum attempts to raise the inbox request of a Human step. Attempts are spread over polls
+     * with a growing delay, and counted on the step's row; after the last one the step is Failed.
+     */
+    MaxHumanRequestRaiseAttempts: number;
     /** Default timeout in milliseconds for client tool executions. */
     ClientToolTimeoutMs: number;
     /** Default deadline in milliseconds for pipeline executions. */
@@ -530,6 +535,7 @@ export const CODE_FALLBACK_LIMITS: Readonly<MJLimitsConfig> = {
         MaxSettlementRetryPasses: 20,
         MaxReinvokeDepth: 5,
         MaxProviderRaiseAttempts: 3,
+        MaxHumanRequestRaiseAttempts: 10,
         ClientToolTimeoutMs: 30_000,
         PipelineDeadlineMs: 120_000,
         MaxPipelineStages: 20,
@@ -687,6 +693,7 @@ const RESOURCE_GUARD_KEYS: readonly ResourceGuardKey[] = [
     'MaxSettlementRetryPasses',
     'MaxReinvokeDepth',
     'MaxProviderRaiseAttempts',
+    'MaxHumanRequestRaiseAttempts',
     'ClientToolTimeoutMs',
     'PipelineDeadlineMs',
     'MaxPipelineStages',

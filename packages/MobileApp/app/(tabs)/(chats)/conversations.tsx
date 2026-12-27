@@ -8,50 +8,52 @@ import { GroupConversations } from '@/data/adapt';
 import type { ConversationSummary } from '@/data/types';
 import { useConversations } from '@/hooks/useConversations';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Shadow, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
- * Conversation list — the app's global navigation root (post-login home).
- *
- * Route: `/conversations` (Expo Router, `app/conversations.tsx`); the boot gate
- *   (`app/index.tsx`) redirects a connected user here.
- * Purpose: list the user's MJ conversations, grouped by recency, with entry
- *   points to start a new one and to jump into a thread.
- * Data: `useConversations()` hook (MJ `Conversations` via RunView) supplying
- *   `{ conversations, loading, error, refresh }`; `GroupConversations()`
- *   (`@/data/adapt`) buckets them into pinned / today / yesterday / earlier;
- *   `useMJ()` for connection `status` (gates the pull-to-refresh spinner). Real
- *   data only — no mock fallback.
- * Interactions: pull-to-refresh, "New conversation" -> `/new-conversation`,
- *   tap a row -> `/chat/[id]`, footer nav -> `/explorer` and `/profile`.
- * Mockup: `plans/mobile-app-react-native/html/conversation-list.html`.
+ * Conversation list — all of the user's MJ conversations grouped by recency
+ * (Pinned / Today / Yesterday / Earlier) inside elevated cards with hairline dividers.
  */
 export default function ConversationsScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     const { Conversations: conversations, Loading: loading, Error: error, Refresh: refresh } = useConversations();
 
     const grouped = useMemo(() => {
         if (!conversations) return null;
-        return GroupConversations(conversations);
-    }, [conversations]);
+        return GroupConversations(conversations, Colors);
+    }, [conversations, Colors]);
 
     const totalCount = conversations?.length ?? 0;
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            {/*
-              * The filter button that used to sit here had no `onPress` at all — it rendered,
-              * it depressed, and nothing happened. A control that looks live and is not costs more
-              * than the blank space, so it is gone until there is a filter behind it.
-              */}
             <View style={styles.navTop}>
                 <View style={styles.titleStack}>
                     <Text style={styles.title}>Conversations</Text>
+                    {totalCount > 0 ? (
+                        <Text style={styles.subtitle}>
+                            {totalCount} thread{totalCount === 1 ? '' : 's'}
+                        </Text>
+                    ) : null}
                 </View>
+                <Pressable
+                    hitSlop={8}
+                    onPress={() => router.push('/new-conversation')}
+                    style={({ pressed }) => [styles.headerAddBtn, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="New conversation"
+                >
+                    <Icons.Plus size={20} color={Colors.inverse} strokeWidth={2.4} />
+                </Pressable>
             </View>
 
             <ScrollView
+                style={styles.body}
                 contentContainerStyle={styles.scroll}
+                showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
                         refreshing={loading && status === 'ready'}
@@ -62,10 +64,11 @@ export default function ConversationsScreen() {
             >
                 <View style={styles.actions}>
                     <Pressable
-                        style={styles.newButton}
                         onPress={() => router.push('/new-conversation')}
+                        style={({ pressed }) => [styles.newButton, pressed && styles.pressed]}
+                        accessibilityRole="button"
                     >
-                        <Icons.Plus size={14} color={Colors.inverse} strokeWidth={2.5} />
+                        <Icons.Plus size={16} color={Colors.inverse} strokeWidth={2.5} />
                         <Text style={styles.newButtonText}>New conversation</Text>
                     </Pressable>
                 </View>
@@ -103,8 +106,10 @@ export default function ConversationsScreen() {
                 {grouped?.Pinned.length ? (
                     <>
                         <Section label="Pinned" icon={<Icons.Pin size={11} color="#c9a76b" />} />
-                        <View style={styles.list}>
-                            {grouped.Pinned.map((conv) => <ConversationRow key={conv.Id} conv={conv} />)}
+                        <View style={styles.listCard}>
+                            {grouped.Pinned.map((conv, idx) => (
+                                <ConversationRow key={conv.Id} conv={conv} first={idx === 0} />
+                            ))}
                         </View>
                     </>
                 ) : null}
@@ -112,8 +117,10 @@ export default function ConversationsScreen() {
                 {grouped?.Today.length ? (
                     <>
                         <Section label={`Today · ${grouped.Today.length}`} />
-                        <View style={styles.list}>
-                            {grouped.Today.map((conv) => <ConversationRow key={conv.Id} conv={conv} />)}
+                        <View style={styles.listCard}>
+                            {grouped.Today.map((conv, idx) => (
+                                <ConversationRow key={conv.Id} conv={conv} first={idx === 0} />
+                            ))}
                         </View>
                     </>
                 ) : null}
@@ -121,8 +128,10 @@ export default function ConversationsScreen() {
                 {grouped?.Yesterday.length ? (
                     <>
                         <Section label={`Yesterday · ${grouped.Yesterday.length}`} />
-                        <View style={styles.list}>
-                            {grouped.Yesterday.map((conv) => <ConversationRow key={conv.Id} conv={conv} />)}
+                        <View style={styles.listCard}>
+                            {grouped.Yesterday.map((conv, idx) => (
+                                <ConversationRow key={conv.Id} conv={conv} first={idx === 0} />
+                            ))}
                         </View>
                     </>
                 ) : null}
@@ -130,8 +139,10 @@ export default function ConversationsScreen() {
                 {grouped?.Earlier.length ? (
                     <>
                         <Section label={`Earlier · ${grouped.Earlier.length}`} />
-                        <View style={styles.list}>
-                            {grouped.Earlier.map((conv) => <ConversationRow key={conv.Id} conv={conv} />)}
+                        <View style={styles.listCard}>
+                            {grouped.Earlier.map((conv, idx) => (
+                                <ConversationRow key={conv.Id} conv={conv} first={idx === 0} />
+                            ))}
                         </View>
                     </>
                 ) : null}
@@ -144,6 +155,7 @@ export default function ConversationsScreen() {
 
 /** Recency-group header (e.g. "Today · 3"), with an optional leading icon. */
 function Section({ label, icon }: { label: string; icon?: React.ReactNode }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.section}>
             {icon}
@@ -152,31 +164,33 @@ function Section({ label, icon }: { label: string; icon?: React.ReactNode }) {
     );
 }
 
-/**
- * Single conversation list row — agent avatars, title, snippet, and metadata
- * (agent names, message count, live/pinned/unread badges). Tapping navigates to
- * `/chat/[id]` with the conversation's id.
- */
-function ConversationRow({ conv }: { conv: ConversationSummary }) {
+/** Single conversation list row inside a grouped card. */
+function ConversationRow({ conv, first }: { conv: ConversationSummary; first: boolean }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
             onPress={() => router.push({ pathname: '/chat/[id]', params: { id: conv.Id } })}
-            style={styles.row}
+            style={({ pressed }) => [
+                styles.row,
+                !first && styles.rowDivider,
+                pressed && styles.rowPressed,
+            ]}
         >
             <View style={styles.avSlot}>
-                <AgentAvatarStack agents={conv.Agents} size={30} borderColor={Colors.bg} />
+                <AgentAvatarStack agents={conv.Agents} size={34} borderColor={Colors.surface} />
             </View>
-            <View style={styles.body}>
+            <View style={styles.rowBody}>
                 <View style={styles.bodyTop}>
                     <Text numberOfLines={1} style={styles.rowTitle}>{conv.Title}</Text>
                     <Text style={styles.rowTime}>{conv.Timestamp}</Text>
                 </View>
-                <Text numberOfLines={1} style={styles.rowSnippet}>{conv.Snippet}</Text>
+                <Text numberOfLines={2} style={styles.rowSnippet}>{conv.Snippet}</Text>
                 <View style={styles.rowMeta}>
                     <Text style={styles.agentTag} numberOfLines={1}>
                         {conv.Agents.length > 0
-                            ? `${conv.Agents.map(a => a.name).join(' · ')} · ${conv.MessageCount} messages`
-                            : `${conv.MessageCount} messages`}
+                            ? `${conv.Agents.map(a => a.name).join(' · ')} · ${conv.MessageCount} message${conv.MessageCount === 1 ? '' : 's'}`
+                            : `${conv.MessageCount} message${conv.MessageCount === 1 ? '' : 's'}`}
                     </Text>
                     {conv.Live ? (
                         <View style={styles.liveTag}>
@@ -196,63 +210,105 @@ function ConversationRow({ conv }: { conv: ConversationSummary }) {
     );
 }
 
-/** Bottom-of-list navigation card: links to Apps, Data Explorer and Profile. */
+/** Bottom-of-list quick-links card: Apps, Data Explorer, and Profile. */
 function FooterNav() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
-        <View style={styles.footer}>
-            <Pressable style={styles.footerRow} onPress={() => router.push('/apps')}>
-                <View style={[styles.footerIcon, { backgroundColor: Colors.positiveSoft }]}>
-                    <Icons.Sliders size={18} color={Colors.positive} />
-                </View>
-                <View style={styles.footerBody}>
-                    <Text style={styles.footerLabel}>Apps</Text>
-                    <Text style={styles.footerSub}>Applications hosted in this app</Text>
-                </View>
-                <Icons.ChevronRight size={16} color={Colors.ink3} />
-            </Pressable>
-            <Pressable style={styles.footerRow} onPress={() => router.push('/explorer')}>
-                <View style={[styles.footerIcon, { backgroundColor: Colors.brandSoft }]}>
-                    <Icons.Database size={18} color={Colors.brand} />
-                </View>
-                <View style={styles.footerBody}>
-                    <Text style={styles.footerLabel}>Data Explorer</Text>
-                    <Text style={styles.footerSub}>Entities · Queries · Dashboards</Text>
-                </View>
-                <Icons.ChevronRight size={16} color={Colors.ink3} />
-            </Pressable>
-            <Pressable style={styles.footerRow} onPress={() => router.push('/profile')}>
-                <View style={[styles.footerIcon, { backgroundColor: Colors.warn }]}>
-                    <Text style={styles.profileInitial}>A</Text>
-                </View>
-                <View style={styles.footerBody}>
-                    <Text style={styles.footerLabel}>Profile</Text>
-                    <Text style={styles.footerSub}>Settings &amp; account</Text>
-                </View>
-                <Icons.ChevronRight size={16} color={Colors.ink3} />
-            </Pressable>
+        <View style={styles.footerWrap}>
+            <Text style={styles.footerHeading}>QUICK ACCESS</Text>
+            <View style={styles.footerCard}>
+                <Pressable
+                    onPress={() => router.push('/apps')}
+                    style={({ pressed }) => [styles.footerRow, pressed && styles.rowPressed]}
+                >
+                    <View style={[styles.footerIcon, { backgroundColor: Colors.positiveSoft }]}>
+                        <Icons.Grid size={17} color={Colors.positive} />
+                    </View>
+                    <View style={styles.footerBody}>
+                        <Text style={styles.footerLabel}>Apps</Text>
+                        <Text style={styles.footerSub}>Applications hosted in this workspace</Text>
+                    </View>
+                    <Icons.ChevronRight size={16} color={Colors.ink3} />
+                </Pressable>
+                <Pressable
+                    onPress={() => router.push('/explorer')}
+                    style={({ pressed }) => [styles.footerRow, styles.rowDivider, pressed && styles.rowPressed]}
+                >
+                    <View style={[styles.footerIcon, { backgroundColor: Colors.brandSoft }]}>
+                        <Icons.Database size={17} color={Colors.brand} />
+                    </View>
+                    <View style={styles.footerBody}>
+                        <Text style={styles.footerLabel}>Data Explorer</Text>
+                        <Text style={styles.footerSub}>Entities · Queries · Dashboards</Text>
+                    </View>
+                    <Icons.ChevronRight size={16} color={Colors.ink3} />
+                </Pressable>
+                <Pressable
+                    onPress={() => router.push('/profile')}
+                    style={({ pressed }) => [styles.footerRow, styles.rowDivider, pressed && styles.rowPressed]}
+                >
+                    <View style={[styles.footerIcon, { backgroundColor: Colors.brand }]}>
+                        <Icons.User size={17} color={Colors.inverse} />
+                    </View>
+                    <View style={styles.footerBody}>
+                        <Text style={styles.footerLabel}>Profile</Text>
+                        <Text style={styles.footerSub}>Settings &amp; account</Text>
+                    </View>
+                    <Icons.ChevronRight size={16} color={Colors.ink3} />
+                </Pressable>
+            </View>
         </View>
     );
 }
 
-const styles = StyleSheet.create({
-    safe: { flex: 1, backgroundColor: Colors.bg },
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+    safe: { flex: 1, backgroundColor: Colors.surface },
+    body: { flex: 1, backgroundColor: Colors.bg },
     navTop: {
-        height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14,
-        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2,
+        minHeight: 58,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 18,
+        paddingVertical: 8,
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
     },
-    titleStack: { flex: 1, paddingLeft: 4 },
-    title: { fontSize: 20, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    titleStack: { flex: 1 },
+    title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    subtitle: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
+    headerAddBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    pressed: { opacity: 0.85 },
     scroll: { paddingBottom: Spacing.xxxl },
 
-    actions: { flexDirection: 'row', gap: Spacing.sm, paddingHorizontal: Spacing.lg, paddingTop: Spacing.md },
-    newButton: { flex: 1, height: 44, backgroundColor: Colors.ink, borderRadius: Radius.lg, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-    newButtonText: { color: Colors.inverse, fontSize: 14, fontWeight: Type.semibold },
+    actions: { flexDirection: 'row', gap: Spacing.sm, paddingHorizontal: 16, paddingTop: 14 },
+    newButton: {
+        flex: 1,
+        height: 46,
+        backgroundColor: Colors.brand,
+        borderRadius: Radius.lg,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 7,
+        ...Shadow.card,
+    },
+    newButtonText: { color: Colors.inverse, fontSize: 15, fontWeight: Type.semibold },
 
     errorBox: { marginTop: 12, marginHorizontal: 16, padding: 12, backgroundColor: Colors.dangerSoft, borderRadius: Radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
     errorText: { fontSize: 13, color: Colors.danger, lineHeight: 19 },
     errorRetry: { color: Colors.danger, fontSize: 13, fontWeight: Type.semibold, marginTop: 6 },
 
-    loadingBlock: { paddingVertical: 24, alignItems: 'center', gap: 8 },
+    loadingBlock: { paddingVertical: 28, alignItems: 'center', gap: 8 },
     loadingText: { fontSize: 13, color: Colors.ink3 },
 
     emptyBlock: { paddingVertical: 48, paddingHorizontal: 32, alignItems: 'center', gap: 14 },
@@ -260,30 +316,48 @@ const styles = StyleSheet.create({
     emptyTitle: { fontSize: 18, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.2 },
     emptyBody: { fontSize: 14, color: Colors.ink2, textAlign: 'center', lineHeight: 21 },
 
-    section: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: Spacing.xl, paddingTop: 18, paddingBottom: 8 },
-    sectionLabel: { fontSize: 11, fontWeight: Type.bold, letterSpacing: 1.4, color: Colors.ink3 },
+    section: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8 },
+    sectionLabel: { fontSize: 11.5, fontWeight: Type.bold, letterSpacing: 1.3, color: Colors.ink3, textTransform: 'uppercase' },
 
-    list: { paddingHorizontal: 10 },
-    row: { flexDirection: 'row', gap: 12, paddingVertical: 13, paddingHorizontal: 12, borderRadius: Radius.lg },
-    avSlot: { width: 44, height: 44, justifyContent: 'center', alignItems: 'flex-start' },
-    body: { flex: 1, minWidth: 0 },
+    listCard: {
+        marginHorizontal: 16,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        overflow: 'hidden',
+        ...Shadow.card,
+    },
+    row: { flexDirection: 'row', gap: 12, paddingVertical: 13, paddingHorizontal: 14 },
+    rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    rowPressed: { backgroundColor: Colors.surface2 },
+    avSlot: { width: 42, paddingTop: 2, justifyContent: 'flex-start', alignItems: 'flex-start' },
+    rowBody: { flex: 1, minWidth: 0 },
     bodyTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    rowTitle: { fontSize: 14.5, fontWeight: Type.semibold, letterSpacing: -0.15, color: Colors.ink, flex: 1 },
+    rowTitle: { fontSize: 15, fontWeight: Type.semibold, letterSpacing: -0.15, color: Colors.ink, flex: 1 },
     rowTime: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.ink3 },
-    rowSnippet: { fontSize: 12.5, color: Colors.ink3, marginTop: 3 },
+    rowSnippet: { fontSize: 13, lineHeight: 18, color: Colors.ink2, marginTop: 3 },
     rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
-    agentTag: { flex: 1, fontSize: 11, color: Colors.ink3, fontWeight: Type.medium },
-    liveTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    agentTag: { flex: 1, fontSize: 11.5, color: Colors.ink3, fontWeight: Type.medium },
+    liveTag: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.positiveSoft, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
     liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.positive },
-    liveText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.brand },
+    liveText: { fontSize: 10.5, fontWeight: Type.semibold, color: Colors.positive },
     badge: { backgroundColor: Colors.brand, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
     badgeText: { fontSize: 10.5, fontWeight: Type.bold, color: Colors.inverse },
 
-    footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2, marginTop: 8, paddingHorizontal: 10, paddingTop: 12, paddingBottom: 18 },
-    footerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 12, borderRadius: Radius.lg },
-    footerIcon: { width: 38, height: 38, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center' },
+    footerWrap: { marginTop: 24, paddingHorizontal: 16 },
+    footerHeading: { fontSize: 11.5, fontWeight: Type.bold, letterSpacing: 1.3, color: Colors.ink3, paddingHorizontal: 4, marginBottom: 8 },
+    footerCard: {
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        overflow: 'hidden',
+        ...Shadow.card,
+    },
+    footerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+    footerIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
     footerBody: { flex: 1 },
     footerLabel: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.ink },
-    footerSub: { fontSize: 11.5, color: Colors.ink3, marginTop: 1 },
-    profileInitial: { color: Colors.inverse, fontWeight: '700', fontSize: 13 },
+    footerSub: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
 });

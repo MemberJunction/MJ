@@ -1,4 +1,5 @@
 import { ChangeDetectorRef, Component, OnDestroy, ViewEncapsulation, inject } from '@angular/core';
+import { take } from 'rxjs/operators';
 import { CompositeKey, DataSnapshot, IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
@@ -13,6 +14,11 @@ import { AnalyzeArtifactService, InteractiveFormApplyService, NavigationRequest 
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { FormAgentContext } from '@memberjunction/ng-base-forms';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import {
+  ArtifactCommentNavigationAnchor,
+  ArtifactNavigationAnchorsEqual,
+  BuildArtifactNavigationAnchor,
+} from './artifact-navigation-anchor';
 
 interface GqlArtifactPermissionsResult {
   ResolveArtifactUserPermissions?: { CanRead?: boolean; CanEdit?: boolean; CanShare?: boolean };
@@ -54,6 +60,7 @@ function isGqlCapableProvider(provider: IMetadataProvider | null | undefined): p
           [currentUser]="currentUser"
           [environmentId]="environmentId"
           [VersionNumber]="VersionNumber"
+          [NavigationAnchor]="NavigationAnchor"
           [showSaveToCollection]="true"
           [canShare]="CanShare"
           [canEdit]="CanEdit"
@@ -96,7 +103,10 @@ export class ArtifactResource extends BaseResourceComponent implements OnDestroy
   private readonly cdr = inject(ChangeDetectorRef, { optional: true });
   private permissionRequestSeq = 0;
   private loadCompleteTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasReceivedQueryParamDelivery = false;
   public VersionNumber: number | undefined = undefined;
+  /** Target location and/or comment thread anchor derived from the tab's query params. */
+  public NavigationAnchor: ArtifactCommentNavigationAnchor | null = null;
 
   /**
    * Apply-to-my-form handler — see InteractiveFormApplyService. Routes a whole form to
@@ -199,18 +209,11 @@ export class ArtifactResource extends BaseResourceComponent implements OnDestroy
     this.EnvironmentId = (this.Data?.Configuration?.['environmentId'] as string | undefined)
         || MJEnvironmentEntityExtended.DefaultEnvironmentID;
 
-    // Get version number if explicitly configured or passed via query params ('latest' keeps undefined)
-    const rawVersion =
-      this.GetQueryParams()['version'] ??
-      this.GetQueryParams()['versionNumber'] ??
-      this.Data?.Configuration?.['version'] ??
-      this.Data?.Configuration?.['versionNumber'];
-    const parsedVersion = typeof rawVersion === 'number'
-      ? rawVersion
-      : typeof rawVersion === 'string' && rawVersion.trim().toLowerCase() !== 'latest'
-        ? Number.parseInt(rawVersion, 10)
-        : NaN;
-    this.VersionNumber = Number.isFinite(parsedVersion) && parsedVersion > 0 ? parsedVersion : undefined;
+    // Apply static config / Data.Configuration.queryParams only if super.ngOnInit()
+    // did not already deliver live deep-link params from ObserveTabQueryParams.
+    if (!this.hasReceivedQueryParamDelivery) {
+      this.applyQueryParams(this.GetQueryParams());
+    }
 
     // Get artifact ID from resource data (setter triggers ResolveArtifactPermissions)
     if (this.Data && this.Data.ResourceRecordID) {
@@ -224,6 +227,62 @@ export class ArtifactResource extends BaseResourceComponent implements OnDestroy
       this.loadCompleteTimer = null;
       this.NotifyLoadComplete();
     }, 100);
+  }
+
+  /**
+   * React to later query-param changes (tab dedup focus, deep link, back/forward).
+   */
+  protected override OnQueryParamsChanged(
+    params: Record<string, string>,
+    _source: 'popstate' | 'deeplink',
+  ): void {
+    this.hasReceivedQueryParamDelivery = true;
+    this.applyQueryParams(params);
+    this.cdr?.markForCheck();
+  }
+
+  /**
+   * Re-read live tab query params on same-id cache reattach so fresh anchor
+   * params arriving after a cached detach are never missed.
+   */
+  public override RebindTabId(tabId: string): void {
+    const sameTab = this.getTabId() === tabId;
+    super.RebindTabId(tabId);
+    if (sameTab) {
+      this.resyncQueryParamsFromTab();
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const rawVersion =
+      params['version'] ??
+      params['versionNumber'] ??
+      this.Data?.Configuration?.['version'] ??
+      this.Data?.Configuration?.['versionNumber'];
+    const parsedVersion = typeof rawVersion === 'number'
+      ? rawVersion
+      : typeof rawVersion === 'string' && rawVersion.trim().toLowerCase() !== 'latest'
+        ? Number.parseInt(rawVersion, 10)
+        : NaN;
+    this.VersionNumber = Number.isFinite(parsedVersion) && parsedVersion > 0 ? parsedVersion : undefined;
+
+    const nextAnchor = BuildArtifactNavigationAnchor(params);
+    if (!ArtifactNavigationAnchorsEqual(this.NavigationAnchor, nextAnchor)) {
+      this.NavigationAnchor = nextAnchor;
+    }
+  }
+
+  private resyncQueryParamsFromTab(): void {
+    const tabId = this.getTabId();
+    if (!tabId || typeof this.navigationService?.ObserveTabQueryParams !== 'function') {
+      return;
+    }
+    this.navigationService.ObserveTabQueryParams(tabId)
+      .pipe(take(1))
+      .subscribe(params => {
+        this.applyQueryParams(params);
+        this.cdr?.markForCheck();
+      });
   }
 
   override ngOnDestroy(): void {

@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Chief of Staff",
+      "SkillID": "@lookup:MJ: AI Skills.Name=Inbox Management",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D5F86B74-3975-4A52-9576-E45973B15EDF"
+    }
+  }
+]

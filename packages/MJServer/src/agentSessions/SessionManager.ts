@@ -33,6 +33,11 @@ export interface CreateSessionInput {
     userID: string;
     /** Existing conversation to attach to. If omitted, a new one is created and linked. */
     conversationID?: string;
+    /**
+     * When true, the caller already loaded and verified ownership of {@link conversationID}
+     * (e.g. `RealtimeClientSessionResolver.assertConversationOwnershipForStart`), avoiding a duplicate DB read.
+     */
+    conversationOwnershipVerified?: boolean;
     /** Prior (closed) session being resumed — chained via `LastSessionID`. */
     lastSessionID?: string;
     /** Free-form, low-traffic session state. Serialized verbatim into `AIAgentSession.Config`. */
@@ -188,7 +193,7 @@ export class SessionManager {
         provider: IMetadataProvider,
     ): Promise<MJAIAgentSessionEntity> {
         await this.assertCanRun(input.agentID, contextUser);
-        if (input.conversationID && contextUser.IsMagicLinkAnonymous) {
+        if (input.conversationID && contextUser.IsMagicLinkAnonymous && !input.conversationOwnershipVerified) {
             await this.assertAnonymousOwnsConversation(input.conversationID, contextUser, provider);
         }
 

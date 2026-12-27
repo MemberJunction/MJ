@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Steps of the script lane that need no stack. `script-lane.sh` calls them in this order:
- *   plan   --repo <root> --commit <sha> [--tests T001,T002] [--apps-status <file>] [--min-cover <share>]
+ *   plan   --repo <root> --commit <sha> [--tests T001,T002 | --tests '["T171 - ..."]'] [--apps-status <file>] [--min-cover <share>]
  *                                                              writes plan.json, prints the run id
- *   names  --repo <root> --run <id>                           prints the names to replay (comma-separated)
+ *   names  --repo <root> --run <id>                           prints the names to replay (JSON array)
  *   failed --repo <root> --run <id> --results <file>          prints the names that did not pass
  *   report --repo <root> --run <id> --results <file> [--retry <file>]   writes script-lane.json
  */
@@ -13,6 +13,7 @@ import { ReadResults } from './lib/results.mjs';
 import { BuildScriptLaneResult, FailedNames, IsSelected, RunId, SplitTests } from './lib/pool.mjs';
 import { CoverProblem, NotRunByApp, PlanForStack } from './lib/plan.mjs';
 import { ReadAppVersion, ReadAppsStatus, ReadNotScriptable, ReadState, ReadTests, WriteState } from './lib/files.mjs';
+import { formatTestNames, parseTestNames } from '../scripts/lib/test-names.cjs';
 
 const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -33,16 +34,13 @@ function resultsOf(path) {
 }
 
 function plan() {
-    const selection = values.tests ? values.tests.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
+    const parsedSelection = values.tests ? parseTestNames(values.tests) : undefined;
+    const selection = parsedSelection && parsedSelection.length > 0 ? parsedSelection : undefined;
     const stackPlan = PlanForStack(ReadTests(values.repo), ReadAppsStatus(values['apps-status']));
     const cover = selection ? undefined : CoverProblem(stackPlan.Run.length, stackPlan.NotRun.length, Number(values['min-cover'] ?? 0.5));
     if (cover) throw new Error(cover);
     const split = SplitTests(stackPlan.Run, ReadNotScriptable(values.repo), selection);
     const notRun = stackPlan.NotRun.filter((entry) => IsSelected(entry.Test, selection));
-    const withComma = split.Scripted.filter((name) => name.includes(','));
-    if (withComma.length > 0) {
-        throw new Error(`A test name with a comma cannot be selected: ${withComma.join('; ')}`);
-    }
     const header = { RunId: RunId(new Date(), values.commit), Commit: values.commit, AppVersion: ReadAppVersion(values.repo) };
     WriteState(values.repo, header.RunId, 'plan.json', { Header: header, Split: split, NotRun: notRun });
     console.log(header.RunId);
@@ -67,8 +65,8 @@ function report() {
 
 const commands = {
     plan,
-    names: () => console.log(ReadState(values.repo, values.run, 'plan.json').Split.Scripted.join(',')),
-    failed: () => console.log(FailedNames(ReadState(values.repo, values.run, 'plan.json').Split.Scripted, resultsOf(values.results)).join(',')),
+    names: () => console.log(formatTestNames(ReadState(values.repo, values.run, 'plan.json').Split.Scripted)),
+    failed: () => console.log(formatTestNames(FailedNames(ReadState(values.repo, values.run, 'plan.json').Split.Scripted, resultsOf(values.results)))),
     report,
 };
 

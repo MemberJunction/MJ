@@ -11,7 +11,7 @@ import {
   Metadata, RunViewParams, LogError,
   RecordDependency, BaseEntityEvent, CompositeKey, RunView, RunViewResult
 } from '@memberjunction/core';
-import { DeserializeValidationErrors, MJEventType, MJGlobal, ValidationErrorInfo } from '@memberjunction/global';
+import { DeserializeValidationErrors, MJEventType, MJGlobal, StampClassName, ValidationErrorInfo } from '@memberjunction/global';
 import { FormEditingCompleteEvent, PendingRecordItem, BaseFormComponentEventCodes } from '@memberjunction/ng-base-types';
 import { MJListEntity } from '@memberjunction/core-entities';
 import { GraphQLAIClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -19,6 +19,7 @@ import type { DuplicateEntryCandidate, DuplicateEntryCheckResult } from '@member
 
 import { BaseRecordComponent } from './base-record-component';
 import type { BaseFormPanel } from './panel-slot/base-form-panel';
+import type { IFormPanelHost } from './panel-slot/form-panel-host.interface';
 import { MergePanelValidation } from './panel-slot/merge-panel-validation';
 import type { FormCompositionSnapshot } from './chrome/form-composition-snapshot';
 import { BaseFormSectionInfo } from './base-form-section-info';
@@ -69,7 +70,7 @@ export interface RefreshRecordOptions {
  * these events and maps them to its own services (NavigationService, SharedService, etc.).
  */
 @Directive()
-export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy {
+export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy, IFormPanelHost {
   public EditMode: boolean = false;
   public IsRefreshing: boolean = false;
   public FavoriteInitDone: boolean = false;
@@ -1861,3 +1862,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   // #endregion
 }
+
+// ClassFactory asks for this wildcard before the core forms chunk runs its decorators.
+// Keep the lookup stable when production builds shorten the constructor name.
+StampClassName(BaseFormComponent, 'BaseFormComponent');

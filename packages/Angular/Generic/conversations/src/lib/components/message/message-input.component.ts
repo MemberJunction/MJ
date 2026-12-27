@@ -696,7 +696,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * routing.
    *
    * What goes to the model: each qualifying message sends these to the model behind the
-   * `Default Decision` prompt, which can be a different vendor from the agents' own: the first
+   * `Calibrated Decision` prompt, which can be a different vendor from the agents' own: the first
    * 1,000 characters of the new message, the last 6 turns (150 characters each), each participant's
    * name, description and last reply, and the names of their artifact versions. Each call writes an
    * `MJ: AI Prompt Runs` row, even when the answer comes too late to be used.
@@ -1582,6 +1582,52 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     this.mentionedAgentId = manager.ID;
     this.cdr?.markForCheck();
     return true;
+  }
+
+  /**
+   * Handles explicit selection from the composer bottom-left agent picker pill.
+   * Forwards `ConversationAgentChanged` and, when the thread is currently routed to a
+   * different agent (e.g. via mid-thread continuity after `@Demo Loop Agent`), inserts
+   * an `@<PickedAgent>` mention so the user can smoothly switch back to the picked agent.
+   */
+  public OnComposerAgentPicked(agentId: string | null): void {
+    this.ConversationAgentChanged.emit(agentId);
+    if (!agentId) {
+      this._cachedRouteAgentKey = undefined;
+      this.cdr?.markForCheck();
+      return;
+    }
+    const currentRoute = this.CurrentRouteAgent;
+    if (currentRoute && UUIDsEqual(currentRoute.ID, agentId)) {
+      return;
+    }
+    const picked = AIEngineBase.Instance.ReadableAgents?.find((a) => UUIDsEqual(a.ID, agentId));
+    if (!picked) {
+      return;
+    }
+    const name = picked.Name || 'Agent';
+    if (this.InputBox) {
+      const inserted = this.InputBox.InsertMention(
+        {
+          id: picked.ID,
+          type: 'agent',
+          name,
+          displayName: name,
+          icon: picked.IconClass || undefined,
+          imageUrl: picked.LogoURL || undefined,
+        },
+        true
+      );
+      if (inserted) {
+        this.mentionedAgentId = picked.ID;
+        this._cachedRouteAgentKey = undefined;
+        this.cdr?.markForCheck();
+        return;
+      }
+    }
+    this.mentionedAgentId = picked.ID;
+    this._cachedRouteAgentKey = undefined;
+    this.cdr?.markForCheck();
   }
 
   /**

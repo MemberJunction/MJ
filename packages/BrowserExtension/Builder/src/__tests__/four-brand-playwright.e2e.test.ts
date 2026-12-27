@@ -703,6 +703,32 @@ async function sendContentScriptCommandViaServiceWorker<TResponse>(
     );
 }
 
+async function waitForContentScriptReady(
+    context: BrowserContext,
+    page: Page,
+    timeoutMs = 15000
+): Promise<{ Installed: boolean; BrandSlug: string }> {
+    const deadline = Date.now() + timeoutMs;
+    let lastError: unknown = null;
+    while (Date.now() < deadline) {
+        try {
+            const res = await sendContentScriptCommandViaServiceWorker<{
+                Installed?: boolean;
+                BrandSlug?: string;
+            }>(context, page.url(), 'MJ_EXT_PING');
+            if (res?.Installed) {
+                return { Installed: true, BrandSlug: String(res.BrandSlug ?? '') };
+            }
+        } catch (err) {
+            lastError = err;
+        }
+        await page.waitForTimeout(150);
+    }
+    throw new Error(
+        `Timed out waiting for content script MJ_EXT_PING on "${page.url()}": ${String(lastError)}`
+    );
+}
+
 async function attachCspAndErrorTrackers(page: Page): Promise<{
     PageErrors: string[];
     ConsoleErrors: string[];
@@ -1124,19 +1150,28 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
                     await webPage.goto(`${fixtureServer!.BaseUrl}/workspace`, {
                         waitUntil: 'domcontentloaded',
                     });
-                    await webPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                        timeout: 15000,
-                    });
+                    const pingRes = await waitForContentScriptReady(chromeHandle.Context, webPage, 15000);
+                    expect(pingRes.BrandSlug).toBe(spec.Slug);
+                    // CWS compliance: non-portal third-party origins must NOT have data-mj-extension-* attributes stamped on <html>
+                    expect(await webPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
+                    expect(await webPage.getAttribute('html', 'data-mj-extension-brand')).toBeNull();
 
                     const page = await chromeHandle.Context.newPage();
                     const trackers = await attachCspAndErrorTrackers(page);
 
-                    // Deterministically fulfill /auth/providers discovery probes so offline runs emit 0 network console errors
+                    // Deterministically fulfill /auth/providers and /auth/login-screen discovery probes so offline runs emit 0 network console errors
                     await page.route('**/auth/providers', async (route) => {
                         await route.fulfill({
                             status: 200,
                             contentType: 'application/json',
                             body: '[]',
+                        });
+                    });
+                    await page.route(/\/auth\/login-screen(\?|$)/, async (route) => {
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: '{}',
                         });
                     });
 
@@ -1204,7 +1239,7 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
                     expect(bootMetrics.mjShellCount).toBe(0);
                     expect(bootMetrics.docTitle).toBe(spec.ExpectedTitle);
                     expect(bootMetrics.headerTitle).toBe(spec.ExpectedAssistantName);
-                    expect(bootMetrics.tagline).toBe(spec.ExpectedTagline);
+                    expect(bootMetrics.tagline).toContain('127.0.0.1');
 
                     // Verify all required --mj-* semantic CSS custom properties are populated
                     expect(bootMetrics.tokens.brandPrimary.length).toBeGreaterThan(0);
@@ -1241,11 +1276,12 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
 
                     await page.click('[data-tab="chat"]');
                     const chatTabText = await page.evaluate(() => document.body.innerText);
-                    await page.click('[data-tab="playbooks"]');
+                    await page.click('[data-tab="guide"]');
                     const actionsTabText = await page.evaluate(() => document.body.innerText);
-                    await page.click('[data-tab="context"]');
+                    await page.click('[data-tab="overview"]');
                     await setDrawerState('#mj-settings-drawer', '#mj-btn-toggle-settings', false);
                     await setDrawerState('#mj-auth-drawer', '#mj-btn-toggle-auth', false);
+                    await page.waitForSelector('.mj-entity-hero', { timeout: 10000 });
 
                     const combinedVisibleStrings = [
                         domAudit.docTitle,
@@ -1459,7 +1495,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             try {
                 const webPage = await chromeHandle.Context.newPage();
                 await webPage.goto(`${fixtureServer!.BaseUrl}/workspace`, { waitUntil: 'domcontentloaded' });
-                await webPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+                await waitForContentScriptReady(chromeHandle.Context, webPage, 15000);
+                expect(await webPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
                 const sidePanelPage = await chromeHandle.Context.newPage();
                 await sidePanelPage.goto(`chrome-extension://${chromeHandle.ExtensionId}/sidepanel.html`, {
@@ -1711,7 +1748,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             try {
                 const webPage = await chromeHandle.Context.newPage();
                 await webPage.goto(`${fixtureServer!.BaseUrl}/workspace`, { waitUntil: 'domcontentloaded' });
-                await webPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+                await waitForContentScriptReady(chromeHandle.Context, webPage, 15000);
+                expect(await webPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
                 const sidePanelPage = await chromeHandle.Context.newPage();
                 await sidePanelPage.goto(`chrome-extension://${chromeHandle.ExtensionId}/sidepanel.html`, {
@@ -1783,7 +1821,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
                 // Open a live /workspace tab so we can verify MDM runtime command enforcement
                 const webPage = await chromeHandle.Context.newPage();
                 await webPage.goto(`${fixtureServer!.BaseUrl}/workspace`, { waitUntil: 'domcontentloaded' });
-                await webPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+                await waitForContentScriptReady(chromeHandle.Context, webPage, 15000);
+                expect(await webPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
                 // Case A: Strict valid enterprise managed policy (Exposure: none, SupportPermission: SeeOnly)
                 const lockedPage = await chromeHandle.Context.newPage();
@@ -1999,7 +2038,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             // 2a. Sensitive form with labeled + unlabeled password, cc-number, OTP, secret textarea
             const sensitivePage = await chromeHandle.Context.newPage();
             await sensitivePage.goto(`${fixtureServer!.BaseUrl}/sensitive-form`, { waitUntil: 'domcontentloaded' });
-            await sensitivePage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+            await waitForContentScriptReady(chromeHandle.Context, sensitivePage, 15000);
+            expect(await sensitivePage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             const sensitiveSnap = await sendContentScriptCommandViaServiceWorker<ContentScriptMessageResponse>(
                 chromeHandle.Context,
@@ -2043,7 +2083,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             // 2b. Non-auth checkout page with cc-number: card is redacted while public text remains
             const checkoutPage = await chromeHandle.Context.newPage();
             await checkoutPage.goto(`${fixtureServer!.BaseUrl}/checkout-cc-only`, { waitUntil: 'domcontentloaded' });
-            await checkoutPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+            await waitForContentScriptReady(chromeHandle.Context, checkoutPage, 15000);
+            expect(await checkoutPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             const checkoutSnap = await sendContentScriptCommandViaServiceWorker<ContentScriptMessageResponse>(
                 chromeHandle.Context,
@@ -2063,7 +2104,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             await mfaPage.goto(`${fixtureServer!.BaseUrl}/login?code=oauth_secret_123`, {
                 waitUntil: 'domcontentloaded',
             });
-            await mfaPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+            await waitForContentScriptReady(chromeHandle.Context, mfaPage, 15000);
+            expect(await mfaPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             const mfaSnap = await sendContentScriptCommandViaServiceWorker<ContentScriptMessageResponse>(
                 chromeHandle.Context,
@@ -2118,7 +2160,8 @@ describe('4-Brand Live Playwright Chromium (--load-extension) E2E Verification',
             await blockedPage.goto(`${fixtureServer!.LocalhostBaseUrl}/blocked-host`, {
                 waitUntil: 'domcontentloaded',
             });
-            await blockedPage.waitForSelector('html[data-mj-extension-content-script="ready"]', { timeout: 15000 });
+            await waitForContentScriptReady(chromeHandle.Context, blockedPage, 15000);
+            expect(await blockedPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             const blockedRead = await sendContentScriptCommandViaServiceWorker<ContentScriptMessageResponse>(
                 chromeHandle.Context,

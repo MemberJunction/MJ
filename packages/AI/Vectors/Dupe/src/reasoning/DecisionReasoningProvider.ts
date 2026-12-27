@@ -26,7 +26,8 @@ import {
     DescribeAnsweringModel,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey,
-    type MJAIPromptEntityExtended
+    type MJAIPromptEntityExtended,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import { ApplyPlattCalibration, type DecisionAnswer, type DecisionQuestion, type PlattCalibration } from '@memberjunction/ai';
 import {
@@ -152,7 +153,7 @@ export class DecisionReasoningProvider extends DuplicateReasoningProvider {
      */
     public static readonly PRE_FILTER_UNCERTAIN_ABOVE = 0.3;
     /** The seeded decision prompt whose model bindings choose the decision model. */
-    public static readonly DEFAULT_PROMPT_NAME = 'Default Decision';
+    public static readonly DEFAULT_PROMPT_NAME = CALIBRATED_DECISION_PROMPT_NAME;
 
     /** A candidate at or above this probability is `Uncertain` (flagged for a person); below it, `NotDuplicate`. */
     public readonly UncertainAbove: number;

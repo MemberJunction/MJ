@@ -79,6 +79,7 @@ mutation MJStartUserImpersonation($input: MJStartUserImpersonationInput!) {
     ExpiresAt
     Mode
     ReadOnly
+    ScopeMode
     TargetUser {
       UserID
       Name
@@ -143,6 +144,7 @@ interface StartImpersonationWirePayload {
     ExpiresAt?: string | null;
     Mode?: string | null;
     ReadOnly?: boolean | null;
+    ScopeMode?: string | null;
     TargetUser?: ImpersonatableUserWireRow | null;
 }
 
@@ -665,10 +667,13 @@ export class MJUserImpersonationService {
 
             this.scheduleExpiryAutoExit(payload.ExpiresAt ?? null);
             this.dialogOpenSubject.next(false);
+            const confirmedScopeMode =
+                payload.ScopeMode === 'targetWithinActor' ? 'targetWithinActor' : 'target';
             this.patchState({
                 activeTarget,
                 mode: confirmedMode,
                 readOnly: confirmedReadOnly,
+                scopeMode: confirmedScopeMode,
                 apiKeyId: payload.APIKeyID,
                 expiresAt: payload.ExpiresAt ?? null,
                 switching: true,
@@ -729,6 +734,7 @@ export class MJUserImpersonationService {
                 activeTarget: null,
                 mode: 'ViewAs',
                 readOnly: true,
+                scopeMode: 'target',
                 apiKeyId: null,
                 expiresAt: null,
                 switching: true,

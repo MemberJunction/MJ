@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { MJCardComponent as PrimitiveCardComponent } from '@memberjunction/ui-primitives-core/angular';
 import {
     MJCardGridComponent,
-    MJCardComponent,
+    MJGridCardComponent,
     MJCardTitleDirective,
     MJCardActionsDirective,
     MJCardToolsDirective,
@@ -14,7 +15,8 @@ import {
     standalone: true,
     imports: [
         MJCardGridComponent,
-        MJCardComponent,
+        MJGridCardComponent,
+        PrimitiveCardComponent,
         MJCardTitleDirective,
         MJCardActionsDirective,
         MJCardToolsDirective,
@@ -22,10 +24,11 @@ import {
     ],
     template: `
         <mj-card-grid [(MaximizedCardId)]="maximizedCard">
-            <mj-card CardId="card-1" Title="Card One" Icon="fa-solid fa-chart-line" [AllowMaximize]="true">
+            <mj-grid-card CardId="card-1" Title="Card One" Icon="fa-solid fa-chart-line" [AllowMaximize]="true">
                 <p id="body-1">Content of Card One</p>
-            </mj-card>
-            <mj-card CardId="card-2" Title="Card Two" [AllowMaximize]="true">
+                <mj-card id="primitive-card" Level="sunken" Padding="sm">Primitive Card Inside Grid</mj-card>
+            </mj-grid-card>
+            <mj-grid-card CardId="card-2" Title="Card Two" [AllowMaximize]="true">
                 <ng-template mjCardActions>
                     <button id="btn-custom">Action</button>
                 </ng-template>
@@ -33,7 +36,7 @@ import {
                 <ng-template mjCardFooter>
                     <span id="footer-2">Footer Two</span>
                 </ng-template>
-            </mj-card>
+            </mj-grid-card>
         </mj-card-grid>
     `,
 })
@@ -41,7 +44,7 @@ class TestHostComponent {
     public maximizedCard: string | null = null;
 }
 
-describe('MJCardGridComponent & MJCardComponent DOM Tests', () => {
+describe('MJCardGridComponent & MJGridCardComponent DOM Tests', () => {
     let fixture: ComponentFixture<TestHostComponent>;
     let host: TestHostComponent;
 
@@ -55,11 +58,22 @@ describe('MJCardGridComponent & MJCardComponent DOM Tests', () => {
         fixture.detectChanges();
     });
 
-    it('renders cards and their projected body content', () => {
+    it('renders grid cards alongside @memberjunction/ui-primitives-core <mj-card> with zero selector collision', () => {
         const compiled = fixture.nativeElement as HTMLElement;
         expect(compiled.querySelector('#body-1')?.textContent).toContain('Content of Card One');
         expect(compiled.querySelector('#body-2')?.textContent).toContain('Content of Card Two');
         expect(compiled.querySelector('.mj-card__title')?.textContent).toContain('Card One');
+        const primitiveCard = compiled.querySelector('#primitive-card');
+        expect(primitiveCard).not.toBeNull();
+        expect(primitiveCard?.classList.contains('mj-card-sunken')).toBe(true);
+    });
+
+    it('delegates base card surface classes to ui-primitives-core ComputeCardProps', () => {
+        const compiled = fixture.nativeElement as HTMLElement;
+        const gridCards = compiled.querySelectorAll('.mj-grid-card');
+        expect(gridCards.length).toBe(2);
+        expect(gridCards[0].classList.contains('mj-card')).toBe(true);
+        expect(gridCards[0].classList.contains('mj-card-elevated')).toBe(true);
     });
 
     it('renders custom actions and footer templates', () => {
@@ -78,7 +92,7 @@ describe('MJCardGridComponent & MJCardComponent DOM Tests', () => {
         fixture.detectChanges();
 
         expect(host.maximizedCard).toBe('card-1');
-        const cards = compiled.querySelectorAll('.mj-card');
+        const cards = compiled.querySelectorAll('.mj-grid-card');
         expect(cards[0].classList.contains('mj-card--maximized')).toBe(true);
         expect(cards[1].classList.contains('mj-card--hidden')).toBe(true);
 
@@ -99,7 +113,7 @@ describe('MJCardGridComponent & MJCardComponent DOM Tests', () => {
         fixture.detectChanges();
 
         expect(host.maximizedCard).toBe('card-2');
-        const cards = compiled.querySelectorAll('.mj-card');
+        const cards = compiled.querySelectorAll('.mj-grid-card');
         expect(cards[1].classList.contains('mj-card--maximized')).toBe(true);
 
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -109,13 +123,14 @@ describe('MJCardGridComponent & MJCardComponent DOM Tests', () => {
         expect(cards[1].classList.contains('mj-card--maximized')).toBe(false);
     });
 
-    it('keeps card-grid styles in card-grid.scss with semantic tokens only and no duplicated TS copy', async () => {
+    it('keeps card-grid styles in card-grid.scss with semantic tokens only and no :has(> .mj-card) collision hack', async () => {
         const { readFileSync } = await import('node:fs');
         const { join } = await import('node:path');
         const scss = readFileSync(join(__dirname, 'card-grid.scss'), 'utf8');
         const tsSource = readFileSync(join(__dirname, 'card-grid.component.ts'), 'utf8');
 
         expect(scss).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(/);
+        expect(scss).not.toContain('mj-card:has(> .mj-card)');
         expect(tsSource).not.toContain('CARD_GRID_CSS');
         // Global stylesheet must target the mj-card-grid tag (not :host) with box-sizing: border-box
         expect(scss).not.toContain(':host');

@@ -40,18 +40,25 @@ const MIN_STALL_MS = 5000;
 class FrameClock {
     private start: number | null = null;
     private last: number | null = null;
+    private lastActivity: number | null = null;
     private timer?: ReturnType<typeof setTimeout>;
 
-    public Read(running: boolean, accepted: boolean, rate: number, refresh: () => void): Pick<CaptureCapability, 'LastFrameAtMs' | 'Delivery'> {
+    public Read(running: boolean, accepted: boolean, rate: number, refresh: () => void, skipped = false): Pick<CaptureCapability, 'LastFrameAtMs' | 'Delivery'> {
         clearTimeout(this.timer);
         if (!running) {
-            this.start = this.last = null;
+            this.start = this.last = this.lastActivity = null;
             return { LastFrameAtMs: null, Delivery: 'off' };
         }
         const now = Date.now();
         this.start ??= now;
-        if (accepted) this.last = now;
-        const remaining = Math.max(MIN_STALL_MS, MISSED_FRAMES * 1000 / rate) - (now - (this.last ?? this.start));
+        if (accepted) {
+            this.last = now;
+            this.lastActivity = now;
+        } else if (skipped) {
+            // An unchanged frame was deliberately skipped: keep the stall watchdog alive without advancing LastFrameAtMs.
+            this.lastActivity = now;
+        }
+        const remaining = Math.max(MIN_STALL_MS, MISSED_FRAMES * 1000 / rate) - (now - (this.lastActivity ?? this.start));
         if (remaining > 0) this.timer = setTimeout(refresh, remaining);
         return { LastFrameAtMs: this.last, Delivery: remaining <= 0 ? 'stalled' : this.last == null ? 'waiting' : 'transmitting' };
     }
@@ -70,14 +77,14 @@ export class SessionCaptureCapabilities {
     ) {}
 
     public Evaluate(kind: RealtimeCaptureKind, client: BaseRealtimeClient | null, capture: RealtimeCaptureState,
-                    source: VideoSourceState | undefined, accepted: boolean): CaptureCapability {
+                    source: VideoSourceState | undefined, accepted: boolean, skipped = false): CaptureCapability {
         const policy = client ? this.policy(kind) : null;
         const supported = kind === 'camera' ? this.cameraAvailable() : !!this.host.RequestDisplayCapture;
         const blocked = !client ? 'session' : !client.SupportsInboundVideo ? 'transport' :
             !supported || this.host.SupportsCapture?.(kind) === false ? 'host' : !policy?.Admitted ? 'policy' : null;
         const visible = !blocked && !!policy?.Admitted && policy.VisibleToAgent;
         const running = capture.Status === 'on' && visible && !!source?.Enabled && source.Active;
-        const clock = this.clocks[kind].Read(running, accepted, client?.InboundVideoRate ?? 1, this.refresh);
+        const clock = this.clocks[kind].Read(running, accepted, client?.InboundVideoRate ?? 1, this.refresh, skipped);
         return {
             Offered: !blocked, BlockedBy: blocked, VisibleToAgent: visible,
             Delivery: capture.Status !== 'on' ? capture.Status : !visible || !source?.Enabled ? 'hidden' :
@@ -87,9 +94,9 @@ export class SessionCaptureCapabilities {
     }
 
     public Update(client: BaseRealtimeClient | null, captures: { Camera: RealtimeCaptureState; Screen: RealtimeCaptureState },
-                  sources: readonly VideoSourceState[], accepted?: RealtimeCaptureKind): SessionVideoSource[] {
+                  sources: readonly VideoSourceState[], accepted?: RealtimeCaptureKind, skipped?: RealtimeCaptureKind): SessionVideoSource[] {
         const read = (kind: RealtimeCaptureKind, capture: RealtimeCaptureState) =>
-            this.Evaluate(kind, client, capture, sources.find(s => s.SourceID === REALTIME_CAPTURE_SOURCE_IDS[kind]), accepted === kind);
+            this.Evaluate(kind, client, capture, sources.find(s => s.SourceID === REALTIME_CAPTURE_SOURCE_IDS[kind]), accepted === kind, skipped === kind);
         const Camera = read('camera', captures.Camera);
         const Screen = read('screen', captures.Screen);
         this.State.next({ Camera, Screen });

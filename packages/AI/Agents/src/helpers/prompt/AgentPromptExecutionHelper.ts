@@ -22,6 +22,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogStatus } from '@memberjunction/core';
 import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, MJGlobal } from '@memberjunction/global';
+import { ApplyAgentPIIPolicy } from '../../hooks/PIIAfterActionHook.js';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { LoopAgentType } from '../../agent-types/loop-agent-type';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
@@ -36,7 +37,7 @@ import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
-import { BuildPipelineToolDocs, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
+import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
@@ -44,6 +45,7 @@ import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
 import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
+import { BuildFailedPromptErrorOutput } from './PromptStepErrorOutput';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -75,13 +77,10 @@ export class AgentPromptExecutionHelper {
         );
 
         const promptParams = new AIPromptParams();
-        promptParams.agentId = params.agent.ID;
-        promptParams.UserID =
-            ResolvePromptRunUserID({
-                UserID: params.userId,
-                AgentRun: ctx.AgentRun,
-                ContextUser: params.contextUser,
-            }) ?? undefined;
+        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID, config);
+        promptParams.UserID = ResolvePromptRunUserID({
+            UserID: params.userId, AgentRun: ctx.AgentRun, ContextUser: params.contextUser,
+        }) ?? undefined;
 
         if (systemPrompt) {
             promptParams.prompt = systemPrompt;
@@ -113,6 +112,11 @@ export class AgentPromptExecutionHelper {
             (effectiveNativeProps?.DeclareActionsAsNativeTools ?? params.agent?.DeclareActionsAsNativeTools) !== false;
 
         if (promptParams.data) {
+            try {
+                await ctx.Hooks.EnsureTemplateEngineConfigured(params.contextUser);
+            } catch {
+                // Fail open: tool-documentation helpers fall back to identical built-in wording.
+            }
             const agentTypePromptParams = promptParams.data.__agentTypePromptParams as Record<string, unknown> | undefined;
             const scratchpadEnabled = agentTypePromptParams?.includeScratchpadDocs !== false;
             if (scratchpadEnabled && ctx.ScratchpadManager) {
@@ -128,7 +132,7 @@ export class AgentPromptExecutionHelper {
                 if (nativeToolsCapable) {
                     promptParams.data['_ARTIFACT_MANIFEST_NATIVE'] = ctx.ArtifactToolManager.ToManifestString({ nativeTools: true });
                 }
-                promptParams.data['_ARTIFACT_TOOLS'] = ctx.ArtifactToolManager.GetToolDocumentation();
+                promptParams.data['_ARTIFACT_TOOLS'] = await ctx.ArtifactToolManager.GetToolDocumentationAsync(params.contextUser);
                 promptParams.data['_ARTIFACT_TOOL_SUMMARY'] = ctx.ArtifactToolManager.GetSummary();
                 ctx.Hooks.LogStatus(
                     `[ArtifactTools] Injected workspace/manifest into prompt: ${ctx.ArtifactToolManager.GetSummary() || 'workspace tools ready'}`,
@@ -145,13 +149,13 @@ export class AgentPromptExecutionHelper {
 
             const conversationToolsEnabled = agentTypePromptParams?.includeConversationToolsDocs !== false;
             if (conversationToolsEnabled && ctx.ConversationToolManager.IsAvailable) {
-                promptParams.data['_CONVERSATION_TOOLS'] = ctx.ConversationToolManager.GetToolDocumentation();
+                promptParams.data['_CONVERSATION_TOOLS'] = await ctx.ConversationToolManager.GetToolDocumentationAsync(false, params.contextUser);
                 if (nativeToolsCapable) {
-                    promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = ctx.ConversationToolManager.GetToolDocumentation(true);
+                    promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = await ctx.ConversationToolManager.GetToolDocumentationAsync(true, params.contextUser);
                 }
             }
             if (ctx.MemoryToolManager?.IsAvailable) {
-                promptParams.data['_MEMORY_TOOLS'] = ctx.MemoryToolManager.GetToolDocumentation();
+                promptParams.data['_MEMORY_TOOLS'] = await ctx.MemoryToolManager.GetToolDocumentationAsync(params.contextUser);
             }
 
             const memoryWritesDocsEnabled = agentTypePromptParams?.includeMemoryWritesDocs !== false;
@@ -165,11 +169,15 @@ export class AgentPromptExecutionHelper {
                     ...ctx.Hooks.GetEffectiveActionsForValidation(params.agent.ID).map((a) => a.Name),
                     ...ctx.ArtifactToolManager.GetAvailableToolNames(),
                 ];
-                const pipelineDocs = BuildPipelineToolDocs(sourceNames);
+                const pipelineDocs = await BuildPipelineToolDocsAsync(sourceNames, undefined, params.contextUser);
                 if (pipelineDocs) {
                     promptParams.data['_PIPELINE_TOOLS'] = pipelineDocs;
                     if (nativeToolsCapable) {
-                        promptParams.data['_PIPELINE_TOOLS_NATIVE'] = BuildPipelineToolDocs(sourceNames, { nativeTools: true });
+                        promptParams.data['_PIPELINE_TOOLS_NATIVE'] = await BuildPipelineToolDocsAsync(
+                            sourceNames,
+                            { nativeTools: true },
+                            params.contextUser
+                        );
                     }
                 }
             }
@@ -584,7 +592,7 @@ export class AgentPromptExecutionHelper {
                             : null) ?? ctx.Hooks.SerializePayloadAtEnd(payload);
                 }
 
-                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage);
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage, BuildFailedPromptErrorOutput(promptResult));
 
                 const isFatal = ctx.Hooks.IsFatalPromptError(promptResult);
                 const isContextOverflow = isFatal && promptResult.chatResult?.errorInfo?.errorType === 'ContextLengthExceeded';
@@ -829,11 +837,18 @@ export class AgentPromptExecutionHelper {
                 };
             }
 
+            // Payloads are persisted separately via PayloadAtStart/PayloadAtEnd (through
+            // SerializePayloadAtStart/SerializePayloadAtEnd); omit them from OutputData.nextStep
+            // so unsummarized or sensitive payloads are never duplicated or leaked here.
+            const nextStepForOutput: BaseAgentNextStep<P> & { reasoning: string } = {
+                ...updatedNextStep,
+                reasoning: ctx.MessagingHelper.GetNextStepReasoning(ctx, updatedNextStep),
+            };
+            delete nextStepForOutput.newPayload;
+            delete nextStepForOutput.previousPayload;
+
             const outputData = {
-                nextStep: {
-                    ...updatedNextStep,
-                    reasoning: ctx.MessagingHelper.GetNextStepReasoning(ctx, updatedNextStep),
-                },
+                nextStep: nextStepForOutput,
                 ...(currentStepPayloadChangeResult && {
                     payloadChangeResult: currentStepPayloadChangeResult,
                 }),

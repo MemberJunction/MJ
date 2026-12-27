@@ -1,9 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Resolver, Query, Mutation, Arg, Ctx, ObjectType, Field, Int } from 'type-graphql';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
-import { AgentRunner, GovernedArtifactService } from '@memberjunction/ai-agents';
-import type { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentRunner,
+    GetArtifactLiveContentReaderHook,
+    GetArtifactLiveMutationHook,
+    GovernedArtifactService,
+    ResolvePresenceDomain
+} from '@memberjunction/ai-agents';
+import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -20,6 +26,7 @@ import {
     MJArtifactTypeEntity,
     MJArtifactVersionEntity,
     MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJScheduledJobEntity,
     ParseArtifactVersionConfiguration,
     ResolvedArtifactPermissions,
@@ -1138,6 +1145,17 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             const finalReply = replyBody || `Suggested revision for "${trimmedQuote || 'anchored block'}".`;
+            if (proposedReplacement && trimmedQuote && perms.CanEdit) {
+                await this.persistStructuredSuggestion(provider, user, {
+                    artifactId: normalizedArtifactId,
+                    currentContent,
+                    anchorQuote: trimmedQuote,
+                    proposedReplacement,
+                    rationale: finalReply,
+                    agentName: agent.Name ?? normalizedHandle,
+                    rawAnchorMetadata: matchedAnchorMetadataRaw
+                });
+            }
             await this.persistAnchoredAgentReplyIfThreadExists(
                 provider,
                 user,
@@ -1544,7 +1562,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 return;
             }
 
-            const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+            const detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(
                 'MJ: Conversation Details',
                 user
             );
@@ -1555,6 +1573,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
             detail.UserID = user.ID;
             detail.Message = replyMessage;
             detail.Status = 'Complete';
+            // Mark server-authored so the A19 conversation detail write gate accepts this AI reply row.
+            detail.MarkServerAuthoredReply?.();
             const saved = await detail.Save();
             if (!saved) {
                 LogError(
@@ -1570,6 +1590,323 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 }`
             );
         }
+    }
+
+    private async persistStructuredSuggestion(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        params: {
+            artifactId: string;
+            currentContent: string;
+            anchorQuote: string;
+            proposedReplacement: string;
+            rationale: string;
+            agentName: string;
+            rawAnchorMetadata?: string | null;
+        }
+    ): Promise<void> {
+        try {
+            const domain = await this.resolveSuggestionDomain(provider, user, params.artifactId, params.rawAnchorMetadata);
+            const record = this.buildStructuredSuggestionRecord(domain, user, params);
+            const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
+            const nextSuggestions = [...existing.filter((item) => item.SuggestionID !== record.SuggestionID), record];
+            const savedVersion = await this.saveSuggestionsToLatestVersion(provider, user, params.artifactId, nextSuggestions);
+
+            const liveMutationHook = GetArtifactLiveMutationHook();
+            if (liveMutationHook) {
+                await liveMutationHook({
+                    artifactId: params.artifactId,
+                    alphaId: params.artifactId,
+                    versionId: savedVersion?.ID,
+                    versionNumber: savedVersion?.VersionNumber,
+                    previousContent: params.currentContent,
+                    updatedContent: params.currentContent,
+                    configurationPatch: { suggestions: nextSuggestions },
+                    tool: 'propose_suggestion',
+                    contextUser: user,
+                    agentName: params.agentName
+                });
+            }
+        } catch (err) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion error for artifact '${params.artifactId}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+        }
+    }
+
+    private parseSuggestionAnchorFields(rawAnchorMetadata?: string | null): {
+        BlockID?: string;
+        SheetID?: string;
+        Range?: string;
+        SlideID?: string;
+        RegionID?: string;
+    } {
+        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
+            return {};
+        }
+        const structured = DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata);
+        let rawJson: {
+            BlockID?: string;
+            blockId?: string;
+            SheetID?: string;
+            sheetId?: string;
+            Range?: string;
+            range?: string;
+            SlideID?: string;
+            slideId?: string;
+            RegionID?: string;
+            regionId?: string;
+        } = {};
+        try {
+            const parsed = JSON.parse(rawAnchorMetadata) as typeof rawJson;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                rawJson = parsed;
+            }
+        } catch {
+            // Non-JSON metadata; rely on structured parser output only.
+        }
+        const pick = (a?: string, b?: string, c?: string): string | undefined => {
+            for (const candidate of [a, b, c]) {
+                if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                    return candidate.trim();
+                }
+            }
+            return undefined;
+        };
+        return {
+            BlockID: pick(structured?.BlockID, rawJson.BlockID, rawJson.blockId),
+            SheetID: pick(structured?.SheetID, rawJson.SheetID, rawJson.sheetId),
+            Range: pick(structured?.Range, rawJson.Range, rawJson.range),
+            SlideID: pick(structured?.SlideID, rawJson.SlideID, rawJson.slideId),
+            RegionID: pick(structured?.RegionID, rawJson.RegionID, rawJson.regionId)
+        };
+    }
+
+    private async resolveSuggestionDomain(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        rawAnchorMetadata?: string | null
+    ): Promise<'document' | 'spreadsheet' | 'slides'> {
+        if (rawAnchorMetadata) {
+            const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata);
+            if (parsedAnchor.SheetID || parsedAnchor.Range) {
+                return 'spreadsheet';
+            }
+            if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
+                return 'slides';
+            }
+            if (parsedAnchor.BlockID) {
+                return 'document';
+            }
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const artRes = await rv.RunView<{ Type?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                    Fields: ['ID', 'Type'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple'
+                },
+                user
+            );
+            const resolved = ResolvePresenceDomain(artRes.Results?.[0]?.Type ?? undefined);
+            if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
+                return resolved;
+            }
+        } catch {
+            // Default to document domain when artifact type lookup is unavailable.
+        }
+        return 'document';
+    }
+
+    private buildStructuredSuggestionRecord(
+        domain: 'document' | 'spreadsheet' | 'slides',
+        user: UserInfo,
+        params: {
+            artifactId: string;
+            anchorQuote: string;
+            proposedReplacement: string;
+            rationale: string;
+            agentName: string;
+            rawAnchorMetadata?: string | null;
+        }
+    ): Record<string, ArtifactJsonValue> {
+        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata);
+        const blockId = parsedAnchor.BlockID;
+        const sheetId = parsedAnchor.SheetID;
+        const range = parsedAnchor.Range;
+        const slideId = parsedAnchor.SlideID;
+        const regionId = parsedAnchor.RegionID;
+
+        const anchor: Record<string, ArtifactJsonValue> = {
+            domain,
+            quote: params.anchorQuote
+        };
+        if (blockId) {
+            anchor['blockId'] = blockId;
+        }
+        if (sheetId) {
+            anchor['sheetId'] = sheetId;
+        }
+        if (range) {
+            anchor['range'] = range;
+        }
+        if (slideId) {
+            anchor['slideId'] = slideId;
+        }
+        if (regionId) {
+            anchor['regionId'] = regionId;
+        }
+
+        const record: Record<string, ArtifactJsonValue> = {
+            SuggestionID: randomUUID(),
+            Domain: domain,
+            ArtifactID: params.artifactId,
+            Anchor: anchor,
+            OriginalSlice: params.anchorQuote,
+            ProposedReplacement: params.proposedReplacement,
+            Rationale: params.rationale,
+            AuthorName: params.agentName,
+            AuthorUserID: user.ID,
+            CreatedAt: new Date().toISOString(),
+            Status: 'Pending'
+        };
+        if (domain === 'document') {
+            if (blockId) {
+                record['BlockID'] = blockId;
+            }
+            record['OriginalMarkdown'] = params.anchorQuote;
+            record['ProposedMarkdown'] = params.proposedReplacement;
+        } else if (domain === 'spreadsheet') {
+            if (sheetId) {
+                record['SheetID'] = sheetId;
+            }
+            if (range) {
+                record['Range'] = range;
+            }
+            record['ProposedValue'] = params.proposedReplacement;
+            record['CurrentDisplayValue'] = params.anchorQuote;
+            record['IsAgent'] = true;
+        } else if (domain === 'slides') {
+            if (slideId) {
+                record['SlideID'] = slideId;
+            }
+            if (regionId) {
+                record['RegionID'] = regionId;
+            }
+            record['OriginalText'] = params.anchorQuote;
+            record['SuggestedText'] = params.proposedReplacement;
+        }
+        return record;
+    }
+
+    private async loadExistingSuggestions(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string
+    ): Promise<Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }>> {
+        const liveReader = GetArtifactLiveContentReaderHook();
+        if (liveReader) {
+            const snapshot = await liveReader(artifactId, user);
+            if (snapshot && Array.isArray(snapshot.Suggestions) && snapshot.Suggestions.length > 0) {
+                return snapshot.Suggestions.filter(
+                    (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                        Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+                );
+            }
+            if (snapshot?.Configuration) {
+                return this.parseSuggestionArrayFromConfig(snapshot.Configuration);
+            }
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<{ Configuration?: string | null }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                Fields: ['ID', 'Configuration'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            },
+            user
+        );
+        return this.parseSuggestionArrayFromConfig(verRes.Results?.[0]?.Configuration);
+    }
+
+    private parseSuggestionArrayFromConfig(
+        configRaw: string | null | undefined
+    ): Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }> {
+        if (!configRaw || typeof configRaw !== 'string' || !configRaw.trim()) {
+            return [];
+        }
+        try {
+            const parsed = JSON.parse(configRaw) as { suggestions?: ArtifactJsonValue };
+            if (!Array.isArray(parsed?.suggestions)) {
+                return [];
+            }
+            return parsed.suggestions.filter(
+                (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+            );
+        } catch {
+            return [];
+        }
+    }
+
+    private async saveSuggestionsToLatestVersion(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        suggestions: Array<Record<string, ArtifactJsonValue>>
+    ): Promise<{ ID: string; VersionNumber: number } | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<MJArtifactVersionEntity>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                MaxRows: 1,
+                ResultType: 'entity_object'
+            },
+            user
+        );
+        const latestVersion = verRes.Success ? verRes.Results?.[0] : undefined;
+        if (!latestVersion) {
+            return null;
+        }
+        let baseConfig: Record<string, ArtifactJsonValue> = {};
+        if (latestVersion.Configuration && latestVersion.Configuration.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(latestVersion.Configuration) as Record<string, ArtifactJsonValue>;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    baseConfig = { ...parsed };
+                }
+            } catch {
+                baseConfig = {};
+            }
+        }
+        baseConfig['suggestions'] = suggestions;
+        latestVersion.Configuration = JSON.stringify(baseConfig);
+        const saved = await latestVersion.Save();
+        if (!saved) {
+            LogError(
+                `DocumentCollaborationResolver.saveSuggestionsToLatestVersion failed for artifact '${artifactId}': ${
+                    latestVersion.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                }`
+            );
+            return null;
+        }
+        return {
+            ID: latestVersion.ID,
+            VersionNumber: latestVersion.VersionNumber
+        };
     }
 
     /**

@@ -21,7 +21,9 @@ import {
     type RecordRef,
     type RecordResult,
 } from '@memberjunction/record-set-processor-base';
-import { RecordProcessExecutor } from '../RecordProcessExecutor';
+import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
+import { CheckAggregateExpression } from '@memberjunction/sql-parser';
+import { RecordProcessExecutor, SPEND_CEILING_AGGREGATE_EXPRESSION } from '../RecordProcessExecutor';
 import { RecordSetProcessor } from '../RecordSetProcessor';
 import { AgentRecordProcessor } from '../processors/AgentRecordProcessor';
 import { WriteBackProcessor } from '../processors/WriteBackProcessor';
@@ -137,7 +139,7 @@ function makeSpendAggregateResult(
         TotalRowCount: 0,
         ExecutionTime: 1,
         ErrorMessage: '',
-        AggregateResults: [{ expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd', value, error }],
+        AggregateResults: [{ expression: SPEND_CEILING_AGGREGATE_EXPRESSION, alias: 'TotalUsd', value, error }],
     };
 }
 
@@ -291,7 +293,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             expect(observedCalls[0].params.EntityName).toBe('MJ: AI Agent Runs');
             expect(observedCalls[0].params.ResultType).toBe('count_only');
             expect(observedCalls[0].params.Aggregates).toEqual([
-                { expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' },
+                { expression: SPEND_CEILING_AGGREGATE_EXPRESSION, alias: 'TotalUsd' },
             ]);
             expect(observedCalls[0].params.ExtraFilter).toContain('ParentRunID IS NULL');
             expect(observedCalls[0].params.ExtraFilter).toContain("StartedAt >= '2026-12-09T00:00:00.000Z'");
@@ -305,6 +307,17 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
                 process.env.TZ = prevTz;
             }
         }
+    });
+
+    it('passes CheckAggregateExpression on both SQL Server and PostgreSQL dialects', () => {
+        const columns = ['TotalCostRollup', 'TotalCost'];
+        const ssCheck = CheckAggregateExpression(SPEND_CEILING_AGGREGATE_EXPRESSION, new SQLServerDialect(), columns);
+        expect(ssCheck.IsAllowed, ssCheck.Reason ?? '').toBe(true);
+        expect(ssCheck.SQL).toBe('SUM(COALESCE(NULLIF([TotalCostRollup], 0), [TotalCost], 0))');
+
+        const pgCheck = CheckAggregateExpression(SPEND_CEILING_AGGREGATE_EXPRESSION, new PostgreSQLDialect(), columns);
+        expect(pgCheck.IsAllowed, pgCheck.Reason ?? '').toBe(true);
+        expect(pgCheck.SQL).toBe('SUM(COALESCE(NULLIF("TotalCostRollup", 0), "TotalCost", 0))');
     });
 
     it('enforces exact >= boundary ($10.00 pauses, $9.99 and null=$0.00 continue) and filters agent scope by AgentID', async () => {
@@ -504,6 +517,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         });
         expect(noAggRes.Status).toBe('Paused');
         expect(noAggRes.Processed).toBe(0);
+        expect(noAggRes.ErrorMessage).toContain(SPEND_CEILING_AGGREGATE_EXPRESSION);
         expect(noAggRes.ErrorMessage).toContain('aggregate result');
 
         // 4. Aggregate returns error

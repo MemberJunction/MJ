@@ -111,11 +111,12 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
         if (!config.RecordProcessID) {
             throw new GoldenSetEvaluationError('Configuration.RecordProcessID is required');
         }
-        const rp = await this.LoadRecordProcess(config.RecordProcessID, context.contextUser);
+        const provider = context.provider ?? this.Provider;
+        const rp = await this.LoadRecordProcess(config.RecordProcessID, context.contextUser, provider);
         if (!rp) {
             throw new GoldenSetEvaluationError(`Record Process '${config.RecordProcessID}' not found`);
         }
-        const processor = InferProcessor.FromRecordProcess(rp, this.Provider);
+        const processor = InferProcessor.FromRecordProcess(rp, provider);
         const activation = processor.Spec?.Activation;
         // The result is stored as the pipeline's activation evidence, so only the test the pipeline names may write it.
         if (!activation || !UUIDsEqual(activation.GoldenSetTestID, context.test.ID)) {
@@ -135,7 +136,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      */
     protected async Evaluate(p: PreparedGoldenSetEvaluation, context: DriverExecutionContext, started: number): Promise<DriverExecutionResult> {
         const rp = p.RecordProcess;
-        const ctx = this.BuildRunContext(rp, context.contextUser);
+        const ctx = this.BuildRunContext(rp, context.contextUser, context.provider ?? this.Provider);
         const refusal = await this.PreflightRefusal(p.Processor, ctx);
         if (refusal) {
             throw new GoldenSetEvaluationError(`Pipeline '${rp.Name}' would not run: ${refusal}`);
@@ -147,16 +148,17 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
         return this.BuildResult(score, row, p.Activation, p.Cases.length, started, cost, p.Cases.filter((c) => c.Required === true).length);
     }
 
-    /** The pipeline's `MJ: Record Processes` row, read on this driver's provider; null when it does not exist. */
-    protected async LoadRecordProcess(recordProcessID: string, contextUser: UserInfo): Promise<MJRecordProcessEntity | null> {
-        const rp = await this.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', contextUser);
+    /** The pipeline's `MJ: Record Processes` row, read on the active provider; null when it does not exist. */
+    protected async LoadRecordProcess(recordProcessID: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<MJRecordProcessEntity | null> {
+        const activeProvider = provider ?? this.Provider;
+        const rp = await activeProvider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', contextUser);
         return (await rp.Load(recordProcessID)) ? rp : null;
     }
 
     /** A dry run (no writes) with the cache bypassed: the evaluation measures the model, not cached answers. */
-    protected BuildRunContext(rp: MJRecordProcessEntity, contextUser: UserInfo): RecordProcessorContext {
+    protected BuildRunContext(rp: MJRecordProcessEntity, contextUser: UserInfo, provider?: IMetadataProvider): RecordProcessorContext {
         return {
-            ContextUser: contextUser, Provider: this.Provider, RecordProcessID: rp.ID, EntityID: rp.EntityID,
+            ContextUser: contextUser, Provider: provider ?? this.Provider, RecordProcessID: rp.ID, EntityID: rp.EntityID,
             DryRun: true, BypassCache: true, TriggeredBy: 'Manual',
         };
     }
@@ -188,7 +190,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
         return FeaturePipelineVersionService.Instance.RecordGoldenSetResult({
             RecordProcessID: rp.ID, Pin: pin, Activation: activation, TestRunID: context.testRun.ID,
             Result: { Value: score.Value, Lower: score.Lower, Upper: score.Upper, N: score.N, Details: JSON.stringify(details) },
-            ApprovedByUserID: context.contextUser.ID, ContextUser: context.contextUser, Provider: this.Provider,
+            ApprovedByUserID: context.contextUser.ID, ContextUser: context.contextUser, Provider: context.provider ?? this.Provider,
         });
     }
 
@@ -202,7 +204,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
         const constraints = await processor.GetResolvedConstraints(ctx);
         const records: RecordRef[] = cases.map((c) => ({ EntityID: entityID, RecordID: `golden-${c.ID}`, Record: { ...c.Input } }));
         const results = await processor.ProcessBatch(records, ctx);
-        const cost = await FeaturePipelineGoldenSetDriver.PromptRunCost(results.values(), this.Provider, ctx.ContextUser);
+        const cost = await FeaturePipelineGoldenSetDriver.PromptRunCost(results.values(), ctx.Provider ?? this.Provider, ctx.ContextUser);
         FeaturePipelineGoldenSetDriver.AssertAnswered(cases, results);
         const answers = cases.map((c): GoldenAnswer => {
             const r = results.get(`golden-${c.ID}`);

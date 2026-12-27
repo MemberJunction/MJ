@@ -10,8 +10,11 @@
     </mj-page-header-interior>
 
     <div class="se-toolbar">
-        <div class="se-tabs">
+        <div class="se-tabs" role="tablist" aria-label="Settings scope">
             <button type="button"
+                    role="tab"
+                    data-testid="settings-scope-user"
+                    [attr.aria-selected]="Scope === 'user'"
                     class="se-tab"
                     [class.se-tab--active]="Scope === 'user'"
                     (click)="OnScopeChange('user')">
@@ -20,6 +23,9 @@
                 <span class="se-count">{{ Counts.user }}</span>
             </button>
             <button type="button"
+                    role="tab"
+                    data-testid="settings-scope-instance"
+                    [attr.aria-selected]="Scope === 'instance'"
                     class="se-tab"
                     [class.se-tab--active]="Scope === 'instance'"
                     (click)="OnScopeChange('instance')">
@@ -64,7 +70,7 @@
                     </thead>
                     <tbody>
                         @for (row of FilteredRows; track TrackByKey($index, row)) {
-                            <tr [class.se-row--selected]="Selected?.key === row.key"
+                            <tr data-testid="settings-explorer-row" [class.se-row--selected]="Selected?.key === row.key"
                                 (click)="OnRowClick(row)">
                                 <td class="se-td-key">
                                     <code>{{ row.key }}</code>

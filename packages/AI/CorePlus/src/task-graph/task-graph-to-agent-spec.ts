@@ -19,6 +19,7 @@
  *
  * @module @memberjunction/ai-core-plus
  */
+import type { FlowStepSettings, IFlowAgentTypeConfiguration } from './flow-graph-compiler';
 import type { AgentSpec, AgentStep, AgentStepPath } from '../agent-spec';
 import { RewriteDecisionReferences } from './decision-conditions';
 import { FLOW_DECISION_KEY_PATTERN, type FlowDecisionStepConfiguration } from './flow-decision-step';
@@ -97,6 +98,8 @@ export function ConvertTaskGraphToAgentSpec(
         return { Success: false, Losses: losses, ErrorMessage: 'Cannot save an empty graph as a workflow.' };
     }
 
+    const nodes = [...graph.tasks, ...(graph.finallyTasks ?? [])];
+    const pathSettings: NonNullable<IFlowAgentTypeConfiguration['paths']> = {};
     const stepIdByTempId = new Map<string, string>();
     const steps: AgentStep[] = [];
 
@@ -109,7 +112,7 @@ export function ConvertTaskGraphToAgentSpec(
     // A graph's conditions name a Decision node by tempId; a flow's name a Decision step by key.
     const decisionKeys = assignDecisionKeys(graph.tasks);
 
-    for (const node of graph.tasks) {
+    for (const node of nodes) {
         // A kind with no design-time step type is reported, never emitted as an empty step, which
         // would look like a workflow that runs unattended. Today every kind maps to a step type;
         // Human, External and Wait included.
@@ -150,12 +153,38 @@ export function ConvertTaskGraphToAgentSpec(
 
         const stepID = options.NextID();
         stepIdByTempId.set(node.tempId, stepID);
+        const shape = stepShapeFor(node, subAgentID, options, decisionKeys.get(node.tempId) ?? node.tempId);
+        const cleanup = node.isFinallyStep || graph.finallyTasks?.includes(node as TaskGraphSpecNode<'Action'>);
+        const agent = ConfigOf(node, 'Agent');
+        const prompt = ConfigOf(node, 'Prompt');
+        const loop = ConfigOf(node, 'ForEach') ?? ConfigOf(node, 'While');
+        if (loop?.subAgent && !shape.SubAgentID) {
+            losses.push({ Kind: 'UnknownAgent', TempId: node.tempId, Detail: `Unresolved loop agent "${loop.subAgent.name}".` });
+        }
+        if ((prompt || loop?.prompt) && !shape.PromptID) {
+            losses.push({ Kind: 'UnknownPrompt', TempId: node.tempId, Detail: `Unresolved prompt "${prompt?.promptName ?? loop?.prompt?.name}".` });
+        }
+        const settings: FlowStepSettings = {
+            message: agent?.message,
+            presetName: agent?.presetName,
+            templateParameters: agent?.templateParameters ?? prompt?.templateParameters,
+            isFinallyStep: cleanup || undefined,
+            joinMode: node.joinMode,
+            compensation: ConfigOf(node, 'Action')?.compensation,
+            policy: node.policy,
+            subGraph: ConfigOf(node, 'Agent')?.subGraph ?? ConfigOf(node, 'While')?.subAgent?.subGraph ??
+                ConfigOf(node, 'ForEach')?.subAgent?.subGraph,
+        };
+        if (Object.values(settings).some((v) => v !== undefined)) {
+            const raw = typeof shape.Configuration === 'string' ? JSON.parse(shape.Configuration) : shape.Configuration;
+            shape.Configuration = JSON.stringify({ ...raw, ...settings });
+        }
         steps.push({
             ID: stepID,
             Name: node.name,
             Description: node.description,
-            StartingStep: !hasDependency.has(node.tempId),
-            ...stepShapeFor(node, subAgentID, options, decisionKeys.get(node.tempId) ?? node.tempId),
+            StartingStep: !cleanup && !hasDependency.has(node.tempId),
+            ...shape,
             // Policy and geometry are presentation/execution settings the graph carries; dropping
             // them here would make Save-as-Workflow quietly lossy.
             TimeoutSeconds: node.policy?.timeoutSeconds,
@@ -177,7 +206,7 @@ export function ConvertTaskGraphToAgentSpec(
     }
 
     const paths: AgentStepPath[] = [];
-    for (const node of graph.tasks) {
+    for (const node of nodes) {
         const destinationStepID = stepIdByTempId.get(node.tempId);
         if (!destinationStepID) continue; // node was dropped above; its edges go with it
 
@@ -186,27 +215,20 @@ export function ConvertTaskGraphToAgentSpec(
             const originStepID = stepIdByTempId.get(dep.tempId);
             if (!originStepID) continue; // predecessor was dropped; the edge cannot be drawn
 
-            // An Optional/Corequisite edge has no design-time equivalent — a flow path always
-            // gates. Previously dropped in silence; now reported, because a workflow whose join
-            // rule changed is not the workflow the user saved.
-            if (dep.dependencyType && dep.dependencyType !== 'Prerequisite') {
-                losses.push({
-                    Kind: 'InputPayload',
-                    TempId: node.tempId,
-                    Detail: `The link into "${node.name}" was optional; in a workflow every incoming link must complete first.`,
-                });
-            }
-
+            const pathID = options.NextID();
+            pathSettings[pathID.toLowerCase()] = {
+                dependencyType: dep.dependencyType,
+                exclusiveGroup: dep.exclusiveGroup,
+                sequence: dep.sequence,
+            };
             paths.push({
-                ID: options.NextID(),
+                ID: pathID,
                 // The direction flip: dependsOn points backwards, a flow path points forwards.
                 OriginStepID: originStepID,
                 DestinationStepID: destinationStepID,
                 Condition: withDecisionKeys(dep.condition, decisionKeys),
                 // The graph's own ranking, carried through. Hardcoding 0 here used to flatten every
-                // branch to equal priority, so a saved workflow could take a different branch than
-                // the graph it came from. `exclusiveGroup`/`sequence` are deliberately NOT carried:
-                // they are compiler artifacts, reconstructed from the fan-out shape itself.
+                // branch to equal priority. Explicit group and sequence travel in TypeConfiguration.
                 Priority: dep.priority ?? 0,
                 PathPoints: dep.pathPoints,
             });
@@ -222,7 +244,18 @@ export function ConvertTaskGraphToAgentSpec(
         });
     }
 
+    const configuration: IFlowAgentTypeConfiguration = {
+        paths: pathSettings,
+        traversalMode: graph.traversalMode ?? 'parallel',
+        failureSemantics: graph.failureSemantics ?? 'block',
+        failurePolicy: graph.failurePolicy,
+        limitsOverride: graph.limitsOverride,
+        workflowBudget: graph.workflowBudget,
+        dispatch: graph.dispatch,
+        queueTopic: graph.queueTopic,
+    };
     const spec: AgentSpec = {
+        TypeConfiguration: JSON.stringify(configuration),
         ID: options.AgentID,
         Name: options.Name?.trim() || graph.workflowName,
         Description: graph.reasoning || `Saved from a task graph: ${graph.workflowName}`,

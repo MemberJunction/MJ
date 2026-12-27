@@ -16,7 +16,7 @@ import {
     SendToPrincipalsParams,
     CommunicationSendResult,
 } from "@memberjunction/communication-types";
-import { MJCommunicationBaseMessageTypeEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity } from "@memberjunction/core-entities";
+import { MJCommunicationBaseMessageTypeEntity, MJCommunicationLogEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity } from "@memberjunction/core-entities";
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunction/core";
 import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
@@ -109,6 +109,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
      */
     public ConfigureDispatch(config: CommunicationDispatchConfig): void {
         this._sendService.Configure(config);
+    }
+
+    /**
+     * Returns the configured public `/comms` base URL set via {@link ConfigureDispatch}, when present.
+     */
+    public get BaseTrackingURL(): string | undefined {
+        return this._sendService.BaseTrackingURL;
     }
 
     /**
@@ -410,22 +417,37 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             throw new Error(`Failed to start communication run.`);
 
         const results: MessageResult[] = [];
-        for (const r of recipients) {
-            const messageCopy = new Message(message);
-            messageCopy.To = r.To;
-            messageCopy.ContextData = r.ContextData;
-            if (r.CorrelationData || message.CorrelationData) {
-                messageCopy.CorrelationData = {
-                    ...(message.CorrelationData ?? {}),
-                    ...(r.CorrelationData ?? {}),
-                };
+        let unexpectedError: unknown = undefined;
+        try {
+            for (const r of recipients) {
+                const messageCopy = new Message(message);
+                messageCopy.To = r.To;
+                messageCopy.ContextData = r.ContextData;
+                if (r.CorrelationData || message.CorrelationData) {
+                    messageCopy.CorrelationData = {
+                        ...(message.CorrelationData ?? {}),
+                        ...(r.CorrelationData ?? {}),
+                    };
+                }
+                try {
+                    const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
+                    results.push(result);
+                } catch (error) {
+                    const errorMessage = error instanceof Error ? error.message : String(error);
+                    LogError(`CommunicationEngine.SendMessages failed for recipient ${r.To}: ${errorMessage}`);
+                    results.push({
+                        Message: new ProcessedMessageServer(messageCopy),
+                        Success: false,
+                        Error: errorMessage,
+                    });
+                }
             }
-            const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
-            results.push(result);
+        } catch (error) {
+            unexpectedError = error;
+            throw error;
+        } finally {
+            await this.finalizeRun(run, results, unexpectedError);
         }
-
-        if (!await this.base.EndRun(run))
-            throw new Error(`Failed to end communication run.`);
 
         return results;
      }
@@ -487,64 +509,181 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         // now, process the message
         const processedMessage = new ProcessedMessageServer(enrichedMessage);
         const processResult = await processedMessage.Process(false, contextUser ?? this.ContextUser);
-        if (processResult.Success) {
-            if (previewOnly) {
-                return { Success: true, Error: '', Message: processedMessage };
-            }
-            else {
-                const log = await this.base.StartLog(processedMessage, run, contextUser);
-                if (log) {
-                    if (message.CorrelationData && Object.keys(message.CorrelationData).length > 0) {
-                        log.CorrelationData = JSON.stringify(message.CorrelationData);
-                    }
-                    const effectiveUser = contextUser ?? this.ContextUser;
-                    const channelID = message.MessageType?.CommunicationBaseMessageTypeID;
-                    const messageClass: MessageClass = message.MessageClass ?? 'Transactional';
-                    const shouldCheckComplianceGate =
-                        message.CheckComplianceGate === true ||
-                        process.env.MJ_COMMS_COMPLIANCE_GATE === 'true';
-
-                    if (shouldCheckComplianceGate && channelID && effectiveUser) {
-                        const recipientsToCheck = [
-                            ...(message.To ? [message.To] : []),
-                            ...(message.CCRecipients ?? []),
-                            ...(message.BCCRecipients ?? []),
-                        ];
-                        const gateResult = await this.CheckComplianceGateBatch(
-                            channelID,
-                            recipientsToCheck,
-                            messageClass,
-                            effectiveUser,
-                        );
-                        if (!gateResult.Allowed) {
-                            const blockMsg = gateResult.Detail ?? gateResult.Reason ?? 'Blocked by compliance gate';
-                            log.Status = 'Failed';
-                            log.ErrorMessage = blockMsg;
-                            if (!(await log.Save())) {
-                                LogError(`Failed to save blocked CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                            }
-                            return { Success: false, Error: blockMsg, Message: processedMessage };
-                        }
-                    }
-
-                    const sendResult = await provider.SendSingleMessage(processedMessage, credentials);
-                    log.Status = sendResult.Success ? 'Complete' : 'Failed';
-                    log.ProviderMessageID = sendResult.ProviderMessageID ?? log.ProviderMessageID;
-                    log.ErrorMessage = sendResult.Error;
-                    if (!await log.Save()){
-                        throw new Error(`Failed to complete log for message: ${log.LatestResult?.Message}`);
-                    }
-                    else{
-                        return sendResult;
-                    }
-                }
-                else{
-                    throw new Error(`Failed to start log for message.`);
-                }
-            }
+        if (!processResult.Success) {
+            return {
+                Success: false,
+                Error: `Failed to process message: ${processResult.Message}`,
+                Message: processedMessage,
+            };
         }
-        else{
-            throw new Error(`Failed to process message: ${processResult.Message}`);
+
+        if (previewOnly) {
+            return { Success: true, Error: '', Message: processedMessage };
+        }
+
+        const { log, error: startLogError } = await this.startLogSafely(processedMessage, run, contextUser);
+        if (log && message.CorrelationData && Object.keys(message.CorrelationData).length > 0) {
+            log.CorrelationData = JSON.stringify(message.CorrelationData);
+        }
+
+        const blockedResult = await this.evaluateDirectComplianceGate(message, processedMessage, log, startLogError, contextUser);
+        if (blockedResult) {
+            return blockedResult;
+        }
+
+        const sendResult = await provider.SendSingleMessage(processedMessage, credentials);
+        if (log) {
+            sendResult.CommunicationLogID = log.ID;
+            log.Status = sendResult.Success ? 'Complete' : 'Failed';
+            log.ProviderMessageID = sendResult.ProviderMessageID ?? log.ProviderMessageID;
+            log.ErrorMessage = sendResult.Error;
+            const completeLogError = await this.saveLogSafely(log, 'complete log for message');
+            if (completeLogError) {
+                sendResult.AuditError = this.appendAuditError(sendResult.AuditError, completeLogError);
+            }
+        } else if (startLogError) {
+            sendResult.AuditError = this.appendAuditError(sendResult.AuditError, startLogError);
+        }
+        return sendResult;
+     }
+
+     private async evaluateDirectComplianceGate(
+        message: Message,
+        processedMessage: ProcessedMessageServer,
+        log: MJCommunicationLogEntity | null,
+        startLogError: string | undefined,
+        contextUser?: UserInfo,
+     ): Promise<MessageResult | null> {
+        const effectiveUser = contextUser ?? this.ContextUser;
+        const channelID = message.MessageType?.CommunicationBaseMessageTypeID;
+        const messageClass: MessageClass = message.MessageClass ?? 'Transactional';
+        const shouldCheckComplianceGate =
+            message.CheckComplianceGate === true ||
+            process.env.MJ_COMMS_COMPLIANCE_GATE === 'true';
+
+        if (!shouldCheckComplianceGate || !channelID || !effectiveUser) {
+            return null;
+        }
+
+        const recipientsToCheck = [
+            ...(message.To ? [message.To] : []),
+            ...(message.CCRecipients ?? []),
+            ...(message.BCCRecipients ?? []),
+        ];
+        const gateResult = await this.CheckComplianceGateBatch(
+            channelID,
+            recipientsToCheck,
+            messageClass,
+            effectiveUser,
+        );
+        if (gateResult.Allowed) {
+            return null;
+        }
+
+        const blockMsg = gateResult.Detail ?? gateResult.Reason ?? 'Blocked by compliance gate';
+        const blockedResult: MessageResult = {
+            Success: false,
+            Error: blockMsg,
+            Message: processedMessage,
+            ComplianceBlocked: true,
+        };
+        if (log) {
+            blockedResult.CommunicationLogID = log.ID;
+            log.Status = 'Failed';
+            log.ErrorMessage = blockMsg;
+            // Marks the failure as a compliance block, so it is not read as a provider failure.
+            log.ComplianceDecision = JSON.stringify({
+                Decision: 'Blocked',
+                ...(gateResult.Reason ? { Reason: gateResult.Reason } : {}),
+                ...(gateResult.Detail ? { Detail: gateResult.Detail } : {}),
+            });
+            const saveError = await this.saveLogSafely(log, `save blocked CommunicationLog ${log.ID}`);
+            if (saveError) {
+                blockedResult.AuditError = this.appendAuditError(blockedResult.AuditError, saveError);
+            }
+        } else if (startLogError) {
+            blockedResult.AuditError = this.appendAuditError(blockedResult.AuditError, startLogError);
+        }
+        return blockedResult;
+     }
+
+     private async startLogSafely(
+        processedMessage: ProcessedMessageServer,
+        run?: MJCommunicationRunEntity,
+        contextUser?: UserInfo,
+     ): Promise<{ log: MJCommunicationLogEntity | null; error?: string }> {
+        try {
+            const log = await this.base.StartLog(processedMessage, run, contextUser);
+            if (log) {
+                return { log };
+            }
+            const error = 'Failed to start log for message.';
+            LogError(error);
+            return { log: null, error };
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const error = `Failed to start log for message: ${detail}`;
+            LogError(error);
+            return { log: null, error };
+        }
+     }
+
+     private async saveLogSafely(
+        log: MJCommunicationLogEntity,
+        action: string,
+     ): Promise<string | undefined> {
+        try {
+            if (await log.Save()) {
+                return undefined;
+            }
+            const detail = log.LatestResult?.CompleteMessage ?? log.LatestResult?.Message ?? 'unknown error';
+            const error = `Failed to ${action}: ${detail}`;
+            LogError(error);
+            return error;
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const error = `Failed to ${action}: ${detail}`;
+            LogError(error);
+            return error;
+        }
+     }
+
+     private appendAuditError(existing: string | undefined, next: string): string {
+        return existing ? `${existing}; ${next}` : next;
+     }
+
+     private async finalizeRun(
+        run: MJCommunicationRunEntity,
+        results: MessageResult[],
+        unexpectedError?: unknown,
+     ): Promise<void> {
+        const failedResults = results.filter((r) => !r.Success);
+        let status: MJCommunicationRunEntity['Status'] = 'Complete';
+        let errorMessage: string | undefined;
+
+        if (unexpectedError !== undefined) {
+            status = 'Failed';
+            errorMessage = unexpectedError instanceof Error ? unexpectedError.message : String(unexpectedError);
+        } else if (failedResults.length > 0) {
+            status = 'Failed';
+            const maxErrorSamples = 3; // Limit sampled error messages so CommunicationRun.ErrorMessage stays concise
+            const sampleErrors = failedResults
+                .map((r) => r.Error)
+                .filter((msg) => msg.length > 0)
+                .slice(0, maxErrorSamples)
+                .join('; ');
+            errorMessage = sampleErrors
+                ? `${failedResults.length} of ${results.length} message(s) failed: ${sampleErrors}`
+                : `${failedResults.length} of ${results.length} message(s) failed`;
+        }
+
+        try {
+            if (!(await this.base.EndRun(run, status, errorMessage))) {
+                LogError(`Failed to end communication run ${run.ID}.`);
+            }
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            LogError(`Failed to end communication run ${run.ID}: ${detail}`);
         }
      }
 

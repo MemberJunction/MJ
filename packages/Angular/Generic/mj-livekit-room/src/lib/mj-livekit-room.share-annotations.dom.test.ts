@@ -318,4 +318,56 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     await Promise.resolve();
     expect(fake.setAllowAnnotations).toHaveBeenCalledWith(false);
   });
+
+  it('honors optional BeforeScreenShareRequest pre-flight hook and ToggleScreenShare() for Electron desktop hosts', async () => {
+    const fake = makeRoomController({
+      Status: 'connected',
+      RoomName: 'desktop-voice',
+      Local: makeParticipant('local-user', { IsLocal: true }),
+      Remote: [],
+      ActiveSpeakerIdentities: [],
+      LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+      AudioPlaybackBlocked: false,
+      NoiseFilterEnabled: false,
+      BackgroundEffect: { Kind: 'none' },
+      E2EEEnabled: false,
+      SharePolicy: 'Everyone',
+      AllowAnnotations: true,
+    });
+
+    const preflight = vi.fn<() => Promise<boolean>>();
+    const f = renderComponentFixture(MJLiveKitRoomComponent, {
+      providers: [
+        { provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fake.controller },
+        { provide: LOCAL_MEDIA_CONTROLLER_FACTORY, useValue: () => makeLocalMediaController() },
+      ],
+      inputs: {
+        Mode: 'join',
+        RoomName: 'desktop-voice',
+        AutoStart: false,
+        BeforeScreenShareRequest: preflight,
+      },
+    });
+    f.componentInstance.ServerUrl = 'wss://lk.example.test';
+    f.componentInstance.Token = 'tok';
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    f.detectChanges();
+    await Promise.resolve();
+    fake.events.Emit('stateChanged', fake.state.value);
+    f.detectChanges();
+
+    // When host pre-flight rejects (e.g., macOS Screen Recording TCC denied), screen share does not start
+    preflight.mockResolvedValueOnce(false);
+    await f.componentInstance.ToggleScreenShare();
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
+
+    // When host pre-flight allows, ToggleScreenShare proceeds to SetScreenShareEnabled(true, ...)
+    preflight.mockResolvedValueOnce(true);
+    await f.componentInstance.ToggleScreenShare();
+    expect(preflight).toHaveBeenCalledTimes(2);
+    expect(fake.setScreenShareEnabled).toHaveBeenCalledWith(true, { IncludeAudio: false, ContentHint: 'detail' });
+
+    f.destroy();
+  });
 });

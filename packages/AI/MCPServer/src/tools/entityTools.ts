@@ -20,8 +20,11 @@ import {
     UserInfo
 } from "@memberjunction/core";
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { z } from "zod";
+import { McpServerSettings } from '../config.js';
 import type { AddToolFn } from '../Server.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 /**
  * Creates a RunView tool for querying entity records.
@@ -43,6 +46,7 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
         parameters: paramObject,
         scopeInfo: { scopePath: 'view:run', resource: entity.Name },
         async execute(props, sessionContext) {
+            const policy = PIIScrubPolicy.FromSettings(McpServerSettings?.piiScrubbing);
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
@@ -53,15 +57,15 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const result = await rv.RunView<Record<string, unknown>>({
+            const result = await RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
                 ResultType: 'simple',
-            }, sessionUser);
+            }, sessionUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
-            return JSON.stringify({ ...result, Results: rows });
+            return JSON.stringify({ ...result, Results: policy ? await policy.Scrub(rows) : rows });
         }
     });
 }
@@ -105,6 +109,7 @@ export function AddEntityCreateTool(addToolWithFilter: AddToolFn, entity: Entity
         parametersForUser: (user) => schemas.ForUser(user),
         scopeInfo: { scopePath: 'entity:create', resource: entity.Name },
         async execute(props, sessionContext) {
+            const policy = PIIScrubPolicy.FromSettings(McpServerSettings?.piiScrubbing);
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const refusal = clientInputRefusal(entity, props, sessionUser);
@@ -118,7 +123,7 @@ export function AddEntityCreateTool(addToolWithFilter: AddToolFn, entity: Entity
                 return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
             }
             else {
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md), errorMessage: undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md, policy), errorMessage: undefined });
             }
         }
     });
@@ -144,6 +149,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
         parametersForUser: (user) => schemas.ForUser(user),
         scopeInfo: { scopePath: 'entity:update', resource: entity.Name },
         async execute(props, sessionContext) {
+            const policy = PIIScrubPolicy.FromSettings(McpServerSettings?.piiScrubbing);
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
@@ -160,7 +166,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
                 }
                 record.SetMany(newProps, true);
                 const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md, policy), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -185,12 +191,13 @@ export function AddEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
         parameters: z.object(pkeyParams),
         scopeInfo: { scopePath: 'entity:delete', resource: entity.Name },
         async execute(props, sessionContext) {
+            const policy = PIIScrubPolicy.FromSettings(McpServerSettings?.piiScrubbing);
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
-                const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser, md);
+                const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser, md, policy);
                 const success = await record.Delete();
                 return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
@@ -217,9 +224,12 @@ export function AddEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
  * @param record - The entity record to convert
  * @param user - The caller the response is for
  * @param md - Metadata source for the projection
+ * @param policy - Scrubbing policy validated at operation entry
  * @returns JSON string representation of the entity data
  */
-async function convertEntityObjectToJSON(record: BaseEntity, user: UserInfo, md: Metadata): Promise<string> {
+async function convertEntityObjectToJSON(
+    record: BaseEntity, user: UserInfo, md: Metadata, policy: PIIScrubPolicy | undefined
+): Promise<string> {
     // fls-guard: projected by ProjectEntityValuesForUser below
     const values: Record<string, unknown> = await record.GetDataObject({
         includeRelatedEntityData: false,
@@ -229,7 +239,8 @@ async function convertEntityObjectToJSON(record: BaseEntity, user: UserInfo, md:
         excludeFields: [],
         relatedEntityList: [],
     });
-    return JSON.stringify(ProjectEntityValuesForUser(md, record.EntityInfo, values, user));
+    const projected = ProjectEntityValuesForUser(md, record.EntityInfo, values, user);
+    return JSON.stringify(policy ? await policy.Scrub(projected) : projected);
 }
 
 /**
@@ -450,14 +461,15 @@ export function AddEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInf
         parameters: z.object(pkeyParams),
         scopeInfo: { scopePath: 'entity:read', resource: entity.Name },
         async execute(props, sessionContext) {
+            const policy = PIIScrubPolicy.FromSettings(McpServerSettings?.piiScrubbing);
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             if (await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser)) {
-                return await convertEntityObjectToJSON(record, sessionUser, md);
+                return await convertEntityObjectToJSON(record, sessionUser, md, policy);
             }
             // A record that is not found or that the read hooks remove: an unloaded record, so no value is returned.
-            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser, md);
+            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser, md, policy);
         }
     });
 }

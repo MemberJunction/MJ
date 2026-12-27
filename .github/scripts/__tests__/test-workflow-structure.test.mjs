@@ -181,8 +181,9 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         const buildBody = buildStep.body.join('\n');
 
         // Both branches identical: filtered path and full path.
-        expect(body).toMatch(/npx turbo run build --log-order=stream "\$TURBO_FILTER"/);
-        expect(buildBody).toMatch(/npx turbo run build --log-order=stream "\$TURBO_FILTER"/);
+        const filtered = /read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run build --log-order=stream "\$\{FILTERS\[@\]\}"/;
+        expect(body).toMatch(filtered);
+        expect(buildBody).toMatch(filtered);
         expect(body).toMatch(/^\s*pnpm run build$/m);
         expect(buildBody).toMatch(/^\s*pnpm run build$/m);
         // The specific regression: an unfiltered turbo build is not the root build script.
@@ -203,7 +204,7 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         );
         expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
         expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
-        expect(check).toMatch(/^        run: npx turbo run test:types "\$TURBO_FILTER"$/m);
+        expect(check).toMatch(/read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run test:types "\$\{FILTERS\[@\]\}"$/m);
         expect(check).not.toContain('continue-on-error');
         expect(readJobNeeds('esm-guard')).toEqual(['changes', 'build']);
         expect(readJobNeeds('unit-tests')).toContain('esm-guard');
@@ -535,7 +536,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         const start = plan.body.indexOf('        run: |');
         expect(start).toBeGreaterThan(-1);
         const shell = plan.body.slice(start + 1).filter((line) => line.startsWith('          ')).join('\n');
-        for (const [cold, filter] of [['true', ''], ['false', ''], ['false', '--filter=...[abc123]']]) {
+        for (const [cold, filter] of [['true', ''], ['false', ''], ['false', '--filter=...[abc123]'], ['false', '--filter=...[abc123] --filter=@memberjunction/ai-agents']]) {
             const result = spawnSync('bash', ['-e', '-c', `node() { printf '%s\\n' "$@"; }\n${shell}`], {
                 encoding: 'utf8',
                 env: { ...process.env, RUNNER_TEMP: '/tmp/runner', COLD_PR: cold, COLD_PR_SHARDS: '18', SHARD_COUNT: '8', TURBO_FILTER: filter },
@@ -653,6 +654,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
                 const output = join(dir, 'out');
                 writeFileSync(output, '');
                 const res = spawnSync('bash', ['-e', '-c', script], {
+                    cwd: REPO_ROOT,
                     encoding: 'utf8',
                     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, PR_BASE_SHA: baseSha },
                 });
@@ -674,13 +676,32 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
             expect(out.turbo_filter).toBe('--filter=...[0123456789abcdef]');
         });
 
+        // #8076 changed a prompt template that ai-agents tests compare with code.
+        it('a PR touching repo-root data also tests the packages that read it', () => {
+            const out = runScope('pull_request', ['metadata/prompts/templates/realtime/desktop-control-session-note.template.md', 'packages/DesktopApp/src/x.ts']);
+            expect(out.is_full_suite).toBe('false');
+            const filters = out.turbo_filter.split(' ');
+            expect(filters[0]).toBe('--filter=...[0123456789abcdef]');
+            expect(filters).toContain('--filter=@memberjunction/ai-agents');
+            expect(filters.every((f) => f.startsWith('--filter='))).toBe(true);
+        });
+
         it.each(['', 'different-parent'])('runs everything when the base cannot be confirmed (%s)', (base) => {
             const out = runScope('pull_request', ['packages/MJCore/src/index.ts'], base);
             expect(out.is_full_suite).toBe('true');
             expect(out.turbo_filter).toBe('');
         });
 
-        it.each(['scripts/run-class-manifests.mjs', 'vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
+        it.each([
+            'scripts/run-class-manifests.mjs',
+            'packages/CodeGenLib/src/Manifest/GenerateClassRegistrationsManifest.ts',
+            'packages/MJCLI/src/commands/codegen/manifest.ts',
+            'vitest.shared.ts',
+            'pnpm-lock.yaml',
+            'turbo.json',
+            'tsconfig.json',
+            '.github/workflows/test.yml',
+        ])(
             'a PR touching %s runs the full suite (is_full_suite=true)',
             (file) => {
                 const out = runScope('pull_request', ['packages/MJCore/src/index.ts', file]);

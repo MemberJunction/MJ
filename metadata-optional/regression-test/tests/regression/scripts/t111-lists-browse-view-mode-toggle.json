@@ -2,19 +2,42 @@
   "TestId": "F011EE33-C0AD-4DAB-B979-2B858BAB655C",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "6b4e70f5",
-  "RecordedAt": "2026-12-02T08:41:58.198Z",
+  "GoalHash": "2014cf53",
+  "RecordedAt": "2026-12-27T02:08:01.270Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to select the Lists application.",
+      "Instruction": "The Welcome to MemberJunction tour modal is open and blocking interaction. I will click 'Not now' to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will open the application switcher dropdown next to the logo to select the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Lists' is visible. I will click the 'Lists' link to open the Lists application.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 12. I will click it to switch to the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -47,14 +70,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "link",
-          "Name": "Lists",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 186,
+            "YMin": 379,
             "XMax": 492,
-            "YMax": 265
+            "YMax": 458
           }
         }
       },
@@ -64,37 +87,90 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "The Lists application is open and Card view is currently active. I will click 'Category view' (index 17) to switch to the folder-grouped hierarchy layout.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click 'More navigation items' (More 2) in the top bar to find the 'Lists' tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Category view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[3]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1224,
-            "YMin": 192,
-            "XMax": 1252,
-            "YMax": 220
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "The page currently shows 'No Results Found' because of active filters ('0 of 10 lists'). I will click the 'Reset filters' button (index 18) to clear the filters and display the 10 lists in the hierarc",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click 'More navigation items' (More 2) in the top bar to find the 'Lists' tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 616,
+            "YMin": 13,
+            "XMax": 733,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'More 2' dropdown is open and displays the 'Lists' link at index 8. I will click it to open the Lists tab in Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'All Lists' page in Data Explorer has loaded, showing '9 lists you own or can see' but '0 of 9 lists' with 'No Results Found'. I will click 'Reset filters' (index 26) so the lists appear, and then",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -102,24 +178,74 @@
         "Target": {
           "Role": "button",
           "Name": "Reset filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-empty-state[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/mj-empty-state[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 564,
-            "YMin": 466,
-            "XMax": 716,
-            "YMax": 510
+            "XMin": 691,
+            "YMin": 460,
+            "XMax": 843,
+            "YMax": 504
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "Clicking 'Reset filters' did not change the page. I will click the 'Filters' button (index 14) to inspect and clear any active filters.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "Clicking 'Reset filters' did not change the '0 of 9 lists' / 'No Results Found' state. The view toggle is currently on Card view (middle icon). I will click the hierarchy/Category view icon (index 25)",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Category view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 1215,
+            "YMin": 201,
+            "XMax": 1243,
+            "YMax": 229
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The hierarchy/Category view icon (rightmost icon in the view toggle) is now active/selected in blue. However, the page still displays '0 of 9 lists' and 'No Results Found' despite clicking 'Reset filt",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Refresh",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/mj-refresh-button[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1028,
+            "YMin": 114,
+            "XMax": 1128,
+            "YMax": 147
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "Clicking Refresh completed and returned to '0 of 9 lists' / 'No Results Found' while the hierarchy/Category view icon (rightmost icon in the view toggle) is active. I will click the 'Filters' button (",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -127,24 +253,24 @@
         "Target": {
           "Role": "button",
           "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1046,
-            "YMin": 190,
-            "XMax": 1148,
-            "YMax": 223
+            "XMin": 1037,
+            "YMin": 199,
+            "XMax": 1139,
+            "YMax": 232
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "The Filters panel is open and shows OWNER is set to 'My Lists', which explains why 0 of 10 lists are shown. I will click the Owner combobox (index 19) to change it to show all lists.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "The Filters dropdown shows that the 'OWNER' filter is set to 'My Lists', which is why 0 of 9 lists are displayed. I will click the Owner combobox (index 28) to change it to show all lists.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -152,25 +278,25 @@
         "Target": {
           "Role": "combobox",
           "Name": "Owner",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 698,
-            "YMin": 290,
-            "XMax": 1131,
-            "YMax": 328
+            "XMin": 699,
+            "YMin": 299,
+            "XMax": 1122,
+            "YMax": 337
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "The Owner dropdown is open. I will click 'All Lists' (index 29) to display all 10 lists in the hierarchy layout.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "The Owner dropdown is open with options 'My Lists', 'All Lists', and 'Others'. I will select 'All Lists' (index 38) so that the 9 lists are displayed in the hierarchy/Category view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -178,27 +304,52 @@
         "Target": {
           "Role": "option",
           "Name": "All Lists",
-          "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[2]/div[2]/div[1]/div[2]",
           "Scope": "listbox:Owner",
           "BoundingBox": {
-            "XMin": 699,
-            "YMin": 369,
-            "XMax": 1130,
-            "YMax": 405
+            "XMin": 700,
+            "YMin": 378,
+            "XMax": 1121,
+            "YMax": 414
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "Changing the Owner filter to 'All Lists' revealed all 9 lists grouped in folders ('Companies' and 'My Employees') in the hierarchy/Category layout. I will click the 'Filters' button (index 22) to clos",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters\n1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1011,
+            "YMin": 198,
+            "XMax": 1139,
+            "YMax": 232
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/lists/Lists",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Lists",
       "Description": "final URL of the passing run"
     }
   ]

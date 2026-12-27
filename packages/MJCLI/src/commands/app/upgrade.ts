@@ -37,6 +37,9 @@ export default class AppUpgrade extends Command {
         'Run the upgrade even when the app is already at the target version. Applies new migrations, packages, config and hooks from a local app folder without a version bump. A lower version is still refused.',
       default: false,
     }),
+    force: Flags.boolean({
+      description: 'Force upgrade even if other installed apps declare incompatible version ranges',
+    }),
     verbose: Flags.boolean({ char: 'v', description: 'Show detailed output' }),
     'non-interactive': Flags.boolean({
       description: 'Skip interactive prompts; post-upgrade hooks use environment variables / defaults (for CI/headless upgrades)',
@@ -72,6 +75,7 @@ export default class AppUpgrade extends Command {
           AppName: args.name,
           Version: flags.version,
           Reapply: flags.reapply,
+          Force: flags.force,
           Verbose: flags.verbose,
           AllowDoubleUnderscoreSchema: flags['dangerously-ignore-dbl-underscore-schema-rule'],
           DependenciesFromHead: ParseDependenciesFromHead(flags['dependencies-from-head']),

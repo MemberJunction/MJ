@@ -1185,3 +1185,14 @@ appears in what your feature produces:
   checks the entity's field-security flag and again after its teardown turns the flag off, so one
   bundle's teardown is never read as a configured entity by the next. IT134's REST checks call the
   origin-absolute `/api/v1`, where MJAPI mounts REST whatever `MJAPI_BASE_PATH` is.
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Entity-level permissions, authorizations, and RLS
+- [Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md) — Database-enforced row filtering complementing FLS
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — FLS enforcement under 'View As User...' sessions
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — Output projection across GraphQL, REST, MCP, and A2A
+- [`../.claude/rules/field-security.md`](../.claude/rules/field-security.md) — Engineering checklist for FLS-safe code
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Field permission metadata on `EntityFieldInfo`

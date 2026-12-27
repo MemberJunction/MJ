@@ -137,3 +137,14 @@ public override async Delete(): Promise<boolean> {
 6. Run the package's tests (`npm run test`) — add tests covering: first save embeds (both columns), dirty-text save re-embeds, save-with-empty-text clears both, post-save engine cache reflects new vector.
 
 Took ~6 hours end-to-end for `MJTagEntityServer` from migration to green tests. Re-using the recipe should be substantially faster.
+
+---
+
+## Related Guides & Package References
+
+- [Transactions, Batching & Entity Graphs](TRANSACTIONS_AND_BATCHING_GUIDE.md) — Atomic multi-record writes and `EntityTransactionScope`
+- [Soft Deletes Guide](SOFT_DELETES_GUIDE.md) — How `__mj_DeletedAt` interacts with `BaseEntity.Delete()`
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Server-side read/write/create field enforcement
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Entity permissions, RLS, and `AuthorizationEvaluator`
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `BaseEntity` lifecycle hooks and metadata API
+- [`packages/MJCoreEntitiesServer/README.md`](../packages/MJCoreEntitiesServer/README.md) — Server-side entity subclass overrides

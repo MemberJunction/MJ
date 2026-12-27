@@ -1,0 +1,284 @@
+<mj-dialog
+  [Visible]="Open"
+  Width="760px"
+  [AriaLabel]="Title"
+  (Close)="OnClose()">
+  <mj-dialog-titlebar>
+    <div class="test-modal-title-group">
+      <i class="fa-solid fa-paper-plane"></i>
+      <div>
+        <h3>{{ Title }}</h3>
+        <p>Render, dry-run, or send a single test message to verify templates, credentials, and delivery.</p>
+      </div>
+    </div>
+  </mj-dialog-titlebar>
+
+  <div class="test-modal-body">
+        @if (IsLoadingMetadata) {
+          <div class="test-loading">
+            <mj-loading text="Loading providers, senders, and templates…" size="small"></mj-loading>
+          </div>
+        } @else {
+          <div class="test-grid-2">
+            <label class="test-field">
+              <span>To Address *</span>
+              <input class="mj-input" type="email" [(ngModel)]="ToAddress" placeholder="you@example.com" />
+            </label>
+            <label class="test-field">
+              <span>From Address *</span>
+              <input class="mj-input" type="email" [(ngModel)]="FromAddress" placeholder="noreply@example.com" />
+            </label>
+          </div>
+
+          <div class="test-grid-2">
+            <label class="test-field">
+              <span>Sender (optional)</span>
+              <select class="mj-input mj-select" [(ngModel)]="SelectedSenderId" (ngModelChange)="OnSenderChange()">
+                <option value="">(None — Direct Provider)</option>
+                @for (s of Senders; track s.ID) {
+                  <option [value]="s.ID">{{ s.Name }}{{ s.FromEmail ? ' (' + s.FromEmail + ')' : '' }}</option>
+                }
+              </select>
+            </label>
+            <label class="test-field">
+              <span>Provider *</span>
+              <select class="mj-input mj-select" [(ngModel)]="SelectedProviderId" (ngModelChange)="OnProviderChange()">
+                <option value="">Select a provider…</option>
+                @for (p of Providers; track p.ID) {
+                  <option [value]="p.ID">{{ p.Name }}</option>
+                }
+              </select>
+            </label>
+          </div>
+
+          <div class="test-grid-3">
+            <label class="test-field">
+              <span>Message Type</span>
+              <select class="mj-input mj-select" [(ngModel)]="SelectedMessageTypeId">
+                @for (mt of FilteredMessageTypes; track mt.ID) {
+                  <option [value]="mt.ID">{{ mt.Name }}</option>
+                }
+              </select>
+            </label>
+            <label class="test-field">
+              <span>Credential (optional)</span>
+              <select class="mj-input mj-select" [(ngModel)]="SelectedCredentialId" [disabled]="!CanChooseCredential">
+                <option value="">(Default / Environment)</option>
+                @for (c of RelevantCredentials; track c.ID) {
+                  <option [value]="c.ID">{{ c.Name }}{{ c.IsActive ? '' : ' (Inactive)' }}</option>
+                }
+              </select>
+              @if (!CanChooseCredential) {
+                <small class="test-field-hint">Give the provider a default credential to choose one here.</small>
+              }
+            </label>
+            <label class="test-field">
+              <span>Message Class</span>
+              <select class="mj-input mj-select" [(ngModel)]="MessageClass">
+                @for (cls of MessageClassOptions; track cls) {
+                  <option [value]="cls">{{ cls }}</option>
+                }
+              </select>
+            </label>
+          </div>
+
+          <div class="test-mode-row">
+            <mj-view-toggle
+              aria-label="Message content mode"
+              [Options]="ContentModeOptions"
+              [ActiveKey]="ContentMode"
+              (KeyChange)="OnContentModeChange($event)">
+            </mj-view-toggle>
+            <label class="test-checkbox">
+              <input class="mj-checkbox" type="checkbox" [(ngModel)]="CheckComplianceGate" />
+              <span>Enforce compliance gate</span>
+            </label>
+          </div>
+
+          @if (ContentMode === 'template') {
+            <div class="test-grid-2">
+              <label class="test-field">
+                <span>Template *</span>
+                <select class="mj-input mj-select" [(ngModel)]="SelectedTemplateId">
+                  <option value="">Select a template…</option>
+                  @for (tpl of Templates; track tpl.ID) {
+                    <option [value]="tpl.ID">{{ tpl.Name }}{{ tpl.Category ? ' · ' + tpl.Category : '' }}</option>
+                  }
+                </select>
+              </label>
+              <label class="test-field">
+                <span>Subject Override (optional)</span>
+                <input class="mj-input" type="text" [(ngModel)]="Subject" placeholder="Uses template name if blank" />
+              </label>
+            </div>
+            @if (PreviewEntityOptions.length > 0) {
+              <div class="test-preview-person-box">
+                <div class="test-preview-person-header">
+                  <span class="test-preview-person-title">
+                    <i class="fa-solid fa-user-check"></i> Preview as Person (optional)
+                  </span>
+                  @if (SelectedPreviewRecordId) {
+                    <span class="test-preview-person-chip">
+                      {{ SelectedPreviewRecordLabel }}
+                      <button
+                        type="button"
+                        class="test-preview-person-clear"
+                        aria-label="Clear preview person"
+                        (click)="ClearPreviewPerson()"
+                      >
+                        <i class="fa-solid fa-xmark"></i>
+                      </button>
+                    </span>
+                  }
+                </div>
+                <div class="test-grid-2">
+                  <label class="test-field">
+                    <span>Principal Entity</span>
+                    <select
+                      class="mj-input mj-select"
+                      [(ngModel)]="SelectedPreviewEntityId"
+                      (ngModelChange)="OnPreviewEntityChange()"
+                    >
+                      <option value="">(None — use sample JSON only)</option>
+                      @for (opt of PreviewEntityOptions; track opt.EntityID) {
+                        <option [value]="opt.EntityID">{{ opt.EntityName }}</option>
+                      }
+                    </select>
+                  </label>
+                  <div class="test-field">
+                    <span>Find Person Record</span>
+                    <div class="test-person-search-row">
+                      <input
+                        class="mj-input"
+                        type="text"
+                        [(ngModel)]="PreviewSearchText"
+                        [disabled]="!SelectedPreviewEntityId"
+                        placeholder="Search by name…"
+                        (keydown.enter)="SearchPreviewRecords()"
+                      />
+                      <button
+                        type="button"
+                        mjButton
+                        variant="outline"
+                        size="sm"
+                        [disabled]="!SelectedPreviewEntityId || IsSearchingPreviewRecords"
+                        (click)="SearchPreviewRecords()"
+                      >
+                        {{ IsSearchingPreviewRecords ? 'Searching…' : 'Search' }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                @if (PreviewRecordMatches.length > 0) {
+                  <div class="test-person-matches" role="listbox" aria-label="Matching person records">
+                    @for (match of PreviewRecordMatches; track match.RecordID) {
+                      <button
+                        type="button"
+                        class="test-person-match-item"
+                        (click)="SelectPreviewRecord(match)"
+                      >
+                        {{ match.Label }}
+                      </button>
+                    }
+                  </div>
+                }
+                <small class="test-field-hint">
+                  Populates merge fields from the selected record while delivering strictly to your To Address. Unsubscribe and preference links open in safe Test Preview mode (no real consent changes).
+                </small>
+              </div>
+            }
+            <label class="test-field">
+              <span>Sample Merge Data (JSON)</span>
+              <textarea
+                class="mj-input mj-textarea test-mono-area"
+                rows="3"
+                [(ngModel)]="TemplateDataJSON"
+                placeholder='{"FirstName": "Alex", "CompanyName": "Acme Corp"}'
+              ></textarea>
+              <small class="test-field-hint">
+                Optional JSON overrides. <code>UnsubscribeUrl</code> and <code>PreferenceCenterUrl</code> are automatically injected as safe Test Preview links unless overridden here.
+              </small>
+            </label>
+          } @else {
+            <label class="test-field">
+              <span>Subject *</span>
+              <input class="mj-input" type="text" [(ngModel)]="Subject" placeholder="Test Email from MemberJunction" />
+            </label>
+            <div class="test-grid-2">
+              <label class="test-field">
+                <span>Plain-Text Body</span>
+                <textarea
+                  class="mj-input mj-textarea"
+                  rows="5"
+                  [(ngModel)]="Body"
+                  placeholder="Hello from MemberJunction Communications!"
+                ></textarea>
+              </label>
+              <label class="test-field">
+                <span>HTML Body (optional)</span>
+                <textarea
+                  class="mj-input mj-textarea"
+                  rows="5"
+                  [(ngModel)]="HTMLBody"
+                  placeholder="<p>Hello from <strong>MemberJunction</strong>!</p>"
+                ></textarea>
+              </label>
+            </div>
+          }
+
+          @if (ErrorMessage) {
+            <mj-alert Variant="error" Size="sm" [Message]="ErrorMessage" />
+          }
+
+          @if (LastResult) {
+            <mj-comms-test-result-preview
+              [Result]="LastResult"
+              [FallbackToAddress]="ToAddress"
+              (OpenLogRequested)="OpenCommunicationLog($event)">
+            </mj-comms-test-result-preview>
+          }
+        }
+      </div>
+
+  <mj-dialog-actions>
+    <div class="test-dialog-actions">
+      <div class="test-footer-left">
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('Send')"
+        >
+          <i class="fa-solid fa-paper-plane"></i> {{ BusyMode === 'Send' ? 'Sending…' : 'Send Test Email' }}
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('DryRun')"
+        >
+          <i class="fa-solid fa-flask"></i> {{ BusyMode === 'DryRun' ? 'Simulating…' : 'Run Dry-Run' }}
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('Preview')"
+        >
+          <i class="fa-solid fa-eye"></i> {{ BusyMode === 'Preview' ? 'Rendering…' : 'Preview Rendered' }}
+        </button>
+      </div>
+      <div class="test-footer-right">
+        <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
+          Close
+        </button>
+      </div>
+    </div>
+  </mj-dialog-actions>
+</mj-dialog>

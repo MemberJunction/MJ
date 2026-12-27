@@ -83,18 +83,40 @@ export interface IPlaybookStepExecutor {
 }
 
 /**
+ * Name of the canonical `MJ: Templates` record holding the `LocalBrowser` channel instructions.
+ */
+export const REALTIME_CHANNEL_LOCAL_BROWSER_INSTRUCTIONS_TEMPLATE_NAME =
+    'Realtime Channel - Local Browser Instructions';
+
+/**
+ * Built-in fallback instructions matching
+ * `metadata/templates/templates/realtime-channel-local-browser-instructions.template.md`
+ * byte-for-byte for offline initialization and descriptor defaults.
+ */
+export const FALLBACK_LOCAL_BROWSER_CHANNEL_INSTRUCTIONS =
+    'A bidirectional channel connected to the user\'s active browser tab via the Browser Extension. ' +
+    'You perceive the current URL, title, interactive DOM elements, and braided workspace CRM/Open App entity context. ' +
+    'Prefer HighlightElement + WaitForUserAction to coach the user through sensitive or administrative workflows, ' +
+    'or use ClickElement / FillInput / Navigate when the user asks you to act directly on the page. ' +
+    'Never ask the user to paste passwords, credit cards, or OAuth client secrets into chat; use guided playbook secret vault capture instead.';
+
+/**
+ * Resolves `LocalBrowserChannel` descriptor instructions, preferring a non-empty server-loaded
+ * metadata template override and falling back to {@link FALLBACK_LOCAL_BROWSER_CHANNEL_INSTRUCTIONS}.
+ */
+export function ResolveLocalBrowserChannelInstructions(override?: string | null): string {
+    const trimmed = override?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : FALLBACK_LOCAL_BROWSER_CHANNEL_INSTRUCTIONS;
+}
+
+/**
  * Full Channels v2 contract descriptor for `LocalBrowserChannel`.
  */
 export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
     Key: 'LocalBrowser',
     Version: REALTIME_CHANNEL_CONTRACT_VERSION,
     DisplayName: 'Local Browser',
-    Instructions:
-        'A bidirectional channel connected to the user\'s active browser tab via the Browser Extension. ' +
-        'You perceive the current URL, title, interactive DOM elements, and braided workspace CRM/Open App entity context. ' +
-        'Prefer HighlightElement + WaitForUserAction to coach the user through sensitive or administrative workflows, ' +
-        'or use ClickElement / FillInput / Navigate when the user asks you to act directly on the page. ' +
-        'Never ask the user to paste passwords, credit cards, or OAuth client secrets into chat; use guided playbook secret vault capture instead.',
+    Instructions: FALLBACK_LOCAL_BROWSER_CHANNEL_INSTRUCTIONS,
     Nouns: [
         {
             Name: 'currentUrl',
@@ -400,8 +422,25 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         return 'fa-solid fa-compass';
     }
 
+    private instructionsTemplateOverride: string | null = null;
+
+    /**
+     * Applies a server-resolved `Realtime Channel - Local Browser Instructions` template override.
+     * Passing `null` or whitespace restores {@link FALLBACK_LOCAL_BROWSER_CHANNEL_INSTRUCTIONS}.
+     */
+    public SetInstructionsTemplate(override: string | null): void {
+        this.instructionsTemplateOverride = override;
+    }
+
     public override GetDescriptor(): RealtimeChannelDescriptor {
-        return LOCAL_BROWSER_CHANNEL_DESCRIPTOR;
+        const resolvedInstructions = ResolveLocalBrowserChannelInstructions(this.instructionsTemplateOverride);
+        if (resolvedInstructions === LOCAL_BROWSER_CHANNEL_DESCRIPTOR.Instructions) {
+            return LOCAL_BROWSER_CHANNEL_DESCRIPTOR;
+        }
+        return {
+            ...LOCAL_BROWSER_CHANNEL_DESCRIPTOR,
+            Instructions: resolvedInstructions,
+        };
     }
 
     /**

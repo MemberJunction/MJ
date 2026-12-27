@@ -444,3 +444,13 @@ No new mechanism — it's reads over existing data:
   - `MagicLinkRouter.ts` — Express routes + provider registration
 - `migrations/v5/V202605291600__v5.39.x__Magic_Link_Invites.sql` — `MagicLinkInvite` table (+ appended CodeGen objects)
 - `metadata/roles/` — baseline `Magic Link Baseline` role
+
+---
+
+## Related Guides & Package References
+
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — Core user and role lifecycle
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — Why impersonation refuses magic-link sessions
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Scoping what external users can access
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Auth endpoints and token configuration
+- [`packages/APIKeys/README.md`](../packages/APIKeys/README.md) — Related API key authentication primitives

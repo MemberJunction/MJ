@@ -113,6 +113,21 @@ describe('AnalyticsCostBudgetComponent (DOM)', () => {
     expect(query(fixture, '.export-btn')?.textContent).toContain('Export CSV');
   });
 
+  it('displays the pricing-tier and tokenizer caveat note beneath the Cost by Model table (#5947)', async () => {
+    installProvider({ RunQueryResults: [], runViewResults: [] });
+    const fixture = await render(queryRowsFn, viewRowsFn);
+    const note = query(fixture, '.cost-caveat-note');
+    expect(note).not.toBeNull();
+    expect(note?.getAttribute('role')).toBe('note');
+    const text = note?.textContent ?? '';
+    expect(text).toContain('base-tier rates');
+    expect(text).toContain('long-context');
+    expect(text).toContain('batch');
+    expect(text).toContain('regional');
+    expect(text).toContain('Claude 4.7+');
+    expect(text).toContain('~30%');
+  });
+
   it('produces a CSV with the header row and one line per model when ExportCSV runs', async () => {
     installProvider({ RunQueryResults: [], runViewResults: [] });
     const fixture = await render(queryRowsFn, viewRowsFn);

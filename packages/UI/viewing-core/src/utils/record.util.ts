@@ -10,6 +10,9 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
 
 /** Maximum number of fallback columns selected when an entity has no `DefaultInView` fields. */
 const DEFAULT_FALLBACK_FIELD_LIMIT = 10; // UX: bounds initial auto-generated table width when DefaultInView is unconfigured
+const MIN_SPARSE_DEFAULT_IN_VIEW_COUNT = 3; // UX: triggers sparse-metadata promotion when fewer than 3 fields have DefaultInView
+const SPARSE_PROMOTION_FIELD_LIMIT = 7; // UX: promotes up to 7 readable columns for entities with sparse DefaultInView metadata
+const MIN_SPARSE_ENTITY_ELIGIBLE_FIELDS = 4; // Guard: only auto-promote on multi-column entities with >=4 readable non-memo fields
 /** Maximum field length included in default fallback columns unless unlimited (`Length < 0`). */
 const DEFAULT_FALLBACK_MAX_TEXT_LENGTH = 500; // UX: excludes long-text columns from default grid column sets
 /** RFC-4122 UUID pattern (8-4-4-4-12 hexadecimal digits, case-insensitive). */
@@ -163,11 +166,11 @@ export function ComputeFieldsList(
   } else {
     const defaultInViewFields = entityInfo.Fields.filter((f) => f.DefaultInView);
 
-    if (defaultInViewFields.length > 0) {
-      for (const f of defaultInViewFields) {
-        fields.add(f.Name);
-      }
-    } else {
+    for (const f of defaultInViewFields) {
+      fields.add(f.Name);
+    }
+
+    if (defaultInViewFields.length === 0) {
       const fallbackFields = entityInfo.Fields
         .filter(
           (f) =>
@@ -179,6 +182,39 @@ export function ComputeFieldsList(
 
       for (const f of fallbackFields) {
         fields.add(f.Name);
+      }
+    } else if (defaultInViewFields.length < MIN_SPARSE_DEFAULT_IN_VIEW_COUNT) {
+      // Promote top non-PK, non-GUID-FK, non-system fields (prioritizing virtual FK display names)
+      const isGuidFk = (f: EntityFieldInfo): boolean => {
+        const isGuid = f.SQLFullType?.toLowerCase() === 'uniqueidentifier' || f.Type?.toLowerCase() === 'uniqueidentifier';
+        return isGuid && Boolean(f.IsPrimaryKey || f.RelatedEntityID || f.Name.toLowerCase().endsWith('id'));
+      };
+      const eligible = entityInfo.Fields.filter(
+        (f) =>
+          !f.Name.startsWith('__mj_') &&
+          !f.IsPrimaryKey &&
+          !isGuidFk(f) &&
+          !f.IsBinaryFieldType &&
+          (f.Length >= 0 && f.Length <= DEFAULT_FALLBACK_MAX_TEXT_LENGTH),
+      );
+      if (eligible.length >= MIN_SPARSE_ENTITY_ELIGIBLE_FIELDS) {
+      const promoted: EntityFieldInfo[] = [];
+      const pushPromoted = (f: EntityFieldInfo): void => {
+        if (promoted.length >= SPARSE_PROMOTION_FIELD_LIMIT) return;
+        if (!promoted.some((p) => p.Name.toLowerCase() === f.Name.toLowerCase())) {
+          promoted.push(f);
+        }
+      };
+      if (entityInfo.NameField) pushPromoted(entityInfo.NameField);
+      for (const f of eligible.filter((f) => f.IsVirtual).sort((a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0))) {
+        pushPromoted(f);
+      }
+      for (const f of eligible.filter((f) => !f.IsVirtual).sort((a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0))) {
+        pushPromoted(f);
+      }
+      for (const f of promoted) {
+        fields.add(f.Name);
+      }
       }
     }
   }

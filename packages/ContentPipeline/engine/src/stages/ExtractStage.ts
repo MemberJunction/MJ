@@ -649,6 +649,10 @@ export class ExtractStage extends BasePipelineStage {
      */
     private toChild(parent: WorkingRecord, block: ContentBlock, url: string, confidence: ResolvedConfidenceScale): WorkingRecord {
         const child = new WorkingRecord(new WorkingRecordIdentity('Content Item', url));
+        const parentSourceID = parent.GetExtension<string>('Pipeline', 'contentSourceID');
+        if (parentSourceID) {
+            child.SetExtension('Pipeline', 'contentSourceID', parentSourceID);
+        }
         if (block.Text) {
             child.Propose('Text', block.Text, confidence.ExtractorText, EXTRACT_STAGE);
             child.SetExtension('Pipeline', 'checksum', this.sha256Text(block.Text));

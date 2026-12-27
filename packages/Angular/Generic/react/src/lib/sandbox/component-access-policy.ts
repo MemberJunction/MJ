@@ -37,6 +37,7 @@ export type AccessPolicyDenialCode =
   | 'ENTITY_PERMISSION_DENIED'
   | 'QUERY_INVALID_NAME'
   | 'QUERY_NOT_DECLARED'
+  | 'QUERY_EXECUTE_DENIED'
   | 'OPERATION_INVALID_KEY'
   | 'OPERATION_NOT_ALLOWED'
   | 'OPERATION_RATE_LIMIT_EXCEEDED'
@@ -87,6 +88,8 @@ interface NormalizedEntityEntry {
 interface NormalizedQueryEntry {
   OriginalName: string;
   NormalizedCategoryPath?: string;
+  NormalizedQueryId?: string;
+  AllowExecute: boolean;
 }
 
 function normalizeIdentifier(value: string): string {
@@ -243,63 +246,139 @@ export class ComponentAccessPolicy {
   }
 
   /**
-   * Evaluates whether executing a stored query by `queryName` (and optional `categoryPath`) is permitted.
+   * Evaluates whether executing a stored query by `queryName` (and optional `categoryPath` or `queryId`) is permitted.
    */
-  public CheckQueryAccess(queryName: string | null | undefined, categoryPath?: string | null): AccessPolicyDecision {
+  public CheckQueryAccess(
+    queryName: string | null | undefined,
+    categoryPath?: string | null,
+    options?: { queryId?: string | null; requireExecute?: boolean },
+  ): AccessPolicyDecision {
+    const queryId = options?.queryId ?? undefined;
+    const requireExecute = options?.requireExecute ?? false;
+    const displayLabel = queryName?.trim() || queryId?.trim() || '';
     if (!this.hasRequirements) {
       return this.deny(
         'POLICY_UNDECLARED_REQUIREMENTS',
         'query',
-        queryName ?? '',
-        `Query "${queryName ?? ''}" denied: component declares no dataRequirements.`,
+        displayLabel,
+        `Query "${displayLabel}" denied: component declares no dataRequirements.`,
       );
     }
-    if (!IsNonEmptyString(queryName) || hasWildcardToken(queryName)) {
-      return this.deny('QUERY_INVALID_NAME', 'query', queryName ?? '', 'Query access denied: QueryName must be a non-empty exact identifier.');
+
+    if (queryId !== undefined && (!IsNonEmptyString(queryId) || hasWildcardToken(queryId))) {
+      return this.deny('QUERY_INVALID_NAME', 'query', queryId, 'Query access denied: QueryID must be a non-empty exact identifier.');
     }
 
-    const key = normalizeIdentifier(queryName);
-    const matches = this.queriesByName.get(key);
-    if (!matches || matches.length === 0) {
-      return this.deny('QUERY_NOT_DECLARED', 'query', queryName.trim(), `Query "${queryName.trim()}" is not declared in component dataRequirements.queries.`);
+    if (queryName !== undefined && queryName !== null && (!IsNonEmptyString(queryName) || hasWildcardToken(queryName))) {
+      return this.deny('QUERY_INVALID_NAME', 'query', queryName, 'Query access denied: QueryName must be a non-empty exact identifier.');
     }
 
-    if (IsNonEmptyString(categoryPath)) {
-      const wantedCat = normalizeIdentifier(categoryPath);
-      const categoryMatch = matches.find((entry) => entry.NormalizedCategoryPath === undefined || entry.NormalizedCategoryPath === wantedCat);
-      if (!categoryMatch) {
-        return this.deny(
-          'QUERY_NOT_DECLARED',
-          'query',
-          queryName.trim(),
-          `Query "${queryName.trim()}" in category "${categoryPath.trim()}" is not declared in dataRequirements.queries.`,
-        );
+    if (!IsNonEmptyString(queryName) && !IsNonEmptyString(queryId)) {
+      return this.deny('QUERY_INVALID_NAME', 'query', '', 'Query access denied: QueryName or QueryID must be provided.');
+    }
+
+    let match: NormalizedQueryEntry | undefined;
+    if (IsNonEmptyString(queryName)) {
+      const key = normalizeIdentifier(queryName);
+      const matches = this.queriesByName.get(key);
+      if (matches && matches.length > 0) {
+        if (IsNonEmptyString(categoryPath)) {
+          const wantedCat = normalizeIdentifier(categoryPath);
+          match = matches.find((entry) => entry.NormalizedCategoryPath === undefined || entry.NormalizedCategoryPath === wantedCat);
+        } else {
+          match = matches[0];
+        }
       }
-      return {
-        Allowed: true,
-        ResourceType: 'query',
-        ResourceName: categoryMatch.OriginalName,
-      };
+    }
+
+    if (!match && IsNonEmptyString(queryId)) {
+      const wantedId = normalizeIdentifier(queryId);
+      for (const entries of this.queriesByName.values()) {
+        const byId = entries.find((entry) => entry.NormalizedQueryId === wantedId);
+        if (byId) {
+          match = byId;
+          break;
+        }
+      }
+    }
+
+    if (!match) {
+      return this.deny('QUERY_NOT_DECLARED', 'query', displayLabel, `Query "${displayLabel}" is not declared in component dataRequirements.queries.`);
+    }
+
+    if (requireExecute && !match.AllowExecute) {
+      return this.deny(
+        'QUERY_EXECUTE_DENIED',
+        'query',
+        match.OriginalName,
+        `Execution denied for query "${match.OriginalName}": allowlist entry sets allowExecute: false.`,
+      );
     }
 
     return {
       Allowed: true,
       ResourceType: 'query',
-      ResourceName: matches[0].OriginalName,
+      ResourceName: match.OriginalName,
     };
   }
 
   /**
    * Asserts stored query access, throwing {@link ComponentAccessPolicyError} on denial.
    */
-  public AssertQueryAccess(queryName: string | null | undefined, categoryPath?: string | null): void {
-    const decision = this.CheckQueryAccess(queryName, categoryPath);
+  public AssertQueryAccess(
+    queryName: string | null | undefined,
+    categoryPath?: string | null,
+    options?: { queryId?: string | null; requireExecute?: boolean },
+  ): void {
+    const decision = this.CheckQueryAccess(queryName, categoryPath, options);
     if (!decision.Allowed) {
       throw new ComponentAccessPolicyError(
         decision.Code ?? 'QUERY_NOT_DECLARED',
         decision.ResourceType,
         decision.ResourceName,
         decision.Reason ?? 'Query access denied.',
+      );
+    }
+  }
+
+  /**
+   * Evaluates whether listing/searching declared queries is permitted.
+   */
+  public CheckQueryListAccess(): AccessPolicyDecision {
+    if (!this.hasRequirements) {
+      return this.deny(
+        'POLICY_UNDECLARED_REQUIREMENTS',
+        'query',
+        '',
+        'Query listing denied: component declares no dataRequirements.',
+      );
+    }
+    if (this.queriesByName.size === 0) {
+      return this.deny(
+        'QUERY_NOT_DECLARED',
+        'query',
+        '',
+        'Query listing denied: component declares no dataRequirements.queries.',
+      );
+    }
+    return {
+      Allowed: true,
+      ResourceType: 'query',
+      ResourceName: '*',
+    };
+  }
+
+  /**
+   * Asserts listing/searching queries is permitted, throwing on denial.
+   */
+  public AssertQueryListAccess(): void {
+    const decision = this.CheckQueryListAccess();
+    if (!decision.Allowed) {
+      throw new ComponentAccessPolicyError(
+        decision.Code ?? 'QUERY_NOT_DECLARED',
+        decision.ResourceType,
+        decision.ResourceName,
+        decision.Reason ?? 'Query listing denied.',
       );
     }
   }
@@ -576,6 +655,52 @@ export class ComponentAccessPolicy {
     }
   }
 
+  /**
+   * Evaluates whether searching views is permitted (optional `entityName` scoping).
+   */
+  public CheckViewSearchAccess(entityName?: string | null): AccessPolicyDecision {
+    if (IsNonEmptyString(entityName)) {
+      return this.CheckViewListForEntity(entityName);
+    }
+    if (!this.hasRequirements) {
+      return this.deny(
+        'POLICY_UNDECLARED_REQUIREMENTS',
+        'view',
+        '',
+        'View search denied: component declares no dataRequirements.',
+      );
+    }
+    const allowedViews = this.requirementsSnapshot?.views ?? [];
+    if (allowedViews.length === 0) {
+      return this.deny(
+        'VIEW_NOT_DECLARED',
+        'view',
+        '',
+        'View search denied: component declares no dataRequirements.views.',
+      );
+    }
+    return {
+      Allowed: true,
+      ResourceType: 'view',
+      ResourceName: '*',
+    };
+  }
+
+  /**
+   * Asserts searching views is permitted, throwing {@link ComponentAccessPolicyError} on denial.
+   */
+  public AssertViewSearchAccess(entityName?: string | null): void {
+    const decision = this.CheckViewSearchAccess(entityName);
+    if (!decision.Allowed) {
+      throw new ComponentAccessPolicyError(
+        decision.Code ?? 'VIEW_NOT_DECLARED',
+        decision.ResourceType,
+        decision.ResourceName,
+        decision.Reason ?? 'View search access denied.',
+      );
+    }
+  }
+
   private indexEntities(entities: readonly ComponentEntityDataRequirement[]): void {
     for (const entity of entities) {
       if (!entity || !IsNonEmptyString(entity.name) || hasWildcardToken(entity.name)) {
@@ -620,6 +745,8 @@ export class ComponentAccessPolicy {
       list.push({
         OriginalName: query.name.trim(),
         NormalizedCategoryPath: IsNonEmptyString(query.categoryPath) ? normalizeIdentifier(query.categoryPath) : undefined,
+        NormalizedQueryId: IsNonEmptyString(query.queryId) ? normalizeIdentifier(query.queryId) : undefined,
+        AllowExecute: query.allowExecute !== false,
       });
       this.queriesByName.set(key, list);
     }

@@ -173,10 +173,13 @@ Full API: [`packages/Angular/Generic/task-graph-editor/README.md`](../packages/A
 
 ---
 
-## Related
+## Related Guides & Package References
 
 - [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — definitions, conditions, failure, payload dialect.
+- [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — non-developer overview of workflow concepts.
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — designing Flow agents and sub-agents.
 - [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) — dispatcher, claims, kick, remote operations.
 - [`packages/TaskGraph/src/debug-state.ts`](../packages/TaskGraph/src/debug-state.ts) — the durable state contract.
+- [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — agent runtime and `FlowAgentType`.
 - [`@memberjunction/ng-task-graph-editor`](../packages/Angular/Generic/task-graph-editor/README.md) — canvas, run view, drop-in debugger.
 - [UI Layering](UI_LAYERING_GUIDE.md) — L1 paint vs L2 session owner.

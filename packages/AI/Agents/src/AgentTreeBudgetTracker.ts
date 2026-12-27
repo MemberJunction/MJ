@@ -41,6 +41,12 @@ export interface AgentRunTokenStats {
     CompletionTokens: number;
     CacheReadTokens: number;
     CacheWriteTokens: number;
+    /**
+     * Sum of non-null thinking/reasoning token counts across child prompt and sub-agent runs.
+     * Subset of {@link CompletionTokens} (NOT added to {@link TotalTokens} or {@link TotalCost}).
+     * `null` when no child run reported thinking tokens separately.
+     */
+    ThinkingTokens?: number | null;
     TotalCost: number;
 }
 
@@ -131,7 +137,8 @@ export class AgentTreeBudgetTracker {
      * non-Sub-Agent `ParentRunID` child runs recorded in memory on the tree persistence coordinator
      * (for example, child agents launched by Actions with `parentRun`).
      *
-     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun`
+     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun` (or
+     * read-only `PromptRunSummary` when hydrated without full blobs, e.g., on checkpoint resume)
      * rollup columns, `Sub-Agent` steps from their `SubAgentRun` totals, and any additional
      * `extraChildRuns` whose `ChildRunID` is not already represented by a `Sub-Agent` step.
      */
@@ -144,25 +151,32 @@ export class AgentTreeBudgetTracker {
         let completionTokens = 0;
         let cacheReadTokens = 0;
         let cacheWriteTokens = 0;
+        let thinkingTokens = 0;
+        let hasThinkingTokens = false;
         let totalCost = 0;
 
         const countedSubAgentRunIds = extraChildRuns?.length ? new UUIDSet() : null;
 
         if (run?.Steps) {
             for (const step of run.Steps) {
+                const promptMetrics = step.PromptRun ?? step.PromptRunSummary;
                 if (
                     (step.StepType === 'Prompt' || step.StepType === 'Compaction' || step.StepType === 'Decision') &&
-                    step.PromptRun
+                    promptMetrics
                 ) {
                     // Add tokens from prompt runs (rollup fields include any nested child prompt runs).
                     // A Decision step carries its own decision call's run — the Finish check, a single-state
                     // request, or one item of a forEachItemIn request — so each call is counted once.
-                    totalTokens += step.PromptRun.TokensUsedRollup || 0;
-                    promptTokens += step.PromptRun.TokensPromptRollup || 0;
-                    completionTokens += step.PromptRun.TokensCompletionRollup || 0;
-                    cacheReadTokens += step.PromptRun.TokensCacheReadRollup || 0;
-                    cacheWriteTokens += step.PromptRun.TokensCacheWriteRollup || 0;
-                    totalCost += step.PromptRun.TotalCost || 0;
+                    totalTokens += promptMetrics.TokensUsedRollup || 0;
+                    promptTokens += promptMetrics.TokensPromptRollup || 0;
+                    completionTokens += promptMetrics.TokensCompletionRollup || 0;
+                    cacheReadTokens += promptMetrics.TokensCacheReadRollup || 0;
+                    cacheWriteTokens += promptMetrics.TokensCacheWriteRollup || 0;
+                    if (typeof promptMetrics.TokensThinkingRollup === 'number') {
+                        thinkingTokens += promptMetrics.TokensThinkingRollup;
+                        hasThinkingTokens = true;
+                    }
+                    totalCost += promptMetrics.TotalCost || 0;
                 } else if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
                     // Add tokens from sub-agent runs (these should already be calculated recursively)
                     totalTokens += step.SubAgentRun.TotalTokensUsed || 0;
@@ -170,6 +184,10 @@ export class AgentTreeBudgetTracker {
                     completionTokens += step.SubAgentRun.TotalCompletionTokensUsed || 0;
                     cacheReadTokens += step.SubAgentRun.TotalCacheReadTokensUsed || 0;
                     cacheWriteTokens += step.SubAgentRun.TotalCacheWriteTokensUsed || 0;
+                    if (typeof step.SubAgentRun.TotalThinkingTokensUsed === 'number') {
+                        thinkingTokens += step.SubAgentRun.TotalThinkingTokensUsed;
+                        hasThinkingTokens = true;
+                    }
                     totalCost += step.SubAgentRun.TotalCost || 0;
                     if (countedSubAgentRunIds) {
                         if (step.TargetLogID) countedSubAgentRunIds.Add(step.TargetLogID);
@@ -191,6 +209,10 @@ export class AgentTreeBudgetTracker {
                 completionTokens += child.Stats.CompletionTokens || 0;
                 cacheReadTokens += child.Stats.CacheReadTokens || 0;
                 cacheWriteTokens += child.Stats.CacheWriteTokens || 0;
+                if (typeof child.Stats.ThinkingTokens === 'number') {
+                    thinkingTokens += child.Stats.ThinkingTokens;
+                    hasThinkingTokens = true;
+                }
                 totalCost += child.Stats.TotalCost || 0;
             }
         }
@@ -201,6 +223,7 @@ export class AgentTreeBudgetTracker {
             CompletionTokens: completionTokens,
             CacheReadTokens: cacheReadTokens,
             CacheWriteTokens: cacheWriteTokens,
+            ThinkingTokens: hasThinkingTokens ? thinkingTokens : null,
             TotalCost: totalCost,
         };
     }
@@ -215,6 +238,7 @@ export class AgentTreeBudgetTracker {
         run.TotalCompletionTokensUsed = tokenStats.CompletionTokens;
         run.TotalCacheReadTokensUsed = tokenStats.CacheReadTokens;
         run.TotalCacheWriteTokensUsed = tokenStats.CacheWriteTokens;
+        run.TotalThinkingTokensUsed = tokenStats.ThinkingTokens ?? null;
         run.TotalCost = tokenStats.TotalCost;
     }
 

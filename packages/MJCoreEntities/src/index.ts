@@ -57,6 +57,7 @@ export * from './custom/MessagingApps/slack-login';
 
 export * from './engines/component-metadata';
 export * from './engines/interactive-forms';
+export * from './engines/tours';
 export * from './engines/TypeTablesCache';
 export * from './engines/artifacts';
 export * from './engines/artifact-mime-resolver';
@@ -103,6 +104,13 @@ export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';
 export * from './custom/operations/ArtifactGuestShareOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
 export * from './custom/operations/WorkSurfaceRemoteOperations';
+export * from './custom/operations/OfficeTransferOperations';
+export * from './custom/office/OfficeRoundTripTypes';
+export * from './custom/office/OfficeZipUtil';
+export * from './custom/office/DocxOpenXmlAdapter';
+export * from './custom/office/OdfOpenDocumentAdapter';
+export * from './custom/office/PptxPatchAdapter';
+export * from './custom/office/XlsxCommentSyncAdapter';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
 
 export * from './artifact-extraction/artifact-extract-rules';

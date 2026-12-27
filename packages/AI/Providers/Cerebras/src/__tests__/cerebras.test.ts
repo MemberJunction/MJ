@@ -65,6 +65,7 @@ vi.mock('@memberjunction/ai', () => {
             completionTokens: number;
             cacheReadTokens?: number;
             cacheWriteTokens?: number;
+            thinkingTokens?: number;
             promptTokensAlreadyExcludesCache?: boolean;
         }) {
             const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
@@ -75,6 +76,9 @@ vi.mock('@memberjunction/ai', () => {
             const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
             u.cacheReadTokens = cacheRead;
             u.cacheWriteTokens = cacheWrite;
+            if (typeof p.thinkingTokens === 'number' && Number.isFinite(p.thinkingTokens)) {
+                (u as ModelUsage & { thinkingTokens?: number }).thinkingTokens = Math.max(0, p.thinkingTokens);
+            }
             return u;
         }
         protected FormatOpenAICompatibleTools(p: { tools?: unknown[] }) {
@@ -621,6 +625,101 @@ describe('CerebrasLLM', () => {
             expect(mockCreate.mock.calls[0][1]).toEqual({ signal: controller.signal });
             // The abort reaches BaseLLM's stream loop, which reports the request as cancelled.
             expect(stream).toBe(sdkStream);
+        });
+    });
+
+    describe('thinkingTokens extraction', () => {
+        interface ThinkingUsageView {
+            promptTokens: number;
+            completionTokens: number;
+            thinkingTokens?: number;
+        }
+        interface ThinkingChatResult {
+            data: { usage: ThinkingUsageView };
+        }
+        const callNonStreaming = (params: Record<string, unknown>): Promise<ThinkingChatResult> => {
+            return (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']
+                .bind(instance)(params) as Promise<ThinkingChatResult>;
+        };
+        const callProcessChunk = (chunk: unknown): { usage?: ThinkingUsageView } => {
+            return (instance as ReturnType<typeof Object.create>)['processStreamingChunk']
+                .bind(instance)(chunk) as { usage?: ThinkingUsageView };
+        };
+        const callFinalize = (content: string, lastChunk: unknown, usage: unknown): ThinkingChatResult => {
+            return (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse']
+                .bind(instance)(content, lastChunk, usage) as ThinkingChatResult;
+        };
+
+        it('extracts completion_tokens_details.reasoning_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockCreate.mockResolvedValueOnce({
+                model: 'gpt-oss-120b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 200,
+                    completion_tokens_details: { reasoning_tokens: 120 },
+                },
+            });
+            const withReasoning = await callNonStreaming({
+                model: 'gpt-oss-120b',
+                messages: [{ role: 'user', content: 'think' }],
+            });
+            expect(withReasoning.data.usage.promptTokens).toBe(100);
+            expect(withReasoning.data.usage.completionTokens).toBe(200);
+            expect(withReasoning.data.usage.thinkingTokens).toBe(120);
+
+            mockCreate.mockResolvedValueOnce({
+                model: 'gpt-oss-120b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 40,
+                    completion_tokens_details: { reasoning_tokens: 0 },
+                },
+            });
+            const withZero = await callNonStreaming({
+                model: 'gpt-oss-120b',
+                messages: [{ role: 'user', content: 'no think' }],
+            });
+            expect(withZero.data.usage.thinkingTokens).toBe(0);
+
+            mockCreate.mockResolvedValueOnce({
+                model: 'llama3.1-8b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: { prompt_tokens: 50, completion_tokens: 20 },
+            });
+            const absent = await callNonStreaming({
+                model: 'llama3.1-8b',
+                messages: [{ role: 'user', content: 'plain' }],
+            });
+            expect(absent.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('extracts completion_tokens_details.reasoning_tokens on streaming final chunk and leaves undefined when absent', () => {
+            const finalChunk = {
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 150,
+                    completion_tokens_details: { reasoning_tokens: 90 },
+                },
+            };
+            const processed = callProcessChunk(finalChunk);
+            expect(processed.usage).toMatchObject({ promptTokens: 80, completionTokens: 150, thinkingTokens: 90 });
+
+            const finalized = callFinalize('answer', finalChunk, processed.usage);
+            expect(finalized.data.usage.promptTokens).toBe(80);
+            expect(finalized.data.usage.completionTokens).toBe(150);
+            expect(finalized.data.usage.thinkingTokens).toBe(90);
+
+            const noReasoningChunk = {
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 20, completion_tokens: 10 },
+            };
+            const noReasoningProcessed = callProcessChunk(noReasoningChunk);
+            expect(noReasoningProcessed.usage?.thinkingTokens).toBeUndefined();
+            const noReasoningFinal = callFinalize('plain', noReasoningChunk, noReasoningProcessed.usage);
+            expect(noReasoningFinal.data.usage.thinkingTokens).toBeUndefined();
         });
     });
 });

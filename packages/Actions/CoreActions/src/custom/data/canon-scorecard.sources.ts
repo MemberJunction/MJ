@@ -6,7 +6,7 @@
  * @module @memberjunction/core-actions
  */
 
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { ComputeCanonCitationShareFromEvents } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
@@ -47,40 +47,60 @@ export async function LoadGraphContextItemMetrics(
     evaluationUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<GraphContextItemMetrics> {
+    const approvedSet = new UUIDSet();
+    const uniqueConceptIds: string[] = [];
+    for (const rawId of approvedConceptIds) {
+        if (typeof rawId !== 'string') {
+            continue;
+        }
+        const trimmed = rawId.trim();
+        if (trimmed.length === 0 || approvedSet.Has(trimmed)) {
+            continue;
+        }
+        approvedSet.Add(trimmed);
+        uniqueConceptIds.push(trimmed);
+    }
+
     if (
-        approvedConceptIds.length === 0 ||
+        uniqueConceptIds.length === 0 ||
         typeof provider.EntityByName !== 'function' ||
         !provider.EntityByName(CONTEXT_ITEMS_ENTITY)
     ) {
         return {
-            UnusedMemberCount: approvedConceptIds.length,
+            UnusedMemberCount: uniqueConceptIds.length,
             CitationShare: null,
             CitationSampleSize: 0,
         };
     }
 
-    const approvedSet = new UUIDSet(approvedConceptIds);
     const rv = RunView.FromMetadataProvider(provider);
+    const batchParams: RunViewParams[] = [];
+    for (let i = 0; i < uniqueConceptIds.length; i += CONTEXT_ITEMS_CONCEPT_BATCH_SIZE) {
+        const batch = uniqueConceptIds.slice(i, i + CONTEXT_ITEMS_CONCEPT_BATCH_SIZE);
+        const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        batchParams.push({
+            EntityName: CONTEXT_ITEMS_ENTITY,
+            ExtraFilter: `[GraphConceptID] IN (${inList}) AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
+            Fields: ['GraphConceptID', 'EventType'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+        });
+    }
+
+    type ContextItemRow = {
+        GraphConceptID: string | null;
+        EventType: string | null;
+    };
+    const batchResults =
+        batchParams.length === 1
+            ? [await rv.RunView<ContextItemRow>(batchParams[0], evaluationUser)]
+            : await rv.RunViews<ContextItemRow>(batchParams, evaluationUser);
+
     const usedIds = new UUIDSet();
     let injectedApproved = 0;
     let citedApproved = 0;
 
-    for (let i = 0; i < approvedConceptIds.length; i += CONTEXT_ITEMS_CONCEPT_BATCH_SIZE) {
-        const batch = approvedConceptIds.slice(i, i + CONTEXT_ITEMS_CONCEPT_BATCH_SIZE);
-        const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const ctxRes = await rv.RunView<{
-            GraphConceptID: string | null;
-            EventType: string | null;
-        }>(
-            {
-                EntityName: CONTEXT_ITEMS_ENTITY,
-                ExtraFilter: `[GraphConceptID] IN (${inList}) AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
-                Fields: ['GraphConceptID', 'EventType'],
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            evaluationUser,
-        );
+    for (const ctxRes of batchResults) {
         if (!ctxRes.Success) {
             throw new Error(
                 `LoadGraphContextItemMetrics failed reading ${CONTEXT_ITEMS_ENTITY}: ${ctxRes.ErrorMessage || 'unknown error'}`,
@@ -101,7 +121,7 @@ export async function LoadGraphContextItemMetrics(
         }
     }
 
-    const unusedMemberCount = approvedConceptIds.filter((id) => !usedIds.Has(id)).length;
+    const unusedMemberCount = uniqueConceptIds.filter((id) => !usedIds.Has(id)).length;
     const { CitationShare: citationShare, SampleSize: totalSupplied } = ComputeCanonCitationShareFromEvents(
         injectedApproved,
         citedApproved,

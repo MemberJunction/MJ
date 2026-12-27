@@ -1,4 +1,5 @@
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
+import { NodeSqlAstifyChecked } from '../legacy/nodeSqlParserCore.js';
 import { SQLParser, type SQLStatementKind } from '../sql-parser.js';
 import { RenderAggregateExpression } from './aggregateRenderer.js';
 import { CLAUSE_WRAPPER_TABLE, CollectReads, WrapperFromItem, type ReadableParse } from './statementReads.js';
@@ -24,12 +25,18 @@ import {
 
 /** The sentence each refusal reports. */
 const REFUSAL_REASONS: Readonly<Record<StrictRefusal, string>> = {
-    NoGrammar: 'the dialect has no grammar to check the SQL with',
-    Unparseable: 'the SQL could not be parsed',
-    WriteStatement: 'the SQL contains a write, DDL or permission statement',
-    NotPlainSelect: 'the SQL is not a single plain SELECT',
-    NestedWrite: 'the SQL contains a write or DDL statement nested in a CTE or subquery',
+    NoGrammar: 'NoGrammar: the dialect has no grammar to check the SQL with',
+    Unparseable: 'Unparseable: the SQL could not be parsed',
+    WriteStatement: 'WriteStatement: the SQL contains a write, DDL or permission statement',
+    NotPlainSelect: 'NotPlainSelect: the SQL is not a single plain SELECT',
+    NestedWrite: 'NestedWrite: the SQL contains a write or DDL statement nested in a CTE or subquery',
 };
+
+/** Subset of Peggy's syntax error shape carrying line/column stop location. */
+interface ParserSyntaxError {
+    message?: string;
+    location?: { start?: { line?: number; column?: number } };
+}
 
 /** A parse the validator reads its facts from. A `SQLParser` is one. */
 interface ParsedTree extends ReadableParse {
@@ -38,7 +45,10 @@ interface ParsedTree extends ReadableParse {
 }
 
 /** What one strict parse read: the tree when the text parsed, or the reason it did not. */
-type StrictParse = { SQL: string } & ({ Tree: ParsedTree; Refusal: null } | { Tree: null; Refusal: 'NoGrammar' | 'Unparseable' });
+type StrictParse = { SQL: string } & (
+    | { Tree: ParsedTree; Refusal: null; Reason: null }
+    | { Tree: null; Refusal: 'NoGrammar' | 'Unparseable'; Reason?: string }
+);
 
 /**
  * SECURITY — the strict, fail-closed reader for SQL that untrusted callers supply: a WHERE or
@@ -128,19 +138,43 @@ export class StrictFragmentValidator {
     private static parse(sql: string, dialect: SQLParserDialect, options: StrictParseOptions | undefined): StrictParse {
         const grammar = StrictGrammarOf(dialect);
         if (grammar === null) return { SQL: sql, Tree: null, Refusal: 'NoGrammar' };
-        if (StrictFragmentValidator.hasUnterminatedToken(sql, dialect)) return { SQL: sql, Tree: null, Refusal: 'Unparseable' };
+        const unterminatedReason = StrictFragmentValidator.unterminatedTokenReason(sql, dialect);
+        if (unterminatedReason !== null) return { SQL: sql, Tree: null, Refusal: 'Unparseable', Reason: unterminatedReason };
         const parsing = StrictParsingDialect(dialect, grammar);
         const tree = options?.AllowFallbackParse === false ? StrictFragmentValidator.directTree(sql, parsing) : StrictFragmentValidator.fallbackTree(sql, parsing);
-        return tree && tree.AST !== null ? { SQL: sql, Tree: tree, Refusal: null } : { SQL: sql, Tree: null, Refusal: 'Unparseable' };
+        if (tree && tree.AST !== null) return { SQL: sql, Tree: tree, Refusal: null, Reason: null };
+        return { SQL: sql, Tree: null, Refusal: 'Unparseable', Reason: StrictFragmentValidator.describeParseFailure(sql, parsing) };
     }
 
     /**
-     * Whether `sql`, lexed with the dialect's own lexical rules (not the parsing dialect's, which may
-     * lack them), holds a token that runs unterminated to the end of the input. A trailing line
-     * comment is not one.
+     * Returns an actionable refusal message naming the start line/column of the first unterminated
+     * literal, quoted identifier, or comment in `sql`, or `null` when every token terminates.
+     * Lexed with the dialect's own lexical rules (not the parsing dialect's, which may lack them).
      */
-    private static hasUnterminatedToken(sql: string, dialect: SQLParserDialect): boolean {
-        return LexSQL(sql, dialect).some(token => token.Unterminated === true);
+    private static unterminatedTokenReason(sql: string, dialect: SQLParserDialect): string | null {
+        const bad = LexSQL(sql, dialect).find(token => token.Unterminated === true);
+        if (!bad) return null;
+        const { line, column } = lineAndColumnAt(sql, bad.Start);
+        return `Unparseable: unterminated string literal, quoted identifier, or comment at line ${line}, column ${column}`;
+    }
+
+    /**
+     * Re-runs the direct parser solely to extract Peggy's stop line/column and unexpected token for
+     * diagnostics when strict parsing failed.
+     */
+    private static describeParseFailure(sql: string, dialect: SQLParserDialect): string {
+        try {
+            NodeSqlAstifyChecked(sql, dialect.ParserDialect);
+        } catch (err) {
+            const syntaxErr = err && typeof err === 'object' ? (err as ParserSyntaxError) : null;
+            const start = syntaxErr?.location?.start;
+            if (typeof start?.line === 'number' && typeof start?.column === 'number') {
+                const foundMatch = typeof syntaxErr?.message === 'string' ? /but (.+?) found\.?$/.exec(syntaxErr.message) : null;
+                const detail = foundMatch ? ` (unexpected ${foundMatch[1]})` : '';
+                return `Unparseable: the SQL could not be parsed at line ${start.line}, column ${start.column}${detail}`;
+            }
+        }
+        return REFUSAL_REASONS.Unparseable;
     }
 
     /**
@@ -181,7 +215,7 @@ export class StrictFragmentValidator {
         skipWrapper: boolean,
         allowSetOperation: boolean,
     ): StrictValidationResult {
-        if (parse.Tree === null) return StrictFragmentValidator.unparsed(parse.SQL, parse.Refusal);
+        if (parse.Tree === null) return StrictFragmentValidator.unparsed(parse.SQL, parse.Refusal, parse.Reason);
         const tree = parse.Tree;
         const facts = {
             StatementKind: tree.StatementKind,
@@ -222,11 +256,11 @@ export class StrictFragmentValidator {
     }
 
     /** The result for text that did not parse. */
-    private static unparsed(sql: string, refusal: 'NoGrammar' | 'Unparseable'): StrictValidationResult {
+    private static unparsed(sql: string, refusal: 'NoGrammar' | 'Unparseable', reason?: string): StrictValidationResult {
         return {
             IsValid: false,
             Refusal: refusal,
-            Reason: REFUSAL_REASONS[refusal],
+            Reason: reason ?? REFUSAL_REASONS[refusal],
             ParsedSQL: sql,
             Parsed: false,
             StatementKind: 'other',
@@ -237,4 +271,20 @@ export class StrictFragmentValidator {
             ColumnReferences: null,
         };
     }
+}
+
+/** 1-based line and column of character `offset` in `text`. */
+function lineAndColumnAt(text: string, offset: number): { line: number; column: number } {
+    let line = 1;
+    let column = 1;
+    const limit = Math.min(offset, text.length);
+    for (let i = 0; i < limit; i++) {
+        if (text[i] === '\n') {
+            line++;
+            column = 1;
+        } else {
+            column++;
+        }
+    }
+    return { line, column };
 }

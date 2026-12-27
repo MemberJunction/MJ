@@ -119,6 +119,10 @@ export interface CalibrationReport {
   readonly method: CalibrationMethod['kind'];  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
   readonly intercept: number;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
   readonly slope: number;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
+  readonly ece?: number | null;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
+  readonly citl?: number | null;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
+  readonly cqrOffset?: number | null;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
+  readonly p10P90Coverage?: number | null;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
   readonly reliability: readonly {  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
     readonly binLower: number;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
     readonly binUpper: number;  // case-violation-ok-legacy-back-compat: trainer sidecar wire name
@@ -348,6 +352,9 @@ export const REQUIRED_LIBRARIES = ['python', 'numpy', 'scikit-learn', 'xgboost',
  */
 export const CALIBRATION_SLOPE_RANGE = [0.8, 1.2] as const;
 
+/** Accepted P10–P90 coverage range, compared with the Wilson interval as in app/calibration.py. */
+export const CALIBRATION_COVERAGE_RANGE = [0.8, 0.95] as const;
+
 /** Rules over the trainer contract. */
 export class TrainerContract {
   /** What a CodeVersion lacks for lineage: missing library versions and a thread count below 1. Empty = complete. */
@@ -412,18 +419,30 @@ export class TrainerContract {
     return importance.length > 0 ? 'held_out_permutation' : 'none';
   }
 
+  /** Hold only when the two-sided 95% Wilson interval misses the accepted range, or evidence is invalid. */
+  public static CoverageHidesFamily(coverage: number, n: number): boolean {
+    if (!Number.isFinite(coverage) || coverage < 0 || coverage > 1 || !Number.isInteger(n) || n <= 0) return true;
+    const z = 1.959963984540054; // Standard normal 97.5th percentile, identical to coverage_hides_family.
+    const z2 = z * z;
+    const denominator = 1 + z2 / n;
+    const center = (coverage + z2 / (2 * n)) / denominator;
+    const half = z * Math.sqrt((coverage * (1 - coverage) + z2 / (4 * n)) / n) / denominator;
+    return center + half < CALIBRATION_COVERAGE_RANGE[0] || center - half > CALIBRATION_COVERAGE_RANGE[1];
+  }
+
   /**
-   * Whether a family is hidden for its holdout calibration, so it is never offered. Only the probability tasks the
-   * trainer calibrates (binary and multiclass, {@link TaskTypeRules.IsClassificationTask}) can be hidden: a slope
-   * outside 0.8–1.2, or one that is not a finite number, hides the family, and so does a null report, because the
-   * sidecar returns none when the slope could not be measured on the holdout rows (constant predictions, separated
-   * classes, a fit that does not converge) or when the protocol declares no calibration. Any other task is never
-   * hidden: the trainer calibrates none of them.
+   * Probability tasks need a holdout calibration slope in [0.8, 1.2]. Quantile grids spanning P10 and P90
+   * need a coverage interval overlapping [0.8, 0.95]. A missing or non-finite required measure holds the model.
    *
    * @param report the completed result's holdout calibration report
    * @param task the task the run trained
+   * @param n holdout rows scored by the finalist, required for P10–P90 coverage
    */
-  public static CalibrationHidesFamily(report: CalibrationReport | null, task: TaskType): boolean {
+  public static CalibrationHidesFamily(report: CalibrationReport | null, task: TaskType, n = 0): boolean {
+    if (task.kind === 'quantile' && TaskTypeRules.SpansP10P90(task.quantiles)) {
+      const coverage = report?.p10P90Coverage;
+      return coverage == null || TrainerContract.CoverageHidesFamily(coverage, n);
+    }
     if (!TaskTypeRules.IsClassificationTask(task)) return false;
     if (report === null) return true;
     return (

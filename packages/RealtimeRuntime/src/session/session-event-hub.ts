@@ -7,7 +7,9 @@ export type RealtimeSessionStreamEvent = RealtimeSessionEvent | UnknownRealtimeS
 /** The slice of a verification status read the hub needs to recover a missed `identity.verified`. */
 export interface RealtimeSessionVerificationSnapshot {
   VerificationState: 'unverified' | 'pending' | 'verified';
+  Channel?: 'email' | 'sms';
   VerifiedEmail?: string;
+  VerifiedPhoneLast4?: string;
   VerifiedAt?: string;
   MaxSessionDeadlineIso?: string;
 }
@@ -179,7 +181,32 @@ export class RealtimeSessionEventHub {
     if (generation !== this.generation || this.verifiedDelivered) {
       return; // stopped, restarted, or the live event arrived while the status was in flight
     }
-    if (status.VerificationState !== 'verified' || !status.VerifiedEmail || !status.VerifiedAt) {
+    if (status.VerificationState !== 'verified' || !status.VerifiedAt) {
+      return;
+    }
+    if (status.Channel === 'sms') {
+      if (!status.VerifiedPhoneLast4 || !/^\d{4}$/.test(status.VerifiedPhoneLast4)) {
+        return;
+      }
+      this.verifiedDelivered = true;
+      this.deliver({
+        Type: 'identity.verified',
+        AgentSessionID: sessionId,
+        OccurredAt: status.VerifiedAt,
+        Payload: {
+          VerifiedEmail: '',
+          VerifiedName: '',
+          VerifiedAt: status.VerifiedAt,
+          Method: 'link',
+          Channel: 'sms',
+          VerifiedPhoneLast4: status.VerifiedPhoneLast4,
+          ...(status.MaxSessionDeadlineIso ? { MaxSessionDeadlineIso: status.MaxSessionDeadlineIso } : {}),
+          Recovered: true
+        }
+      });
+      return;
+    }
+    if (!status.VerifiedEmail) {
       return;
     }
     this.verifiedDelivered = true;

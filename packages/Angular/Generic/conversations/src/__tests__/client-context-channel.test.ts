@@ -376,6 +376,37 @@ describe('ClientContextChannel — channel-addressed ContextTool calls (target)'
     expect(JSON.parse(out)).toEqual({ success: true, output: { opened: true } });
   });
 
+  it('hoists __mj_scheduling from a channel or app tool result to the top level of the ContextTool response and strips it from output', async () => {
+    const dispatch = vi.fn(async () => ({
+      Success: true as const,
+      Result: { advanced: true, activeStep: { StepKey: 'omnibar' }, __mj_scheduling: 'WHEN_IDLE' },
+    }));
+    const exec = vi.fn(async () => ({
+      Success: true as const,
+      Result: { highlighted: true, __mj_scheduling: 'WHEN_IDLE' },
+    }));
+    const ch = new ClientContextChannel();
+    ch.Initialize(makeContext({ ExecuteClientTool: exec, DispatchContextAction: dispatch }));
+
+    const channelOut = JSON.parse(
+      await ch.ApplyAgentTool('ContextTool', JSON.stringify({ action: 'advanceStep', target: { channel: 'Tour' } })),
+    );
+    expect(channelOut).toEqual({
+      success: true,
+      output: { advanced: true, activeStep: { StepKey: 'omnibar' } },
+      __mj_scheduling: 'WHEN_IDLE',
+    });
+
+    const appOut = JSON.parse(
+      await ch.ApplyAgentTool('ContextTool', JSON.stringify({ action: 'TourHighlight', params: {} })),
+    );
+    expect(appOut).toEqual({
+      success: true,
+      output: { highlighted: true },
+      __mj_scheduling: 'WHEN_IDLE',
+    });
+  });
+
   it('omits the instance when none was given', async () => {
     const dispatch = vi.fn(async () => ({ Success: true as const }));
     const ch = new ClientContextChannel();

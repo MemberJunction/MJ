@@ -39,12 +39,18 @@
  * @module @memberjunction/encryption
  */
 
-import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
 import { EnableFieldEncryptionParams, EnableFieldEncryptionResult } from '../interfaces';
+
+/** Default batch size for field encryption when BatchSize parameter is omitted. */
+const DEFAULT_BATCH_SIZE = 100;
+/** Upper ceiling on BatchSize to bound per-batch memory and transaction lock footprint. */
+const MAX_BATCH_SIZE = 10_000;
+const SAFE_SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Action for encrypting existing data when encryption is enabled on a field.
@@ -83,8 +89,9 @@ export class EnableFieldEncryptionAction {
         const { Params, ContextUser } = params;
 
         // Extract parameters
-        const entityFieldId = this.getParamValue(Params, 'EntityFieldID');
-        const batchSize = this.getParamValue(Params, 'BatchSize') || 100;
+        const entityFieldIdParam = this.getParamValue(Params, 'EntityFieldID');
+        const entityFieldId = entityFieldIdParam != null ? String(entityFieldIdParam).trim() : '';
+        const batchSize = this.parseBatchSize(this.getParamValue(Params, 'BatchSize'));
 
         // Validate required parameters
         if (!entityFieldId) {
@@ -96,10 +103,28 @@ export class EnableFieldEncryptionAction {
             };
         }
 
+        if (!IsValidUUID(entityFieldId)) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_PARAMS',
+                Message: 'EntityFieldID must be a valid UUID',
+                Params
+            };
+        }
+
+        if (batchSize === null) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_PARAMS',
+                Message: `BatchSize must be an integer between 1 and ${MAX_BATCH_SIZE}`,
+                Params
+            };
+        }
+
         try {
             const result = await this.enableFieldEncryption({
-                entityFieldId: String(entityFieldId),
-                batchSize: Number(batchSize)
+                entityFieldId,
+                batchSize
             }, ContextUser, params.Provider);
 
             // Update output parameters
@@ -147,7 +172,7 @@ export class EnableFieldEncryptionAction {
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<EnableFieldEncryptionResult> {
-        const { entityFieldId, batchSize = 100 } = params;
+        const { entityFieldId, batchSize = DEFAULT_BATCH_SIZE } = params;
         const engine = EncryptionEngine.Instance;
         await engine.Config(false, contextUser);
         const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -160,7 +185,7 @@ export class EnableFieldEncryptionAction {
             // Step 1: Load the EntityField metadata
             const fieldResult = await rv.RunView({
                 EntityName: 'MJ: Entity Fields',
-                ExtraFilter: `ID = '${entityFieldId}'`,
+                ExtraFilter: `ID = '${EscapeSQLString(entityFieldId)}'`,
                 ResultType: 'simple'
             }, contextUser);
 
@@ -177,6 +202,8 @@ export class EnableFieldEncryptionAction {
             const entityName = fieldInfo.Entity;
             const fieldName = fieldInfo.Name;
             const encryptionKeyId = fieldInfo.EncryptionKeyID;
+            const keyMarker = engine.GetKeyMarker(encryptionKeyId) || ENCRYPTION_MARKER;
+            const escapedMarker = EscapeSQLString(keyMarker);
 
             // Validate that encryption is enabled
             if (!fieldInfo.Encrypt) {
@@ -219,6 +246,19 @@ export class EnableFieldEncryptionAction {
                 };
             }
 
+            if (
+                !SAFE_SQL_IDENTIFIER_RE.test(fieldName) ||
+                (Array.isArray(entityInfo.Fields) && entityInfo.Fields.length > 0 &&
+                    !entityInfo.Fields.some(f => f.Name === fieldName))
+            ) {
+                return {
+                    success: false,
+                    recordsEncrypted: 0,
+                    recordsSkipped: 0,
+                    error: `Invalid field name: ${fieldName}`
+                };
+            }
+
             // Step 4: Process records in batches
             let hasMore = true;
             let offset = 0;
@@ -228,7 +268,7 @@ export class EnableFieldEncryptionAction {
                 // We check for NOT LIKE '$ENC$%' to find unencrypted values
                 const batchResult = await rv.RunView({
                     EntityName: entityName,
-                    ExtraFilter: `${fieldName} IS NOT NULL AND ${fieldName} NOT LIKE '$ENC$%'`,
+                    ExtraFilter: `${fieldName} IS NOT NULL AND ${fieldName} NOT LIKE '${escapedMarker}%'`,
                     OrderBy: entityInfo.PrimaryKeys.map(pk => pk.Name).join(', '),
                     MaxRows: batchSize,
                     ResultType: 'entity_object'
@@ -259,7 +299,7 @@ export class EnableFieldEncryptionAction {
                     }
 
                     // Double-check: skip if somehow already encrypted
-                    if (typeof plainValue === 'string' && engine.IsEncrypted(plainValue)) {
+                    if (typeof plainValue === 'string' && engine.IsEncrypted(plainValue, keyMarker)) {
                         recordsSkipped++;
                         continue;
                     }
@@ -313,7 +353,8 @@ export class EnableFieldEncryptionAction {
                 fieldName,
                 fieldInfo.CodeName,
                 batchSize,
-                scrubUser
+                scrubUser,
+                keyMarker
             );
 
             if (scrubResult.queryFailed || scrubResult.failedCount > 0) {
@@ -332,7 +373,7 @@ export class EnableFieldEncryptionAction {
             // Also count records that were already encrypted (query separately)
             const alreadyEncryptedResult = await rv.RunView({
                 EntityName: entityName,
-                ExtraFilter: `${fieldName} LIKE '$ENC$%'`,
+                ExtraFilter: `${fieldName} LIKE '${escapedMarker}%'`,
                 MaxRows: 1, // Just checking count
                 SkipTotalRowCount: true,
                 ResultType: 'simple'
@@ -390,14 +431,15 @@ export class EnableFieldEncryptionAction {
         fieldName: string,
         codeName: string | undefined,
         batchSize: number,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        keyMarker: string = ENCRYPTION_MARKER
     ): Promise<{ scrubbedCount: number; failedCount: number; queryFailed: boolean }> {
         const fieldNamesLower = new Set<string>([fieldName.trim().toLowerCase()]);
         if (codeName && codeName.trim().length > 0) {
             fieldNamesLower.add(codeName.trim().toLowerCase());
         }
 
-        const escapedEntityId = entityId.replace(/'/g, "''");
+        const escapedEntityId = EscapeSQLString(entityId);
         let startRow = 0;
         let hasMore = true;
         let scrubbedCount = 0;
@@ -428,8 +470,8 @@ export class EnableFieldEncryptionAction {
             }
 
             for (const rc of rows) {
-                const { changesModified, scrubbedChanges } = this.scrubChangesJSON(rc.ChangesJSON, fieldNamesLower);
-                const { fullRecordModified, scrubbedFullRecord } = this.scrubFullRecordJSON(rc.FullRecordJSON, fieldNamesLower);
+                const { changesModified, scrubbedChanges } = this.scrubChangesJSON(rc.ChangesJSON, fieldNamesLower, keyMarker);
+                const { fullRecordModified, scrubbedFullRecord } = this.scrubFullRecordJSON(rc.FullRecordJSON, fieldNamesLower, keyMarker);
 
                 if (!changesModified && !fullRecordModified) {
                     continue;
@@ -471,7 +513,8 @@ export class EnableFieldEncryptionAction {
 
     private scrubChangesJSON(
         raw: unknown,
-        fieldNamesLower: ReadonlySet<string>
+        fieldNamesLower: ReadonlySet<string>,
+        keyMarker: string = ENCRYPTION_MARKER
     ): { changesModified: boolean; scrubbedChanges?: Record<string, unknown> } {
         const parsed = this.parsePlainObject(raw);
         if (!parsed) {
@@ -494,15 +537,15 @@ export class EnableFieldEncryptionAction {
 
             if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
                 const entry = val as Record<string, unknown>;
-                if ('oldValue' in entry && this.needsScrubbing(entry['oldValue'], false)) {
+                if ('oldValue' in entry && this.needsScrubbing(entry['oldValue'], false, keyMarker)) {
                     entry['oldValue'] = ENCRYPTED_SENTINEL;
                     changesModified = true;
                 }
-                if ('newValue' in entry && this.needsScrubbing(entry['newValue'], false)) {
+                if ('newValue' in entry && this.needsScrubbing(entry['newValue'], false, keyMarker)) {
                     entry['newValue'] = ENCRYPTED_SENTINEL;
                     changesModified = true;
                 }
-            } else if (this.needsScrubbing(val, false)) {
+            } else if (this.needsScrubbing(val, false, keyMarker)) {
                 parsed[key] = ENCRYPTED_SENTINEL;
                 changesModified = true;
             }
@@ -513,7 +556,8 @@ export class EnableFieldEncryptionAction {
 
     private scrubFullRecordJSON(
         raw: unknown,
-        fieldNamesLower: ReadonlySet<string>
+        fieldNamesLower: ReadonlySet<string>,
+        keyMarker: string = ENCRYPTION_MARKER
     ): { fullRecordModified: boolean; scrubbedFullRecord?: Record<string, unknown> } {
         const parsed = this.parsePlainObject(raw);
         if (!parsed) {
@@ -525,7 +569,7 @@ export class EnableFieldEncryptionAction {
             if (!fieldNamesLower.has(key.trim().toLowerCase())) {
                 continue;
             }
-            if (this.needsScrubbing(parsed[key], true)) {
+            if (this.needsScrubbing(parsed[key], true, keyMarker)) {
                 parsed[key] = ENCRYPTED_SENTINEL;
                 fullRecordModified = true;
             }
@@ -549,11 +593,15 @@ export class EnableFieldEncryptionAction {
         return null;
     }
 
-    private needsScrubbing(value: unknown, preserveCiphertext: boolean): boolean {
+    private needsScrubbing(
+        value: unknown,
+        preserveCiphertext: boolean,
+        keyMarker: string = ENCRYPTION_MARKER
+    ): boolean {
         if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
             return false;
         }
-        if (preserveCiphertext && typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+        if (preserveCiphertext && typeof value === 'string' && value.startsWith(keyMarker)) {
             return false;
         }
         return true;
@@ -584,6 +632,24 @@ export class EnableFieldEncryptionAction {
     private trimDescriptionValue(value: unknown, maxLength: number = 200): string {
         const str = String(value);
         return str.length > maxLength ? `${str.substring(0, maxLength)}...` : str;
+    }
+
+    /**
+     * Parses and bounds the optional batch size parameter.
+     * @private
+     */
+    private parseBatchSize(raw: string | number | boolean | null): number | null {
+        if (raw === null || raw === undefined || raw === '') {
+            return DEFAULT_BATCH_SIZE;
+        }
+        if (typeof raw === 'boolean') {
+            return null;
+        }
+        const parsed = Number(raw);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_BATCH_SIZE) {
+            return null;
+        }
+        return parsed;
     }
 
     /**

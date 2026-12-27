@@ -202,16 +202,24 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
         })().catch(() => undefined);
 
         let sawTerminal = false;
+        let pendingTurnComplete: HarnessTurnEvent | null = null;
         const pumpStdout = (async () => {
             try {
                 for await (const event of this.readEvents(proc)) {
                     if (consumerClosed) {
                         break;
                     }
-                    if (event.Type === 'turn-complete' || event.Type === 'session-error') {
+                    this.lastActivityEmitAt = Date.now();
+                    if (event.Type === 'turn-complete') {
+                        // Hold `turn-complete` until the subprocess exit status is reconciled so a
+                        // crashed process or truncated remote transport stream cannot report success.
+                        sawTerminal = true;
+                        pendingTurnComplete = event;
+                        continue;
+                    }
+                    if (event.Type === 'session-error') {
                         sawTerminal = true;
                     }
-                    this.lastActivityEmitAt = Date.now();
                     enqueue(event);
                 }
             } catch (err) {
@@ -241,10 +249,24 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
                 throw stdoutError;
             }
 
-            // Exactly one terminal event per turn is the contract the accumulation loop relies on.
-            // A clean stream that never produced one means the harness exited without answering --
-            // surface it rather than letting the caller wait on a turn that already ended.
-            if (!sawTerminal) {
+            if (pendingTurnComplete !== null) {
+                const exit = await proc.ExitCode;
+                await drainStderr;
+                if (exit === 0) {
+                    yield pendingTurnComplete;
+                } else {
+                    const detail = stderrChunks.join('\n').trim();
+                    yield {
+                        Type: 'session-error',
+                        Error:
+                            `${this.ExecutablePath} exited abnormally (code ${exit}) after emitting a turn result` +
+                            (detail ? `: ${detail.slice(0, 2000)}` : ''),
+                    };
+                }
+            } else if (!sawTerminal) {
+                // Exactly one terminal event per turn is the contract the accumulation loop relies on.
+                // A clean stream that never produced one means the harness exited without answering --
+                // surface it rather than letting the caller wait on a turn that already ended.
                 const exit = await proc.ExitCode;
                 await drainStderr;
                 const detail = stderrChunks.join('\n').trim();

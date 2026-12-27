@@ -715,7 +715,7 @@ function buildPGDependentViewSecurityInvokerBlock(schemaName: string, tableName:
         `        JOIN pg_catalog.pg_class c ON c.oid = dv.view_oid AND c.relkind = 'v'`,
         `        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`,
         `        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')`,
-        `          AND c.relname NOT ILIKE '%_Unfiltered'`,
+        `          AND c.relname NOT ILIKE '%!_Unfiltered' ESCAPE '!'`,
         `    LOOP`,
         `        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', v_rec.schema_name, v_rec.view_name);`,
         `    END LOOP;`,

@@ -1022,6 +1022,7 @@ back the Communications admin dashboard:
 | `Communications.CreateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` (`DNSRecordsJSON`) |
 | `Communications.VerifySendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.DeleteSendingDomain` | `CommsSendingDomainInput` | `CommsAdminMutationOutput` |
+| `Communications.ReinstateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.RevokeSuppression` | `CommsRevokeSuppressionInput` | `CommsAdminMutationOutput` (`WarningMessage` when the provider-side suppression could not be cleared) |
 | `Communications.BlockEndpoint` | `CommsBlockEndpointInput` | `CommsBlockEndpointOutput` |
 
@@ -1144,6 +1145,8 @@ scheduledJobs: {
   defaultLockTimeout: 600000,    // 10 minutes
   staleLockCleanupInterval: 300000, // 5 minutes
   routineIndexRefreshMinutes: 60,   // longest idle sleep; re-read of the routine index without Redis
+  missingDriverGraceMinutes: 360,   // how long a due job waits for a server that has its driver before one failed run is recorded
+  jobReconcileIntervalMs: 300000,   // 5 minutes; shortest time between fallback DB checks, made when the scheduler wakes (0 disables)
 }
 ```
 
@@ -1254,6 +1257,8 @@ module.exports = {
 ```
 
 Each decision runs as the requesting user, through the `Default Decision` prompt.
+
+The `RunDecision` mutation asks `Default Decision` (Gemini Decision 2 first) when the caller names no prompt. The chat client's conversation routing names `Calibrated Decision` (Jev, then LLM Decision), because it acts on a fitted calibration.
 
 ## API Reference
 
@@ -1565,6 +1570,7 @@ Unhandled promise rejections are caught and logged without crashing the server.
 | [@memberjunction/notifications](../Communication/notifications/README.md) | Notification system |
 | [@memberjunction/storage](../MJStorage/readme.md) | File storage |
 | [@memberjunction/communication-ms-graph](../Communication/providers/MSGraph/README.md) | MS Graph communications |
+| [@memberjunction/communication-postmark](../Communication/providers/postmark/README.md) | Postmark communications |
 | [@memberjunction/communication-sendgrid](../Communication/providers/sendgrid/README.md) | SendGrid communications |
 
 ### Third-Party Dependencies
@@ -1812,6 +1818,23 @@ module.exports = {
 ```
 
 `MJ_ENGAGEMENT_BEACON_ENABLED` sets the default for `engagementBeacon.enabled`: unset or blank leaves it on, and a falsy value (`false`, `0`, `no`, `off`) turns it off. An explicit `engagementBeacon.enabled` in `mj.config.cjs` always overrides the variable. Every request is still gated fail-closed by an Active `MJ: Public Endpoints` row. The schema lives in `src/engagementBeaconConfigUnits.ts` (`EngagementBeaconSchema`).
+
+## Comment Thread Agent Invocation (`CommentAgentResolver`)
+
+`src/resolvers/CommentAgentResolver.ts` exposes the **`InvokeAgentInCommentThread`** GraphQL mutation (`InvokeAgentInCommentThreadPayload`) so `@Agent` mentions inside record comment threads, MJ Docs, MJ Sheets, and MJ Slides execute asynchronously:
+
+- **Fire-and-forget execution**: Returns immediately while running `AgentRunner` in the background with a live heartbeat via `StartLivenessPulse` (`FireAndForgetHeartbeat.ts`) and `AgentRunStatusPublisher`.
+- **Modes & anchors**: Supports `CommentAgentMode` (`'suggest' | 'edit' | 'comment'`) and `CommentAnchorType` derived directly from `MJConversationEntity['AnchorType']`, enforcing `RefuseScopeLimitedPrincipals`, artifact permissions (`ArtifactPermissionEngine`), and field-level security (`ProjectEntityValuesForUser`).
+
+## Related Guides
+
+- [Transport Layer Architecture Guide](../../guides/TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md)
+- [Server Extensions Guide](../../guides/SERVER_EXTENSIONS_GUIDE.md)
+- [Server Scaling & Broadcast Architecture](../../guides/SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md)
+- [Anchored Conversations & Record Comments Guide](../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)
 
 ## Contributing
 

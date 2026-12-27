@@ -363,26 +363,34 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      */
     async Decrypt(
         value: string,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        encryptionMarker?: string
     ): Promise<string> {
-        // If not encrypted, return as-is
-        if (!this.IsEncrypted(value)) {
-            return value;
+        const matchedMarker = encryptionMarker
+            ? (this.IsEncrypted(value, encryptionMarker) ? encryptionMarker : null)
+            : this.findMatchingMarker(value);
+
+        if (!matchedMarker) {
+            // Preserve sentinel rejection path while passing through non-encrypted plaintext
+            if (!this.IsEncrypted(value, encryptionMarker)) {
+                return value;
+            }
         }
 
-        // Parse the encrypted value
-        const parsed = this.ParseEncryptedValue(value);
+        const parsed = this.ParseEncryptedValue(value, matchedMarker ?? encryptionMarker);
 
-        // Ensure engine is configured
         await this.ensureConfigured(contextUser);
 
-        // Get key configuration from cached metadata
         const keyConfig = this.buildKeyConfiguration(parsed.keyId);
 
-        // Get key material
-        const keyMaterial = await this.getKeyMaterial(keyConfig);
+        if (parsed.marker !== keyConfig.marker) {
+            throw new Error(
+                `Encryption marker mismatch for key "${keyConfig.keyId}": ` +
+                `expected "${keyConfig.marker}", got "${parsed.marker}".`
+            );
+        }
 
-        // Perform decryption
+        const keyMaterial = await this.getKeyMaterial(keyConfig);
         return this.performDecryption(parsed, keyConfig, keyMaterial);
     }
 
@@ -411,46 +419,52 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      *
      * @throws Error if the format is invalid
      */
-    ParseEncryptedValue(value: string): EncryptedValueParts {
+    ParseEncryptedValue(value: string, expectedMarker?: string): EncryptedValueParts {
         if (!value || typeof value !== 'string') {
             throw new Error('Cannot parse encrypted value: input is null or not a string');
         }
 
-        // Split on $ and filter empty parts
-        // Format: $ENC$keyId$algorithm$iv$ciphertext[$authTag]
-        const parts = value.split('$').filter(p => p !== '');
-
-        if (parts.length < 5) {
+        const resolvedMarker = expectedMarker ?? this.findMatchingMarker(value);
+        if (!resolvedMarker || !value.startsWith(resolvedMarker)) {
+            const rawParts = value.split('$').filter(p => p !== '');
+            if (rawParts.length < 5) {
+                throw new Error(
+                    `Invalid encrypted value format: expected at least 5 parts ` +
+                    `(marker, keyId, algorithm, iv, ciphertext), got ${rawParts.length}. ` +
+                    `Value may be corrupted or not properly encrypted.`
+                );
+            }
+            const expectedLabel = expectedMarker ? expectedMarker.replace(/^\$|\$$/g, '') : 'ENC';
             throw new Error(
-                `Invalid encrypted value format: expected at least 5 parts ` +
-                `(marker, keyId, algorithm, iv, ciphertext), got ${parts.length}. ` +
-                `Value may be corrupted or not properly encrypted.`
-            );
-        }
-
-        // Validate marker
-        if (parts[0] !== 'ENC') {
-            throw new Error(
-                `Invalid encryption marker: expected "ENC", got "${parts[0]}". ` +
+                `Invalid encryption marker: expected "${expectedLabel}", got "${rawParts[0]}". ` +
                 `Value may not be a properly encrypted MemberJunction field.`
             );
         }
 
-        // Validate key ID looks like a UUID
-        if (!this.isValidUUID(parts[1])) {
+        const remainder = value.slice(resolvedMarker.length);
+        const restParts = remainder.split('$').filter(p => p !== '');
+        if (restParts.length < 4) {
             throw new Error(
-                `Invalid key ID in encrypted value: "${parts[1]}". ` +
+                `Invalid encrypted value format: expected at least 5 parts ` +
+                `(marker, keyId, algorithm, iv, ciphertext), got ${restParts.length + 1}. ` +
+                `Value may be corrupted or not properly encrypted.`
+            );
+        }
+
+        if (!this.isValidUUID(restParts[0])) {
+            throw new Error(
+                `Invalid key ID in encrypted value: "${restParts[0]}". ` +
                 `Expected a valid UUID.`
             );
         }
 
         return {
-            marker: ENCRYPTION_MARKER,
-            keyId: parts[1],
-            algorithm: parts[2],
-            iv: parts[3],
-            ciphertext: parts[4],
-            authTag: parts[5] // May be undefined for non-AEAD
+            marker: resolvedMarker,
+            keyId: restParts[0],
+            algorithm: restParts[1],
+            iv: restParts[2],
+            ciphertext: restParts[3],
+            authTag: restParts[4] // May be undefined for non-AEAD
         };
     }
 
@@ -569,6 +583,34 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
     // ========================================================================
     // PRIVATE METHODS
     // ========================================================================
+
+    /**
+     * Resolves the encryption marker prefix matching `value`, checking the default marker first
+     * and then any configured custom key markers (longest-first to prevent prefix collisions).
+     */
+    private findMatchingMarker(value: string): string | null {
+        if (!value || typeof value !== 'string') {
+            return null;
+        }
+        if (value.startsWith(ENCRYPTION_MARKER)) {
+            return ENCRYPTION_MARKER;
+        }
+        if (this.Loaded) {
+            const customMarkers: string[] = [];
+            for (const key of this.EncryptionKeys) {
+                if (key.Marker && key.Marker !== ENCRYPTION_MARKER && !customMarkers.includes(key.Marker)) {
+                    customMarkers.push(key.Marker);
+                }
+            }
+            customMarkers.sort((a, b) => b.length - a.length);
+            for (const marker of customMarkers) {
+                if (value.startsWith(marker)) {
+                    return marker;
+                }
+            }
+        }
+        return null;
+    }
 
     /**
      * Zeros all key material buffers and clears the cache.
@@ -915,15 +957,17 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Initialize the source
         await source.Initialize();
 
-        // Validate configuration
+        // Validate configuration — fail closed so misconfigured sources are never cached or used
         if (!source.ValidateConfiguration()) {
-            LogError(
+            const errorMessage =
                 `Key source "${driverClass}" configuration validation failed. ` +
-                'The source may not work correctly.'
-            );
+                'Ensure all required configuration settings are provided for this key source.';
+            LogError(errorMessage);
+            await source.Dispose().catch(() => {});
+            throw new Error(errorMessage);
         }
 
-        // Cache it
+        // Cache it only after initialization and configuration validation both succeed
         this._keySourceCache.set(driverClass, source);
 
         return source;

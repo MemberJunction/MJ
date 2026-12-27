@@ -4,7 +4,8 @@ import { RegisterClass } from '@memberjunction/global';
 import { Metadata, RunView } from '@memberjunction/core';
 import type { MJConversationEntity } from '@memberjunction/core-entities';
 import { BaseMobileResource, type MobileResourceProps } from '@/host/BaseMobileResource';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { Icons } from '@/components/Icon';
 
 /**
@@ -47,6 +48,8 @@ type FieldNote = {
  * the extension mechanism worth having.
  */
 function FieldNotesScreen({ ApplicationName, NavItem }: MobileResourceProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [notes, setNotes] = useState<FieldNote[]>([]);
     const [draft, setDraft] = useState('');
     const [loading, setLoading] = useState(true);
@@ -222,7 +225,7 @@ export function LoadFieldNotesMobileResource(): void {
     /* intentionally empty — see the doc comment */
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: Colors.bg },
     composer: {
         flexDirection: 'row',

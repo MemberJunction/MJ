@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
 import {
+    ARTIFACT_SYNTHESIS_PROMPT_CATEGORY,
+    ARTIFACT_SYNTHESIS_PROMPT_NAME,
     ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
     ArtifactSynthesisEngine,
     SYNTHESIS_TARGET_TYPE_NAME_MAP,
@@ -148,11 +152,33 @@ describe('ArtifactSynthesisEngine', () => {
             LinkChartsAndRanges: true,
         });
 
-        expect(prompts.SystemPrompt).toContain('Multi-Artifact Synthesis AI');
-        expect(prompts.SystemPrompt).toContain('ChartAndText');
+        expect(prompts.SystemPrompt).toBe('');
         expect(prompts.UserPrompt).toContain('Create a board update deck');
         expect(prompts.UserPrompt).toContain('ChartID="c1"');
         expect(prompts.UserPrompt).toContain('22222222-2222-2222-2222-222222222222');
+
+        const withOverride = engine.BuildSynthesisPrompts({
+            Digests: [sheetDigest],
+            TargetKind: 'presentation',
+            Goal: 'Create a board update deck',
+            SystemPrompt: '  Governed system prompt  ',
+        });
+        expect(withOverride.SystemPrompt).toBe('Governed system prompt');
+
+        const metaPath = resolve(__dirname, '../../../../metadata/prompts/.artifact-synthesis-prompt.json');
+        const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Array<{
+            fields: Record<string, unknown>;
+            primaryKey: { ID: string };
+            sync?: unknown;
+        }>;
+        expect(meta[0].fields['Name']).toBe(ARTIFACT_SYNTHESIS_PROMPT_NAME);
+        expect(meta[0].fields['CategoryID']).toBe(`@lookup:MJ: AI Prompt Categories.Name=${ARTIFACT_SYNTHESIS_PROMPT_CATEGORY}`);
+        expect(meta[0].primaryKey.ID).toBeTruthy();
+        if (meta[0].sync !== undefined) {
+            const sync = meta[0].sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
     });
 
     it('strips unverified Artifact references during presentation and document normalization', () => {

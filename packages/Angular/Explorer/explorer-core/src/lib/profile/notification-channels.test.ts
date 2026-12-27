@@ -9,11 +9,11 @@ import {
 } from './notification-channels';
 
 function preference(flags: Partial<ChannelPreferenceFlags> = {}): ChannelPreferenceFlags {
-    return { InAppEnabled: false, EmailEnabled: false, SMSEnabled: false, MessagingEnabled: false, Enabled: false, ...flags };
+    return { InAppEnabled: false, EmailEnabled: false, SMSEnabled: false, MessagingEnabled: false, PushEnabled: false, Enabled: false, ...flags };
 }
 
 function notificationType(defaults: Partial<ChannelTypeDefaults> = {}): ChannelTypeDefaults {
-    return { DefaultInApp: false, DefaultEmail: false, DefaultSMS: false, DefaultMessaging: false, ...defaults };
+    return { DefaultInApp: false, DefaultEmail: false, DefaultSMS: false, DefaultMessaging: false, DefaultPush: false, ...defaults };
 }
 
 describe('saving a channel switch', () => {
@@ -79,5 +79,20 @@ describe('the Chat Apps switch in the profile dialog', () => {
     it('shows Chat Apps from the type defaults when there is no preference', () => {
         expect(ComputeChannelStates([], [notificationType({ DefaultMessaging: true })]).Messaging).toBe(true);
         expect(ComputeChannelStates([], [notificationType()]).Messaging).toBe(false);
+    });
+
+    it('handles the Push channel switch, defaults, and state computation', () => {
+        const pref = preference();
+        ApplyChannelSwitch(pref, 'Push', true);
+        expect(pref.PushEnabled).toBe(true);
+        expect(pref.Enabled).toBe(true);
+
+        const defaultPref = preference();
+        SetPreferenceDefaults(defaultPref, notificationType({ DefaultPush: true }));
+        expect(defaultPref.PushEnabled).toBe(true);
+
+        expect(ComputeChannelStates([preference({ PushEnabled: true, Enabled: true })], [notificationType()]).Push).toBe(true);
+        expect(ComputeChannelStates([], [notificationType({ DefaultPush: true })]).Push).toBe(true);
+        expect(ComputeChannelStates([], [notificationType()]).Push).toBe(false);
     });
 });

@@ -3,7 +3,9 @@
  * No file access happens here.
  */
 
-const BROWSER_LINE = /\[(T\d+)\] Step (\d+) — browser diagnostics: (.*)$/gm;
+import { TEST_ID_PATTERN } from '../../scripts/lib/test-names.cjs';
+
+const BROWSER_LINE = new RegExp(`\\[(${TEST_ID_PATTERN})\\] Step (\\d+) — browser diagnostics: (.*)$`, 'gm');
 const BROWSER_NOISE = /\[Auth\] Could not load/;
 const SERVER_ERROR = /\bERROR\b|Error:|Exception/;
 
@@ -43,7 +45,7 @@ export function BrowserErrors(logText, testNumber) {
 
 /** The folder of a test's screenshots and step data inside a run folder. */
 export function ScreenshotFolder(testName) {
-    return testName.replace(/ /g, '_');
+    return testName.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 function actionText(action) {

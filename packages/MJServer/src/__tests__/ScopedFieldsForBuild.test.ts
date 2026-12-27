@@ -190,7 +190,7 @@ describe('a refresh reads the connection\'s fields, never a cold engine cache', 
         const reconcile = body('private async reconcileFieldMapsForEntityMap(', '\n    }\n');
         expect(reconcile).toMatch(/FieldsForBuild\(integrationObjectID, scopedFields, IntegrationEngineBase\.Instance\)/);
         expect(reconcile).not.toMatch(/\.GetIntegrationObjectFields\(/);
-        expect(SRC).toMatch(/this\.reconcileFieldMapsForEntityMap\(em, io\.ID, user, md, autoEnableNewColumns, scopedFields(?:,\s*deferredCols)?\)/);
+        expect(SRC).toMatch(/this\.reconcileFieldMapsForEntityMap\(\s*em,\s*io\.ID,\s*user,\s*md,\s*autoEnableNewColumns,\s*scopedFields(?:\s*,[\s\S]*?)?\s*\)/);
     });
 
     it('the re-key check reads the catalog key through FieldsForBuild with the loaded rows', () => {
