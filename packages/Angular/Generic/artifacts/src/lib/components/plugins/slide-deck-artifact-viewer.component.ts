@@ -1072,7 +1072,7 @@ export interface ResolvedSlidesToolbarItem {
                             }
                             @if (plan.Master.HeaderText) { <span class="mj-kicker">{{ plan.Master.HeaderText }}</span> }
                           </header>
-                          @if (geometry.Ordinal) {
+                          @if (geometry.Ordinal && !HasLeadingSectionOrdinal(DisplayedSlide.Title)) {
                             <div class="mj-placed mj-ordinal" [style]="Bounds(geometry.Ordinal)">{{ plan.SectionOrdinal }}</div>
                           }
                           @if (plan.Layout === 'Quote') { <span class="mj-open-quote" aria-hidden="true">“</span> }
@@ -1741,12 +1741,12 @@ export interface ResolvedSlidesToolbarItem {
                     <button type="button" class="mj-slides-icon-btn" title="Previous slide" (click)="PrevSlide()" [disabled]="!CanNavigatePrevSlide"><i class="fa-solid fa-chevron-left"></i></button>
                     <strong>{{ ActiveSlideIndex + 1 }} / {{ Deck.Slides.length }}</strong>
                     <button type="button" class="mj-slides-icon-btn" title="Next slide" (click)="NextSlide()" [disabled]="!CanNavigateNextSlide"><i class="fa-solid fa-chevron-right"></i></button>
-                    <span>Logical {{ page.Width }}×{{ page.Height }}</span><span>Scale {{ StageScale }}%</span>
+                    <span class="mj-telemetry-hide-narrow">Logical {{ page.Width }}×{{ page.Height }}</span><span>Scale {{ StageScale }}%</span>
                     <span class="mj-fit-status" [class.risk]="HasOverflowRisk">{{ FitLabel }}</span>
                     @if (ActiveBrandKitName) {
-                      <span data-testid="active-brand-kit-badge">Brand Kit · {{ ActiveBrandKitName }}</span>
+                      <span class="mj-telemetry-hide-narrow" data-testid="active-brand-kit-badge">Brand Kit · {{ ActiveBrandKitName }}</span>
                     } @else if (Deck.Theme.BrandSeedSource) {
-                      <span data-testid="active-brand-seed-badge">{{ Deck.Theme.BrandSeedSource }}</span>
+                      <span class="mj-telemetry-hide-narrow" data-testid="active-brand-seed-badge">{{ Deck.Theme.BrandSeedSource }}</span>
                     }
                     <button class="mj-slides-mini-btn" type="button" data-testid="toggle-speaker-notes"
                       [attr.aria-expanded]="NotesOpen" (click)="ToggleNotes()">Speaker Notes {{ NotesOpen ? '▾' : '▸' }}</button>
@@ -3560,8 +3560,8 @@ export interface ResolvedSlidesToolbarItem {
       .mj-telemetry > button:last-child { margin-left: auto; }
       .mj-fit-status { color: var(--mj-status-success-text); font-weight: 600; }
       .mj-fit-status.risk, .mj-repair-bar { color: var(--mj-status-warning-text); }
-      .mj-repair-bar button:has(small) { display: grid; height: auto; white-space: normal; text-align: left; }
-      .mj-repair-bar small { font-size: 11px; font-weight: normal; color: var(--mj-text-secondary); }
+      .mj-repair-bar button:has(small) { display: inline-flex; align-items: baseline; gap: 6px; max-width: 300px; white-space: nowrap; overflow: hidden; }
+      .mj-repair-bar small { font-size: 10.5px; font-weight: normal; color: var(--mj-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
       .mj-repair-bar { justify-content: safe center; background: color-mix(in srgb,var(--mj-status-warning) 7%,var(--mj-bg-surface)); }
       .mj-slides-presenter-cockpit { min-width: 0; min-height: 0; overflow: auto; }
       .mj-presenter-next-preview { display: grid; gap: 8px; font-size: 13px; }
@@ -3596,8 +3596,13 @@ export interface ResolvedSlidesToolbarItem {
         .mj-slides-filmstrip :is(.mj-slides-filmstrip-header,.mj-slides-thumb-layout,.mj-slides-thumb-title),
         .mj-slides-notes .mj-slides-muted-hint { display: none; }
         .mj-slides-thumbnail-preview { width: 96px; }
-        .mj-slides-filmstrip .mj-slides-thumb-reorder { margin-left: auto; background: var(--mj-bg-surface); }
-        .mj-slides-filmstrip .mj-slides-thumb-reorder button { width: 24px; height: 24px; }
+        .mj-slides-filmstrip .mj-slides-thumb-reorder { margin-left: auto; background: var(--mj-bg-surface); border-radius: 4px; opacity: 0; transition: opacity 140ms ease; }
+        .mj-slides-filmstrip .mj-slides-thumbnail-card:is(:hover,:focus-within) .mj-slides-thumb-reorder { opacity: 1; }
+        .mj-slides-filmstrip .mj-slides-thumb-reorder button { width: 22px; height: 22px; }
+        .mj-telemetry .mj-telemetry-hide-narrow { display: none; }
+        .mj-slides-toolbar { gap: 4px; padding: 6px 8px; }
+        .mj-slides-toolbar-left, .mj-slides-toolbar-right { gap: 4px; }
+        .mj-slides-tool-btn { padding: 4px 8px; font-size: 11.5px; }
         .mj-slides-workspace-body .mj-slides-right-drawer {
           position: absolute; inset: 0 0 0 auto; width: min(360px,100%); min-width: 0;
           box-sizing: border-box; z-index: 30; box-shadow: var(--mj-shadow-lg);
@@ -4813,6 +4818,10 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public CanRepair(kind: 'split' | 'spill-to-notes'): boolean { return !!this.repairFor(kind); }
+
+  public HasLeadingSectionOrdinal(title: string | null | undefined): boolean {
+    return /^\s*\d{1,2}\s*[·.\-–—:]/.test(title || '');
+  }
 
   public RepairPreview(kind: 'split' | 'spill-to-notes'): string {
     const plan = this.repairFor(kind);

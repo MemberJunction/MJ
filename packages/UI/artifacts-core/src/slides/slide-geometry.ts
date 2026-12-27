@@ -94,7 +94,7 @@ function cover(context: SlideLayoutContext): SlideGeometry {
     const section = slide.Layout === 'SectionHeader';
     frame.Master = rect(72*k, 56, 1136*k, 48);
     frame.Logo = rect(72*k, 56, 200*k, 48);
-    frame.Footer = rect(72*k, 668, 1136*k, 28);
+    frame.Footer = rect(72*k, 666, 1136*k, 32);
     // Pagination can turn a composition into a single paragraph. Only return to
     // the compact tagline layout if that paragraph still fits at the scene size.
     const tagline = rect(76*k, 564, 960*k, 72);
@@ -349,7 +349,7 @@ export function ComputeSlideGeometry(slide: SlideSpec, aspectRatio: Aspect, opti
         Canvas: rect(0, 0, width, height), Master: master, Logo: rect(64*k, 28, 180*k, 32),
         Headline: blank ? undefined : rect(64*k, 84, 1152*k, short ? 40 : 80),
         Subtitle: slide.Subtitle ? rect(64*k, y - 40, 1152*k, 24) : undefined,
-        Footer: rect(64*k, 668, 1152*k, 28), Regions: [], Decorations: []
+        Footer: rect(64*k, 666, 1152*k, 32), Regions: [], Decorations: []
     };
     if (motif === 'top-ribbon') frame.Decorations.push({ Kind: motif, Bounds: rect(0, 0, width, 5) });
     if (motif === 'accent-rail') frame.Decorations.push({ Kind: motif, Bounds: rect(0, 0, 10, height) });
@@ -391,8 +391,15 @@ export function ComputeMetricFrames(layout: SlideLayoutKind, bounds: SlideRect, 
     const valuePx = focal ? 88 : compact ? 40 : count >= 4 ? 56 : 64;
     if (layout === 'KpiStrip' && !compact) {
         // Offsets are from the card edge, including its 24px inset.
+        // 4+ narrow cards wrap uppercase labels to 3 lines and delta pills to 2 lines; allocate full descender headroom.
+        if (count >= 4) {
+            return {
+                Label: frame(bounds.Y, 58), Value: frame(bounds.Y + 62, 72), Delta: frame(bounds.Y + 142, 54),
+                Narrative: frame(bounds.Y + 206, bounds.Height - 206), ValuePx: valuePx
+            };
+        }
         return {
-            Label: frame(bounds.Y+4,44), Value: frame(bounds.Y+54,88), Delta: frame(bounds.Y+150,40),
+            Label: frame(bounds.Y+4,48), Value: frame(bounds.Y+54,88), Delta: frame(bounds.Y+150,52),
             Narrative: frame(bounds.Y+214,bounds.Height-214), ValuePx: valuePx
         };
     }

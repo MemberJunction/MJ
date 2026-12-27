@@ -121,7 +121,8 @@ function headings(plan: SlideRenderPlan) {
     const title = escapeHtml(slide.Title || '');
     const subtitle = escapeHtml(slide.Subtitle || '');
     const labels = ResolveSlideAxisLabels(slide);
-    return positioned('mj-ordinal', g.Ordinal, escapeHtml(plan.SectionOrdinal), plan) +
+    const titleHasOrdinal = plan.Layout === 'SectionHeader' && /^\s*\d{1,2}\s*[·.\-–—:]/.test(slide.Title || '');
+    return (titleHasOrdinal ? '' : positioned('mj-ordinal', g.Ordinal, escapeHtml(plan.SectionOrdinal), plan)) +
         positioned('mj-headline', g.Headline, title && `<h1>${title}</h1>`, plan) +
         positioned('mj-premise', g.Subtitle, subtitle, plan) +
         (plan.Layout === 'Quote' ? '<span class="mj-open-quote" aria-hidden="true">“</span>' : '') +
@@ -278,7 +279,7 @@ export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> =
 .mj-slide-scene .mj-metric-label{font-size:max(14px,calc(15px * var(--fit,1)));line-height:1.2}
 .mj-slide-scene .mj-value{color:var(--metric);font:800 1em/1.06 var(--heading);letter-spacing:-.045em;white-space:nowrap}
 .mj-slide-scene .mj-value span{font-size:max(30px,calc(var(--value-size) * var(--fit,1)))}
-.mj-slide-scene .mj-delta{display:inline-block;color:var(--positive);font-size:max(14px,calc(16px * var(--fit,1)));font-weight:700;background:var(--tint);border-radius:30px;padding:5px 13px}
+.mj-slide-scene .mj-delta{display:inline-block;color:var(--positive);font-size:max(13px,calc(15px * var(--fit,1)));line-height:1.25;font-weight:700;background:var(--tint);border-radius:16px;padding:4px 12px}
 .mj-slide-scene .mj-down{color:var(--warning)}
 .mj-slide-scene.layout-bentogrid .mj-region:nth-last-child(4){font:650 max(20px,calc(26px * var(--fit,1)))/1.28 var(--heading);border-left:6px solid var(--brand)}
 .mj-slide-scene.layout-metriccomparison .mj-region:last-child:not(.mj-metric){font-weight:650}
@@ -292,7 +293,8 @@ export function BuildSlideSceneStyles(options: Pick<SlideSceneOptions, 'Mode'> =
 .mj-slide-scene .mj-compact .mj-metric-label{font-size:13px}
 .mj-slide-scene .mj-compact.mj-metric .deck-markdown{font-size:max(14px,calc(16px * var(--fit,1)));line-height:1.2}
 .mj-slide-scene .mj-timeline-node{border-radius:50%;display:grid;place-items:center;font-weight:750;background:var(--accent);color:var(--on-accent)}
-.mj-slide-scene.layout-timeline .mj-region{text-align:center!important}
+.mj-slide-scene.layout-timeline .mj-region{text-align:center}
+.mj-slide-scene.layout-timeline .mj-region :is(ul,ol){text-align:left}
 .mj-slide-scene .mj-axis{display:grid;place-items:center;color:var(--accent-text);font-size:max(14px,calc(16px * var(--fit,1)));line-height:1;background:linear-gradient(var(--rule),var(--rule)) left center/96% 1px no-repeat;justify-items:end}
 .mj-slide-scene .mj-axis span{background:var(--paper);padding:4px}
 .mj-slide-scene .mj-vertical span{writing-mode:vertical-rl}

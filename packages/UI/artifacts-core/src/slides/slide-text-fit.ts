@@ -53,9 +53,9 @@ function metricSlots(slide: SlideSpec, region: SlideRegionSpec, bounds: SlideRec
             Size: frames.ValuePx, Minimum: 30, LineHeight: 1.06, SingleLine: true
         }),
         Delta: fit('delta', region.BigNumberDelta ?? '', {
-            ...frames.Delta, Height: frames.Delta.Height - (compact ? 4 : 10),
-            Width: Math.min(180, frames.Delta.Width) - (compact ? 20 : 26)
-        }, { Size: compact ? 14 : 16, Minimum: 14, LineHeight: compact ? 1.15 : 1.4 })
+            ...frames.Delta, Height: frames.Delta.Height - (compact ? 4 : 8),
+            Width: frames.Delta.Width - (compact ? 20 : 24)
+        }, { Size: compact ? 14 : 15, Minimum: 13, LineHeight: compact ? 1.15 : 1.25 })
     };
 }
 
@@ -66,22 +66,24 @@ function masterSlots(slide: SlideSpec, deck: SlideDeckSpec, geometry: SlideGeome
     const logo = geometry.Logo;
     const wordmarkWidth = hasLogo ? logo?.Width ?? 0 : Math.max(logo?.Width ?? 0,
         Math.min((header?.Width ?? 0) / 2, String(organization).length * 12));
-    const footer = [master.FooterText, master.LegalFooterText].filter((s): s is string => !!s);
-    if (organization && footer.length && !footer.includes(organization)) footer.unshift(organization);
-    if (master.ShowDate) footer.push(dateLabel || new Date().toISOString().slice(0, 10));
+    const footerLeft = [master.FooterText, master.LegalFooterText].filter((s, i, all): s is string => !!s && all.indexOf(s) === i);
+    const footerRight: string[] = [];
+    if (master.ShowDate) footerRight.push(dateLabel || new Date().toISOString().slice(0, 10));
     if (master.ShowSlideNumbers) {
         const count = String(deck.Slides.length).padStart(2, '0');
-        footer.push(`${count} / ${count}`);
+        footerRight.push(`${count} / ${count}`);
     }
+    const footerText = [footerLeft.join(' · '), footerRight.join(' · ')].filter(Boolean).join('   ');
     const style = { Size: 12, Minimum: 11, LineHeight: 1.4 };
+    const footerStyle = { Size: 12, Minimum: 11, LineHeight: 1.3 };
     return {
         WordmarkWidth: wordmarkWidth,
         Wordmark: fitSlot(slide, 'master wordmark', hasLogo ? '' : organization,
             logo && { ...logo, Width: wordmarkWidth * 0.85 }, style),
         Header: fitSlot(slide, 'master header', master.HeaderText ?? '',
             header && { ...header, Width: (header.Width - wordmarkWidth - 24 - 48) * 0.85 }, style),
-        Footer: fitSlot(slide, 'master footer', [...new Set(footer)].join('   •   '),
-            geometry.Footer && { ...geometry.Footer, Width: geometry.Footer.Width - 24 }, style)
+        Footer: fitSlot(slide, 'master footer', footerText,
+            geometry.Footer && { ...geometry.Footer, Width: geometry.Footer.Width - 24 }, footerStyle)
     };
 }
 
