@@ -259,3 +259,4 @@ export * from './lib/notetaker/notetaker-live-agent-picker.component';
 export * from './lib/notetaker/notetaker-live-agent-rail.component';
 export * from './lib/notetaker/notetaker-call-agent-tab.component';
 export * from './lib/notetaker/notetaker-studio.component';
+export * from './lib/components/message/actionable-command-host.component';

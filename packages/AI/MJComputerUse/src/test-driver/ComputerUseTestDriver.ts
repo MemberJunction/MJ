@@ -126,6 +126,7 @@ import {
     ShouldRetainArtifact,
     ComputeDivergence,
     UsesElementGrounding,
+    ReadPromptModelOverrides,
     ReadReplayRunOverrides, ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
@@ -740,12 +741,14 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 `[LogprobHeal] MJ_COMPUTER_USE_LOGPROB_HEAL is enabled but ReplayHeal="${params.ReplayHeal}" disables LLM disambiguation; set CU_REPLAY_HEAL=llm (or SCRIPT_LANE_HEAL=llm in Docker lanes) to activate logprob self-heal`
             );
         }
-        // Per-test controller generation overrides: determinism knobs.
-        if (config.generation) {
-            params.ControllerGeneration = config.generation;
+        // Runtime effort overrides only that setting, preserving the test's temperature.
+        const { ControllerGeneration: controller, JudgeGeneration: judge, ...models } = ReadPromptModelOverrides(process.env);
+        Object.assign(params, models);
+        if (config.generation || controller) {
+            params.ControllerGeneration = { ...config.generation, ...controller };
         }
-        if (config.judgeGeneration) {
-            params.JudgeGeneration = config.judgeGeneration;
+        if (config.judgeGeneration || judge) {
+            params.JudgeGeneration = { ...config.judgeGeneration, ...judge };
         }
 
         // Adaptive settle profile: MJ-Explorer defaults, config-overridable.
@@ -1403,12 +1406,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             output.failureMemo = result.FailureMemo;
         }
 
- // Final-step interactive elements (recording) exposed as a recorded
-        // postcondition for the dom-assert oracle. Present only when
-        // element grounding was on; role/name/selector per element.
-        const lastElements = result.Steps.length > 0
-            ? result.Steps[result.Steps.length - 1].InteractiveElements
-            : undefined;
+        // The dom-assert oracle inspects the final state, including when a
+        // successful refresh found no elements after the last action.
+        const lastStep = result.Steps[result.Steps.length - 1];
+        const lastElements = lastStep?.PostActionInteractiveElements ?? lastStep?.InteractiveElements;
         if (lastElements && lastElements.length > 0) {
             output.interactiveElements = lastElements.map(e => ({ role: e.Role, name: e.Name, selector: e.Selector }));
         }

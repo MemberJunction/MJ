@@ -1370,7 +1370,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1433,6 +1433,7 @@ import {
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3222,6 +3223,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RequestBindingCommandHandler,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3301,11 +3303,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
-    MJAIAgentClientToolEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
@@ -3505,11 +3507,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateMermaidDiagramAction,
     CreatePlatformMeetingAction,
     CreateRecordAction,
-    CreateRuntimeActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
@@ -3709,11 +3711,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
-    WriteEntityFieldsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    WriteEntityFieldsAction,
     XMLParserAction,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
@@ -3810,7 +3812,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     HelloWorldHandler,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -3827,7 +3828,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1694;
+export const CLASS_REGISTRATIONS_COUNT = 1695;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

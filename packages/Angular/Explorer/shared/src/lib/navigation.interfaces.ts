@@ -84,6 +84,11 @@ export interface NavigationOptions {
   skipBeforeNavigate?: boolean;
 }
 
+export interface NewRecordNavigationOptions extends NavigationOptions {
+  /** Open in the application owning this workspace tab, even during asynchronous app activation. */
+  SourceTabId?: string;
+}
+
 /**
  * Structural request shape emitted by `<mj-data-viewer>` / `<mj-entity-viewer>` / `<mj-query-viewer>`
  * when the user clicks "Open Full View" or "Open Query" from a drill-down panel or tab.

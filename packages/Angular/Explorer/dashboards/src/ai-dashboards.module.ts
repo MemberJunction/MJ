@@ -102,6 +102,7 @@ import {
 } from './ConnectedAccounts/connected-accounts-resource.component';
 import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
 import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
+import { ConnectedAccountsWidgetsModule } from '@memberjunction/ng-connected-accounts';
 import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
@@ -233,6 +234,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AgentConnectedAccountsPanelComponent
   ],
   imports: [
+    ConnectedAccountsWidgetsModule,
     ConversationsModule,
     CompareValueComponent,
     CommonModule,
@@ -298,6 +300,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIInstrumentationService
   ],
   exports: [
+    ConnectedAccountsWidgetsModule,
     ModelManagementComponent,
     PromptManagementComponent,
     AgentConfigurationComponent,

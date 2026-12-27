@@ -23,6 +23,8 @@ import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../Gove
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
 import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
+import { SanitizeActionableCommandsWithPlugins } from '../../actionable-commands/base-actionable-command-server-handler';
+import { LoadRequestBindingCommandHandler } from '../../actionable-commands/request-binding-command-handler';
 import type { RunLateJudgeScope } from '../base-agent-types';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
@@ -322,11 +324,20 @@ export class AgentRunFinalizationHelper {
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
 
+        LoadRequestBindingCommandHandler();
         const mergedCommands = DrainQueuedCommands(ctx, finalStep);
+        const sanitizedActionableCommands = await SanitizeActionableCommandsWithPlugins(
+            mergedCommands.ActionableCommands,
+            {
+                Agent: ctx.ExecuteParams?.agent ?? null,
+                ContextUser: _contextUser ?? ctx.ExecuteParams?.contextUser,
+                RunData: ctx.ExecuteParams?.data,
+            }
+        );
         const resolvedActionableCommands = (
-            mergedCommands.ActionableCommands && isRootAgent
-                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(mergedCommands.ActionableCommands)
-                : mergedCommands.ActionableCommands
+            sanitizedActionableCommands && isRootAgent
+                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(sanitizedActionableCommands)
+                : sanitizedActionableCommands
         ) as BaseAgentNextStep['actionableCommands'];
 
         if (ctx.AgentRun) {

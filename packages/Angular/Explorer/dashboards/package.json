@@ -179,6 +179,7 @@
     "@memberjunction/ng-clustering": "6.3.0-edge.7",
     "@memberjunction/ng-code-editor": "6.3.0-edge.7",
     "@memberjunction/ng-composer": "6.3.0-edge.7",
+    "@memberjunction/ng-connected-accounts": "6.3.0-edge.7",
     "@memberjunction/ng-container-directives": "6.3.0-edge.7",
     "@memberjunction/ng-conversations": "6.3.0-edge.7",
     "@memberjunction/ng-core-entity-forms": "6.3.0-edge.7",

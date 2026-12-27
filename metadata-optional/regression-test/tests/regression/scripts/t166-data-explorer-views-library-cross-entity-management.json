@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "a0b2e5fd",
-  "RecordedAt": "2026-12-13T22:56:21.935Z",
+  "RecordedAt": "2026-12-27T00:03:08.579Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are on the Saved Views page, and the Command Studio header and inline toolbar are rendered cleanly. There are 0 saved views ('No Saved Views Yet'). I will click '+ New View' ([9]) to open the Creat",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is covering the Saved Views page. I will click 'Not now' to dismiss it so I can inspect the Saved Views page.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Views"
+      }
+    },
+    {
+      "Instruction": "The toast notification is dismissed and the full header is visible. I will click '+ New View' (index 11) to open the Create New View entity-picker dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -23,7 +46,7 @@
         "Target": {
           "Role": "button",
           "Name": "New View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 1141,
             "YMin": 101,
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The Create New View dialog is open with an Entity dropdown currently showing 'Access Control Rules'. Since there are zero saved views, I need to pick 'MJ: AI Models' from the entity dropdown, then ope",
+      "Instruction": "The Create New View dialog is open. Because there are zero saved views, I need to select 'MJ: AI Models' from the Entity dropdown (index 25) and open it in Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -65,7 +88,7 @@
       }
     },
     {
-      "Instruction": "The entity dropdown is open with a filter textbox ([26]). I will type 'AI Models' into it to find 'MJ: AI Models'.",
+      "Instruction": "The entity dropdown is open with a filter input box (index 28). I will type 'AI Models' into it to find 'MJ: AI Models' / 'AI Models'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "type",
@@ -74,7 +97,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Filter Select entity for new view",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[1]/input[1]",
           "Scope": "listbox:Select entity for new view",
           "BoundingBox": {
             "XMin": 439,
@@ -91,7 +114,7 @@
       }
     },
     {
-      "Instruction": "The 'AI Models' option ([27]) is visible in the filtered dropdown. I will click it to select it, then click 'Open in Data Explorer' ([24]).",
+      "Instruction": "The entity dropdown is filtered to 'AI Models' (index 29). I will select 'AI Models' and then click 'Open in Data Explorer' (index 26).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -100,7 +123,7 @@
         "Target": {
           "Role": "option",
           "Name": "AI Models",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]",
           "Scope": "listbox:Select entity for new view",
           "BoundingBox": {
             "XMin": 431,
@@ -117,7 +140,7 @@
       }
     },
     {
-      "Instruction": "The 'AI Models' option ([27]) is visible in the filtered dropdown. I will click it to select it, then click 'Open in Data Explorer' ([24]).",
+      "Instruction": "The entity dropdown is filtered to 'AI Models' (index 29). I will select 'AI Models' and then click 'Open in Data Explorer' (index 26).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -145,7 +168,7 @@
       }
     },
     {
-      "Instruction": "Data Explorer has loaded MJ: AI Models. I will click 'Configure view settings' ([45]) to open the Configure View panel and save a temporary view.",
+      "Instruction": "The AI Models entity grid is loaded in Data Explorer. There is a 'Working with a Record' guided tour popup that I should dismiss first, and then click 'Configure view settings' (index 51) to create an",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -153,7 +176,33 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Configure view settings (columns, filters, sorting)",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
+      }
+    },
+    {
+      "Instruction": "The AI Models entity grid is loaded in Data Explorer. There is a 'Working with a Record' guided tour popup that I should dismiss first, and then click 'Configure view settings' (index 51) to create an",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 440,
@@ -165,12 +214,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The Configure View panel is open on the Personal Default Layout tab. I will click '+ Save as New Named View' ([88]) to switch to creating a named view.",
+      "Instruction": "The Configure View panel is open on 'Personal Default Layout'. I will click the '+ Save as New Named View' tab (index 87) to create and save a temporary named view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -195,7 +243,7 @@
       }
     },
     {
-      "Instruction": "The '+ Save as New Named View' tab is active and the view name 'My AI Models View' is pre-filled. I will click '+ Create View' ([105]) to save the temporary view.",
+      "Instruction": "The '+ Save as New Named View' tab is active and the view name is already set to 'My AI Models View'. I will click '+ Create View' (index 105) to save the temporary view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models",
       "Action": {
         "Method": "click",
@@ -220,7 +268,7 @@
       }
     },
     {
-      "Instruction": "The temporary view 'My AI Models View' has been saved. I will now click the 'Views' link ([4]) in the top bar to return to the Saved Views page.",
+      "Instruction": "The temporary view 'My AI Models View' has finished saving and is now active in the Data Explorer toolbar. Now I will click the 'Views' tab (index 5) to return to Saved Views and test the layout toggl",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Models&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -248,7 +296,7 @@
       }
     },
     {
-      "Instruction": "We are back on the Saved Views page, but it still shows '0 of 0 views'. I will click the Refresh button ([12]) to reload the list of saved views and see if 'My AI Models View' appears.",
+      "Instruction": "The Saved Views page currently shows '0 of 0 views' and 'No Saved Views Yet', likely because it is showing a cached empty list from before I created 'My AI Models View'. I will click the 'Refresh' but",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -273,7 +321,7 @@
       }
     },
     {
-      "Instruction": "The Refresh succeeded and 'My AI Models View' is now displayed in Gallery cards layout. I will click 'Compact table' ([24]) to toggle the layout.",
+      "Instruction": "The Saved Views page has loaded 'My AI Models View' (1 of 1 views) in the Gallery cards layout. Next, I will click the 'Compact table' button (index 26) to toggle to the Compact Table layout.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
@@ -298,22 +346,21 @@
       }
     },
     {
-      "Instruction": "The Compact table layout is active and shows 'My AI Models View'. I will click the row ([29]) to open the right-side Preview Drawer.",
+      "Instruction": "The Compact Table layout rendered cleanly with 'My AI Models View' visible. Next, I will click on the view row (index 31) to open the right-side Preview Drawer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "tr",
-          "Name": "My AI Models View\n\t\nAI Models\n\t\nGrid\n\tUncategorized\tPersonal\tJust now\t\nOpen",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/mj-card[1]/table[1]/tbody[1]/tr[1]",
-          "Scope": "grid:Saved views",
+          "Role": "mj-card",
+          "Name": "VIEW NAME\tENTITY\tTYPE\tCATEGORY\tACCESS\tUPDATED\tACTIONS\n\t\nMy AI Models View\n\t\nAI Models\n\t\nGrid\n\tUncategorized\tPersonal\tJus",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-views-library-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/mj-card[1]",
           "BoundingBox": {
-            "XMin": 23,
-            "YMin": 351,
-            "XMax": 1257,
-            "YMax": 403
+            "XMin": 22,
+            "YMin": 315,
+            "XMax": 1258,
+            "YMax": 405
           }
         }
       },
@@ -327,7 +374,7 @@
       }
     },
     {
-      "Instruction": "The right-side Preview Drawer is open, displaying Configuration metadata and action buttons (Open in Data Explorer, Open Standalone Tab, Duplicate). Next, I will click the favorite star button ([25]) ",
+      "Instruction": "The right-side Preview Drawer is open and displays Configuration metadata and action buttons (Open in Data Explorer, Open Standalone Tab, Duplicate). Next, I will click the 'Add to favorites' star but",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views?viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -340,9 +387,9 @@
           "Scope": "grid:Saved views",
           "BoundingBox": {
             "XMin": 35,
-            "YMin": 367,
+            "YMin": 365,
             "XMax": 58,
-            "YMax": 388
+            "YMax": 386
           }
         }
       },
@@ -353,7 +400,7 @@
       }
     },
     {
-      "Instruction": "The favorite star is now gold and 'Favorites (1)' is shown. I will reload the page to verify that the favorite state persists across a reload.",
+      "Instruction": "The favorite star is now gold and the Favorites scope tab updated from 'Favorites (0)' to 'Favorites (1)'. Now I will refresh the page to verify that the Favorites count persists across a reload.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views?viewId={uuid}",
       "Action": {
         "Method": "refresh"
@@ -365,7 +412,7 @@
       }
     },
     {
-      "Instruction": "The page reloaded and still shows Favorites (1) with the star gold on 'My AI Models View', so the favorite persisted across reload. The Preview Drawer is open. Next step per feedback is to click Dupli",
+      "Instruction": "The page has finished reloading and I can verify that 'Favorites (1)' and the gold star on 'My AI Models View' persisted across the reload. Next, I will click the 'Duplicate' button (index 30) in the ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views?viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -391,7 +438,7 @@
       }
     },
     {
-      "Instruction": "The Duplicate action succeeded, creating 'My AI Models View (Copy)' and updating the count to '2 of 2 views'. Now I will click 'Open in Data Explorer' ([30]) in the Preview Drawer to verify the view l",
+      "Instruction": "The Duplicate action succeeded: 'My AI Models View (Copy)' now appears in the list (2 of 2 views, Favorites (1) persisted). Next, I will click 'Open in Data Explorer' (index 32) in the Preview Drawer ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Views?viewId={uuid}",
       "Action": {
         "Method": "click",

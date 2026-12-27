@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e735bb3a",
-  "RecordedAt": "2026-12-21T09:44:01.695Z",
+  "RecordedAt": "2026-12-26T23:33:12.087Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. First, I will open the application switcher dropdown next to the logo to select Data Explorer.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the UI. I will click 'Not now' to dismiss it so I can use the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. I will now open the application switcher dropdown next to the logo to select the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,21 +62,22 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 11. I will click it to open Data Explorer.",
+      "Instruction": "The application switcher is open. I will click on 'Data Explorer' (index 12) to open the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
           }
         }
       },
@@ -67,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer. The top navigation shows Data, Views, Queries, and 'More 2'. I will click 'More navigation items' (index 6) to find the 'Lists' tab.",
+      "Instruction": "Data Explorer has finished loading. The 'Lists' tab is not directly visible in the top bar, so I will click the 'More navigation items' button (index 7) to reveal it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -92,21 +116,21 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown menu is open and 'Lists' is visible at index 7. I will click it to open the Lists tab.",
+      "Instruction": "The 'More' menu is open and shows the 'Lists' link (index 8). I will click it to open the Lists tab in Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
           }
         }
       },
@@ -120,7 +144,7 @@
       }
     },
     {
-      "Instruction": "We are now in the Lists Hub of Data Explorer. I will click 'Categories' in the left navigation rail (index 17) to open the Categories view.",
+      "Instruction": "The Lists tab has loaded in Data Explorer and shows 2 Categories in the left navigation rail. I will click 'Categories' (index 18) to open the Categories view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -149,7 +173,7 @@
       }
     },
     {
-      "Instruction": "The Categories tree has loaded with 'Companies' (index 19) and 'My Employees' (index 20). I will click 'Companies' to view its details in the right-hand panel.",
+      "Instruction": "The Categories view is open showing two category nodes: 'Companies' and 'My Employees'. I will click the 'Companies' treeitem (index 20) to populate the right-hand 'Category Details' panel.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
       "Action": {
         "Method": "click",
