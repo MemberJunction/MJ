@@ -361,7 +361,8 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
     };
     const explicitBlock: DocumentBlockSpec = {
       BlockID: 'blk-custom-visual-1',
-      Kind: 'DashboardPart',
+      Kind: 'Artifact',
+      ArtifactType: 'Diagram',
       Mode: 'Live',
       Title: 'Custom KPI Visual',
     };
@@ -382,9 +383,15 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       },
     ];
 
+    const results = new Map<string, DocumentBlockExecutionResult>(
+      [whiteboardBlock, explicitBlock].map(block => [block.BlockID, {
+        BlockID: block.BlockID, Mode: block.Mode, Kind: block.Kind, ArtifactType: block.ArtifactType,
+        Success: true, Rows: [], Columns: [], TotalRowCount: 0, ArtifactContent: '{"Items":[]}',
+      }]),
+    );
     const pkg = exportService.ExportToStandaloneHtmlPackage(
       deck,
-      new Map(),
+      results,
       { ID: 'user-1', Name: 'Jordan Author' },
       {
         RasterizedImagesByBlockId: new Map<string, Uint8Array>([['blk-custom-visual-1', SAMPLE_PNG_BYTES]]),
@@ -503,6 +510,7 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       [
         { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowRead: true },
         { Name: 'PublicName', Type: 'nvarchar', AllowRead: true },
+        { Name: 'PublicCount', Type: 'decimal', AllowRead: true },
         { Name: 'PrivateMargin', Type: 'decimal', AllowRead: false },
       ],
     );
@@ -531,9 +539,10 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       ArtifactID: TEST_ARTIFACT_ID,
       Columns: [
         { Name: 'PublicName', DisplayName: 'Account', Type: 'nvarchar' },
+        { Name: 'PublicCount', DisplayName: 'Count', Type: 'decimal' },
         { Name: 'PrivateMargin', DisplayName: 'Margin', Type: 'decimal' },
       ],
-      Rows: [{ PublicName: 'Atlas Group', PrivateMargin: 'CONFIDENTIAL_98765' }],
+      Rows: [{ PublicName: 'Atlas Group', PublicCount: 12, PrivateMargin: 'CONFIDENTIAL_98765' }],
     });
 
     const flsBlock: DocumentBlockSpec = {
@@ -579,10 +588,11 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
 
     // Allowed column renders, restricted column NEVER appears, and pre-rendered PNG bypass is suppressed
     expect(pkg.Html).toContain('Atlas Group');
+    expect(pkg.Html).toContain('class="mj-slide-chart-svg"');
     expect(pkg.Html).not.toContain('CONFIDENTIAL_98765');
     expect(pkg.Html).not.toContain(SAMPLE_PNG_DATA_URI);
     const frozenOut = SlideDeckEngine.Instance.ExtractRegionBlockSpec(pkg.FrozenDeck.Slides[0].Regions[0]);
-    expect(frozenOut?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['PublicName']);
+    expect(frozenOut?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['PublicName', 'PublicCount']);
   });
 
   it('DownloadStandaloneHtml triggers a text/html Blob download and normalizes the .html extension', async () => {
@@ -1100,6 +1110,29 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     expect(asyncSpy).toHaveBeenCalledTimes(1);
     expect(syncSpy).not.toHaveBeenCalled();
     comp.ngOnDestroy();
+  });
+
+  it.each(['logo variant', 'photo'])('H11 routes a remote %s to asynchronous PPTX export even with a primary PNG', async kind => {
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    deck.Theme.LogoDataUri = SAMPLE_PNG_DATA_URI;
+    if (kind === 'logo variant') {
+      deck.Theme.LogoVariants = { ForDarkSurface: 'https://cdn.example/dark.png' };
+    } else {
+      const photo = SlideDeckEngine.Instance.CreateSlide('FullBleedImage');
+      photo.Regions[0].ImageUrl = 'https://cdn.example/photo.png';
+      deck.Slides.push(photo);
+    }
+    const comp = createComponent({ deck });
+    const pkg = { Bytes: SAMPLE_PNG_BYTES, FrozenDeck: deck, SlideCount: deck.Slides.length, FrozenBlockCount: 0 };
+    const asyncExport = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue(pkg);
+    const syncExport = vi.spyOn(comp, 'OnExportPptx').mockReturnValue(pkg);
+    try {
+      await comp.RunExport('pptx');
+      expect(asyncExport).toHaveBeenCalledTimes(1);
+      expect(syncExport).not.toHaveBeenCalled();
+    } finally {
+      comp.ngOnDestroy();
+    }
   });
 
   it('prioritizes Master.LogoUrl under tight MaxTotalBytes and counts ExistingEmbedMap bytes toward the budget', async () => {

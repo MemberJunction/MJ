@@ -114,20 +114,22 @@ describe('Sheets export menu', () => {
 
 describe('Slides export menu', () => {
     it('offers PowerPoint, offline HTML, and printable PDF through the existing exports', async () => {
-        const viewer = bareViewer(SlideDeckArtifactViewerComponent);
+        const viewer = bareViewer(SlideDeckArtifactViewerComponent, { loadedBlockSpecs: new Map(), providerIds: new WeakMap() });
         const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as SlideDeckPptxPackage);
         const offlineHtml = vi
             .spyOn(viewer, 'OnExportOfflineHtml')
             .mockResolvedValue(Object.create(null) as StandaloneHtmlExportPackage);
         const pdf = vi.spyOn(viewer, 'OnExportPdf').mockReturnValue('');
 
-        expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print']);
+        expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print', 'pdf-handout']);
         await viewer.RunExport('pptx');
         await viewer.RunExport('html-offline');
         await viewer.RunExport('pdf-print');
+        await viewer.RunExport('pdf-handout');
+        expect(pdf).toHaveBeenLastCalledWith(true);
         expect(pptx).toHaveBeenCalledTimes(1);
         expect(offlineHtml).toHaveBeenCalledTimes(1);
-        expect(pdf).toHaveBeenCalledTimes(1);
+        expect(pdf).toHaveBeenCalledTimes(2);
     });
 });
 

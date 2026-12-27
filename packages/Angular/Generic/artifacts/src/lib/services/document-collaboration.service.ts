@@ -33,6 +33,7 @@ import {
   ReadSharedSuggestionsFromYDoc,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
+  SyncContentTextFromSlideCrdt,
   UpdateDeckMetaInYDoc,
   UpdateSlideInYDoc,
   UpdateSpreadsheetCellInYDoc,
@@ -1782,6 +1783,30 @@ export class DocumentCollaborationSession {
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
       PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
     }, 'local');
+  }
+
+  /**
+   * Repair a single slide and splice its continuations into the live order.
+   * Slide numbers are derived from that order on read. Writing even unchanged
+   * downstream entries here would compete with peers editing those slides.
+   */
+  public ApplyScopedSlideRepairTransaction(updatedSlide: SlideSpec, insertedSlides: readonly SlideSpec[]): boolean {
+    if (this.destroyed || !this.CanMutateDocument || this.applyingRemote) return false;
+    const byId = this.Doc.getMap<string>('slidesById');
+    const order = this.Doc.getArray<string>('slideOrder');
+    const position = order.toArray().indexOf(updatedSlide.SlideID);
+    const ids = insertedSlides.map(slide => slide.SlideID);
+    if (position < 0 || !byId.has(updatedSlide.SlideID) ||
+        new Set(ids).size !== ids.length || ids.some(id => !id || byId.has(id))) {
+      return false;
+    }
+    this.Doc.transact(() => {
+      byId.set(updatedSlide.SlideID, JSON.stringify(updatedSlide));
+      for (const slide of insertedSlides) byId.set(slide.SlideID, JSON.stringify(slide));
+      if (ids.length) order.insert(position + 1, ids);
+      SyncContentTextFromSlideCrdt(this.Doc);
+    }, 'local');
+    return true;
   }
 
   /**
