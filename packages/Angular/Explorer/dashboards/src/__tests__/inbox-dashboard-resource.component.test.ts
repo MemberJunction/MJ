@@ -99,9 +99,9 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     });
   });
 
-  it('returns Inbox display name and fa-envelope-open-text icon', async () => {
+  it('returns Inbox display name and fa-envelope icon', async () => {
     expect(await comp.GetResourceDisplayName({} as ResourceData)).toBe('Inbox');
-    expect(await comp.GetResourceIconClass({} as ResourceData)).toBe('fa-solid fa-envelope-open-text');
+    expect(await comp.GetResourceIconClass({} as ResourceData)).toBe('fa-solid fa-envelope');
   });
 
   it('reads initial query params on ngOnInit and calls NotifyLoadComplete()', () => {
