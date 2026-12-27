@@ -1,0 +1,772 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+    ActivityIndicator,
+    KeyboardAvoidingView,
+    Platform,
+    Pressable,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    View,
+} from 'react-native';
+import { Icons } from '@/components/Icon';
+import {
+    LoadInboxThreadMessagesFromMJ,
+    SendInboxThreadReplyToMJ,
+    type LoadInboxMessagesResult,
+    type SendInboxReplyParams,
+    type SendInboxReplyResult,
+} from '@/data/services/unified-inbox';
+import {
+    INBOX_CHANNEL_LABELS,
+    type InboxChannel,
+    type InboxMessageItem,
+    type InboxPriority,
+    type InboxThreadItem,
+} from '@/inbox/inbox-triage-state';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+
+/** Props for {@link MobileInboxThreadDetail}. */
+export interface MobileInboxThreadDetailProps {
+    /** The selected thread header metadata. */
+    readonly Thread: InboxThreadItem;
+    /** Navigates back to the Inbox thread list. */
+    readonly OnBack: () => void;
+    /** Marks the thread read or unread. */
+    readonly OnToggleRead: (threadKey: string, nextIsRead: boolean) => void;
+    /** Archives the thread (returns to list with Undo banner). */
+    readonly OnArchive: (threadKey: string) => void;
+    /** Optional handler for opening linked MJ entity records. */
+    readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
+    /** Optional injected messages (for fixture mode / deterministic tests). */
+    readonly InitialMessages?: readonly InboxMessageItem[];
+    /** Optional message-loader override (defaults to {@link LoadInboxThreadMessagesFromMJ}). */
+    readonly OnLoadMessages?: (threadId: string) => Promise<LoadInboxMessagesResult>;
+    /** Optional reply sender override (defaults to {@link SendInboxThreadReplyToMJ}). */
+    readonly OnSendReply?: (params: SendInboxReplyParams) => Promise<SendInboxReplyResult>;
+}
+
+/** Resolves semantic accent color for an inbox channel badge (zero hardcoded hex). */
+export function ResolveInboxChannelAccent(
+    channel: InboxChannel,
+    Colors: MobileColorPalette,
+): string {
+    switch (channel) {
+        case 'outlook':
+            return Colors.agentEmailDrafter;
+        case 'email':
+            return Colors.brand;
+        case 'slack':
+            return Colors.agentForecaster;
+        case 'teams':
+            return Colors.agentResearch;
+        case 'sms':
+            return Colors.agentAnalyst;
+        case 'in-app':
+        default:
+            return Colors.ink2;
+    }
+}
+
+/** Resolves semantic pill colors for a thread priority badge (zero hardcoded hex). */
+export function ResolveInboxPriorityColors(
+    priority: InboxPriority,
+    Colors: MobileColorPalette,
+): { readonly Bg: string; readonly Text: string } {
+    switch (priority) {
+        case 'Urgent':
+            return { Bg: Colors.dangerSoft, Text: Colors.danger };
+        case 'High':
+            return { Bg: Colors.warnSoft, Text: Colors.warn };
+        case 'Normal':
+        case 'Low':
+        default:
+            return { Bg: Colors.surface2, Text: Colors.ink3 };
+    }
+}
+
+function senderInitials(name: string): string {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+}
+
+function buildFallbackNotificationMessage(thread: InboxThreadItem): InboxMessageItem {
+    return {
+        ID: `notif-msg-${thread.ThreadKey}`,
+        ThreadID: thread.ThreadKey,
+        Direction: 'Inbound',
+        MessageKind: 'Original',
+        SourceChannelKind: thread.Channel,
+        SenderName: thread.SenderName,
+        SenderAddress: null,
+        Subject: thread.Subject,
+        BodyText: thread.Preview,
+        ReceivedAtIso: null,
+        ReceivedLabel: thread.ReceivedLabel,
+        IsRead: !thread.IsUnread,
+        IsDraft: false,
+        OutboxState: null,
+    };
+}
+
+/**
+ * Crisp mobile Thread Detail surface for Unified Inbox (`MJ: Inbox Messages` ordered by
+ * `ReceivedAt ASC`) with quick Reply (`Inbox.QueueReply` / `Inbox.ReplyToThread` /
+ * `Inbox.SendMessage`), Mark Read / Unread, and Archive actions.
+ */
+export function MobileInboxThreadDetail({
+    Thread,
+    OnBack,
+    OnToggleRead,
+    OnArchive,
+    OnOpenEntityRecord,
+    InitialMessages,
+    OnLoadMessages,
+    OnSendReply,
+}: MobileInboxThreadDetailProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const isUnifiedThread = Thread.Source !== 'notifications';
+
+    const [messages, setMessages] = useState<readonly InboxMessageItem[]>(() => {
+        if (InitialMessages !== undefined) return InitialMessages;
+        return isUnifiedThread ? [] : [buildFallbackNotificationMessage(Thread)];
+    });
+    const [loading, setLoading] = useState<boolean>(
+        () => InitialMessages === undefined && isUnifiedThread,
+    );
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [replyText, setReplyText] = useState<string>('');
+    const [sendingReply, setSendingReply] = useState<boolean>(false);
+    const [replyError, setReplyError] = useState<string | null>(null);
+    const [replyStatus, setReplyStatus] = useState<string | null>(null);
+
+    const [loadGeneration, setLoadGeneration] = useState<number>(0);
+
+    useEffect(() => {
+        setReplyText('');
+        setReplyError(null);
+        setReplyStatus(null);
+
+        if (InitialMessages !== undefined) {
+            setMessages(InitialMessages);
+            setLoading(false);
+            setLoadError(null);
+            return undefined;
+        }
+        if (!isUnifiedThread) {
+            setMessages([buildFallbackNotificationMessage(Thread)]);
+            setLoading(false);
+            setLoadError(null);
+            return undefined;
+        }
+
+        let cancelled = false;
+        setLoading(true);
+        setLoadError(null);
+        const loader = OnLoadMessages ?? ((id: string) => LoadInboxThreadMessagesFromMJ(id));
+        void loader(Thread.ThreadKey)
+            .then((res) => {
+                if (cancelled) return;
+                if (res.Error) {
+                    setLoadError(res.Error);
+                }
+                if (res.Available) {
+                    setMessages(res.Messages);
+                }
+            })
+            .catch((err) => {
+                if (cancelled) return;
+                setLoadError(
+                    err instanceof Error ? err.message : 'Could not load thread messages.',
+                );
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setLoading(false);
+                }
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [InitialMessages, isUnifiedThread, OnLoadMessages, Thread, loadGeneration]);
+
+    const handleRetryLoad = useCallback(() => {
+        setLoadGeneration((prev) => prev + 1);
+    }, []);
+
+    const handleSendReply = useCallback(async () => {
+        const cleanBody = replyText.trim();
+        if (!cleanBody || sendingReply) return;
+
+        setSendingReply(true);
+        setReplyError(null);
+        setReplyStatus(null);
+        try {
+            const sender = OnSendReply ?? ((p: SendInboxReplyParams) => SendInboxThreadReplyToMJ(p));
+            const result = await sender({
+                ThreadID: Thread.ThreadKey,
+                AccountID: Thread.AccountID ?? null,
+                Subject: Thread.Subject.startsWith('Re:') ? Thread.Subject : `Re: ${Thread.Subject}`,
+                BodyPlainText: cleanBody,
+                ExternalAcknowledged: Thread.IsExternal ? true : undefined,
+            });
+            if (!result.Success) {
+                setReplyError(result.Error || 'Could not send reply.');
+                return;
+            }
+            const optimisticOutbound: InboxMessageItem = {
+                ID: result.MessageID || `local-reply-${Date.now()}`,
+                ThreadID: Thread.ThreadKey,
+                Direction: 'Outbound',
+                MessageKind: 'Reply',
+                SourceChannelKind: Thread.Channel,
+                SenderName: 'You',
+                SenderAddress: null,
+                Subject: Thread.Subject,
+                BodyText: cleanBody,
+                ReceivedAtIso: new Date().toISOString(),
+                ReceivedLabel: 'now',
+                IsRead: true,
+                IsDraft: false,
+                OutboxState: result.OutboxState ?? 'Queued',
+            };
+            setMessages((prev) => [...prev, optimisticOutbound]);
+            setReplyText('');
+            setReplyStatus(
+                result.OutboxState && result.OutboxState.toLowerCase() === 'sent'
+                    ? 'Reply sent'
+                    : 'Reply queued',
+            );
+        } catch (err) {
+            setReplyError(err instanceof Error ? err.message : 'Could not send reply.');
+        } finally {
+            setSendingReply(false);
+        }
+    }, [replyText, sendingReply, OnSendReply, Thread]);
+
+    const channelColor = ResolveInboxChannelAccent(Thread.Channel, Colors);
+    const priorityColors = Thread.Priority
+        ? ResolveInboxPriorityColors(Thread.Priority, Colors)
+        : null;
+    const canSendReply = replyText.trim().length > 0 && !sendingReply;
+
+    return (
+        <KeyboardAvoidingView
+            style={styles.container}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            testID="mobile-inbox-thread-detail"
+        >
+            <View style={styles.topBar}>
+                <Pressable
+                    testID="inbox-detail-back"
+                    accessibilityRole="button"
+                    accessibilityLabel="Back to Inbox"
+                    onPress={OnBack}
+                    style={styles.backBtn}
+                >
+                    <Icons.ChevronLeft size={18} color={Colors.brand} />
+                    <Text style={styles.backLabel}>Inbox</Text>
+                </Pressable>
+
+                <View style={styles.topActions}>
+                    <Pressable
+                        testID="inbox-detail-mark-read"
+                        accessibilityRole="button"
+                        accessibilityLabel={Thread.IsUnread ? 'Mark Read' : 'Mark Unread'}
+                        onPress={() => OnToggleRead(Thread.ThreadKey, Thread.IsUnread)}
+                        style={styles.actionPill}
+                    >
+                        <Icons.Check size={14} color={Colors.ink2} />
+                        <Text style={styles.actionPillText}>
+                            {Thread.IsUnread ? 'Mark Read' : 'Mark Unread'}
+                        </Text>
+                    </Pressable>
+                    <Pressable
+                        testID="inbox-detail-archive"
+                        accessibilityRole="button"
+                        accessibilityLabel={`Archive ${Thread.Subject}`}
+                        onPress={() => OnArchive(Thread.ThreadKey)}
+                        style={styles.actionPill}
+                    >
+                        <Icons.Archive size={14} color={Colors.ink2} />
+                        <Text style={styles.actionPillText}>Archive</Text>
+                    </Pressable>
+                </View>
+            </View>
+
+            <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={styles.scrollContent}
+                showsVerticalScrollIndicator={false}
+            >
+                <View style={styles.headerCard}>
+                    <Text style={styles.subject} testID="inbox-detail-subject">
+                        {Thread.Subject}
+                    </Text>
+
+                    <View style={styles.pillRow}>
+                        <View style={[styles.channelPill, { borderColor: channelColor }]}>
+                            <Text style={[styles.channelPillText, { color: channelColor }]}>
+                                {INBOX_CHANNEL_LABELS[Thread.Channel]}
+                            </Text>
+                        </View>
+                        {Thread.Priority && priorityColors ? (
+                            <View
+                                testID="inbox-detail-priority-pill"
+                                style={[styles.priorityPill, { backgroundColor: priorityColors.Bg }]}
+                            >
+                                <Text style={[styles.priorityPillText, { color: priorityColors.Text }]}>
+                                    {Thread.Priority}
+                                </Text>
+                            </View>
+                        ) : null}
+                        {Thread.IsExternal ? (
+                            <View style={styles.externalPill} testID="inbox-detail-external-pill">
+                                <Text style={styles.externalPillText}>External</Text>
+                            </View>
+                        ) : null}
+                        {Thread.IsShared ? (
+                            <View style={styles.metaPill}>
+                                <Text style={styles.metaPillText}>Shared</Text>
+                            </View>
+                        ) : null}
+                        {Thread.IsUnread ? (
+                            <View style={styles.unreadPill} testID="inbox-detail-unread-pill">
+                                <Text style={styles.unreadPillText}>Unread</Text>
+                            </View>
+                        ) : null}
+                    </View>
+
+                    {Thread.LinkedEntities.length > 0 ? (
+                        <View style={styles.pillRow}>
+                            {Thread.LinkedEntities.map((linked) => (
+                                <Pressable
+                                    key={`${linked.EntityName}:${linked.RecordID}`}
+                                    accessibilityRole="button"
+                                    onPress={() => OnOpenEntityRecord?.(linked.EntityName, linked.RecordID)}
+                                    style={styles.entityPill}
+                                >
+                                    <Icons.Database size={11} color={Colors.brand} />
+                                    <Text style={styles.entityPillText} numberOfLines={1}>
+                                        {linked.Label}
+                                    </Text>
+                                </Pressable>
+                            ))}
+                        </View>
+                    ) : null}
+                </View>
+
+                {loadError ? (
+                    <View style={styles.errorBanner} testID="inbox-detail-error">
+                        <Text style={styles.errorBannerText}>{loadError}</Text>
+                        <Pressable
+                            testID="inbox-detail-retry"
+                            accessibilityRole="button"
+                            onPress={handleRetryLoad}
+                            style={styles.retryBtn}
+                        >
+                            <Text style={styles.retryBtnText}>Retry</Text>
+                        </Pressable>
+                    </View>
+                ) : null}
+
+                {loading ? (
+                    <View style={styles.loadingState} testID="inbox-detail-loading">
+                        <ActivityIndicator size="small" color={Colors.brand} />
+                        <Text style={styles.loadingText}>Loading messages…</Text>
+                    </View>
+                ) : messages.length === 0 ? (
+                    <View style={styles.emptyMessages} testID="inbox-detail-empty">
+                        <Icons.MessageSquare size={22} color={Colors.ink3} />
+                        <Text style={styles.emptyMessagesTitle}>No messages in this thread</Text>
+                        <Text style={styles.emptyMessagesSub}>{Thread.Preview}</Text>
+                    </View>
+                ) : (
+                    <View style={styles.messagesList} testID="inbox-detail-messages">
+                        {messages.map((msg) => {
+                            const isOutbound = msg.Direction === 'Outbound';
+                            return (
+                                <View
+                                    key={msg.ID}
+                                    testID={`inbox-message-${msg.ID}`}
+                                    style={[
+                                        styles.messageCard,
+                                        isOutbound && styles.messageCardOutbound,
+                                    ]}
+                                >
+                                    <View style={styles.messageHeader}>
+                                        <View
+                                            style={[
+                                                styles.avatar,
+                                                isOutbound && styles.avatarOutbound,
+                                            ]}
+                                        >
+                                            <Text
+                                                style={[
+                                                    styles.avatarText,
+                                                    isOutbound && styles.avatarTextOutbound,
+                                                ]}
+                                            >
+                                                {senderInitials(msg.SenderName)}
+                                            </Text>
+                                        </View>
+                                        <View style={styles.messageAuthorCol}>
+                                            <Text style={styles.messageSender} numberOfLines={1}>
+                                                {msg.SenderName}
+                                            </Text>
+                                            {msg.SenderAddress ? (
+                                                <Text style={styles.messageAddress} numberOfLines={1}>
+                                                    {msg.SenderAddress}
+                                                </Text>
+                                            ) : null}
+                                        </View>
+                                        <View style={styles.messageMetaRight}>
+                                            <Text style={styles.messageTime}>{msg.ReceivedLabel}</Text>
+                                            {msg.OutboxState &&
+                                            msg.OutboxState.toLowerCase() !== 'none' &&
+                                            msg.OutboxState.toLowerCase() !== 'sent' ? (
+                                                <View style={styles.outboxPill}>
+                                                    <Text style={styles.outboxPillText}>
+                                                        {msg.OutboxState}
+                                                    </Text>
+                                                </View>
+                                            ) : null}
+                                        </View>
+                                    </View>
+                                    <Text style={styles.messageBody}>{msg.BodyText}</Text>
+                                </View>
+                            );
+                        })}
+                    </View>
+                )}
+            </ScrollView>
+
+            {isUnifiedThread ? (
+                <View style={styles.replyContainer} testID="inbox-reply-composer">
+                    {Thread.IsExternal ? (
+                        <View style={styles.externalNotice}>
+                            <Icons.Shield size={12} color={Colors.warn} />
+                            <Text style={styles.externalNoticeText}>
+                                External recipients will receive this reply
+                            </Text>
+                        </View>
+                    ) : null}
+                    {replyError ? (
+                        <View style={styles.replyErrorBanner} testID="inbox-reply-error">
+                            <Text style={styles.replyErrorText}>{replyError}</Text>
+                        </View>
+                    ) : null}
+                    {replyStatus ? (
+                        <View style={styles.replySuccessBanner} testID="inbox-reply-status">
+                            <Icons.Check size={12} color={Colors.positive} />
+                            <Text style={styles.replySuccessText}>{replyStatus}</Text>
+                        </View>
+                    ) : null}
+                    <View style={styles.replyInputRow}>
+                        <TextInput
+                            testID="inbox-reply-input"
+                            style={styles.replyInput}
+                            value={replyText}
+                            onChangeText={(next) => {
+                                setReplyText(next);
+                                if (replyError) setReplyError(null);
+                                if (replyStatus) setReplyStatus(null);
+                            }}
+                            placeholder="Write a quick reply…"
+                            placeholderTextColor={Colors.ink3}
+                            multiline
+                            editable={!sendingReply}
+                        />
+                        <Pressable
+                            testID="inbox-reply-send"
+                            accessibilityRole="button"
+                            accessibilityLabel="Send reply"
+                            accessibilityState={{ disabled: !canSendReply }}
+                            disabled={!canSendReply}
+                            onPress={() => void handleSendReply()}
+                            style={[
+                                styles.sendBtn,
+                                canSendReply ? styles.sendBtnActive : styles.sendBtnDisabled,
+                            ]}
+                        >
+                            {sendingReply ? (
+                                <ActivityIndicator size="small" color={Colors.inverse} />
+                            ) : (
+                                <Icons.Send
+                                    size={16}
+                                    color={canSendReply ? Colors.inverse : Colors.ink3}
+                                />
+                            )}
+                        </Pressable>
+                    </View>
+                </View>
+            ) : null}
+        </KeyboardAvoidingView>
+    );
+}
+
+const createStyles = (Colors: MobileColorPalette) =>
+    StyleSheet.create({
+        container: { flex: 1, backgroundColor: Colors.bg },
+        topBar: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: Spacing.md,
+            paddingVertical: Spacing.sm,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.line2,
+            backgroundColor: Colors.bg,
+            gap: Spacing.sm,
+        },
+        backBtn: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingVertical: 6,
+            paddingHorizontal: 6,
+            borderRadius: Radius.md,
+            flexShrink: 0,
+        },
+        backLabel: { fontSize: 15, fontWeight: Type.semibold, color: Colors.brand },
+        topActions: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: Spacing.xs,
+            flexShrink: 0,
+        },
+        actionPill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            flexShrink: 0,
+        },
+        actionPillText: { fontSize: 12, fontWeight: Type.semibold, color: Colors.ink2 },
+        scroll: { flex: 1 },
+        scrollContent: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
+        headerCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            padding: 14,
+            gap: 10,
+            ...Shadow.card,
+        },
+        subject: {
+            fontSize: 18,
+            fontWeight: Type.bold,
+            color: Colors.ink,
+            letterSpacing: -0.3,
+            lineHeight: 24,
+        },
+        pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+        channelPill: {
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            borderWidth: 1,
+            backgroundColor: Colors.surface2,
+            flexShrink: 0,
+        },
+        channelPillText: { fontSize: 11, fontWeight: Type.bold },
+        priorityPill: {
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            flexShrink: 0,
+        },
+        priorityPillText: { fontSize: 11, fontWeight: Type.bold },
+        externalPill: {
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.warnSoft,
+            flexShrink: 0,
+        },
+        externalPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.warn },
+        metaPill: {
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface2,
+            flexShrink: 0,
+        },
+        metaPillText: { fontSize: 11, fontWeight: Type.medium, color: Colors.ink3 },
+        unreadPill: {
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brandSoft,
+            flexShrink: 0,
+        },
+        unreadPillText: { fontSize: 11, fontWeight: Type.bold, color: Colors.brand },
+        entityPill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 9,
+            paddingVertical: 3.5,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brandSoft,
+            maxWidth: 220,
+            flexShrink: 0,
+        },
+        entityPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.brand },
+        errorBanner: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.dangerSoft,
+        },
+        errorBannerText: { flex: 1, fontSize: 12.5, color: Colors.danger, fontWeight: Type.medium },
+        retryBtn: {
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: Radius.sm,
+            backgroundColor: Colors.surface,
+        },
+        retryBtnText: { fontSize: 12, fontWeight: Type.semibold, color: Colors.ink },
+        loadingState: {
+            alignItems: 'center',
+            justifyContent: 'center',
+            paddingVertical: 40,
+            gap: 8,
+        },
+        loadingText: { fontSize: 13, color: Colors.ink3 },
+        emptyMessages: {
+            alignItems: 'center',
+            paddingVertical: 36,
+            paddingHorizontal: Spacing.lg,
+            gap: 6,
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        emptyMessagesTitle: { fontSize: 15, fontWeight: Type.semibold, color: Colors.ink },
+        emptyMessagesSub: { fontSize: 13, color: Colors.ink3, textAlign: 'center', lineHeight: 19 },
+        messagesList: { gap: Spacing.sm },
+        messageCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            padding: 14,
+            gap: 10,
+            ...Shadow.card,
+        },
+        messageCardOutbound: {
+            backgroundColor: Colors.brandSoft,
+            borderColor: Colors.brand,
+        },
+        messageHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+        avatar: {
+            width: 32,
+            height: 32,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface2,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+        },
+        avatarOutbound: { backgroundColor: Colors.brand },
+        avatarText: { fontSize: 12, fontWeight: Type.bold, color: Colors.ink2 },
+        avatarTextOutbound: { color: Colors.inverse },
+        messageAuthorCol: { flex: 1, minWidth: 0 },
+        messageSender: { fontSize: 13.5, fontWeight: Type.semibold, color: Colors.ink },
+        messageAddress: { fontSize: 11.5, color: Colors.ink3, marginTop: 1 },
+        messageMetaRight: { alignItems: 'flex-end', gap: 4, flexShrink: 0 },
+        messageTime: { fontSize: 11.5, color: Colors.ink3 },
+        outboxPill: {
+            paddingHorizontal: 7,
+            paddingVertical: 2,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        outboxPillText: { fontSize: 10, fontWeight: Type.semibold, color: Colors.ink2 },
+        messageBody: { fontSize: 14, color: Colors.ink, lineHeight: 21 },
+        replyContainer: {
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: Colors.line2,
+            backgroundColor: Colors.surface,
+            paddingHorizontal: Spacing.md,
+            paddingVertical: Spacing.sm,
+            gap: Spacing.xs,
+        },
+        externalNotice: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: Radius.sm,
+            backgroundColor: Colors.warnSoft,
+        },
+        externalNoticeText: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.warn },
+        replyErrorBanner: {
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: Radius.sm,
+            backgroundColor: Colors.dangerSoft,
+        },
+        replyErrorText: { fontSize: 12, fontWeight: Type.medium, color: Colors.danger },
+        replySuccessBanner: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: Radius.sm,
+            backgroundColor: Colors.positiveSoft,
+        },
+        replySuccessText: { fontSize: 12, fontWeight: Type.semibold, color: Colors.positive },
+        replyInputRow: {
+            flexDirection: 'row',
+            alignItems: 'flex-end',
+            gap: Spacing.sm,
+            backgroundColor: Colors.surface2,
+            borderRadius: Radius.composer,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            paddingLeft: 12,
+            paddingRight: 6,
+            paddingVertical: 6,
+        },
+        replyInput: {
+            flex: 1,
+            minHeight: 36,
+            maxHeight: 110,
+            fontSize: 14,
+            color: Colors.ink,
+            paddingVertical: 6,
+        },
+        sendBtn: {
+            width: 36,
+            height: 36,
+            borderRadius: Radius.pill,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+        },
+        sendBtnActive: { backgroundColor: Colors.brand },
+        sendBtnDisabled: { backgroundColor: Colors.surface },
+    });

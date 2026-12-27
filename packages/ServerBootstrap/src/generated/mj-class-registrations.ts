@@ -2441,7 +2441,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (65 classes)
+// @memberjunction/inbox-server (66 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2454,6 +2454,7 @@ import {
     ExecuteInboxProviderActionAction,
     ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
+    GmailOAuthInboxProvider,
     InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
@@ -4542,6 +4543,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ExecuteInboxProviderActionAction,
     ExplainInboxThreadTriageAction,
     GetInboxThreadAction,
+    GmailOAuthInboxProvider,
     InboxApplyTriagePlanServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
@@ -4656,11 +4658,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
-    SynthesizeArtifactFromSourcesServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4703,7 +4705,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2021;
+export const CLASS_REGISTRATIONS_COUNT = 2022;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

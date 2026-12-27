@@ -479,6 +479,7 @@ export function MapUserNotificationToInboxThread(
         IsShared: config['isShared'] === true,
         IsExternal: config['isExternal'] === true,
         LinkedEntities: resolveLinkedEntities(row, config),
+        Source: 'notifications',
     };
 }
 
@@ -773,4 +774,43 @@ export async function CommitInboxTriageActionToMJ(
     await enqueueInboxTriageWrite(userId, () =>
         persistInboxTriageEntry(md, userId, cleanId, entry, nowMs, provider, user),
     );
+}
+
+/**
+ * Marks a single `'MJ: User Notifications'` row read or unread via `BaseEntity.Save()`.
+ */
+export async function MarkNotificationReadInMJ(
+    notificationId: string,
+    isRead: boolean,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+    nowMs: number = Date.now(),
+): Promise<void> {
+    const cleanId = notificationId.trim();
+    if (!cleanId) {
+        throw new Error('Notification ID is required.');
+    }
+
+    const md = provider ?? Metadata.Provider;
+    if (!md?.EntityByName(MJ_INBOX_ENTITY_NAME)) {
+        throw new Error(`Inbox entity "${MJ_INBOX_ENTITY_NAME}" is not available on this workspace.`);
+    }
+
+    const user = contextUser ?? md.CurrentUser;
+    const entity = await md.GetEntityObject<MJUserNotificationEntity>(MJ_INBOX_ENTITY_NAME, user);
+    const loaded = await entity.Load(cleanId);
+    if (!loaded) {
+        throw new Error(
+            entity.LatestResult?.CompleteMessage || `Inbox item "${cleanId}" could not be loaded.`,
+        );
+    }
+
+    entity.Unread = !isRead;
+    entity.ReadAt = isRead ? new Date(nowMs) : null;
+    const saved = await entity.Save();
+    if (!saved) {
+        throw new Error(
+            entity.LatestResult?.CompleteMessage || 'Failed to update notification read status.',
+        );
+    }
 }

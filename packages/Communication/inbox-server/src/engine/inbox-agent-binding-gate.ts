@@ -115,6 +115,11 @@ const DRIVER_PROVIDER_FALLBACK: Readonly<
     AccountTypeCode: 'google',
     RequiredScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
   },
+  gmailoauth: {
+    ProviderName: 'Google',
+    AccountTypeCode: 'google',
+    RequiredScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  },
   googlechat: {
     ProviderName: 'Google',
     AccountTypeCode: 'google',
@@ -152,6 +157,12 @@ const DRIVER_ACCEPTED_SCOPE_SUBSETS: Readonly<Record<string, readonly string[]>>
     'https://www.googleapis.com/auth/gmail.send',
   ],
   gmailgraph: [
+    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.modify',
+    'https://www.googleapis.com/auth/gmail.compose',
+    'https://www.googleapis.com/auth/gmail.send',
+  ],
+  gmailoauth: [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.modify',
     'https://www.googleapis.com/auth/gmail.compose',

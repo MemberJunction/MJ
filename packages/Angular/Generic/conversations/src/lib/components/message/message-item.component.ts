@@ -10,6 +10,7 @@ import {
   OnChanges,
   SimpleChanges,
   DoCheck,
+  Optional,
   TemplateRef,
   ViewChild,
   ElementRef
@@ -51,6 +52,12 @@ import {
   type MessageHandoffInfo,
   type MessageHandedOffFromInfo,
 } from './agent-handoff-card.component';
+import { AgentPreviewPopoverService } from '../agent/agent-preview-popover.service';
+import {
+  AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS,
+  AGENT_PREVIEW_HOVER_OPEN_DELAY_MS,
+  type AgentPreviewActionEvent,
+} from '../agent/agent-preview-popover.model';
 
 /** How a saved edit of a message is applied: as a new fork, in place with a rerun of its turn, or in place only. */
 export type MessageEditMode = 'Fork' | 'Resend' | 'Save';
@@ -875,6 +882,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() public ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() public configureAgentBindings = this.ConfigureAgentBindings;
   @Output() public SuggestedResponseSelected = new EventEmitter<{text: string; customInput?: string}>();
 
   /**
@@ -1130,12 +1142,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
 
+  private activeAgentPreviewSourceId: string | null = null;
+  private activeAgentPreviewTriggerEl: HTMLElement | null = null;
+
   constructor(
     private cdRef: ChangeDetectorRef,
     private mentionParser: MentionParserService,
     private uiCommandHandler: UICommandHandlerService,
     private agentService: ConversationAgentService,
-    private markdownService: MarkdownService
+    private markdownService: MarkdownService,
+    @Optional() private agentPreviewPopover?: AgentPreviewPopoverService
   ) {
     super();
   }
@@ -1401,6 +1417,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
   ngOnDestroy() {
     this._isDestroyed = true;
+    if (this.activeAgentPreviewSourceId) {
+      this.agentPreviewPopover?.CloseImmediately(this.activeAgentPreviewSourceId);
+      this.activeAgentPreviewSourceId = null;
+      this.activeAgentPreviewTriggerEl = null;
+    }
     this.stopElapsedTimeUpdater();
     this.clearStopRetryTimer();
     this.disconnectMessageTextResizeObserver();
@@ -1508,6 +1529,144 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     event.preventDefault();
     event.stopPropagation();
     this.openRecordLinkBadge(recordBadge);
+  }
+
+  /** Agent ID backing the AI avatar/sender header preview trigger, or `null` for non-AI/unresolved messages. */
+  public get PreviewableAgentID(): string | null {
+    if (!this.IsAIMessage) {
+      return null;
+    }
+    const id = this.message?.AgentID || this.AgentRun?.AgentID || null;
+    return id && id.trim() ? id.trim() : null;
+  }
+
+  /** Delegated hover entry for inline `@Agent` mention chips inside rendered message markdown. */
+  public OnMessageBubbleMouseOver(event: MouseEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    const agentId = badge.getAttribute('data-agent-id')?.trim();
+    if (!agentId) {
+      return;
+    }
+    const agentName = badge.getAttribute('data-agent-name')?.trim() || badge.textContent?.trim() || null;
+    this.openAgentPreviewForTrigger(badge, agentId, agentName, AGENT_PREVIEW_HOVER_OPEN_DELAY_MS);
+  }
+
+  /** Delegated hover exit for inline `@Agent` mention chips; starts the 250ms grace timer. */
+  public OnMessageBubbleMouseOut(event: MouseEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(badge);
+  }
+
+  /** Delegated keyboard focus entry for inline `@Agent` mention chips. */
+  public OnMessageBubbleFocusIn(event: FocusEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const agentId = badge.getAttribute('data-agent-id')?.trim();
+    if (!agentId) {
+      return;
+    }
+    const agentName = badge.getAttribute('data-agent-name')?.trim() || badge.textContent?.trim() || null;
+    this.openAgentPreviewForTrigger(badge, agentId, agentName, AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS);
+  }
+
+  /** Delegated keyboard blur exit for inline `@Agent` mention chips. */
+  public OnMessageBubbleFocusOut(event: FocusEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(badge);
+  }
+
+  /** Hover/focus entry on the AI message avatar or sender name header. */
+  public OnAgentHeaderPreviewEnter(event: MouseEvent | FocusEvent, immediate: boolean = false): void {
+    const agentId = this.PreviewableAgentID;
+    const triggerEl = event.currentTarget as HTMLElement | null;
+    if (!agentId || !triggerEl) {
+      return;
+    }
+    const agentName = this.AiAgentInfo?.name || this.message?.Agent || null;
+    this.openAgentPreviewForTrigger(
+      triggerEl,
+      agentId,
+      agentName,
+      immediate ? AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS : AGENT_PREVIEW_HOVER_OPEN_DELAY_MS
+    );
+  }
+
+  /** Hover/blur exit on the AI message avatar or sender name header. */
+  public OnAgentHeaderPreviewLeave(event: MouseEvent | FocusEvent): void {
+    const triggerEl = event.currentTarget as HTMLElement | null;
+    if (!triggerEl) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(triggerEl);
+  }
+
+  private findAgentMentionBadge(target: EventTarget | null): HTMLElement | null {
+    if (!target || !(target instanceof HTMLElement)) {
+      return null;
+    }
+    return target.closest('.mention-badge.agent[data-agent-id]') as HTMLElement | null;
+  }
+
+  private openAgentPreviewForTrigger(
+    triggerEl: HTMLElement,
+    agentId: string,
+    agentName: string | null,
+    hoverDelayMs: number
+  ): void {
+    if (!this.agentPreviewPopover) {
+      return;
+    }
+    const sourceId = `msg:${this.message?.ID ?? 'row'}:agent:${agentId}`;
+    this.activeAgentPreviewSourceId = sourceId;
+    this.activeAgentPreviewTriggerEl = triggerEl;
+    this.agentPreviewPopover.RequestOpen({
+      SourceID: sourceId,
+      AgentID: agentId,
+      AgentName: agentName,
+      AnchorElement: triggerEl,
+      CurrentUser: this.CurrentUser ?? null,
+      Provider: this.Provider,
+      HoverDelayMs: hoverDelayMs,
+      OnConfigureBindings: (actionEvent) => this.ConfigureAgentBindings.emit(actionEvent),
+      OnOpenAgent: (actionEvent) => {
+        const entityName = 'MJ: AI Agents';
+        const compositeKey = CompositeKey.FromID(actionEvent.AgentID);
+        this.OpenEntityRecord.emit({ entityName, compositeKey });
+      },
+    });
+  }
+
+  private closeAgentPreviewForTrigger(triggerEl: HTMLElement): void {
+    if (!this.agentPreviewPopover) {
+      return;
+    }
+    if (this.activeAgentPreviewTriggerEl && this.activeAgentPreviewTriggerEl !== triggerEl) {
+      return;
+    }
+    this.agentPreviewPopover.RequestClose(this.activeAgentPreviewSourceId ?? undefined);
   }
 
   /** Handles clicks on a pill inside the `<mj-cited-sources-bar>` footer or custom `citedSources` slot. */
@@ -2242,16 +2401,21 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     const recordAttrs = content.type === 'record' && recordEntityName
       ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(recordEntityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
       : '';
+    const agentId = content.type === 'agent' && typeof content.id === 'string' ? content.id.trim() : '';
+    const agentAttrs = agentId
+      ? ` tabindex="0" aria-haspopup="dialog" data-agent-id="${this.escapeHtml(agentId)}" data-agent-name="${this.escapeHtml(name)}"`
+      : '';
+    const extraAttrs = recordAttrs || agentAttrs;
 
     const safeLogoURL = typeof logoURL === 'string' && this.isSafeImageUrl(logoURL) ? logoURL.trim() : '';
 
     // Generate HTML based on whether we have an icon
     if (safeLogoURL) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(safeLogoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(safeLogoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
     } else if (iconClass) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
     } else {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
     }
   }
 

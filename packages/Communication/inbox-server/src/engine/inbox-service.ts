@@ -1063,6 +1063,8 @@ export class InboxService {
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
         if (ct.DriverClass === 'OutlookGraph') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
+        } else if (ct.DriverClass === 'GmailOAuth') {
+          acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
         }
         acct.HealthStatus = 'Healthy';
         acct.IsActive = true;
@@ -8140,6 +8142,8 @@ export class InboxService {
         Attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         ComposeTarget: composeTarget,
         CalendarResponse: calendarResponse,
+        CorrelationThreadID: msg.ThreadID,
+        CorrelationMessageID: msg.ID,
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);

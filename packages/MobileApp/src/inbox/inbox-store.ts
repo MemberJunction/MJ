@@ -2,12 +2,19 @@
  * @fileoverview Shared reactive Unified Inbox store synchronizing `MobileInboxScreen`,
  * `MJInboxMobilePlugin`'s `UseInboxUnreadCount` tab badge, and `HomeScreen`'s KPI pulse strip.
  *
+ * Automatically detects whether the connected tenant has `'MJ: Inbox Threads'` installed:
+ * - When available, defaults to real Unified Inbox threads (`Status='Open' AND DeletionState='Active'`)
+ *   and also loads `'MJ: User Notifications'` when present so the user can switch seamlessly via
+ *   an `Inbox | Notifications` segmented toggle.
+ * - When Unified Inbox is not installed on the tenant, falls back transparently to
+ *   `'MJ: User Notifications'`.
+ *
  * Manages the 10-second Undo grace timer inside the store so navigating away from Inbox does
- * not drop a pending Archive/Snooze commit, persists finalized triage actions via
- * {@link CommitInboxTriageActionToMJ}, and rolls back cleanly on persistence errors.
+ * not drop a pending Archive/Snooze commit, persists finalized triage actions and Mark Read
+ * mutations cleanly, and rolls back on persistence errors.
  */
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -15,7 +22,17 @@ import {
     CommitInboxTriageActionToMJ,
     LoadInboxThreadByIdFromMJ,
     LoadInboxThreadsFromMJ,
+    MarkNotificationReadInMJ,
+    type LoadInboxThreadByIdResult,
+    type LoadInboxThreadsResult,
 } from '@/data/services/inbox';
+import {
+    CommitUnifiedInboxTriageActionToMJ,
+    DetectInboxCapabilities,
+    LoadUnifiedInboxThreadByIdFromMJ,
+    LoadUnifiedInboxThreadsFromMJ,
+    MarkUnifiedInboxThreadReadInMJ,
+} from '@/data/services/unified-inbox';
 import {
     ApplyInboxTriageAction,
     CommitPendingInboxUndo,
@@ -23,9 +40,11 @@ import {
     CreateInitialInboxState,
     FilterInboxThreads,
     INBOX_UNDO_WINDOW_MS,
+    MarkInboxThreadReadState,
     RollbackInboxTriageAction,
     SetInboxFilter,
     UndoInboxAction,
+    type InboxDataSourceMode,
     type InboxFilter,
     type InboxThreadItem,
     type InboxTriageState,
@@ -36,6 +55,13 @@ import {
 export type InboxTriageCommitHandler = (
     threadKey: string,
     kind: 'archive' | 'snooze',
+) => Promise<void>;
+
+/** Signature for persisting a thread read/unread mutation. */
+export type InboxMarkReadHandler = (
+    threadKey: string,
+    isRead: boolean,
+    source: InboxDataSourceMode,
 ) => Promise<void>;
 
 /** User-facing notice shown when a deep-linked inbox thread is archived, snoozed, or deleted. */
@@ -56,9 +82,29 @@ export interface MobileInboxStoreSnapshot {
     readonly Available: boolean;
     readonly Error: string | null;
     readonly MissingThreadNotice: InboxMissingThreadNotice | null;
+    /** Active data source currently rendered (`'inbox'` for `MJ: Inbox Threads`, `'notifications'` for fallback). */
+    readonly ActiveSource: InboxDataSourceMode;
+    /** True when the connected tenant has `'MJ: Inbox Threads'` entity metadata installed. */
+    readonly HasUnifiedInbox: boolean;
+    /** True when the connected tenant has `'MJ: User Notifications'` entity metadata installed. */
+    readonly HasNotifications: boolean;
+    /** Live unread count for Unified Inbox threads (`MJ: Inbox Threads`). */
+    readonly UnifiedInboxUnreadCount: number;
+    /** Live unread count for Notifications (`MJ: User Notifications`). */
+    readonly NotificationsUnreadCount: number;
 }
 
 type StoreListener = () => void;
+
+interface SourceSliceCache {
+    readonly Available: boolean;
+    readonly Threads: readonly InboxThreadItem[];
+    readonly Error: string | null;
+}
+
+function createEmptySourceSlice(): SourceSliceCache {
+    return { Available: false, Threads: [], Error: null };
+}
 
 function createInitialSnapshot(): MobileInboxStoreSnapshot {
     return {
@@ -68,6 +114,11 @@ function createInitialSnapshot(): MobileInboxStoreSnapshot {
         Available: false,
         Error: null,
         MissingThreadNotice: null,
+        ActiveSource: 'notifications',
+        HasUnifiedInbox: false,
+        HasNotifications: false,
+        UnifiedInboxUnreadCount: 0,
+        NotificationsUnreadCount: 0,
     };
 }
 
@@ -76,6 +127,13 @@ function findThreadByKey(
     threadKey: string,
 ): InboxThreadItem | undefined {
     return threads.find((t) => UUIDsEqual(t.ThreadKey, threadKey));
+}
+
+function resolveThreadSource(
+    thread: Pick<InboxThreadItem, 'Source'> | undefined,
+    activeSource: InboxDataSourceMode,
+): InboxDataSourceMode {
+    return thread?.Source ?? activeSource;
 }
 
 /**
@@ -99,8 +157,11 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         readonly Thread: InboxThreadItem;
         readonly RestoreSelectedKey: boolean;
     } | null = null;
-    private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
-        CommitInboxTriageActionToMJ(threadKey, kind);
+    private userSelectedSource: InboxDataSourceMode | null = null;
+    private unifiedInboxCache: SourceSliceCache = createEmptySourceSlice();
+    private notificationsCache: SourceSliceCache = createEmptySourceSlice();
+    private customCommitHandler: InboxTriageCommitHandler | null = null;
+    private customMarkReadHandler: InboxMarkReadHandler | null = null;
 
     public constructor() {
         super();
@@ -116,9 +177,15 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         return this.snapshot;
     }
 
-    /** Returns the live unread thread count shared across Inbox screen, tab badge, and Home KPI. */
+    /**
+     * Returns the live unread thread count shared across Inbox screen, tab badge, and Home KPI.
+     * When Unified Inbox (`MJ: Inbox Threads`) is installed, reports the live Unified Inbox
+     * unread count; otherwise reports the live notifications unread count.
+     */
     public GetUnreadCount(): number {
-        return ComputeInboxUnreadCount(this.snapshot.State.Threads);
+        return this.snapshot.HasUnifiedInbox
+            ? this.snapshot.UnifiedInboxUnreadCount
+            : ComputeInboxUnreadCount(this.snapshot.State.Threads);
     }
 
     /** Subscribes to store changes. */
@@ -131,14 +198,55 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     /** Overrides the triage commit persistence handler (used for deterministic tests). */
     public SetCommitHandler(handler: InboxTriageCommitHandler | null): void {
-        this.commitHandler =
-            handler ?? ((threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind));
+        this.customCommitHandler = handler;
+    }
+
+    /** Overrides the mark-read persistence handler (used for deterministic tests). */
+    public SetMarkReadHandler(handler: InboxMarkReadHandler | null): void {
+        this.customMarkReadHandler = handler;
     }
 
     /**
-     * Loads live notifications from `'MJ: User Notifications'`, flushing any pending
-     * 10-second Undo commit BEFORE reloading so an Archive/Snooze in the undo window is
-     * never silently discarded, and preserving any new undo armed while the refresh is in flight.
+     * Switches between `'inbox'` (`MJ: Inbox Threads`) and `'notifications'`
+     * (`MJ: User Notifications`) when both capabilities exist on the connected tenant.
+     * Flushes any armed 10-second Undo commit first so triage actions are never dropped.
+     */
+    public async SetActiveSource(source: InboxDataSourceMode): Promise<void> {
+        if (source === this.snapshot.ActiveSource) return;
+        if (source === 'inbox' && !this.snapshot.HasUnifiedInbox) return;
+        if (source === 'notifications' && !this.snapshot.HasNotifications) return;
+
+        const gen = this.storeGen;
+        const seq = this.refreshSeq;
+        await this.FlushPendingCommit();
+        if (this.storeGen !== gen || this.refreshSeq !== seq) return;
+        if (source === 'inbox' && !this.snapshot.HasUnifiedInbox) return;
+        if (source === 'notifications' && !this.snapshot.HasNotifications) return;
+
+        this.userSelectedSource = source;
+        const targetSlice = source === 'inbox' ? this.unifiedInboxCache : this.notificationsCache;
+        const nextState = CreateInitialInboxState({
+            Threads: targetSlice.Threads,
+            AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
+            SelectedThreadKey: null,
+        });
+        this.publishSnapshot({
+            ...this.snapshot,
+            ActiveSource: source,
+            State: {
+                ...nextState,
+                ActiveFilter: this.snapshot.State.ActiveFilter,
+            },
+            Available: targetSlice.Available,
+            Error: targetSlice.Error,
+            MissingThreadNotice: null,
+        });
+    }
+
+    /**
+     * Loads live Unified Inbox threads (`MJ: Inbox Threads` when installed) and/or
+     * notifications (`MJ: User Notifications`), flushing any pending 10-second Undo commit
+     * BEFORE reloading so an Archive/Snooze in the undo window is never silently discarded.
      */
     public async Refresh(provider?: IMetadataProvider, contextUser?: UserInfo): Promise<void> {
         const seq = ++this.refreshSeq;
@@ -146,15 +254,26 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         if (seq !== this.refreshSeq) return;
         const commitError = commitOk ? null : this.snapshot.State.LastError;
 
-        this.setSnapshot({ ...this.snapshot, Loading: true, Error: null });
+        this.publishSnapshot({ ...this.snapshot, Loading: true, Error: null });
         try {
-            const loaded = await LoadInboxThreadsFromMJ(provider, contextUser);
+            const caps = DetectInboxCapabilities(provider);
+            const loadResults = await this.fetchSourceSlices(caps, provider, contextUser);
             if (seq !== this.refreshSeq) return;
+
+            this.unifiedInboxCache = loadResults.Unified;
+            this.notificationsCache = loadResults.Notifications;
+
+            const hasUnified = caps.HasUnifiedInbox;
+            const hasNotifications = caps.HasNotifications || (!hasUnified && loadResults.Notifications.Available);
+            const activeSource = this.resolveActiveSource(hasUnified, hasNotifications);
+            const activeLoaded =
+                activeSource === 'inbox' ? loadResults.Unified : loadResults.Notifications;
 
             const resolvedDeepLink = await this.resolveDeepLinkedThreadForRefresh(
                 seq,
-                loaded.Available,
-                loaded.Threads,
+                activeSource,
+                activeLoaded.Available,
+                activeLoaded.Threads,
                 provider,
                 contextUser,
             );
@@ -162,16 +281,22 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
             const triageOverlay = this.collectTriageOverlay(seq);
             const filteredThreads = this.mergeThreadsWithDeepLink(
-                loaded.Threads,
+                activeLoaded.Threads,
                 resolvedDeepLink,
                 triageOverlay.ExcludedKeys,
             );
+            if (activeSource === 'inbox') {
+                this.unifiedInboxCache = { ...this.unifiedInboxCache, Threads: filteredThreads };
+            } else {
+                this.notificationsCache = { ...this.notificationsCache, Threads: filteredThreads };
+            }
+
             const baseState = CreateInitialInboxState({
                 Threads: filteredThreads,
                 AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
                 SelectedThreadKey: this.snapshot.State.SelectedThreadKey,
             });
-            this.setSnapshot({
+            this.publishSnapshot({
                 State: {
                     ...baseState,
                     ActiveFilter: this.snapshot.State.ActiveFilter,
@@ -182,18 +307,23 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 },
                 Loading: false,
                 Loaded: true,
-                Available: loaded.Available,
-                Error: loaded.Error,
+                Available: activeLoaded.Available,
+                Error: activeLoaded.Error,
                 MissingThreadNotice:
                     this.snapshot.MissingThreadNotice &&
                     findThreadByKey(filteredThreads, this.snapshot.MissingThreadNotice.ThreadKey)
                         ? null
                         : this.snapshot.MissingThreadNotice,
+                ActiveSource: activeSource,
+                HasUnifiedInbox: hasUnified,
+                HasNotifications: hasNotifications,
+                UnifiedInboxUnreadCount: ComputeInboxUnreadCount(this.unifiedInboxCache.Threads),
+                NotificationsUnreadCount: ComputeInboxUnreadCount(this.notificationsCache.Threads),
             });
         } catch (err) {
             if (seq !== this.refreshSeq) return;
             const message = err instanceof Error ? err.message : String(err);
-            this.setSnapshot({
+            this.publishSnapshot({
                 ...this.snapshot,
                 Loading: false,
                 Loaded: true,
@@ -207,7 +337,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     public SetFilter(filter: InboxFilter): void {
         const nextState = SetInboxFilter(this.snapshot.State, filter);
         if (nextState !== this.snapshot.State) {
-            this.setSnapshot({ ...this.snapshot, State: nextState });
+            this.publishSnapshot({ ...this.snapshot, State: nextState });
         }
     }
 
@@ -227,7 +357,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             this.pendingTriagedDeepLink = null;
         }
         if (this.snapshot.State.SelectedThreadKey === threadKey) return;
-        this.setSnapshot({
+        this.publishSnapshot({
             ...this.snapshot,
             State: { ...this.snapshot.State, SelectedThreadKey: threadKey },
         });
@@ -236,18 +366,66 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     /** Dismisses any active missing-thread deep-link notice. */
     public DismissMissingThreadNotice(): void {
         if (!this.snapshot.MissingThreadNotice) return;
-        this.setSnapshot({ ...this.snapshot, MissingThreadNotice: null });
+        this.publishSnapshot({ ...this.snapshot, MissingThreadNotice: null });
+    }
+
+    /**
+     * Marks a thread read or unread optimistically, synchronizing unread badge counts
+     * immediately and persisting to MJ (rolling back cleanly on error).
+     */
+    public async MarkThreadRead(
+        threadKey: string,
+        isRead: boolean,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<boolean> {
+        const cleanKey = threadKey.trim();
+        if (!cleanKey) return false;
+        const target = findThreadByKey(this.snapshot.State.Threads, cleanKey);
+        const source = resolveThreadSource(target, this.snapshot.ActiveSource);
+        const previousIsRead = target ? !target.IsUnread : !isRead;
+
+        const nextState = MarkInboxThreadReadState(this.snapshot.State, cleanKey, isRead);
+        if (nextState !== this.snapshot.State) {
+            this.syncActiveCacheAndPublish({ ...this.snapshot, State: nextState });
+        }
+
+        const gen = this.storeGen;
+        try {
+            if (this.customMarkReadHandler) {
+                await this.customMarkReadHandler(cleanKey, isRead, source);
+            } else if (source === 'inbox') {
+                await MarkUnifiedInboxThreadReadInMJ(cleanKey, isRead, provider, contextUser);
+            } else {
+                await MarkNotificationReadInMJ(cleanKey, isRead, provider, contextUser);
+            }
+            return true;
+        } catch (err) {
+            if (this.storeGen === gen) {
+                const message =
+                    err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not update read status.';
+                const rolledBack = MarkInboxThreadReadState(
+                    this.snapshot.State,
+                    cleanKey,
+                    previousIsRead,
+                );
+                this.syncActiveCacheAndPublish({
+                    ...this.snapshot,
+                    State: { ...rolledBack, LastError: message },
+                });
+            }
+            return false;
+        }
     }
 
     /**
      * Ensures a deep-linked thread key (`inbox/:threadKey`) is visible and highlighted:
-     * 1. If already present in `State.Threads`, highlights it immediately (switching filter
-     *    to `'all'` if the current filter would hide it).
-     * 2. If absent from `State.Threads`, refreshes live inbox threads from MJ so warm deep
-     *    links pick up newly arrived notifications and keep badges/KPIs synchronized.
-     * 3. If still absent after refresh (beyond the 50-row window, archived, snoozed, or
-     *    deleted), loads the row directly by ID via {@link LoadInboxThreadByIdFromMJ} and
-     *    either injects it into `State.Threads` or publishes a clear `MissingThreadNotice`.
+     * 1. If already present in `State.Threads`, highlights it immediately.
+     * 2. If absent from `State.Threads`, refreshes live inbox threads from MJ.
+     * 3. If still absent after refresh, looks up the row directly by ID (checking Unified Inbox
+     *    first when installed, then notifications) and injects it or publishes a clear notice.
      */
     public async EnsureThreadVisible(
         threadKey: string,
@@ -268,7 +446,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
 
         if (this.snapshot.MissingThreadNotice) {
-            this.setSnapshot({ ...this.snapshot, MissingThreadNotice: null });
+            this.publishSnapshot({ ...this.snapshot, MissingThreadNotice: null });
         }
 
         await this.Refresh(provider, contextUser);
@@ -286,7 +464,12 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return 'unavailable';
         }
 
-        const lookup = await LoadInboxThreadByIdFromMJ(cleanKey, provider, contextUser);
+        const lookup = await this.lookupThreadByIdForSource(
+            cleanKey,
+            this.snapshot.ActiveSource,
+            provider,
+            contextUser,
+        );
         if (seq !== this.ensureSeq) {
             return 'not_found';
         }
@@ -325,15 +508,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         } else {
             this.pendingTriagedDeepLink = null;
         }
-        this.setSnapshot({ ...this.snapshot, State: nextState });
+        this.syncActiveCacheAndPublish({ ...this.snapshot, State: nextState });
         this.armCommitTimer(INBOX_UNDO_WINDOW_MS);
     }
 
     /**
      * Undoes the active pending triage action if still within the 10-second Undo window.
-     * If a late tap arrives after `ExpiresAtMs` (for example, before an overdue commit timer
-     * callback runs on a busy JS thread), commits the expired action immediately instead of
-     * discarding it without saving to MJ.
+     * If a late tap arrives after `ExpiresAtMs`, commits the expired action immediately.
      */
     public UndoPending(nowMs: number = Date.now()): void {
         const pending = this.snapshot.State.PendingUndo;
@@ -353,14 +534,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 pending.Thread.ThreadKey,
                 this.consumePendingTriagedDeepLink(pending.Thread.ThreadKey),
             );
-            this.setSnapshot({ ...this.snapshot, State: restoredState });
+            this.syncActiveCacheAndPublish({ ...this.snapshot, State: restoredState });
         }
     }
 
     /**
      * Immediately flushes any armed 10-second Undo triage action AND awaits every earlier
-     * in-flight persistence call so no background commit can be orphaned across pull-to-refresh,
-     * sign-out, or app backgrounding.
+     * in-flight persistence call so no background commit can be orphaned.
      */
     public async FlushPendingCommit(): Promise<boolean> {
         const earlierCommits = Array.from(this.inFlightCommits);
@@ -391,9 +571,9 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     }
 
     /**
-     * Finalizes the active pending undo action and persists it through the configured
-     * commit handler (`CommitInboxTriageActionToMJ` by default). Rolls back the thread
-     * into `State.Threads` with an error message if persistence fails.
+     * Finalizes the active pending undo action and persists it through either the configured
+     * test commit handler or the real backing source (`CommitUnifiedInboxTriageActionToMJ` for
+     * `MJ: Inbox Threads`, `CommitInboxTriageActionToMJ` for `MJ: User Notifications`).
      */
     public async CommitPendingNow(): Promise<boolean> {
         this.clearCommitTimer();
@@ -407,8 +587,9 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
 
         const savedDeepLink = this.consumePendingTriagedDeepLink(pending.Thread.ThreadKey);
+        const source = resolveThreadSource(pending.Thread, this.snapshot.ActiveSource);
 
-        this.setSnapshot({
+        this.publishSnapshot({
             ...this.snapshot,
             State: CommitPendingInboxUndo(this.snapshot.State),
         });
@@ -419,7 +600,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
         const work = (async (): Promise<boolean> => {
             try {
-                await this.commitHandler(pending.Thread.ThreadKey, pending.Kind);
+                await this.executeTriageCommit(pending.Thread.ThreadKey, pending.Kind, source);
                 if (this.storeGen === gen) {
                     this.inFlightTriagedKeys.delete(normalizedKey);
                     this.settledTriagedKeys.set(normalizedKey, {
@@ -440,7 +621,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                         pending,
                         message,
                     );
-                    this.setSnapshot({
+                    this.syncActiveCacheAndPublish({
                         ...this.snapshot,
                         State: this.restoreDeepLinkIfMatching(
                             rolledBack,
@@ -472,7 +653,34 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.settledTriagedKeys.clear();
         this.deepLinkedThread = null;
         this.pendingTriagedDeepLink = null;
-        this.setSnapshot({ ...this.snapshot, ...next });
+        const merged: MobileInboxStoreSnapshot = { ...this.snapshot, ...next };
+        if (merged.ActiveSource === 'inbox') {
+            this.unifiedInboxCache = {
+                Available: merged.Available,
+                Threads: merged.State.Threads,
+                Error: merged.Error,
+            };
+        } else {
+            this.notificationsCache = {
+                Available: merged.Available,
+                Threads: merged.State.Threads,
+                Error: merged.Error,
+            };
+        }
+        const computedActiveUnread = ComputeInboxUnreadCount(merged.State.Threads);
+        this.publishSnapshot({
+            ...merged,
+            UnifiedInboxUnreadCount:
+                next.UnifiedInboxUnreadCount ??
+                (merged.ActiveSource === 'inbox'
+                    ? computedActiveUnread
+                    : merged.UnifiedInboxUnreadCount),
+            NotificationsUnreadCount:
+                next.NotificationsUnreadCount ??
+                (merged.ActiveSource === 'notifications'
+                    ? computedActiveUnread
+                    : merged.NotificationsUnreadCount),
+        });
     }
 
     /** Clears all inbox state and cancels pending timers on sign-out / workspace switch. */
@@ -486,8 +694,76 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.settledTriagedKeys.clear();
         this.deepLinkedThread = null;
         this.pendingTriagedDeepLink = null;
-        this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
-        this.setSnapshot(createInitialSnapshot());
+        this.userSelectedSource = null;
+        this.unifiedInboxCache = createEmptySourceSlice();
+        this.notificationsCache = createEmptySourceSlice();
+        this.customCommitHandler = null;
+        this.customMarkReadHandler = null;
+        this.publishSnapshot(createInitialSnapshot());
+    }
+
+    private async fetchSourceSlices(
+        caps: { readonly HasUnifiedInbox: boolean; readonly HasNotifications: boolean },
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<{ readonly Unified: SourceSliceCache; readonly Notifications: SourceSliceCache }> {
+        if (caps.HasUnifiedInbox && caps.HasNotifications) {
+            const [unified, notifications] = await Promise.all([
+                LoadUnifiedInboxThreadsFromMJ(provider, contextUser),
+                LoadInboxThreadsFromMJ(provider, contextUser),
+            ]);
+            return { Unified: unified, Notifications: notifications };
+        }
+        if (caps.HasUnifiedInbox) {
+            const unified = await LoadUnifiedInboxThreadsFromMJ(provider, contextUser);
+            return { Unified: unified, Notifications: createEmptySourceSlice() };
+        }
+        const notifications: LoadInboxThreadsResult = await LoadInboxThreadsFromMJ(
+            provider,
+            contextUser,
+        );
+        return { Unified: createEmptySourceSlice(), Notifications: notifications };
+    }
+
+    private resolveActiveSource(
+        hasUnified: boolean,
+        hasNotifications: boolean,
+    ): InboxDataSourceMode {
+        if (this.userSelectedSource === 'notifications' && hasNotifications) {
+            return 'notifications';
+        }
+        if (this.userSelectedSource === 'inbox' && hasUnified) {
+            return 'inbox';
+        }
+        return hasUnified ? 'inbox' : 'notifications';
+    }
+
+    private async executeTriageCommit(
+        threadKey: string,
+        kind: 'archive' | 'snooze',
+        source: InboxDataSourceMode,
+    ): Promise<void> {
+        if (this.customCommitHandler) {
+            await this.customCommitHandler(threadKey, kind);
+            return;
+        }
+        if (source === 'inbox') {
+            await CommitUnifiedInboxTriageActionToMJ(threadKey, kind);
+            return;
+        }
+        await CommitInboxTriageActionToMJ(threadKey, kind);
+    }
+
+    private async lookupThreadByIdForSource(
+        cleanKey: string,
+        source: InboxDataSourceMode,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<LoadInboxThreadByIdResult> {
+        if (source === 'inbox') {
+            return LoadUnifiedInboxThreadByIdFromMJ(cleanKey, provider, contextUser);
+        }
+        return LoadInboxThreadByIdFromMJ(cleanKey, provider, contextUser);
     }
 
     private collectTriageOverlay(seq: number): {
@@ -526,7 +802,6 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                     snoozedKeys.push(normKey);
                 }
             } else {
-                // This refresh started strictly after the commit settled, so server results reflect it.
                 this.settledTriagedKeys.delete(normKey);
             }
         }
@@ -553,6 +828,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     private async resolveDeepLinkedThreadForRefresh(
         seq: number,
+        activeSource: InboxDataSourceMode,
         available: boolean,
         loadedThreads: readonly InboxThreadItem[],
         provider?: IMetadataProvider,
@@ -578,9 +854,14 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return null;
         }
 
-        let lookup: Awaited<ReturnType<typeof LoadInboxThreadByIdFromMJ>>;
+        let lookup: LoadInboxThreadByIdResult;
         try {
-            lookup = await LoadInboxThreadByIdFromMJ(candidate.ThreadKey, provider, contextUser);
+            lookup = await this.lookupThreadByIdForSource(
+                candidate.ThreadKey,
+                activeSource,
+                provider,
+                contextUser,
+            );
         } catch {
             lookup = { Status: 'unavailable', Error: null };
         }
@@ -607,7 +888,6 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         if (lookup.Status === 'unavailable') {
             return candidate;
         }
-        // 'archived', 'snoozed', or 'not_found' — drop stale cached deep link.
         this.deepLinkedThread = null;
         return null;
     }
@@ -674,11 +954,12 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.deepLinkedThread = thread;
         const hiddenByFilter =
             FilterInboxThreads([thread], this.snapshot.State.ActiveFilter).length === 0;
-        const alreadyPresent = findThreadByKey(this.snapshot.State.Threads, thread.ThreadKey) !== undefined;
+        const alreadyPresent =
+            findThreadByKey(this.snapshot.State.Threads, thread.ThreadKey) !== undefined;
         const nextThreads = alreadyPresent
             ? this.snapshot.State.Threads
             : [thread, ...this.snapshot.State.Threads];
-        this.setSnapshot({
+        this.syncActiveCacheAndPublish({
             ...this.snapshot,
             State: {
                 ...this.snapshot.State,
@@ -692,14 +973,14 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     private applyThreadLookupResult(
         cleanKey: string,
-        lookup: Awaited<ReturnType<typeof LoadInboxThreadByIdFromMJ>>,
+        lookup: LoadInboxThreadByIdResult,
     ): EnsureInboxThreadResult {
         if (lookup.Status === 'found') {
             this.revealThreadInSnapshot(lookup.Thread);
             return 'found';
         }
         if (lookup.Status === 'archived') {
-            this.setSnapshot({
+            this.publishSnapshot({
                 ...this.snapshot,
                 MissingThreadNotice: {
                     ThreadKey: cleanKey,
@@ -710,7 +991,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return 'archived';
         }
         if (lookup.Status === 'snoozed') {
-            this.setSnapshot({
+            this.publishSnapshot({
                 ...this.snapshot,
                 MissingThreadNotice: {
                     ThreadKey: cleanKey,
@@ -721,7 +1002,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return 'snoozed';
         }
         if (lookup.Status === 'unavailable') {
-            this.setSnapshot({
+            this.publishSnapshot({
                 ...this.snapshot,
                 MissingThreadNotice: {
                     ThreadKey: cleanKey,
@@ -731,7 +1012,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             });
             return 'unavailable';
         }
-        this.setSnapshot({
+        this.publishSnapshot({
             ...this.snapshot,
             MissingThreadNotice: {
                 ThreadKey: cleanKey,
@@ -740,6 +1021,17 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             },
         });
         return 'not_found';
+    }
+
+    private syncActiveCacheAndPublish(next: MobileInboxStoreSnapshot): void {
+        const activeUnread = ComputeInboxUnreadCount(next.State.Threads);
+        if (next.ActiveSource === 'inbox') {
+            this.unifiedInboxCache = { ...this.unifiedInboxCache, Threads: next.State.Threads };
+            this.publishSnapshot({ ...next, UnifiedInboxUnreadCount: activeUnread });
+            return;
+        }
+        this.notificationsCache = { ...this.notificationsCache, Threads: next.State.Threads };
+        this.publishSnapshot({ ...next, NotificationsUnreadCount: activeUnread });
     }
 
     private armCommitTimer(delayMs: number): void {
@@ -757,7 +1049,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
     }
 
-    private setSnapshot(next: MobileInboxStoreSnapshot): void {
+    private publishSnapshot(next: MobileInboxStoreSnapshot): void {
         this.snapshot = next;
         for (const listener of this.listeners) {
             listener();
@@ -778,7 +1070,9 @@ export function UseMobileInboxStore(): MobileInboxStoreSnapshot {
 /** Reactive React hook returning live unread inbox thread count from {@link MobileInboxStore}. */
 export function UseMobileInboxUnreadCount(): number {
     const snapshot = UseMobileInboxStore();
-    return ComputeInboxUnreadCount(snapshot.State.Threads);
+    return snapshot.HasUnifiedInbox
+        ? snapshot.UnifiedInboxUnreadCount
+        : ComputeInboxUnreadCount(snapshot.State.Threads);
 }
 
 /** Optional lifecycle hooks for {@link SubscribeInboxBackgroundFlush}. */
@@ -798,23 +1092,19 @@ export function SubscribeInboxBackgroundFlush(
     if (typeof AppState?.addEventListener !== 'function') {
         return () => undefined;
     }
-    let lastState: AppStateStatus = AppState.currentState ?? 'active';
-    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-        const wasBackground = lastState === 'background' || lastState === 'inactive';
-        lastState = nextState;
+    let lastState: AppStateStatus = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
         if (nextState === 'background' || nextState === 'inactive') {
             void MobileInboxStore.Instance.FlushPendingCommit();
-        } else if (nextState === 'active' && wasBackground) {
+        } else if (
+            nextState === 'active' &&
+            (lastState === 'background' || lastState === 'inactive')
+        ) {
             options?.OnForeground?.();
         }
+        lastState = nextState;
     });
     return () => {
-        sub?.remove?.();
+        subscription?.remove?.();
     };
-}
-
-/** Zero-render boot component flushing pending inbox triage commits when app backgrounds. */
-export function InboxLifecycleBoot(): null {
-    useEffect(() => SubscribeInboxBackgroundFlush(), []);
-    return null;
 }

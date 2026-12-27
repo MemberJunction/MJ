@@ -150,6 +150,9 @@ Channel drivers extending `BaseInboxChannelProvider` expose native actions via t
 | `OutlookGraph` & `SharedMailbox` | `outlook.moveToFolder` | `MoveBucket` | `LocalMutation` | Resolves folder by ID or display name via `ListAccountFolders` → `POST .../messages/{id}/move` |
 | `OutlookGraph` & `SharedMailbox` | `outlook.setFlag` | `FlagForFollowUp` | `LocalMutation` | `PATCH .../messages/{id}` with `{ flag: { flagStatus, dueDateTime? } }` |
 | `OutlookGraph` & `SharedMailbox` | `outlook.setCategories` | `SyncCategory` | `LocalMutation` | Delegates to `SetSourceTags` (preserving existing user categories) |
+| `GmailOAuth` | `gmail.applyLabels` | `SyncCategory` | `LocalMutation` | Delegates to `SetSourceTags` (auto-creates missing user labels via `POST /labels`, preserves system labels `INBOX`/`UNREAD`) |
+| `GmailOAuth` | `gmail.archive` | `MoveBucket` | `LocalMutation` | Removes `INBOX` (or moves to a target label while removing `INBOX`) via `POST /messages/{id}/modify` |
+| `GmailOAuth` | `gmail.star` | `FlagForFollowUp` | `LocalMutation` | Adds or removes `STARRED` via `POST /messages/{id}/modify` |
 | `TeamsDelegatedChat` | `teams.addReaction` | `React` | `LocalMutation` | Delegates to `ToggleReaction` (`setReaction` / `unsetReaction`) |
 | `LocalJsonMultiSource` | `local.moveToFolder`, `local.setFlag`, `local.setCategories`, `local.addReaction` | `MoveBucket`, `FlagForFollowUp`, `SyncCategory`, `React` | `LocalMutation` | Deterministic in-memory overlays with `UndoToken` for testing & demo |
 
@@ -386,14 +389,40 @@ With variables:
 
 ---
 
-## 8. 2-Layer Agent Inbox Binding Gate
+## 8. Gmail OAuth Channel Setup & Capabilities (`GmailOAuth`)
 
-Unified Inbox enforces a strict **2-Layer Agent Binding Gate** so AI agents can **never** silently read, search, draft, triage, or act on a user's connected Outlook, Teams, Gmail, or Slack accounts without explicit per-user consent.
+`GmailOAuthInboxProvider` (`@RegisterClass(BaseInboxChannelProvider, 'GmailOAuth')`) provides a first-class, live Gmail channel driver backed by the Gmail REST API v1 (`https://gmail.googleapis.com/gmail/v1/users/me`) with zero database migrations.
+
+### OAuth Setup & Scopes
+
+1. Configure your organization's Google OAuth credential (`OAuth:google` / `OAuth - Google`) for the `google` Connected Account Type (`MJ: User Connected Account Types.Code = 'google'`).
+2. Users connect their personal Google account through **Connected Accounts** with delegated Gmail scopes:
+   - `https://www.googleapis.com/auth/gmail.readonly` (read/sync messages, labels, attachments)
+   - `https://www.googleapis.com/auth/gmail.modify` (bidirectional `MarkRead`/`MarkUnread`, `Archive`/`Reopen`, `Star`/`Unstar`, and user label sync)
+   - `https://www.googleapis.com/auth/gmail.send` or `https://www.googleapis.com/auth/gmail.compose` (outbound RFC 2822 MIME dispatch)
+3. `GmailOAuthInboxProvider` resolves tokens strictly per-caller through `DefaultUserDelegatedOAuthTokenResolver` (`'Gmail'`), binding sends and direction detection to the verified `token.ExternalEmail` identity with zero hardcoded credentials.
+
+### Sync, Tagging & Outbound Behavior
+
+| Capability | Behavior |
+|---|---|
+| **Folder Allowlist** | Reads `SyncPolicyJSON.includedFolders`, defaulting strictly to `["INBOX"]` so Archive/All Mail is never ingested unless opted in. Always excludes `DRAFT`, `TRASH`, and `SPAM`. |
+| **Incremental Sync** | Persists Gmail's `historyId` in `SyncCursorJSON` and queries `GET /history?startHistoryId=...&historyTypes=messageAdded`. Automatically falls back to full `messages.list` if Gmail returns HTTP `404` for an expired `historyId`. |
+| **MIME & Attachments** | Recursively decodes base64url `text/plain` and `text/html` parts (plus RFC 2047 headers), stores non-inline attachment metadata in `AttachmentsJSON`, and downloads bytes on demand via `GetAttachmentContent` (base64url → standard base64). |
+| **Source Tags (Gmail Labels)** | Imports Gmail user labels (`type === 'user'`) into `SourceTags`. `SetSourceTags` (`add`/`remove`/`replace`) auto-creates missing user labels via `POST /labels` while strictly preserving all system labels (`INBOX`, `UNREAD`, `STARRED`, `SENT`, etc.). |
+| **Outbound Correlation** | `SupportsSourceCorrelationMetadata` is `false` (Gmail messages are immutable post-delivery), while outbound `DispatchMessage` composes standards-compliant RFC 2822 MIME including `In-Reply-To`, `References`, `threadId`, attachments, and `X-MJ-Thread-ID` / `X-MJ-Message-ID` headers (respecting `SyncPolicyJSON.writeCorrelationIdToSource`). |
+| **Bidirectional Actions** | `ApplyAction` supports `MarkRead`, `MarkUnread`, `Archive`, `Reopen`, `Star`, and `Unstar`; `GetDeclaredActions` exposes `gmail.applyLabels`, `gmail.archive`, and `gmail.star`. |
+
+---
+
+## 9. Agent Inbox Binding Gate (Action Layer + Unbypassable Entity Layer)
+
+Unified Inbox enforces a strict **multi-layer Agent Binding Gate** so AI agents can **never** silently read, search, draft, triage, or act on a user's connected Outlook, Teams, Gmail, or Slack accounts without explicit per-user consent — neither through Inbox actions nor through generic `Scoped Search`, `Get Record`, `Get Records`, saved `User Views`, `MJ: Record Changes`, or direct `RunView` / `BaseEntity.Load` calls.
 
 ### Layer 1 — Skill & Action Assignment (`metadata/`)
 
-- **Dedicated Personal Executive Agents (`Chief of Staff` / derived personal instances such as `Pepper`):** `Chief of Staff` (`AcceptsSkills: "Limited"`, `SkillActivationMode: "Auto"`) holds an explicit `MJ: AI Agent Skills` grant to the `Inbox Management` skill (`metadata/ai-agent-skills/.chief-of-staff-inbox-management.json`), which bundles `Search Inbox Messages`, `Get Inbox Thread`, `Draft Inbox Reply`, `Send Inbox Message`, `Categorize & Tag Inbox Thread`, `Attach Inbox Message to Record`, and `Snooze or Archive Inbox Thread`. Derived personal agents inherit the skill via `BaseAgentID`, while still requiring their **own** per-agent connected-account binding at Layer 2.
-- **General Ambient Agents (`Sage`):** `Sage` holds zero direct `MJ: AI Agent Actions` rows for Inbox. Because `Sage` uses `AcceptsSkills: "All"` and `SkillActivationMode: "Auto"`, it can discover `Inbox Management` on demand when a user explicitly asks about email/chat — **and Layer 2 immediately enforces per-user `MJ: User Connected Account Bindings` consent fail-closed**, surfacing a 1-click inline **Binding Request Card** in Chat rather than leaking any message content.
+- **Dedicated Personal Executive Agents (`Chief of Staff` / derived personal instances such as `Pepper`):** `Chief of Staff` (`AcceptsSkills: "Limited"`, `SkillActivationMode: "Auto"`) holds an explicit `MJ: AI Agent Skills` grant to the `Inbox Management` skill (`metadata/ai-agent-skills/.chief-of-staff-inbox-management.json`), which bundles `Search Inbox Messages`, `Get Inbox Thread`, `Draft Inbox Reply`, `Send Inbox Message`, `Categorize & Tag Inbox Thread`, `Attach Inbox Message to Record`, and `Snooze or Archive Inbox Thread`. Derived personal agents inherit the skill via `BaseAgentID`, while still requiring their **own** per-agent connected-account binding at Layer 2 & Layer 3.
+- **General Ambient Agents (`Sage`):** `Sage` holds zero direct `MJ: AI Agent Actions` rows for Inbox. Because `Sage` uses `AcceptsSkills: "All"` and `SkillActivationMode: "Auto"`, it can discover `Inbox Management` on demand when a user explicitly asks about email/chat — **and Layer 2 & Layer 3 immediately enforce per-user `MJ: User Connected Account Bindings` consent fail-closed**, surfacing a 1-click inline **Binding Request Card** in Chat rather than leaking any message content.
 
 ### Layer 2 — Per-User Connected Account Binding Gate (`InboxService` + `inbox-actions.ts`)
 
@@ -414,14 +443,18 @@ Every Inbox action extracts the server-stamped `TrustedAgentID` from `params.Con
      - `StructuredErrorJSON`: `#8305` `ParsedStructuredErrorShape` (`Code: 'AGENT_NOT_BOUND'`, `PolicyField: 'ConnectedAccountBinding'`, `AccountTypeCode`, `ProviderSlug`, `ConnectedAccountID`, `RequiredScopes`) so `RecordDeterministicBindingRequestFromAction` automatically renders a 1-click inline `request:binding` card in Chat.
      - `ActionableCommandJSON`: `#8302` `open:resource` fallback CTA navigating directly to `My Agents -> Agents` (`tab: 'connected-accounts'`).
 
+### Layer 3 — Unbypassable Entity & `RunView` Guard (`AgentExecutionContext` + `MJInbox*EntityServer`)
+
+- **Ambient `AgentExecutionContext` (`@memberjunction/core` + `NodeAsyncAgentExecutionContextTracker` in `@memberjunction/generic-database-provider`):** `BaseAgent.Execute`, `ExecuteSingleAction`, `StartBridgeRealtimeSession`, and `AgentPreExecutionRAG.Execute` run inside an `AsyncLocalStorage`-isolated agent frame (nested sub-agents bind their own `AgentID` and restore the parent frame on exit). `ProviderBase.ComputeRunViewDedupContextScope` partitions dedup/linger slots by `AgentID` so human results never replay to an unbound agent.
+- **Entity & `RunView` Interception (`@memberjunction/inbox-server`):** Guards all 5 personal Inbox entities (`MJ: Inbox Threads`, `MJ: Inbox Messages`, `MJ: Inbox Entity Links`, `MJ: Inbox Accounts`, `MJ: Inbox Rules`) across `BaseEntity.Load`/`InnerLoad`/`Save`/`Delete`, `PreRunView`/`PostRunView`, `RegisterEntitySingleRecordReadChecker`, and `RegisterPostRunViewProtectedEntity`. Unbound agents throw `AgentInboxBindingError` (`AGENT_NOT_BOUND`) with zero rows leaked; partially bound agents receive unforgeable server security predicates restricting rows strictly to their bound accounts; human UI callers and System background sync pass with zero overhead.
+
 ```mermaid
 flowchart TD
-    A["Inbox Action Invoked"] --> B["Extract TrustedAgentID from BaseAgent.StampActionContext"]
-    B --> C{"TrustedAgentID == null?"}
-    C -- "Yes (Human UI)" --> D["Allow all user-accessible InboxAccounts (RLS/FLS)"]
-    C -- "No (AI Agent)" --> E["ResolveAgentAccessibleInboxAccounts(provider, user, agentId)"]
-    E --> F["Query MJ: User Connected Account Bindings\n(UserID, TargetEntity='MJ: AI Agents', TargetRecordID=agentId, IsEnabled=1)"]
-    F --> G{"Connected Account Bound & Scope-Valid?"}
-    G -- "Yes (or Native MJCollaboration)" --> H["Execute strictly over accessible account subset"]
-    G -- "No (0 bound connected accounts or target account unbound)" --> I["FAIL CLOSED: AGENT_NOT_BOUND\nEmit BindingRequestJSON + StructuredErrorJSON + ActionableCommandJSON\nZERO thread/message content returned"]
+    A["Any Inbox Read/Write\n(Inbox Action, Scoped Search, Get Record, RunView, BaseEntity.Load)"] --> B{"Active AgentExecutionContext?"}
+    B -- "No (Human UI / Background Sync)" --> D["Allow all user-accessible Inbox records (RLS/FLS)"]
+    B -- "Yes (AI Agent)" --> E["Evaluate Active AgentID against MJ: User Connected Account Bindings\n(UserID, TargetEntity='MJ: AI Agents', TargetRecordID=agentId, IsEnabled=1)"]
+    E --> F{"Connected Account Bound & Scope-Valid?"}
+    F -- "Yes (all bound)" --> H["Allow read/write"]
+    F -- "Partial (bound to subset)" --> P["Restrict via AttachServerSecurityPredicate + PostRunView + InnerLoad account check"]
+    F -- "No (0 bound connected accounts or target account unbound)" --> I["FAIL CLOSED: throw AgentInboxBindingError (AGENT_NOT_BOUND)\nInbox Actions catch & emit #8305 Binding Request Card\nZERO thread/message content returned"]
 ```
