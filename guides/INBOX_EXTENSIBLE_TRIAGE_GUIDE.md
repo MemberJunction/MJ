@@ -150,6 +150,9 @@ Channel drivers extending `BaseInboxChannelProvider` expose native actions via t
 | `OutlookGraph` & `SharedMailbox` | `outlook.moveToFolder` | `MoveBucket` | `LocalMutation` | Resolves folder by ID or display name via `ListAccountFolders` → `POST .../messages/{id}/move` |
 | `OutlookGraph` & `SharedMailbox` | `outlook.setFlag` | `FlagForFollowUp` | `LocalMutation` | `PATCH .../messages/{id}` with `{ flag: { flagStatus, dueDateTime? } }` |
 | `OutlookGraph` & `SharedMailbox` | `outlook.setCategories` | `SyncCategory` | `LocalMutation` | Delegates to `SetSourceTags` (preserving existing user categories) |
+| `GmailOAuth` | `gmail.applyLabels` | `SyncCategory` | `LocalMutation` | Delegates to `SetSourceTags` (auto-creates missing user labels via `POST /labels`, preserves system labels `INBOX`/`UNREAD`) |
+| `GmailOAuth` | `gmail.archive` | `MoveBucket` | `LocalMutation` | Removes `INBOX` (or moves to a target label while removing `INBOX`) via `POST /messages/{id}/modify` |
+| `GmailOAuth` | `gmail.star` | `FlagForFollowUp` | `LocalMutation` | Adds or removes `STARRED` via `POST /messages/{id}/modify` |
 | `TeamsDelegatedChat` | `teams.addReaction` | `React` | `LocalMutation` | Delegates to `ToggleReaction` (`setReaction` / `unsetReaction`) |
 | `LocalJsonMultiSource` | `local.moveToFolder`, `local.setFlag`, `local.setCategories`, `local.addReaction` | `MoveBucket`, `FlagForFollowUp`, `SyncCategory`, `React` | `LocalMutation` | Deterministic in-memory overlays with `UndoToken` for testing & demo |
 
@@ -383,3 +386,29 @@ With variables:
 | `AllowedProviderActionKeys` | `null` (all non-broadcast) | Case-insensitive set intersection | Non-null allowlist restricts provider actions strictly to intersection; malformed values fail closed to `[]`. |
 | `AllowedWorkflowAgentIDs` | `null` (any permitted agent) | UUID set intersection | Restricts `TriggerAgentID` strictly to intersection; malformed values fail closed to `[]`. |
 | `ExternalBroadcast` actions | Always `RequiresConfirmation: true` | Immutable fail-closed | Can **never** execute autonomously in ingestion and **never** bypass `EvaluateSendGovernance` or human confirmation. |
+
+---
+
+## 8. Gmail OAuth Channel Setup & Capabilities (`GmailOAuth`)
+
+`GmailOAuthInboxProvider` (`@RegisterClass(BaseInboxChannelProvider, 'GmailOAuth')`) provides a first-class, live Gmail channel driver backed by the Gmail REST API v1 (`https://gmail.googleapis.com/gmail/v1/users/me`) with zero database migrations.
+
+### OAuth Setup & Scopes
+
+1. Configure your organization's Google OAuth credential (`OAuth:google` / `OAuth - Google`) for the `google` Connected Account Type (`MJ: User Connected Account Types.Code = 'google'`).
+2. Users connect their personal Google account through **Connected Accounts** with delegated Gmail scopes:
+   - `https://www.googleapis.com/auth/gmail.readonly` (read/sync messages, labels, attachments)
+   - `https://www.googleapis.com/auth/gmail.modify` (bidirectional `MarkRead`/`MarkUnread`, `Archive`/`Reopen`, `Star`/`Unstar`, and user label sync)
+   - `https://www.googleapis.com/auth/gmail.send` or `https://www.googleapis.com/auth/gmail.compose` (outbound RFC 2822 MIME dispatch)
+3. `GmailOAuthInboxProvider` resolves tokens strictly per-caller through `DefaultUserDelegatedOAuthTokenResolver` (`'Gmail'`), binding sends and direction detection to the verified `token.ExternalEmail` identity with zero hardcoded credentials.
+
+### Sync, Tagging & Outbound Behavior
+
+| Capability | Behavior |
+|---|---|
+| **Folder Allowlist** | Reads `SyncPolicyJSON.includedFolders`, defaulting strictly to `["INBOX"]` so Archive/All Mail is never ingested unless opted in. Always excludes `DRAFT`, `TRASH`, and `SPAM`. |
+| **Incremental Sync** | Persists Gmail's `historyId` in `SyncCursorJSON` and queries `GET /history?startHistoryId=...&historyTypes=messageAdded`. Automatically falls back to full `messages.list` if Gmail returns HTTP `404` for an expired `historyId`. |
+| **MIME & Attachments** | Recursively decodes base64url `text/plain` and `text/html` parts (plus RFC 2047 headers), stores non-inline attachment metadata in `AttachmentsJSON`, and downloads bytes on demand via `GetAttachmentContent` (base64url → standard base64). |
+| **Source Tags (Gmail Labels)** | Imports Gmail user labels (`type === 'user'`) into `SourceTags`. `SetSourceTags` (`add`/`remove`/`replace`) auto-creates missing user labels via `POST /labels` while strictly preserving all system labels (`INBOX`, `UNREAD`, `STARRED`, `SENT`, etc.). |
+| **Outbound Correlation** | `SupportsSourceCorrelationMetadata` is `false` (Gmail messages are immutable post-delivery), while outbound `DispatchMessage` composes standards-compliant RFC 2822 MIME including `In-Reply-To`, `References`, `threadId`, attachments, and `X-MJ-Thread-ID` / `X-MJ-Message-ID` headers (respecting `SyncPolicyJSON.writeCorrelationIdToSource`). |
+| **Bidirectional Actions** | `ApplyAction` supports `MarkRead`, `MarkUnread`, `Archive`, `Reopen`, `Star`, and `Unstar`; `GetDeclaredActions` exposes `gmail.applyLabels`, `gmail.archive`, and `gmail.star`. |
