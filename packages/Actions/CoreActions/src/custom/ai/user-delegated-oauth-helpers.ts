@@ -598,6 +598,7 @@ const NON_MAILBOX_IDENTITY_SCOPES = new Set<string>([
     'email',
     'offline_access',
     'user.read',
+    'user.readbasic.all',
     'https://www.googleapis.com/auth/userinfo.email',
     'https://www.googleapis.com/auth/userinfo.profile',
 ]);

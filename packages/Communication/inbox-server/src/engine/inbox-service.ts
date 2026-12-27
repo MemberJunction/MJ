@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
+  AgentExecutionContext,
   BaseEntity,
   CompositeKey,
   DatabaseProviderBase,
@@ -177,6 +178,7 @@ import {
   IsPlaceholderProviderMessageId,
   RunInInboxServerWriteScope,
 } from '../entities/inbox-server-scope.js';
+import { AgentInboxBindingError } from '../entities/inbox-agent-binding-entity-guard.js';
 
 /** Environment variable supplying the required server HMAC secret for Inbox digests & AudienceHash. */
 export const INBOX_HMAC_SECRET_ENV = 'INBOX_HMAC_SECRET';
@@ -695,47 +697,49 @@ export async function ResolveAgentAccessibleInboxAccounts(
   user: UserInfo,
   agentId: string | null | undefined,
 ): Promise<AgentAccessibleInboxAccountsResult> {
-  const rv = RunView.FromMetadataProvider(provider);
-  const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
-  const [ownRes, sharedRes] = await Promise.all([
-    rv.RunView<MJInboxAccountEntity>(
-      {
-        EntityName: 'MJ: Inbox Accounts',
-        ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
-        ResultType: 'entity_object',
-      },
-      user,
-    ),
-    rv.RunView<MJInboxAccountEntity>(
-      {
-        EntityName: 'MJ: Inbox Accounts',
-        ExtraFilter: `AccountScope = 'Org Shared' AND IsActive = 1`,
-        ResultType: 'entity_object',
-      },
-      systemUser,
-    ),
-  ]);
+  return AgentExecutionContext.Instance.RunWithoutAgent(async () => {
+    const rv = RunView.FromMetadataProvider(provider);
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
+    const [ownRes, sharedRes] = await Promise.all([
+      rv.RunView<MJInboxAccountEntity>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
+          ResultType: 'entity_object',
+        },
+        user,
+      ),
+      rv.RunView<MJInboxAccountEntity>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: `AccountScope = 'Org Shared' AND IsActive = 1`,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      ),
+    ]);
 
-  const byId = new UUIDMap<MJInboxAccountEntity>();
-  if (ownRes.Success) {
-    for (const acct of ownRes.Results) {
-      if (acct.ID && acct.IsActive !== false) {
-        if (acct.AccountScope === 'Org Shared' && !canUserAccessInboxAccount(user, acct)) {
-          continue;
+    const byId = new UUIDMap<MJInboxAccountEntity>();
+    if (ownRes.Success) {
+      for (const acct of ownRes.Results) {
+        if (acct.ID && acct.IsActive !== false) {
+          if (acct.AccountScope === 'Org Shared' && !canUserAccessInboxAccount(user, acct)) {
+            continue;
+          }
+          byId.Set(acct.ID, acct);
         }
-        byId.Set(acct.ID, acct);
       }
     }
-  }
-  if (sharedRes.Success) {
-    for (const acct of sharedRes.Results) {
-      if (acct.ID && acct.IsActive !== false && canUserAccessInboxAccount(user, acct) && !byId.Has(acct.ID)) {
-        byId.Set(acct.ID, acct);
+    if (sharedRes.Success) {
+      for (const acct of sharedRes.Results) {
+        if (acct.ID && acct.IsActive !== false && canUserAccessInboxAccount(user, acct) && !byId.Has(acct.ID)) {
+          byId.Set(acct.ID, acct);
+        }
       }
     }
-  }
 
-  return ResolveAgentAccessibleInboxAccountsFromList(provider, user, agentId, [...byId.Values()]);
+    return ResolveAgentAccessibleInboxAccountsFromList(provider, user, agentId, [...byId.Values()]);
+  });
 }
 
 function canUserAccessInboxAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
@@ -8461,21 +8465,28 @@ export class InboxService {
     | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
     | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity | null }
   > {
-    const access = await this.LoadAccessibleThread(provider, user, threadId, bypassCache);
-    if (!access) {
-      return { Status: 'not_found' };
-    }
-    const account = await this.loadAccount(provider, user, access.Thread.AccountID);
-    if (trustedAgentId && trustedAgentId.trim()) {
-      if (!account) {
+    try {
+      const access = await this.LoadAccessibleThread(provider, user, threadId, bypassCache);
+      if (!access) {
         return { Status: 'not_found' };
       }
-      const gate = await EvaluateSingleInboxAccountBinding(provider, user, account, trustedAgentId);
-      if (gate.Allowed === false) {
-        return { Status: 'not_bound', Denial: gate.Denial };
+      const account = await this.loadAccount(provider, user, access.Thread.AccountID);
+      if (trustedAgentId && trustedAgentId.trim()) {
+        if (!account) {
+          return { Status: 'not_found' };
+        }
+        const gate = await EvaluateSingleInboxAccountBinding(provider, user, account, trustedAgentId);
+        if (gate.Allowed === false) {
+          return { Status: 'not_bound', Denial: gate.Denial };
+        }
       }
+      return { Status: 'ok', Thread: access.Thread, IsSharedGrant: access.IsSharedGrant, Account: account };
+    } catch (err) {
+      if (err instanceof AgentInboxBindingError) {
+        return { Status: 'not_bound', Denial: err.Denial };
+      }
+      throw err;
     }
-    return { Status: 'ok', Thread: access.Thread, IsSharedGrant: access.IsSharedGrant, Account: account };
   }
 
   private async evaluateAgentListScope(
@@ -8492,33 +8503,40 @@ export class InboxService {
     if (!normalizedAgent) {
       return { Status: 'ok', AllowedAccountIDs: null };
     }
-    const resolved = await ResolveAgentAccessibleInboxAccounts(provider, user, normalizedAgent);
-    if (requestedAccountId) {
-      const unboundMatch: UnboundInboxAccountHint | undefined = resolved.UnboundConnectedAccounts.find((h) =>
-        UUIDsEqual(h.AccountID, requestedAccountId),
-      );
-      if (unboundMatch) {
-        return { Status: 'not_bound', Denial: BuildAgentBindingDenial(normalizedAgent, [unboundMatch]) };
-      }
-      if (!resolved.AccessibleAccountIDs.Has(requestedAccountId)) {
-        const directAccount = await this.loadAccount(provider, user, requestedAccountId);
-        if (directAccount && directAccount.UserConnectedAccountID) {
-          const gate = await EvaluateSingleInboxAccountBinding(provider, user, directAccount, normalizedAgent);
-          if (gate.Allowed === false) {
-            return { Status: 'not_bound', Denial: gate.Denial };
-          }
+    try {
+      const resolved = await ResolveAgentAccessibleInboxAccounts(provider, user, normalizedAgent);
+      if (requestedAccountId) {
+        const unboundMatch: UnboundInboxAccountHint | undefined = resolved.UnboundConnectedAccounts.find((h) =>
+          UUIDsEqual(h.AccountID, requestedAccountId),
+        );
+        if (unboundMatch) {
+          return { Status: 'not_bound', Denial: BuildAgentBindingDenial(normalizedAgent, [unboundMatch]) };
         }
+        if (!resolved.AccessibleAccountIDs.Has(requestedAccountId)) {
+          const directAccount = await this.loadAccount(provider, user, requestedAccountId);
+          if (directAccount && directAccount.UserConnectedAccountID) {
+            const gate = await EvaluateSingleInboxAccountBinding(provider, user, directAccount, normalizedAgent);
+            if (gate.Allowed === false) {
+              return { Status: 'not_bound', Denial: gate.Denial };
+            }
+          }
+          return { Status: 'empty' };
+        }
+        return { Status: 'ok', AllowedAccountIDs: new UUIDSet([requestedAccountId]) };
+      }
+      if (resolved.FailClosedAllConnectedUnbound && resolved.BindingDenial) {
+        return { Status: 'not_bound', Denial: resolved.BindingDenial };
+      }
+      if (resolved.AccessibleAccountIDs.Size === 0) {
         return { Status: 'empty' };
       }
-      return { Status: 'ok', AllowedAccountIDs: new UUIDSet([requestedAccountId]) };
+      return { Status: 'ok', AllowedAccountIDs: resolved.AccessibleAccountIDs };
+    } catch (err) {
+      if (err instanceof AgentInboxBindingError) {
+        return { Status: 'not_bound', Denial: err.Denial };
+      }
+      throw err;
     }
-    if (resolved.FailClosedAllConnectedUnbound && resolved.BindingDenial) {
-      return { Status: 'not_bound', Denial: resolved.BindingDenial };
-    }
-    if (resolved.AccessibleAccountIDs.Size === 0) {
-      return { Status: 'empty' };
-    }
-    return { Status: 'ok', AllowedAccountIDs: resolved.AccessibleAccountIDs };
   }
 
   private async verifyAndFilterLinksForCaller(

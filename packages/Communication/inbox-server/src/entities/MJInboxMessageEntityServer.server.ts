@@ -1,6 +1,7 @@
 import {
   BaseEntity,
   BaseEntityResult,
+  CompositeKey,
   EntityField,
   RunView,
   ValidationErrorInfo,
@@ -22,6 +23,10 @@ import {
   IsAllowedDirectCreateProviderMessageId,
   IsInboxServerWriteAuthorized,
 } from './inbox-server-scope.js';
+import {
+  EnforceAgentInboxDirectLoad,
+  EnforceAgentInboxDirectWrite,
+} from './inbox-agent-binding-entity-guard.js';
 
 /**
  * Send-control, identity, sender, timestamp, and audit fields that direct client/agent CRUD
@@ -118,6 +123,23 @@ const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender'])
  */
 @RegisterClass(BaseEntity, 'MJ: Inbox Messages')
 export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
+  public override async Load(
+    ID: string,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Inbox Messages' has single primary key ID
+    return this.InnerLoad(key, EntityRelationshipsToLoad);
+  }
+
+  public override async InnerLoad(
+    compositeKey: CompositeKey,
+    EntityRelationshipsToLoad?: string[],
+  ): Promise<boolean> {
+    return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Messages', () =>
+      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+    );
+  }
+
   public override Validate(): ValidationResult {
     const result = super.Validate();
     const violation = this.checkSendControlIntegrity();
@@ -129,6 +151,7 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
   }
 
   public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Messages');
     const violation = this.checkSendControlIntegrity();
     if (violation) {
       this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
@@ -149,6 +172,7 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
   }
 
   public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+    await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Messages');
     if (!IsInboxServerWriteAuthorized('MJ: Inbox Messages', this.ContextCurrentUser)) {
       const { StoredOutboxState, StoredIsDraft, IsEditableDraft } = this.resolveStoredDraftState();
       if (!IsEditableDraft) {

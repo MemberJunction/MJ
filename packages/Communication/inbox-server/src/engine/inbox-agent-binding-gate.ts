@@ -129,8 +129,22 @@ const DRIVER_PROVIDER_FALLBACK: Readonly<
 
 const DRIVER_ACCEPTED_SCOPE_SUBSETS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   outlookgraph: ['mail.read', 'mail.readwrite', 'mail.send', 'calendars.read', 'calendars.readwrite'],
-  sharedmailbox: ['mail.read', 'mail.readwrite', 'mail.send'],
-  teamsdelegatedchat: ['chat.read', 'chatmessage.send', 'channelmessage.read.all', 'team.readbasic.all'],
+  sharedmailbox: [
+    'mail.read',
+    'mail.readwrite',
+    'mail.send',
+    'mail.read.shared',
+    'mail.readwrite.shared',
+    'mail.send.shared',
+  ],
+  teamsdelegatedchat: [
+    'chat.read',
+    'chat.readwrite',
+    'chatmessage.send',
+    'channelmessage.read.all',
+    'channelmessage.send',
+    'team.readbasic.all',
+  ],
   gmail: [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.modify',
