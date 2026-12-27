@@ -1,3 +1,5 @@
+import { ConfiguredPIIPolicy } from './PIIEgressInterceptor.js';
+import { GetPIIAudit } from './PIIPromptMessages.js';
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
 import { ChatResult, ChatMessageRole, ChatMessage } from '@memberjunction/ai';
@@ -580,7 +582,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     const streamCbs = task.streamingConfig?.enabled ? task.streamingConfig.callbacks : undefined;
 
     try {
-      const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+      const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
       // Create child prompt run log if parent ID is provided
       if (parentPromptRunId) {
         childPromptRun = await this.createChildPromptRun(task, startTime, parentPromptRunId, executionOrder, omitRunLog);
@@ -629,7 +631,8 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
 
       // Update child prompt run with results (honoring blind-sample redaction, Finding 802)
       if (childPromptRun) {
-        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, params.OmitResultAndMessagesInRunLog === true);
+        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, omitRunLog,
+          params.OmitResultAndMessagesInRunLog ? undefined : GetPIIAudit(modelResult));
       }
 
       return {
@@ -656,7 +659,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
 
       // Update child prompt run with error if it exists (honoring blind-sample redaction, Finding 947)
       if (childPromptRun) {
-        const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+        const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
         childPromptRun.CompletedAt = endTime;
         childPromptRun.ExecutionTimeMS = executionTimeMS;
         childPromptRun.Success = false;
@@ -1117,6 +1120,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     endTime: Date,
     executionTimeMS: number,
     omitResultAndMessagesInRunLog: boolean = false,
+    audit?: ReturnType<typeof GetPIIAudit>,
   ): Promise<void> {
     try {
       promptRun.CompletedAt = endTime;
@@ -1162,6 +1166,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           : `ERROR: ${modelResult.errorMessage}`;
       }
 
+      if (audit) {
+        promptRun.Messages = audit.Messages;
+        promptRun.Result = audit.Result;
+      }
       const saveResult = await promptRun.Save();
       if (!saveResult) {
         LogError(`Failed to update child AIPromptRun with results: ${promptRun.LatestResult?.Message || 'Unknown error'}`);

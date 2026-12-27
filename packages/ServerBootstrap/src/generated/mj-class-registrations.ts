@@ -1576,9 +1576,10 @@ import {
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
 
-// @memberjunction/pii-protection-mj (5 classes)
+// @memberjunction/pii-protection-mj (6 classes)
 import {
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3760,6 +3761,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagUpload,
     AutotagWebsite,
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3837,11 +3839,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
-    LoopAgentType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LoopAgentType,
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
     MeetingControlsChannelServer,
@@ -4041,11 +4043,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIRemoteBrowserProviderEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
-    MJAPIApplicationScopeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
@@ -4245,11 +4247,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTourEntityServer,
     MJTourStepEntityServer,
     MJTourVersionEntityServer,
-    QueryReturnsRowsPredicate,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    QueryReturnsRowsPredicate,
     StartTourForUserAction,
     SuggestToursAction,
     ToursClaimGuestRunsServerOperation,
@@ -4449,11 +4451,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     QRCodeAction,
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
-    ReadRSSFeedAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ReadRSSFeedAction,
     RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -4653,11 +4655,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
-    TestingGetBenchmarkLeaderboardOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
@@ -4696,7 +4698,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2018;
+export const CLASS_REGISTRATIONS_COUNT = 2019;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

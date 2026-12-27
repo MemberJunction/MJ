@@ -54,6 +54,13 @@ export const CREDENTIAL_ENTITY_TYPES: readonly PIIStage1EntityType[] = [
 ];
 
 const STAGE2_ENTITY_SET: ReadonlySet<string> = new Set(STAGE2_SEMANTIC_ENTITY_TYPES);
+const STAGE1_ENTITY_SET: ReadonlySet<string> = new Set(STAGE1_ENTITY_TYPES);
+
+/** Accept canonical built-in names and non-empty custom labels in external policies. */
+export function IsValidPIIEntityType(value: string): value is PIIEntityType {
+    return typeof value === 'string' &&
+        (STAGE1_ENTITY_SET.has(value) || STAGE2_ENTITY_SET.has(value) || /^CUSTOM:\S.*$/.test(value));
+}
 
 /** Registry of built-in policy profiles. */
 export const PII_PROFILE_DEFINITIONS: Readonly<Record<PIIPolicyProfile, PIIProfileDefinition>> = {

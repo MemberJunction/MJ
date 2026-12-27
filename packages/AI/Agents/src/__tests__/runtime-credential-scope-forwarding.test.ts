@@ -144,7 +144,7 @@ interface AgentRunnerInternals {
         userMessage: string,
         contextUser: UserInfo,
         provider?: IMetadataProvider,
-        credentials?: Pick<ExecuteAgentParams, 'configurationId' | 'apiKeys' | 'CredentialScope'>
+        scope?: ExecuteAgentParams
     ): Promise<{ name: string; description: string } | null>;
 }
 
@@ -187,11 +187,17 @@ describe('BaseAgent summarize-range sub-call — runs on the run\'s execution sc
         const runner = new CapturingPromptRunner();
         (agent as unknown as ScopedAgentInternals)._promptRunner = runner;
 
-        const out = await agent.SummaryHost(runtimeOnlyParams()).RunSummaryPrompt('[1] user: hi', 'facts');
+        const params = runtimeOnlyParams();
+        params.piiPolicy = { Mode: 'Redact', ConversationID: 'explicit' };
+        params.conversationId = 'range-scope';
+        params.agent = { ID: AGENT.ID, RedactionModeID: 'mode' } as MJAIAgentEntityExtended;
+        const out = await agent.SummaryHost(params).RunSummaryPrompt('[1] user: hi', 'facts');
 
         expect(out.text).toBe('A short summary.');
         expect(runner.Calls).toHaveLength(1);
         const sent = runner.Calls[0];
+        expect(sent).toMatchObject({ agentId: AGENT.ID, agent: { RedactionModeID: 'mode' },
+            conversationId: 'range-scope', piiPolicy: params.piiPolicy });
         expect(sent.apiKeys).toBe(KEYS);
         expect(sent.configurationId).toBe(CONFIGURATION_ID);
         expect(sent.CredentialScope).toBe('RuntimeOnly');
@@ -256,6 +262,8 @@ describe('AgentRunner conversation naming — runs on the credentials of the run
         const runner = new AgentRunner(PROVIDER) as unknown as AgentRunnerInternals;
 
         const named = await runner.generateConversationName('How did Q3 go?', USER, PROVIDER, {
+            agent: { ID: AGENT.ID, RedactionModeID: 'agent-mode' } as MJAIAgentEntityExtended, conversationMessages: [],
+            piiPolicy: 'Pseudonymize', conversationId: 'new-conversation',
             apiKeys: KEYS,
             configurationId: CONFIGURATION_ID,
             CredentialScope: 'RuntimeOnly',
@@ -264,6 +272,8 @@ describe('AgentRunner conversation naming — runs on the credentials of the run
         expect(named).toEqual({ name: 'Quarterly numbers', description: 'About the quarter' });
         expect(execute).toHaveBeenCalledOnce();
         const sent = execute.mock.calls[0][0];
+        expect(sent).toMatchObject({ agentId: AGENT.ID, agent: { RedactionModeID: 'agent-mode' },
+            piiPolicy: 'Pseudonymize', conversationId: 'new-conversation' });
         expect(sent.apiKeys).toBe(KEYS);
         expect(sent.configurationId).toBe(CONFIGURATION_ID);
         expect(sent.CredentialScope).toBe('RuntimeOnly');

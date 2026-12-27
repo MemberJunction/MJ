@@ -186,6 +186,16 @@ export class PIIProtectionEngine {
         this.operatorRegistry.Register(operator);
     }
 
+    /** Profile used when a call leaves Profile unspecified. */
+    public get DefaultProfile(): PIIPolicyProfile {
+        return this.defaultProfile;
+    }
+
+    /** True only when the configured model can actually extract semantic spans. */
+    public get SupportsStage2SpanExtraction(): boolean {
+        return this.stage2Model?.SupportsSpanExtraction === true && typeof this.stage2Model.ExtractSpans === 'function';
+    }
+
     /** Returns the active `PIIRedactionOperatorRegistry` used by this engine. */
     public GetOperatorRegistry(): PIIRedactionOperatorRegistry {
         return this.operatorRegistry;
@@ -244,10 +254,13 @@ export class PIIProtectionEngine {
 
     /**
      * Batched hybrid Stage-1 + selective Stage-2 detection across multiple texts in a single Stage-2 round-trip.
+     * For blocking decisions, `coverageOnly` avoids reclassifying fully protected values in AmbiguousOnly mode.
+     * Mandatory semantic extraction and verification of uncovered candidates still run.
      */
     public async DetectBatch(
         texts: readonly string[],
-        options?: PIIDetectOptions | readonly PIIDetectOptions[]
+        options?: PIIDetectOptions | readonly PIIDetectOptions[],
+        coverageOnly = false
     ): Promise<PIIDetectResult[]> {
         if (texts.length === 0) {
             return [];
@@ -258,7 +271,7 @@ export class PIIProtectionEngine {
             return this.runStage1OnText(text, policy, policy.Stage2Mode !== 'Off');
         });
 
-        const verificationTickets = this.collectVerificationTickets(docs);
+        const verificationTickets = this.collectVerificationTickets(docs, coverageOnly);
         const { RequiredDocIndices, ExtractDocIndices } = this.collectExtractDocPlan(docs);
         const verifyRequired = verificationTickets.length > 0;
         const extractRequired = RequiredDocIndices.length > 0;
@@ -739,7 +752,7 @@ export class PIIProtectionEngine {
         return false;
     }
 
-    private collectVerificationTickets(docs: readonly Stage1DocState[]): VerificationTicket[] {
+    private collectVerificationTickets(docs: readonly Stage1DocState[], coverageOnly: boolean): VerificationTicket[] {
         const tickets: VerificationTicket[] = [];
         let candidateIndex = 0;
 
@@ -781,6 +794,13 @@ export class PIIProtectionEngine {
                 if (this.isShadowedByAcceptedExemptSpan(span, acceptedExempt, maxAcceptedLen)) {
                     continue;
                 }
+                // A confirmed EIN and a possible SSN can cover the exact same digits. For blocking
+                // coverage decisions, resolving a second label on an already-covered span cannot
+                // change a block or leave uncovered text exposed.
+                if (coverageOnly && doc.Policy.Stage2Mode === 'AmbiguousOnly' &&
+                    acceptedExempt.some(accepted => accepted.Start <= span.Start && accepted.End >= span.End)) {
+                    continue;
+                }
                 const isAmbiguous = span.Score >= this.ambiguousMinScore && span.Score < threshold;
                 const shouldVerify =
                     doc.Policy.Stage2Mode === 'Always' ? span.Score >= this.ambiguousMinScore : isAmbiguous;
@@ -813,9 +833,7 @@ export class PIIProtectionEngine {
         RequiredDocIndices: number[];
         ExtractDocIndices: number[];
     } {
-        const canExtract = Boolean(
-            this.stage2Model?.SupportsSpanExtraction && typeof this.stage2Model.ExtractSpans === 'function'
-        );
+        const canExtract = this.SupportsStage2SpanExtraction;
         const requiredDocIndices: number[] = [];
         const extractDocIndices: number[] = [];
 
@@ -931,11 +949,10 @@ export class PIIProtectionEngine {
             return 'No Stage-2 decision model is configured';
         }
         const canVerify = Boolean(model.SupportsCandidateVerification && typeof model.VerifyCandidates === 'function');
-        const canExtract = Boolean(model.SupportsSpanExtraction && typeof model.ExtractSpans === 'function');
         if (verifyRequired && !canVerify) {
             return `Stage-2 model '${model.Name}' does not support required candidate verification`;
         }
-        if (extractRequired && !canExtract) {
+        if (extractRequired && !this.SupportsStage2SpanExtraction) {
             return `Stage-2 model '${model.Name}' does not support required span extraction`;
         }
         return null;

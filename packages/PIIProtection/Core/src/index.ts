@@ -23,4 +23,5 @@ export * from './vault/InMemoryPIIVaultStorage.js';
 export * from './vault/PIIVault.js';
 export * from './vault/PIIStreamingRehydrator.js';
 export * from './structured/ScrubStructuredPayload.js';
+export * from './structured/PIIScrubPolicy.js';
 export * from './engine/PIIProtectionEngine.js';

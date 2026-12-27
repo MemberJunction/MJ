@@ -35,6 +35,7 @@ import {
     EncryptedPIIVaultStorage,
     UserSettingsEncryptedVaultStore,
 } from './EncryptedPIIVaultStorage.js';
+import { LoadMJPIIEgressService } from './MJPIIEgressService.js';
 import { DEFAULT_ALLOWED_TRUST_TIERS } from './MJPIIPolicyResolver.js';
 import {
     DEFAULT_VAULT_SWEEP_INTERVAL_MS,
@@ -142,6 +143,7 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
 
     /** Invoked automatically by `StartupManager` during server bootstrap. */
     public async HandleStartup(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        LoadMJPIIEgressService();
         this.ConfigureStage2Model(contextUser, provider);
         await this.ConfigureVaultStorage(contextUser, provider);
     }

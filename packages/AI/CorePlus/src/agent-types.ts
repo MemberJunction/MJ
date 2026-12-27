@@ -43,7 +43,7 @@ import { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
 import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 import { MJAIAgentEntityExtended } from './MJAIAgentEntityExtended';
 import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
-import { MediaModality } from './prompt.types';
+import { type AIPromptParams, MediaModality } from './prompt.types.js';
 import type { AgentHelperPluginEntry } from './agent-instantiation';
 
 /**
@@ -2003,6 +2003,12 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * record and gates the compaction/retrieval features.
      */
     conversationId?: string;
+
+    /** Explicit override shared by action result scrubbing and the prompt runner. */
+    piiPolicy?: AIPromptParams['piiPolicy'];
+
+    /** Vault scope inherited by delegated runs. Unlike conversationId this grants no history or artifact access. */
+    PIIConversationID?: string;
 
     /**
      * Optional history floor for a conversation run: the first moment of the conversation

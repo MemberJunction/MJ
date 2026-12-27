@@ -17,11 +17,12 @@ import { CSVGenerator } from '../generators/CSVGenerator.js';
 import { MermaidGenerator } from '../generators/MermaidGenerator.js';
 import { ErdClusterer, ErdClusterPlan } from '../generators/ErdClusterer.js';
 import { ErdClusterGenerator } from '../generators/ErdClusterGenerator.js';
-import { ERD_DEFAULTS, ErdColumnMode, ErdConfig, ErdMode } from '../types/config.js';
+import { ERD_DEFAULTS, ErdColumnMode, ErdConfig, ErdMode, type DBAutoDocConfig } from '../types/config.js';
 import { AdditionalSchemaInfoGenerator } from '../generators/AdditionalSchemaInfoGenerator.js';
 import { DataQualityReportGenerator } from '../generators/DataQualityReportGenerator.js';
 import { ResolveDataQualityConfig } from '../quality/DataQualityConfig.js';
 import { PluginManager } from '../plugins/PluginManager.js';
+import { BUILT_IN_PLUGINS } from '../plugins/builtins.js';
 import type { AutoDocExporter, AutoDocExporterOptions, AutoDocPluginConfigEntry } from '../plugins/types.js';
 import type { DatabaseDocumentation } from '../types/state.js';
 // DatabaseConnection is lazy-imported only when --apply is used (requires DB credentials)
@@ -108,7 +109,7 @@ export default class Export extends Command {
       // Determine state file path
       let stateFilePath: string;
       let outputDir: string;
-      let config: any = null;
+      let config: DBAutoDocConfig | null = null;
 
       if (flags['state-file']) {
         // Direct state file mode - no config needed
@@ -140,7 +141,12 @@ export default class Export extends Command {
       await fs.mkdir(outputDir, { recursive: true });
 
       // Plugin-contributed formats (--format / --list-formats)
-      const exporters = await this.loadPluginExporters(config?.plugins);
+      // --state-file has no config. Restore built-in export formats from saved results,
+      // without loading modules named by the state or running analysis hooks.
+      const entries = config ? config.plugins : BUILT_IN_PLUGINS
+        .filter(plugin => state.plugins?.[plugin.Name]?.Data)
+        .map(({ Name }) => ({ Name }));
+      const exporters = await this.loadPluginExporters(entries);
       if (flags['list-formats']) {
         this.listFormats(exporters);
         return;

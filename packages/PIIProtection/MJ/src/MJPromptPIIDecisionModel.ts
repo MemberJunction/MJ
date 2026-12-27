@@ -1178,6 +1178,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         promptParams.templateAutoescape = false;
         // Never persist raw input text, candidate snippets, or extracted PII spans into MJ: AI Prompt Runs (F-2).
         promptParams.OmitResultAndMessagesInRunLog = true;
+        promptParams.piiPolicy = 'Off';
         promptParams.additionalParameters = {
             [PII_SKIP_EGRESS_PARAM_KEY]: true,
             ...(allowedRoutes.length > 0 ? { [PII_ALLOWED_ROUTES_PARAM_KEY]: allowedRoutes } : {}),
