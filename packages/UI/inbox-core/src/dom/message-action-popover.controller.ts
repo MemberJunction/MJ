@@ -103,6 +103,7 @@ export class MJInboxMessageActionPopoverController {
     const offer = this.activeOffer;
 
     const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop mj-inbox-action-popover-backdrop');
+    backdrop.dataset['open'] = 'true';
     backdrop.dataset['testid'] = 'inbox-message-action-popover-backdrop';
     this.listeners.Add(backdrop, 'click', (evt) => {
       if (evt.target === backdrop) {

@@ -362,6 +362,9 @@ describe('Axis 5 Inbox UI: Suggested Actions Rail, Message Dropdown & Generic In
 
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-suggested-action-log-comm:person-henri"]')!.click();
 
+    const backdrop = host.querySelector('[data-testid="inbox-message-action-popover-backdrop"]');
+    expect(backdrop?.getAttribute('data-open')).toBe('true');
+
     const popover = host.querySelector('[data-testid="inbox-message-action-popover"]');
     expect(popover).toBeTruthy();
 
