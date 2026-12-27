@@ -946,6 +946,93 @@ describe('Issue #6711: AgentParallelSubAgentHelper Chat routing (unit)', () => {
 
         expect(nextStep.step).toBe('Failed');
     });
+
+    it('keeps the parent alive when one parallel sibling has an active in-cap Consult and another sibling finishes with terminateAfter: true', async () => {
+        const { helper, ctx, params, alpha, beta, validateChatSpy, raiseFeedbackRequest } =
+            buildIsolatedHelperContext({
+                chatHandlingOption: 'Consult',
+                depth: 0,
+                maxSubAgentConsultRounds: 2,
+            });
+
+        ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) => {
+            if (req.name === 'ChildAlpha') {
+                return makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000141',
+                    agentId: alpha.ID,
+                    agentName: alpha.Name,
+                    message: 'Which template should I use?',
+                });
+            }
+            return makeSubAgentSuccessResult({
+                runId: 'bbbbbbbb-2222-4000-8000-000000000142',
+                agentId: beta.ID,
+                agentName: beta.Name,
+                payload: { betaDone: true },
+            });
+        });
+
+        const nextStep = await helper.ExecuteParallelSubAgents(
+            ctx,
+            params,
+            [
+                { name: 'ChildAlpha', message: 'Draft doc', terminateAfter: true },
+                { name: 'ChildBeta', message: 'Run checks', terminateAfter: true },
+            ],
+            { step: 'Sub-Agent', terminate: false, newPayload: {} }
+        );
+
+        expect(validateChatSpy).not.toHaveBeenCalled();
+        expect(raiseFeedbackRequest).not.toHaveBeenCalled();
+        expect(nextStep.step).toBe('Retry');
+        expect(nextStep.terminate).toBe(false);
+    });
+
+    it('preserves actionableCommands and automaticCommands across multiple parallel Chat siblings', async () => {
+        const { helper, ctx, params, alpha, beta, raiseFeedbackRequest } = buildIsolatedHelperContext({
+            chatHandlingOption: null,
+            depth: 0,
+        });
+
+        ctx.Hooks.ExecuteSubAgent = vi.fn(async (_p, req) => {
+            if (req.name === 'ChildAlpha') {
+                return {
+                    ...makeSubAgentChatResult({
+                        runId: 'bbbbbbbb-2222-4000-8000-000000000151',
+                        agentId: alpha.ID,
+                        agentName: alpha.Name,
+                        message: 'Confirm alpha?',
+                    }),
+                    actionableCommands: [{ type: 'open:url', label: 'Open Alpha', url: 'https://example.com/a' }],
+                };
+            }
+            return {
+                ...makeSubAgentChatResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000152',
+                    agentId: beta.ID,
+                    agentName: beta.Name,
+                    message: 'Confirm beta?',
+                }),
+                actionableCommands: [{ type: 'open:url', label: 'Open Beta', url: 'https://example.com/b' }],
+                automaticCommands: [{ type: 'notification', message: 'Beta ready' }],
+            };
+        });
+
+        const nextStep = await helper.ExecuteParallelSubAgents(
+            ctx,
+            params,
+            [
+                { name: 'ChildAlpha', message: 'Check alpha', terminateAfter: true },
+                { name: 'ChildBeta', message: 'Check beta', terminateAfter: true },
+            ],
+            { step: 'Sub-Agent', terminate: false, newPayload: {} }
+        );
+
+        expect(raiseFeedbackRequest).toHaveBeenCalledTimes(1);
+        expect(nextStep.step).toBe('Chat');
+        expect(nextStep.actionableCommands).toHaveLength(2);
+        expect(nextStep.automaticCommands).toHaveLength(1);
+    });
 });
 
 // ============================================================================
@@ -1230,5 +1317,51 @@ describe('Issue #6711: Parallel sub-agent Chat handling in BaseAgent.Execute() l
             round: 2,
             question: 'Need human decision (round 2)?',
         });
+    });
+
+    it('relationship-level Consult over-cap escalation propagates Chat + RaiseFeedbackRequest even when parent ChatHandlingOption is Failed', async () => {
+        harness.agent.ChatHandlingOption = 'Failed';
+        harness.agent.MaxSubAgentConsultRounds = 1;
+        const { subAgent: related } = registerRelatedSubAgent({}, { ChatHandlingOption: 'Consult' });
+
+        let subCall = 0;
+        harness.executeSubAgentHandler = async () => {
+            subCall += 1;
+            return makeSubAgentChatResult({
+                runId: `cccccccc-2222-4000-8000-00000000022${subCall}`,
+                agentId: related.ID,
+                agentName: related.Name,
+                message: `Related consult question (round ${subCall})?`,
+            });
+        };
+
+        const { agent, runner, flushSteps } = makeAgent([
+            (_p, idx) =>
+                llmEnvelope({
+                    taskComplete: false,
+                    message: `Related parallel consult turn ${idx + 1}`,
+                    nextStep: {
+                        type: 'Sub-Agent',
+                        subAgents: [
+                            {
+                                name: 'RelatedGamma',
+                                message: `Try ${idx + 1}`,
+                                terminateAfter: true,
+                            },
+                        ],
+                    },
+                }),
+        ]);
+
+        const result = await agent.Execute(makeParams({ payload: {} }));
+        await flushSteps();
+
+        expect(runner.Calls).toHaveLength(2);
+        expect(result.success).toBe(true);
+        expect(result.agentRun.Status).toBe('AwaitingFeedback');
+        expect(result.agentRun.FinalStep).toBe('Chat');
+        expect(result.agentRun.Message).toBe('Related consult question (round 2)?');
+        expect(harness.requests).toHaveLength(1);
+        expect(harness.requests[0].IsSaved).toBe(true);
     });
 });

@@ -719,9 +719,12 @@ export class AgentParallelSubAgentHelper {
             return chatOutcome;
         }
 
-        const shouldTerminateParent = allExecutions.some(
-            (e) => e.request.terminateAfter === true && !e.consult && e.ValidatedChatStep?.step !== 'Retry'
-        );
+        const hasActiveConsult = allExecutions.some((e) => Boolean(e.consult));
+        const shouldTerminateParent =
+            !hasActiveConsult &&
+            allExecutions.some(
+                (e) => e.request.terminateAfter === true && e.ValidatedChatStep?.step !== 'Retry'
+            );
         const subAgentNames = allExecutions.map((e) => e.request.name).join(', ');
         return {
             step: anyFailure ? 'Failed' : shouldTerminateParent ? 'Success' : 'Retry',
@@ -847,10 +850,14 @@ export class AgentParallelSubAgentHelper {
                 .filter((msg): msg is string => Boolean(msg && msg.trim()))
                 .join('\n\n') || undefined;
         const firstResponseForm = chatEntries.find((entry) => entry.validatedStep.responseForm)?.validatedStep.responseForm;
+        const combinedActionable = chatEntries.flatMap((entry) => entry.validatedStep.actionableCommands ?? []);
+        const combinedAutomatic = chatEntries.flatMap((entry) => entry.validatedStep.automaticCommands ?? []);
         return {
             ...primary,
             message: combinedMessage,
             responseForm: firstResponseForm,
+            actionableCommands: combinedActionable.length > 0 ? combinedActionable : undefined,
+            automaticCommands: combinedAutomatic.length > 0 ? combinedAutomatic : undefined,
             newPayload: mergedPayload,
             previousPayload: previousDecision.newPayload,
         };
