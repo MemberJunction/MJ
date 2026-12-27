@@ -14,7 +14,7 @@
  * - **Agent run linkage** links all prompt runs to a parent agent run
  */
 
-import { LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { LogError, LogStatus, LogWarning, Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams, MJAIPromptEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
@@ -50,9 +50,14 @@ import {
 } from '@memberjunction/computer-use';
 import type { JsonSchemaType, AuthMethod, ComputerUseTrace } from '@memberjunction/computer-use';
 
-import { MJRunComputerUseParams, MJDomainAuthBinding, ActionRef, PromptEntityRef } from '../types/mj-params.js';
+import { MJRunComputerUseParams, MJDomainAuthBinding, ActionRef, PromptEntityRef, type PromptGeneration, type PromptModelOverride } from '../types/mj-params.js';
 import { AgentRunStepTracker } from './agent-run-step-tracker.js';
-import { ResolveLogprobLLM, type ResolvedLogprobLLM } from './logprob-llm-resolver.js';
+import { FindActiveMJModelByName, ResolveLogprobLLM, type ResolvedLogprobLLM } from './logprob-llm-resolver.js';
+
+interface PromptSettings {
+    generation?: PromptGeneration;
+    override?: AIPromptParams['override'];
+}
 
 /**
  * Default stored-prompt name the goal loop's controller uses when the caller pins neither a prompt nor a
@@ -179,9 +184,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private judgePromptEntity: MJAIPromptEntityExtended | undefined;
     private healPromptEntity: MJAIPromptEntityExtended | undefined;
 
-    /** Per-test controller generation overrides, populated in Run(). */
-    private controllerGeneration?: { temperature?: number; effortLevel?: number };
-    private judgeGeneration?: { temperature?: number; effortLevel?: number };
+    private controllerSettings: PromptSettings = {};
+    private judgeSettings: PromptSettings = {};
+    private healSettings: PromptSettings = {};
 
     constructor() {
         super();
@@ -212,6 +217,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         this.agentRunId = params.AgentRunId;
         this.executedPromptRuns = runCostBucket;
         this.CaptureRunCredentials(params);
+        await this.configurePrompts(params);
         // Resolve the heal-disambiguation prompt (non-throwing; absent ⇒ deterministic-only heal).
         if (!this.healPromptEntity) {
             this.healPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_HEAL_PROMPT_NAME);
@@ -252,8 +258,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         this.agentRunId = runParams.AgentRunId;
         this.executedPromptRuns = runCostBucket;
         this.CaptureRunCredentials(runParams);
-        this.controllerGeneration = runParams.ControllerGeneration;   // per-test determinism knobs
-        this.judgeGeneration = runParams.JudgeGeneration;
+        await this.configurePrompts(runParams);
         this.lastPromptRunId = undefined;
         this.lastJudgePromptRunId = undefined;
 
@@ -379,7 +384,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 previousStepSummary: request.PreviousStepSummary,
                 applicationContext: request.ApplicationContext,
                 checkpoints: request.Checkpoints,
-            }, request.Signal, this.controllerGeneration);
+            }, request.Signal, this.controllerSettings);
 
             if (!result.success) {
                 this.logError(`AIPromptRunner failed: ${result.errorMessage ?? 'unknown error'}`);
@@ -434,7 +439,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 diagnostics: request.Diagnostics,
                 validationCriteria: request.ValidationCriteria,
                 applicationContext: request.ApplicationContext,
-            }, request.Signal, this.judgeGeneration);
+            }, request.Signal, this.judgeSettings);
 
             if (!result.success) {
                 const response = new JudgePromptResponse();
@@ -503,7 +508,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     name: e.Name,
                     selector: e.Selector,
                 })),
-            }, request.signal);
+            }, request.signal, this.healSettings);
             if (!result.success) {
                 this.logError(`Heal prompt failed: ${result.errorMessage ?? 'unknown error'}`);
                 return { confidence: 0 };
@@ -582,6 +587,60 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     // PROMPT RESOLUTION
     // ═══════════════════════════════════════════════════════════
 
+    /** Replace all settings on each invocation so a replay cannot inherit a previous run's overrides. */
+    private async configurePrompts(params: MJRunComputerUseParams): Promise<void> {
+        this.controllerSettings = { generation: params.ControllerGeneration };
+        this.judgeSettings = { generation: params.JudgeGeneration };
+        this.healSettings = {};
+        if (!params.ControllerPromptModelOverride && !params.JudgePromptModelOverride && !params.HealPromptModelOverride) {
+            return;
+        }
+
+        const warn = (message: string) => params.LogCallback ? params.LogCallback('warn', message) : LogWarning(message);
+        try {
+            await AIEngine.Instance.Config(false, this.contextUser);
+            // Resolve all three before applying any so a catalog error cannot leave partial overrides.
+            const controller = this.resolveModelOverride(params.ControllerPromptModelOverride, warn);
+            const judge = this.resolveModelOverride(params.JudgePromptModelOverride, warn);
+            const heal = this.resolveModelOverride(params.HealPromptModelOverride, warn);
+            this.controllerSettings.override = controller;
+            this.judgeSettings.override = judge;
+            this.healSettings.override = heal;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            warn(`Could not resolve computer use model overrides. Using stored prompt defaults. ${message}`);
+        }
+    }
+
+    private resolveModelOverride(request: PromptModelOverride | undefined, warn: (message: string) => void): AIPromptParams['override'] {
+        if (!request) {
+            return undefined;
+        }
+        const engine = AIEngine.Instance;
+        const model = FindActiveMJModelByName(engine.Models, request.Model);
+        if (!model) {
+            warn(`Active AI model "${request.Model}" not found. Using the prompt default.`);
+            return undefined;
+        }
+        const vendor = request.Vendor?.trim().toLowerCase();
+        if (!vendor) {
+            return { modelId: model.ID };
+        }
+        const activeLinks = engine.ModelVendors.filter(mv => mv.Status === 'Active' && UUIDsEqual(mv.ModelID, model.ID));
+        let match = activeLinks.find(mv => mv.Vendor?.trim().toLowerCase() === vendor);
+        if (!match) {
+            const namedVendor = engine.Vendors.find(v => v.Name.trim().toLowerCase() === vendor);
+            if (namedVendor) {
+                match = activeLinks.find(mv => UUIDsEqual(mv.VendorID, namedVendor.ID));
+            }
+        }
+        if (!match) {
+            warn(`AI vendor "${request.Vendor}" has no active link to "${model.Name}". Using default vendor selection.`);
+            return { modelId: model.ID };
+        }
+        return { modelId: model.ID, vendorId: match.VendorID };
+    }
+
     /**
      * Resolve a PromptEntityRef to a full MJAIPromptEntityExtended.
      *
@@ -631,12 +690,23 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * @returns The prompt entity, or `undefined` when not present in metadata.
      */
     private async resolveDefaultPromptByName(name: string): Promise<MJAIPromptEntityExtended | undefined> {
-        await AIEngine.Instance.Config(false, this.contextUser);
+        if (!await this.tryLoadDefaultCatalog()) return undefined;
         const prompt = AIEngine.Instance.Prompts.find(p => p.Name === name && p.Status === 'Active');
         if (!prompt) {
             this.log(`Default stored prompt "${name}" not found/active in metadata — falling back to auto-selection.`);
         }
         return prompt;
+    }
+
+    /** A persistent catalog outage can also affect the default lookups after an override failed. */
+    private async tryLoadDefaultCatalog(): Promise<boolean> {
+        try {
+            await AIEngine.Instance.Config(false, this.contextUser);
+            return true;
+        } catch (error) {
+            LogWarning(`Could not load computer use prompt defaults. ${error instanceof Error ? error.message : String(error)}`);
+            return false;
+        }
     }
 
     /**
@@ -648,8 +718,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * Returns undefined if no active LLM exists at all.
      */
     private async autoSelectControllerModel(): Promise<ModelConfig | undefined> {
-        // Make sure model metadata is warm (cheap no-op when already loaded).
-        await AIEngine.Instance.Config(false, this.contextUser);
+        if (!await this.tryLoadDefaultCatalog()) return undefined;
 
         // The controller drives the browser from SCREENSHOTS, so it MUST accept image input. Prefer the
         // highest-power LLM that explicitly advertises Image *input* modality; fall back to the plain
@@ -838,7 +907,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
 
     /**
      * Execute a prompt via AIPromptRunner with standard MJ integration.
-     * Shared by both controller and judge prompt execution paths.
+     * Shared by controller, judge and self-heal prompts.
      *
      * Screenshots are extracted from the data object and sent as image
      * content blocks in conversationMessages (not as template variables),
@@ -848,8 +917,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private async executePromptViaRunner(
         promptEntity: MJAIPromptEntityExtended,
         data: Record<string, unknown>,
-        signal?: AbortSignal,
-        generation?: { temperature?: number; effortLevel?: number }
+        signal: AbortSignal | undefined,
+        { generation, override }: PromptSettings
     ) {
         // Extract screenshot fields — these go as image messages, not template data
         const currentScreenshot = data.currentScreenshot as string | undefined;
@@ -864,6 +933,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const conversationMessages = this.buildScreenshotMessages(currentScreenshot, screenshotHistory);
 
         const params = this.BuildPromptParams(promptEntity, templateData);
+        if (override) {
+            params.override = override;
+        }
         if (this.activeOmitRunLog) {
             params.OmitResultAndMessagesInRunLog = true;
         }

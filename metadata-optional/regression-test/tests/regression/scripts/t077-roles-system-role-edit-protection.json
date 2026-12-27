@@ -2,47 +2,149 @@
   "TestId": "6051D3BD-95CA-4A29-AD2B-576A0ABCDD73",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "8fc8c9c2",
-  "RecordedAt": "2026-11-21T13:33:11.635Z",
+  "GoalHash": "baddc122",
+  "RecordedAt": "2026-12-26T23:12:12.910Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to switch to the Admin application. Element [1] is the application switcher ('Switch application \u2014 current: Home') or element [36] is 'Admin' under 'My applications'. Clicking element [36] dire",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I will click 'Not now' to dismiss it before opening the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[23]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
           "BoundingBox": {
-            "XMin": 646,
-            "YMin": 1069,
-            "XMax": 916,
-            "YMax": 1155
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "We are now in Admin -> Identity & Access. Next step is to select the 'Roles' sub-section (element [11] in the left sidebar).",
+      "Instruction": "The welcome modal is dismissed. Now I will open the application switcher dropdown to switch to the Admin application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application launcher is open and 'Admin' is listed at index [33]. I will click it to switch to the Admin application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 1002,
+            "XMax": 492,
+            "YMax": 1081
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "We are now in the Admin application. I will click the 'More navigation items' button ([6]) in the top navigation bar to reveal 'Identity & Access'.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 560,
+            "YMin": 13,
+            "XMax": 677,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown is open and shows 'Identity & Access' at index [7]. I will click it to open the Identity & Access section.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Identity & Access",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 561,
+            "YMin": 60,
+            "XMax": 759,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+      }
+    },
+    {
+      "Instruction": "We are now on the Identity & Access page showing Users. I will click 'Roles' ([14]) in the left navigation to switch to the Roles sub-section.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -51,12 +153,12 @@
         "Target": {
           "Role": "button",
           "Name": "Roles\nDefine roles and assignments",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[3]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 203,
+            "YMin": 272,
             "XMax": 231,
-            "YMax": 256
+            "YMax": 325
           }
         }
       },
@@ -70,7 +172,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Roles sub-section. The custom roles (e.g. Account Director) show green 'CUSTOM' badges and active Edit/Delete icons. Next, click the 'Filters' button (index 19) to filter by System r",
+      "Instruction": "The roles list has loaded (32 of 32 roles). I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' ([99]) and then click the 'System' type filter button ([29]) to verify th",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -78,14 +180,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
-          "Scope": "search:Filter roles",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1148,
-            "YMin": 278,
-            "XMax": 1247,
-            "YMax": 311
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -96,7 +198,7 @@
       }
     },
     {
-      "Instruction": "Clicking the 'System' filter button (index 49) will filter the roles to system roles.",
+      "Instruction": "The roles list has loaded (32 of 32 roles). I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' ([99]) and then click the 'System' type filter button ([29]) to verify th",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -105,78 +207,87 @@
         "Target": {
           "Role": "button",
           "Name": "System",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
-          "Scope": "dialog:Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-role-management[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[2]/button[2]",
+          "Scope": "group:Filter by role type",
           "BoundingBox": {
-            "XMin": 991,
-            "YMin": 378,
-            "XMax": 1060,
-            "YMax": 407
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
-      }
-    },
-    {
-      "Instruction": "We selected System filter. Now 'Developer' system role is shown. The Edit and Delete action buttons are not rendered / disabled for system roles. We need to expand the Developer role card by clicking ",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Filters\n1",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
-          "Scope": "search:Filter roles",
-          "BoundingBox": {
-            "XMin": 1122,
-            "YMin": 278,
-            "XMax": 1247,
-            "YMax": 312
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
-      }
-    },
-    {
-      "Instruction": "We selected System filter. Now 'Developer' system role is shown. The Edit and Delete action buttons are not rendered / disabled for system roles. We need to expand the Developer role card by clicking ",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Toggle details for Developer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]",
-          "Scope": "list:Roles list",
-          "BoundingBox": {
-            "XMin": 293,
-            "YMin": 366,
-            "XMax": 1227,
-            "YMax": 458
+            "XMin": 1100,
+            "YMin": 246,
+            "XMax": 1177,
+            "YMax": 278
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles&type=system"
+      }
+    },
+    {
+      "Instruction": "The System filter is active and shows 1 of 32 roles (Developer, System). Both Edit Developer ([31]) and Delete Developer ([32]) are confirmed disabled. Now I will click 'Expand details for Developer' ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles&type=system",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Expand details for Developer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-role-management[1]/div[1]/section[1]/div[1]/table[1]/tbody[1]/tr[1]/td[6]/button[1]",
+          "Scope": "table:Roles list",
+          "BoundingBox": {
+            "XMin": 1213,
+            "YMin": 361,
+            "XMax": 1241,
+            "YMax": 389
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles&type=system"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?roleId={uuid}&section=roles&type=system"
+      }
+    },
+    {
+      "Instruction": "The details row for the Developer system role is now open and displays Users (2), SQL Role (cdp_Developer), Directory ID (Test), Created (4/3/23, 5:04 PM), and Updated (3/23/24, 8:53 PM), while Edit a",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?roleId={uuid}&section=roles&type=system",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Custom",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-role-management[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[2]/button[3]",
+          "Scope": "group:Filter by role type",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 246,
+            "XMax": 1255,
+            "YMax": 278
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?roleId={uuid}&section=roles&type=system"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?roleId={uuid}&section=roles&type=custom"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?roleId={uuid}&section=roles&type=custom",
       "Description": "final URL of the passing run"
     }
   ]

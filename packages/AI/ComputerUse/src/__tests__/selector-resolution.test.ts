@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Locator, Page } from 'playwright';
 
-import { ChooseSelectorMatch, ResolveActionLocator, SelectorCandidate } from '../browser/selector-resolution.js';
+import { ChooseSelectorMatch, PlaywrightSelector, ResolveActionLocator, SelectorCandidate } from '../browser/selector-resolution.js';
 
 function candidate(Index: number, Area: number, Visible = true): SelectorCandidate {
     return { Index, Area, Visible };
@@ -148,4 +148,18 @@ describe('resolveActionLocator', () => {
         expect(evaluateAll).toHaveBeenCalledTimes(1);
         expect(nth).toHaveBeenCalledWith(37);
     });
+});
+
+describe('PlaywrightSelector', () => {
+    it('resolves positional SVG nodes while preserving HTML ancestry and sibling ordinals', () => {
+        const recorded = 'xpath=/html/body[1]/mj-erd[1]/svg[1]/g[3]/g[2]';
+        const resolved = "xpath=/html/body[1]/mj-erd[1]/*[local-name()='svg'][1]/*[local-name()='g'][3]/*[local-name()='g'][2]";
+        expect(PlaywrightSelector(recorded)).toBe(resolved);
+        expect(PlaywrightSelector(resolved)).toBe(resolved);
+    });
+
+    it.each(['xpath=/html/body[1]/div[1]', 'xpath=//svg[@id="chart"]/g[1]', 'svg[role="img"] g'])(
+        'keeps ordinary and hand-written selectors intact (%s)', selector => {
+            expect(PlaywrightSelector(selector)).toBe(selector);
+        });
 });

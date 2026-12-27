@@ -145,8 +145,19 @@ describe('isRecordableRun (gate)', () => {
     it('accepts a clean Completed + Done run', () => {
         const step = new StepRecord();
         step.StepNumber = 1;
+        step.InteractiveElements = [element(0, 'button', 'Save', '#save')];
         step.ActionResults = [ok(clickEl(0))];
         expect(IsRecordableRun(completedResult([step])).recordable).toBe(true);
+    });
+
+    it('refuses a click whose index only exists after the action or lacks a selector', () => {
+        const step = new StepRecord();
+        step.ActionResults = [ok(clickEl(0))];
+        step.PostActionInteractiveElements = [element(0, 'button', 'Unrelated', '#other')];
+        expect(IsRecordableRun(completedResult([step])).recordable).toBe(false);
+
+        step.InteractiveElements = [element(0, 'button', 'Save', '')];
+        expect(IsRecordableRun(completedResult([step])).recordable).toBe(false);
     });
 
     it('rejects a non-Completed run', () => {
@@ -193,6 +204,7 @@ describe('isRecordableRun (gate)', () => {
     it('allows Wait/Scroll actions (dropped, not disqualifying)', () => {
         const step = new StepRecord();
         step.StepNumber = 1;
+        step.InteractiveElements = [element(0, 'button', 'Save', '#save')];
         step.ActionResults = [ok(new WaitAction()), ok(clickEl(0))];
         expect(IsRecordableRun(completedResult([step])).recordable).toBe(true);
     });
