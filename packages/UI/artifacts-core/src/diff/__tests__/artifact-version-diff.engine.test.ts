@@ -217,3 +217,34 @@ describe('ArtifactVersionDiffEngine (L0 pure)', () => {
     ]);
   });
 });
+
+it('H15 detects motif, region visual, image, logo variants and master changes', () => {
+  const engine = GetDefaultArtifactVersionDiffEngine();
+  const deck = GetDefaultSlideDeckEngine().CreateDefaultDeck('Q1');
+  const before = JSON.stringify(deck);
+  deck.Slides[0].Visual = { Motif: 'editorial-rule' };
+  deck.Theme = { ...deck.Theme, LogoVariants: { ForLightSurface: '/light.png' } };
+  const diff = engine.ComputeSlidesVisualDiff(before, JSON.stringify(deck));
+  expect(diff.Slides[0].Status).toBe('modified');
+  expect(diff.DeckDeltas.length).toBeGreaterThan(0);
+  const second = JSON.stringify(deck);
+  deck.Master.HeaderText = 'Restricted';
+  const region = deck.Slides[0].Regions[0];
+  region.Visual = { Alignment: 'end' };
+  region.ImageUrl = '/photo.png';
+  region.ImageAlt = 'Boardroom';
+  const updated = engine.ComputeSlidesVisualDiff(second, JSON.stringify(deck));
+  expect(updated.DeckDeltas.some(d => d.NewValue === 'Restricted')).toBe(true);
+  expect(updated.Slides[0].RegionDeltas[0].PropertyDeltas).toHaveLength(3);
+});
+
+it('H15 reports an image-only replacement in both the slide and deck changes', () => {
+  const deck = GetDefaultSlideDeckEngine().CreateDefaultDeck('Q1');
+  deck.Slides[0].Regions[0].Kind = 'image';
+  deck.Slides[0].Regions[0].ImageUrl = '/old.png';
+  const before = JSON.stringify(deck);
+  deck.Slides[0].Regions[0].ImageUrl = '/new.png';
+  const diff = GetDefaultArtifactVersionDiffEngine().ComputeSlidesVisualDiff(before, JSON.stringify(deck));
+  expect(diff.Slides[0].Status).toBe('modified');
+  expect(diff.DeckDeltas.some(delta => delta.NewValue === '/new.png')).toBe(true);
+});

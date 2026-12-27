@@ -1,3 +1,4 @@
+import { GroupPptxRegionContent, PptxProseParagraphs, PptxProseShapeName } from '../slides/slide-pptx-content.js';
 import type { SlideDeckSpec, SlideSpec } from '../slides/slide-deck-engine.js';
 import type {
     OfficeAnchoredCommentItem,
@@ -120,7 +121,7 @@ export class PptxPatchAdapter {
             const origSlideXml = this.readText(entries, slidePath);
             if (!origSlideXml) return;
 
-            const patchedSlideXml = this.patchSingleSlideXml(origSlideXml, slide, idx);
+            const patchedSlideXml = this.patchSingleSlideXml(origSlideXml, slide);
             if (patchedSlideXml !== origSlideXml) {
                 entries.set(slidePath, EncodeUtf8(patchedSlideXml));
                 mutatedParts.add(slidePath);
@@ -177,7 +178,32 @@ export class PptxPatchAdapter {
         };
     }
 
-    private patchSingleSlideXml(origSlideXml: string, slide: SlideSpec, slideIndex: number): string {
+    private semanticText(slide: SlideSpec): Map<string, string> {
+        const targets = new Map<string, string>([
+            ['Title', slide.Title], ['Subtitle', slide.Subtitle ?? ''],
+            ['mj:title', slide.Title], ['mj:subtitle', slide.Subtitle ?? '']
+        ]);
+        for (const region of slide.Regions) {
+            const key = region.RegionID;
+            const metric = region.Kind === 'big-number' && !region.BlockSpec;
+            if (metric) {
+                targets.set(`MetricValue-${key}`, region.BigNumberValue ?? '');
+                targets.set(`MetricLabel-${key}`, region.BigNumberLabel || region.Label);
+                targets.set(`MetricDelta-${key}`, region.BigNumberDelta ?? '');
+            }
+            const groups = GroupPptxRegionContent(region);
+            if (!groups.length) targets.set(metric ? `MetricNarrative-${key}` : `mj:region:${key}`, '');
+            groups.forEach((group, part) => {
+                if (group[0].Type === 'mj-block' || group[0].Type === 'table') return;
+                const { paragraphs } = PptxProseParagraphs(slide, region, group, !part, part === groups.length - 1);
+                const name = metric ? `MetricNarrative-${key}` : PptxProseShapeName(region, part, groups.length);
+                targets.set(name, paragraphs.map(p => p.Runs.map(run => run.Text).join('')).join('\n'));
+            });
+        }
+        return targets;
+    }
+
+    private patchSingleSlideXml(origSlideXml: string, slide: SlideSpec): string {
         let xml = origSlideXml;
         // Update hidden/show attribute cleanly on <p:sld>
         if (typeof slide.Hidden === 'boolean') {
@@ -187,26 +213,29 @@ export class PptxPatchAdapter {
             });
         }
 
-        // Gather text targets: first shape gets title, subsequent text shapes get region text in order
-        const targets: string[] = [slide.Title || `Slide ${slideIndex + 1}`];
-        for (const region of slide.Regions) {
-            if (typeof region.MarkdownContent === 'string' && region.MarkdownContent.trim().length > 0) {
-                targets.push(region.MarkdownContent);
-            }
-        }
-
-        // Surgically patch only <p:sp> shapes containing <p:txBody> while leaving <p:timing>, <p:transition>,
-        // grouped shapes, images, charts, SmartArt, and <a:rPr> formatting untouched!
-        const spTags = this.collectTagSpans(xml, 'p:sp');
-        let targetIdx = 0;
-        const replacements: Array<{ Start: number; End: number; Text: string }> = [];
-
-        for (const span of spTags) {
-            if (targetIdx >= targets.length) break;
+        const targets = this.semanticText(slide);
+        const shapes = this.collectTagSpans(xml, 'p:sp').map(span => {
             const rawSp = xml.slice(span.Start, span.End);
+            const name = ReadOfficeXmlAttr(this.extractFullTag(rawSp, 'p:cNvPr') ?? '', 'name');
+            const placeholder = ReadOfficeXmlAttr(this.extractFullTag(rawSp, 'p:ph') ?? '', 'type');
+            return { span, rawSp, name, placeholder };
+        });
+        const names = new Set(shapes.map(shape => shape.name));
+        // Only external, recognized body placeholders need positional assignment.
+        const fallback = slide.Regions.map(r => `mj:region:${r.RegionID}`).filter(name => targets.has(name) && !names.has(name));
+        const replacements: Array<{ Start: number; End: number; Text: string }> = [];
+        let bodyIndex = 0;
+        for (const { span, rawSp, name, placeholder } of shapes) {
             if (!rawSp.includes('<p:txBody')) continue;
-            const existingText = this.extractAllTextRuns(rawSp);
-            const nextText = targets[targetIdx++];
+            if (/^(?:mj:(?:decor|footer|master):|MJBlock-|InlineBlock-|MJImage-|MasterHeader$|BrandWordmark$|Footer$|SectionOrdinal$|TimelineNode-)/.test(name)) continue;
+            let nextText = targets.get(name);
+            if (nextText === undefined && !name.startsWith('mj:')) {
+                if (placeholder === 'title' || placeholder === 'ctrTitle') nextText = slide.Title;
+                else if (placeholder === 'subTitle') nextText = slide.Subtitle ?? '';
+                else if (placeholder === 'body') nextText = targets.get(fallback[bodyIndex++]);
+            }
+            if (nextText === undefined) continue;
+            const existingText = this.extractAllFullTags(rawSp, 'a:p').map(p => this.extractAllTextRuns(p)).join('\n');
             if (existingText === nextText) continue;
             const patchedSp = this.replaceFirstTextRunPreservingFormatting(rawSp, nextText);
             if (patchedSp !== rawSp) {

@@ -154,6 +154,17 @@ describe('BuildSlideDeckPptx', () => {
     }
   });
 
+  it('keeps one native picture across both export passes', () => {
+    const deck = buildDeck();
+    deck.Slides[0].Regions = [{
+      RegionID: 'photo', Label: 'Photo', MarkdownContent: '', Kind: 'image',
+      ImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }];
+    const xml = slideXml(BuildSlideDeckPptx(deck, noResults).Bytes, 1);
+    expect(xml.match(/<p:pic>/g)).toHaveLength(1);
+    expect(xml).not.toContain('Source:');
+  });
+
   it('skips an inline PNG image with invalid base64 without failing the .pptx export', () => {
     const deck = buildDeck();
     deck.Slides[0] = {
@@ -171,16 +182,18 @@ describe('BuildPrintableSlideDeckHtml', () => {
     const html = BuildPrintableSlideDeckHtml(buildDeck(), noResults, { IncludeSpeakerNotes: true });
     expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
     expect(html).toContain('<title>Board Deck</title>');
-    expect(html).toContain('@page { size: 16in 9in; margin: 0; }');
-    expect(html).toContain('Speaker Notes:');
+    expect(html).toContain('960pt 540pt');
+    expect(html).toContain('mj-slide-scene');
+    expect(html).toContain(buildDeck().Slides[0].SpeakerNotes);
   });
 
-  it('shows the block title and LiveBlockNote for a live block without results, and keeps frozen rows', () => {
+  it('shows the LiveBlockNote and withholds unverified frozen rows and presenter notes by default', () => {
     const html = BuildPrintableSlideDeckHtml(buildDeck(), noResults, { LiveBlockNote: LIVE_NOTE });
     expect(html).toContain('Open Opportunities');
     expect(html).toContain(LIVE_NOTE);
     expect(html).not.toContain('Artifact / Block ID: blk-live-opps');
-    expect(html).toContain('Saved Member Row');
+    expect(html).not.toContain('Saved Member Row');
+    expect(html).not.toContain(buildDeck().Slides[0].SpeakerNotes);
   });
 
   it('handles a frozen block with missing Columns without throwing', () => {
@@ -227,8 +240,15 @@ describe('BuildPrintableSlideDeckHtml', () => {
       EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
     } as unknown as NonNullable<SlideDeckPptxExportOptions['Provider']>;
 
+    deck.Slides[2].Regions[0].MarkdownContent = ':::mj-block\n' + JSON.stringify(restrictedBlock) + '\n:::';
+    const pkg = BuildSlideDeckPptx(deck, noResults, {
+      ContextUser: viewer, Provider: provider, VerifiedBlockIds: new Set([`${deck.Slides[2].SlideID}:frozen:${frozenBlock.BlockID}`])
+    });
+    expect(JSON.stringify(pkg.FrozenDeck)).not.toContain('TOP-SECRET-42');
+    expect(JSON.stringify(pkg.FrozenDeck)).toContain('Saved Member Row');
     const html = BuildPrintableSlideDeckHtml(deck, noResults, {
       ContextUser: viewer,
+      VerifiedBlockIds: new Set([`${deck.Slides[2].SlideID}:frozen:${frozenBlock.BlockID}`]),
       Provider: provider,
     });
 
@@ -259,10 +279,59 @@ describe('BuildPrintableSlideDeckHtml', () => {
 
     const html = BuildPrintableSlideDeckHtml(deck, noResults, {
       ContextUser: viewer,
+      VerifiedBlockIds: new Set([`${deck.Slides[2].SlideID}:frozen:${frozenBlock.BlockID}`]),
       Provider: emptyProvider,
     });
 
-    expect(html).toContain('Frozen snapshot restricted.');
+    expect(html).toContain('Frozen snapshot restricted');
     expect(html).not.toContain('Saved Member Row');
+  });
+});
+
+describe('prepared export decisions', () => {
+  const live: DocumentBlockExecutionResult = {
+    BlockID: liveBlock.BlockID, Kind: liveBlock.Kind, Mode: 'Live', Success: true,
+    Columns: [{ Name: 'Name', DisplayName: 'Opportunity', Type: 'nvarchar' }],
+    Rows: [{ Name: 'HOST_SENTINEL' }], TotalRowCount: 1
+  };
+  const host = { HostArtifactID: 'host', VerifiedSnapshotKeys: new Set<string>() };
+
+  it('H10 binds a fresh live result to the host for both print and native export', () => {
+    const results = new Map([[live.BlockID, live]]);
+    expect(BuildPrintableSlideDeckHtml(buildDeck(), results, host)).toContain('HOST_SENTINEL');
+    const pkg = BuildSlideDeckPptx(buildDeck(), results, host);
+    expect(slideXml(pkg.Bytes, 3)).toContain('HOST_SENTINEL');
+    expect(pkg.FrozenDeck.Slides[2].Regions[0].BlockSpec?.FrozenSnapshot?.Binding?.ArtifactID).toBe('host');
+    expect(host.VerifiedSnapshotKeys.size).toBe(0);
+  });
+
+  it('H10 applies the same host decision to a whiteboard raster exactly once', () => {
+    const deck = buildDeck();
+    const block: DocumentBlockSpec = { BlockID: 'drawing', Kind: 'Artifact', Mode: 'Live', ArtifactID: 'board' };
+    deck.Slides[2].Regions = [blockRegion('drawing', block)];
+    const results = new Map([[block.BlockID, { ...live, ...block, ArtifactType: 'Whiteboard' }]]);
+    const pkg = BuildSlideDeckPptx(deck, results, {
+      ...host, RasterizedImagesByBlockId: new Map([[block.BlockID, new Uint8Array([137,80,78,71,13,10,26,10])]])
+    });
+    expect(slideXml(pkg.Bytes, 3).match(/<p:pic>/g)).toHaveLength(1);
+  });
+
+  it('H16 removes unverified structured and serialized snapshots from FrozenDeck', () => {
+    const deck = buildDeck();
+    deck.Slides[2].Regions[1].MarkdownContent = 'Before\n:::mj-block\n' + JSON.stringify(frozenBlock) + '\n:::\nAfter';
+    const pkg = BuildSlideDeckPptx(deck, noResults);
+    expect(JSON.stringify(pkg.FrozenDeck)).not.toContain('Saved Member Row');
+    expect(pkg.FrozenDeck.Slides[2].Regions[1].MarkdownContent).toContain('After');
+  });
+
+  it('C02 refuses ambiguous live IDs and explicit denials during preparation', () => {
+    const deck = buildDeck();
+    deck.Slides[1].Regions = [blockRegion('live', liveBlock)];
+    const key = `${deck.Slides[2].SlideID}:live:${live.BlockID}`;
+    const results = new Map<string, DocumentBlockExecutionResult>([[live.BlockID, live], [key, {
+      ...live, FrozenMetadata: { FrozenAt: '', FrozenByUserID: '', FrozenByUserName: '', SnapshotVerified: false }
+    }]]);
+    expect(BuildPrintableSlideDeckHtml(deck, results)).not.toContain('HOST_SENTINEL');
+    expect(JSON.stringify(BuildSlideDeckPptx(deck, results).FrozenDeck)).not.toContain('HOST_SENTINEL');
   });
 });

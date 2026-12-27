@@ -22,7 +22,6 @@ import { AIRerankerRunner } from '@memberjunction/ai-reranker';
 import {
   ArtifactJsonValue,
   ArtifactToolArgs,
-  ArtifactToolExecutionContext,
   ArtifactToolResult,
   BaseArtifactToolLibrary,
   GovernedRunArtifactSummary,
@@ -44,6 +43,7 @@ import {
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
 import {
@@ -1095,7 +1095,7 @@ export class ArtifactToolManager {
       const ownerUserId = await this.resolveEntryOwnerUserId(targetEntry);
       // Wrap InvokeTool so any exception inside a handler becomes a structured
       // error result instead of propagating up to the agent loop.
-      const toolContext: ArtifactToolExecutionContext = {
+      const toolContext: SlideDeckToolContext = {
         contextUser: this.contextUser,
         actorUserId: this.contextUser?.ID,
         ownerUserId,
@@ -1106,6 +1106,7 @@ export class ArtifactToolManager {
         agentName: activeAgentNameForCall,
         resolveArtifactId: (idOrAlpha: string) => this.ResolveArtifactUuid(idOrAlpha),
         resolveVersionId: (idOrAlpha: string) => this.ResolveArtifactVersionUuid(idOrAlpha),
+        ResolveChartRefs: (id, version) => this.resolveSlideChartRefs(id, version),
       };
       let result: ArtifactToolResult;
       try {
@@ -3087,6 +3088,19 @@ export class ArtifactToolManager {
     );
   }
 
+  /** Called lazily by the slide tool after validating read access to the target artifact. */
+  private async resolveSlideChartRefs(artifactId: string, versionId?: string | null) {
+    for (const entry of this.artifacts.values()) {
+      if (!UUIDsEqual(entry.artifactId, artifactId) || (versionId && !UUIDsEqual(entry.versionId, versionId))) continue;
+      const source = this.entryToSynthesisSourceInput(entry);
+      return ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts;
+    }
+    // A pinned historical version must not be checked against the current workbook.
+    if (versionId) return undefined;
+    const { source } = await this.loadExternalReadableArtifact(artifactId);
+    return source ? ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts : [];
+  }
+
   private entryToSynthesisSourceInput(entry: ArtifactEntry): ArtifactSynthesisSourceInput {
     return {
       ArtifactID: entry.artifactId || entry.alphaId,
@@ -3391,7 +3405,7 @@ export class ArtifactToolManager {
           RawOutput: rawContentStr,
           FallbackTitle: title,
           AllowedSourceArtifactIds: allowedIds,
-          AvailableChartRefs: availableCharts,
+          AvailableChartRefs: linkChartsAndRanges ? availableCharts : [],
         })
       : ArtifactSynthesisEngine.Instance.BuildDeterministicFallbackSynthesis(
           digests,

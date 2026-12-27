@@ -262,6 +262,9 @@ export interface DocumentBlockSpec {
     CategoryPath?: string;
     /** User-supplied query parameters (`IsServerSet` parameters are stripped automatically). */
     Parameters?: BlockRecord;
+    /** Explicit category and measure roles in projected data. */
+    XColumn?: string;
+    YColumns?: string[];
     /** Chart type when `DisplayMode === 'chart'`. */
     ChartType?: 'bar' | 'line' | 'pie' | 'area';
 
@@ -471,6 +474,8 @@ export type FrozenSnapshotCacheKeySpec = Pick<
     | 'ViewTypeName'
     | 'ViewTypeOverride'
     | 'DisplayState'
+    | 'XColumn'
+    | 'YColumns'
     | 'EmbedDisplayMode'
     | 'QueryID'
     | 'QueryName'
@@ -1210,6 +1215,8 @@ export function BuildFrozenSnapshotCacheKey(
         SpecViewTypeName: spec.ViewTypeName ?? null,
         SpecViewTypeOverride: spec.ViewTypeOverride ?? null,
         SpecDisplayState: spec.DisplayState ?? null,
+        ...(spec.XColumn !== undefined ? { SpecXColumn: spec.XColumn } : {}),
+        ...(spec.YColumns !== undefined ? { SpecYColumns: spec.YColumns } : {}),
         SpecEmbedDisplayMode: spec.EmbedDisplayMode ?? null,
         SpecQueryID: spec.QueryID ? NormalizeUuid(spec.QueryID) : null,
         SpecQueryName: spec.QueryName ?? null,

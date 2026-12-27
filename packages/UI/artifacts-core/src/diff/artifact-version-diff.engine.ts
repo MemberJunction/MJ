@@ -772,6 +772,9 @@ export class ArtifactVersionDiffEngine {
       targetDeck.Master?.FooterText ?? '',
     );
 
+    const branding = this.compareSlideBranding(baseDeck, targetDeck);
+    deckDeltas.push(...branding);
+    const sharedVisualChange = deckDeltas.some(delta => !['Deck Title', 'Subtitle'].includes(delta.Label));
     const baseById = new Map<string, SlideSpec>();
     for (const s of baseDeck.Slides) {
       baseById.set(s.SlideID, s);
@@ -799,7 +802,19 @@ export class ArtifactVersionDiffEngine {
       }
 
       matchedBaseIds.add(baseSlide.SlideID);
-      slideItems.push(this.buildPairedSlideDiff(baseSlide, targetSlide));
+      const visualDeltas: PropertyDeltaItem[] = [];
+      this.pushScalarDelta(visualDeltas, `Slide ${targetSlide.SlideNumber} visual`,
+        JSON.stringify(baseSlide.Visual ?? {}), JSON.stringify(targetSlide.Visual ?? {}));
+      deckDeltas.push(...visualDeltas);
+      const paired = this.buildPairedSlideDiff(baseSlide, targetSlide, sharedVisualChange || visualDeltas.length > 0);
+      for (const region of paired.RegionDeltas) {
+        for (const delta of region.PropertyDeltas) {
+          if (['Region Visual', 'Image URL', 'Image Alt'].includes(delta.Label)) {
+            deckDeltas.push({ ...delta, Label: `Slide ${targetSlide.SlideNumber} · ${region.RegionID} · ${delta.Label}` });
+          }
+        }
+      }
+      slideItems.push(paired);
     }
 
     for (const baseSlide of baseDeck.Slides) {
@@ -1661,7 +1676,29 @@ export class ArtifactVersionDiffEngine {
     };
   }
 
-  private buildPairedSlideDiff(base: SlideSpec, target: SlideSpec): SlideVisualDiffItem {
+  private compareSlideBranding(base: SlideDeckSpec, target: SlideDeckSpec): PropertyDeltaItem[] {
+    const deltas: PropertyDeltaItem[] = [];
+    const masterFields = [
+      'HeaderText', 'OrganizationName', 'ShowSlideNumbers', 'ShowDate', 'LegalFooterText',
+      'LogoUrl', 'BrandKitID', 'BrandKitVersionID',
+    ] as const;
+    for (const field of masterFields) {
+      this.pushScalarDelta(deltas, `Master ${field}`, String(base.Master[field] ?? ''), String(target.Master[field] ?? ''));
+    }
+    for (const surface of ['ForLightSurface', 'ForDarkSurface'] as const) {
+      this.pushScalarDelta(deltas, `Logo ${surface}`, base.Theme.LogoVariants?.[surface] ?? '', target.Theme.LogoVariants?.[surface] ?? '');
+    }
+    const themeFields = [
+      'AccentColor', 'BackgroundColor', 'SurfaceColor', 'TextColor', 'MutedTextColor', 'HeadingFont', 'BodyFont',
+      'LogoAssetID', 'LogoDataUri', 'BrandName', 'BackgroundStyle', 'SecondaryGradientColor', 'CardRadiusPx', 'CardElevation',
+    ] as const;
+    for (const field of themeFields) {
+      this.pushScalarDelta(deltas, `Theme ${field}`, String(base.Theme[field] ?? ''), String(target.Theme[field] ?? ''));
+    }
+    return deltas;
+  }
+
+  private buildPairedSlideDiff(base: SlideSpec, target: SlideSpec, visualChanged: boolean): SlideVisualDiffItem {
     const titleChanged = base.Title.trim() !== target.Title.trim();
     const subChanged = (base.Subtitle ?? '').trim() !== (target.Subtitle ?? '').trim();
     const layoutChanged = base.Layout !== target.Layout;
@@ -1672,7 +1709,7 @@ export class ArtifactVersionDiffEngine {
     const anyRegionChanged = regionDeltas.some((r) => r.Status !== 'unchanged');
 
     const isModified =
-      titleChanged || subChanged || layoutChanged || notesChanged || anyRegionChanged;
+      visualChanged || titleChanged || subChanged || layoutChanged || notesChanged || anyRegionChanged;
 
     return {
       SlideID: target.SlideID,
@@ -1730,6 +1767,10 @@ export class ArtifactVersionDiffEngine {
 
       const propDeltas: PropertyDeltaItem[] = [];
       this.pushScalarDelta(propDeltas, 'Region Kind', br.Kind, tr.Kind);
+      this.pushScalarDelta(propDeltas, 'Region Label', br.Label, tr.Label);
+      this.pushScalarDelta(propDeltas, 'Region Visual', JSON.stringify(br.Visual ?? {}), JSON.stringify(tr.Visual ?? {}));
+      this.pushScalarDelta(propDeltas, 'Image URL', br.ImageUrl ?? '', tr.ImageUrl ?? '');
+      this.pushScalarDelta(propDeltas, 'Image Alt', br.ImageAlt ?? '', tr.ImageAlt ?? '');
       this.pushScalarDelta(propDeltas, 'Metric Value', br.BigNumberValue ?? '', tr.BigNumberValue ?? '');
       this.pushScalarDelta(propDeltas, 'Metric Label', br.BigNumberLabel ?? '', tr.BigNumberLabel ?? '');
       this.pushScalarDelta(propDeltas, 'Metric Delta', br.BigNumberDelta ?? '', tr.BigNumberDelta ?? '');

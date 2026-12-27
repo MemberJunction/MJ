@@ -1,0 +1,286 @@
+import type { SlideDeckSpec, SlideLayoutKind, SlideRegionSpec, SlideSpec } from './slide-deck-engine.js';
+import type { SlideMotif } from './slide-visual-tokens.js';
+
+export const SLIDE_LOGICAL_WIDTH_16_9 = 1280;
+export const SLIDE_LOGICAL_WIDTH_4_3 = 960;
+export const SLIDE_LOGICAL_HEIGHT = 720;
+// Office uses 914400 EMU per inch, CSS uses 96 pixels per inch.
+export const EMU_PER_LOGICAL_PIXEL = 914400 / 96;
+export function LogicalPxToEmu(px: number): number { return Math.round(px * EMU_PER_LOGICAL_PIXEL); }
+export function LogicalPxToHundredthsPt(px: number): number { return Math.round(px * 7200 / 96); }
+
+type Aspect = SlideDeckSpec['AspectRatio'];
+export function GetSlideLogicalPage(aspectRatio: Aspect) {
+    return { Width: aspectRatio === '4:3' ? SLIDE_LOGICAL_WIDTH_4_3 : SLIDE_LOGICAL_WIDTH_16_9, Height: SLIDE_LOGICAL_HEIGHT };
+}
+
+export interface SlideRect { X: number; Y: number; Width: number; Height: number }
+export type SlideRegionTreatment = 'editorial' | 'metric' | 'callout' | 'visual' | 'quote' | 'table';
+export interface SlideRegionPlacement {
+    RegionID: string;
+    Bounds: SlideRect;
+    ContentBounds: SlideRect;
+    FitGroup: string;
+    Treatment: SlideRegionTreatment;
+}
+export type SlideDecorationPrimitive =
+    | { Kind: 'accent-rail' | 'top-ribbon' | 'rule' | 'timeline-track' | 'corner-accent'; Bounds: SlideRect }
+    | { Kind: 'timeline-node'; Bounds: SlideRect; Number: number };
+export interface SlideGeometry {
+    Canvas: SlideRect;
+    Master?: SlideRect;
+    Logo?: SlideRect;
+    Headline?: SlideRect;
+    Subtitle?: SlideRect;
+    Ordinal?: SlideRect;
+    Footer?: SlideRect;
+    VerticalAxis?: SlideRect;
+    HorizontalAxis?: SlideRect;
+    Regions: SlideRegionPlacement[];
+    Decorations: SlideDecorationPrimitive[];
+}
+export interface SlideLayoutContext {
+    Slide: SlideSpec;
+    Frame: SlideGeometry;
+    Body: SlideRect;
+    ScaleX: number;
+    Gap: number;
+    Motif: SlideMotif;
+}
+export type SlideLayoutResolver = (context: SlideLayoutContext) => SlideGeometry;
+
+function rect(x: number, y: number, width: number, height: number): SlideRect {
+    return { X: x, Y: y, Width: width, Height: height };
+}
+function grid(area: SlideRect, count: number, columns: number, gutter: number, rowGap = 24): SlideRect[] {
+    const rows = Math.max(1, Math.ceil(count / columns));
+    const gap = Math.min(gutter, area.Width / (2 * columns));
+    const vertical = Math.min(rowGap, area.Height / (2 * rows));
+    const w = (area.Width - gap * (columns - 1)) / columns;
+    const h = (area.Height - vertical * (rows - 1)) / rows;
+    return Array.from({ length: count }, (_, i) =>
+        rect(area.X + i % columns * (w + gap), area.Y + Math.floor(i / columns) * (h + vertical), w, h));
+}
+function treatment(region: SlideRegionSpec): SlideRegionTreatment {
+    switch (region.Kind) {
+        case 'big-number': return 'metric';
+        case 'mj-block': case 'image': return 'visual';
+        case 'rich-text': return 'editorial';
+        default: return region.Kind;
+    }
+}
+function place(context: SlideLayoutContext, slots: SlideRect[], padding = 0): SlideGeometry {
+    const { Slide: slide, Frame: frame } = context;
+    frame.Regions = slide.Regions.map((region, i) => {
+        const bounds = slots[i];
+        const inset = Math.min(padding, bounds.Height / 4, bounds.Width / 4);
+        return {
+            RegionID: region.RegionID, Bounds: bounds, Treatment: treatment(region),
+            FitGroup: slide.Layout === 'BentoGrid' && !i ? 'hero' : slide.Layout,
+            ContentBounds: rect(bounds.X + inset, bounds.Y + inset, bounds.Width - 2 * inset, bounds.Height - 2 * inset)
+        };
+    });
+    return frame;
+}
+
+function cover(context: SlideLayoutContext): SlideGeometry {
+    const { Frame: frame, Slide: slide, ScaleX: k } = context;
+    const section = slide.Layout === 'SectionHeader';
+    frame.Master = rect(72*k, 56, 1136*k, 48);
+    frame.Logo = rect(72*k, 56, 200*k, 48);
+    frame.Footer = rect(72*k, 668, 1136*k, 28);
+    const extended = slide.Regions.length > 1 || slide.Regions.some(region =>
+        region.Kind !== 'rich-text' || region.BlockSpec || /[|\n]/.test(String(region.MarkdownContent ?? '')));
+    // Reclaim the cover's whitespace when it carries a composition rather than one tagline.
+    // Two 100px frames can each accommodate a three-row table at the 14px legibility floor.
+    if (extended) {
+        if (section) frame.Ordinal = rect(72*k, 114, 180*k, 84);
+        frame.Headline = section ? rect(72*k, 206, 1080*k, 120) : rect(72*k, 126, 1080*k, 186);
+        frame.Subtitle = slide.Subtitle ? rect(76*k, 336, 1080*k, 72) : undefined;
+    } else {
+        if (section) frame.Ordinal = rect(72*k, 156, 180*k, 84);
+        frame.Headline = section ? rect(72*k, 270, 1080*k, 132) : rect(72*k, 208, 1000*k, 186);
+        frame.Subtitle = !slide.Subtitle ? undefined :
+            section ? rect(76*k, 430, 920*k, 80) : rect(76*k, 416, 880*k, 72);
+    }
+    if (context.Motif !== 'minimal') {
+        frame.Decorations.push({ Kind: 'rule', Bounds: rect(76*k, extended ? 420 : 536, (section ? 140 : 96)*k, 5) });
+    }
+    const body = extended ? rect(76*k, 440, 1128*k, 208) : rect(76*k, 564, 960*k, 72);
+    return place(context, grid(body, slide.Regions.length, slide.Regions.length > 2 ? 2 : 1, context.Gap, 8));
+}
+const labeledLayouts: readonly SlideLayoutKind[] = ['Timeline', 'Quadrant', 'Comparison', 'BentoGrid', 'TwoColumn'];
+
+/** Only visible, non-placeholder region headings consume extra space during pagination. */
+export function GetSlideRegionHeading(layout: SlideLayoutKind, region: SlideRegionSpec): string {
+    if (!labeledLayouts.includes(layout) || ['image', 'quote', 'big-number', 'mj-block'].includes(region.Kind)) return '';
+    const label = String(region.Visual?.Role || region.Label || '').trim();
+    if (/^(?:Primary Content|Left Column|Right Column|Region \d+)$/i.test(label)) return '';
+    return /^\s*(?:#{1,6}\s|:::mj-block)/.test(String(region.MarkdownContent ?? '')) ? '' : label;
+}
+
+function editorial(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, ScaleX: k } = context;
+    const area = slide.Layout === 'TitleAndBody' && slide.Regions[0]?.Kind === 'rich-text' &&
+        !String(slide.Regions[0].MarkdownContent ?? '').includes('|') ? { ...body, Width: 1040*k } : body;
+    return place(context, grid(area, slide.Regions.length, 1, 0));
+}
+function columns(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, Gap: gap } = context;
+    if (slide.Layout === 'TwoColumn' && slide.Regions.length === 3 && slide.Regions[2].Kind === 'mj-block') {
+        // A chart added below two columns uses the whole width. Allow the two leads
+        // six prose lines with bullet gaps and leave the lower two fifths for the chart.
+        const top = { ...body, Height: (body.Height - gap) * 0.6 };
+        const bottom = { ...body, Y: body.Y + top.Height + gap, Height: body.Height - top.Height - gap };
+        return place(context, [...grid(top, 2, 2, gap), bottom]);
+    }
+    return place(context, grid(context.Body, context.Slide.Regions.length, 2, context.Gap),
+        context.Slide.Layout === 'Comparison' ? 28 : 0);
+}
+function visual(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, Gap: gap } = context;
+    if (slide.Regions.length < 2) return editorial(context);
+    const width = body.Width - gap;
+    const first = { ...body, Width: width * 0.6 };
+    const second = { ...body, X: body.X + first.Width + gap, Width: width * 0.4 };
+    return place(context, [first, ...grid(second, slide.Regions.length - 1, 1, 0)]);
+}
+function metrics(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, Gap: gap } = context;
+    const n = slide.Regions.length;
+    const compact = context.ScaleX < 1 && n >= 4;
+    const area = compact ? body : { ...body, Y: body.Y + 16, Height: body.Height - 64 };
+    return place(context, grid(area, n, compact ? 2 : Math.max(1, Math.min(n, 4)), gap, 16), compact ? 16 : 24);
+}
+function timeline(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, Gap: gap, Frame: frame } = context;
+    const n = slide.Regions.length;
+    if (!n || n > 4) return columns(context);
+    const slots = grid({ ...body, Y: 330, Height: 302 }, n, n, gap);
+    const centers = slots.map(slot => slot.X + slot.Width / 2);
+    if (n > 1) frame.Decorations.push({ Kind: 'timeline-track', Bounds: rect(centers[0], 276, centers[n - 1] - centers[0], 4) });
+    centers.forEach((x, i) => frame.Decorations.push({ Kind: 'timeline-node', Bounds: rect(x - 22, 256, 44, 44), Number: i + 1 }));
+    return place(context, slots);
+}
+function stacked(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, Slide: slide, Gap: gap } = context;
+    const bento = slide.Layout === 'BentoGrid';
+    const split = bento ? 1 : 2;
+    const bottom = bento ? 216 : 144;
+    const first = { ...body, Height: body.Height - bottom - 24 };
+    const last = { ...body, Y: body.Y + body.Height - bottom, Height: bottom };
+    return place(context, [
+        ...grid(first, split, split, gap),
+        ...grid(last, Math.max(0, slide.Regions.length - split), bento ? 3 : 1, gap)
+    ], 18);
+}
+/** Keep axis names consistent across editable scenes and Office shapes. */
+export function ResolveSlideAxisLabels(slide: SlideSpec): { Vertical: string; Horizontal: string } {
+    const labels = slide.Visual?.AxisLabels;
+    return {
+        Vertical: typeof labels?.Vertical === 'string' && labels.Vertical.trim() || 'Vertical axis',
+        Horizontal: typeof labels?.Horizontal === 'string' && labels.Horizontal.trim() || 'Horizontal axis'
+    };
+}
+
+function matrix(context: SlideLayoutContext): SlideGeometry {
+    const { Body: body, ScaleX: k, Frame: frame } = context;
+    const area = rect(112*k, body.Y, 1104*k, body.Height - 32);
+    frame.VerticalAxis = rect(64*k, area.Y, 40*k, area.Height);
+    frame.HorizontalAxis = rect(area.X, 608, area.Width, 24);
+    return place(context, grid(area, Math.max(4, context.Slide.Regions.length), 2, 16*k, 16), 16);
+}
+function quote(context: SlideLayoutContext): SlideGeometry {
+    return place(context, grid(rect(176*context.ScaleX, 212, 984*context.ScaleX, 388), context.Slide.Regions.length, 1, 0));
+}
+// Three caption lines of 20px text at 1.4 line height.
+const photoCaptionHeight = 84;
+
+/** A full-bleed caption overlays the lower scrim. Other photos share a column with the caption. */
+export function ComputeImageFrames(slide: SlideSpec, bounds: SlideRect): { Image: SlideRect; Caption: SlideRect } {
+    if (slide.Layout === 'FullBleedImage' && slide.Regions.length === 1) {
+        return { Image: bounds, Caption: rect(bounds.Width * 0.05, 560, bounds.Width * 0.9, photoCaptionHeight) };
+    }
+    const height = Math.min(photoCaptionHeight, bounds.Height * 0.3);
+    return {
+        Image: { ...bounds, Height: (bounds.Height - height) * 0.97 },
+        Caption: { ...bounds, Y: bounds.Y + bounds.Height - height, Height: height }
+    };
+}
+
+function fullBleed(context: SlideLayoutContext): SlideGeometry {
+    const { Frame: frame, Slide: slide, ScaleX: k } = context;
+    if (slide.Regions.length !== 1 || slide.Regions[0].Kind !== 'image') return editorial(context);
+    const shift = String(slide.Regions[0].MarkdownContent ?? '').trim() ? photoCaptionHeight : 0;
+    frame.Headline = rect(64*k, 442 - shift, 1050*k, 104);
+    frame.Subtitle = slide.Subtitle ? rect(68*k, 560 - shift, 980*k, 64) : undefined;
+    return place(context, [frame.Canvas]);
+}
+export const LayoutRegistry = {
+    Title: cover, SectionHeader: cover, TitleAndBody: editorial, TwoColumn: columns, Comparison: columns,
+    KpiStrip: metrics, BigNumber: visual, LiveDataSlide: visual, ChartAndText: visual,
+    Timeline: timeline, BentoGrid: stacked, Quadrant: matrix, MetricComparison: stacked,
+    Quote: quote, FullBleedImage: fullBleed, Blank: editorial
+} satisfies Readonly<Record<SlideLayoutKind, SlideLayoutResolver>>;
+
+export function ComputeSlideGeometry(slide: SlideSpec, aspectRatio: Aspect, options: { Motif?: SlideMotif; SingleLineHeadline?: boolean } = {}): SlideGeometry {
+    const { Width: width, Height: height } = GetSlideLogicalPage(aspectRatio);
+    const k = width / SLIDE_LOGICAL_WIDTH_16_9;
+    const blank = slide.Layout === 'Blank' && !slide.Title;
+    const hero = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
+    const motif = options.Motif ?? slide.Visual?.Motif ?? (hero ? 'corner-glow' : slide.Layout === 'Blank' ? 'minimal' : 'top-ribbon');
+    // Estimate one 34px heading line using a half-em average advance. Never depend on host size.
+    const title = String(slide.Title ?? '');
+    const short = options.SingleLineHeadline ?? (!title.includes('\n') && Array.from(title).length * 17 <= 1152*k);
+    const master = rect(64*k, 28, 1152*k, 32);
+    const blankY = slide.Subtitle ? master.Y + master.Height + 12 + 40 : 64;
+    const y = blank ? blankY : 208 - (short ? 40 : 0) - (slide.Subtitle ? 0 : 32);
+    const frame: SlideGeometry = {
+        Canvas: rect(0, 0, width, height), Master: master, Logo: rect(64*k, 28, 180*k, 32),
+        Headline: blank ? undefined : rect(64*k, 84, 1152*k, short ? 40 : 80),
+        Subtitle: slide.Subtitle ? rect(64*k, y - 40, 1152*k, 24) : undefined,
+        Footer: rect(64*k, 668, 1152*k, 28), Regions: [], Decorations: []
+    };
+    if (motif === 'top-ribbon') frame.Decorations.push({ Kind: motif, Bounds: rect(0, 0, width, 5) });
+    if (motif === 'accent-rail') frame.Decorations.push({ Kind: motif, Bounds: rect(0, 0, 10, height) });
+    if (motif === 'corner-glow') frame.Decorations.push({ Kind: 'corner-accent', Bounds: rect(840*k, 0, 440*k, height) });
+    if (motif !== 'minimal') frame.Decorations.push({ Kind: 'rule', Bounds: rect(64*k, 656, 1152*k, 1) });
+    return LayoutRegistry[slide.Layout]({ Slide: slide, Frame: frame, Body: rect(64*k, y, 1152*k, 632-y), ScaleX: k, Gap: 24*k, Motif: motif });
+}
+
+/** Individual text frames remain independently editable in PowerPoint. */
+export interface SlideMetricFrames {
+    Label: SlideRect;
+    Value: SlideRect;
+    Delta: SlideRect;
+    Narrative: SlideRect;
+    ValuePx: number;
+}
+
+export function ComputeMetricFrames(layout: SlideLayoutKind, bounds: SlideRect, count: number): SlideMetricFrames {
+    const focal = layout === 'BigNumber';
+    const compact = bounds.Height < 240;
+    const frame = (top: number, height: number) => ({ ...bounds, Y: top, Height: height });
+    if (focal && bounds.Y <= 242 && bounds.Y + bounds.Height >= 632) {
+        return {
+            Label: frame(424,64), Value: frame(242,160), Delta: frame(506,48),
+            Narrative: frame(564,68), ValuePx: 88
+        };
+    }
+    const row = (start: number, end: number) =>
+        frame(bounds.Y + start * bounds.Height, (end - start) * bounds.Height);
+    const valuePx = focal ? 88 : compact ? 40 : count >= 4 ? 56 : 64;
+    if (layout === 'KpiStrip' && !compact) {
+        // Offsets are from the card edge, including its 24px inset.
+        return {
+            Label: frame(bounds.Y+4,44), Value: frame(bounds.Y+54,88), Delta: frame(bounds.Y+150,40),
+            Narrative: frame(bounds.Y+214,bounds.Height-214), ValuePx: valuePx
+        };
+    }
+    return {
+        Label: focal ? row(0.42,0.58) : row(0,0.15),
+        Value: focal ? row(0,0.42) : row(0.15,0.47),
+        Delta: focal ? row(0.58,0.7) : row(0.48,0.63),
+        Narrative: row(0.7,1), ValuePx: valuePx
+    };
+}
