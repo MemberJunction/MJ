@@ -603,13 +603,15 @@ describe('Axis 5 Inbox UI: Suggested Actions Rail, Message Dropdown & Generic In
     ctrl.Mount(host);
     await flushMicrotasks();
 
-    // Open typed-input popover
+    // Open typed-input popover -> focus MUST land on first form field, NOT the header close X button!
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-suggested-action-log-comm:person-henri"]')!.click();
     expect(host.querySelector('[data-testid="inbox-message-action-popover"]')).toBeTruthy();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-action-input-Summary');
 
-    // Trigger validation error -> focus stays inside popover and pressing 'e' does NOT archive thread!
+    // Trigger validation error -> focus stays on form input (never Close X or body) and pressing 'e' does NOT archive!
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-message-action-popover-submit"]')!.click();
     expect(host.querySelector('[data-testid="inbox-message-action-popover-error"]')).toBeTruthy();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-action-input-Summary');
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }));
     expect(threadActionSpy).not.toHaveBeenCalled();
 

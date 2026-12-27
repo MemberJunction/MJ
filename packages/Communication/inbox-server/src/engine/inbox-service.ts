@@ -6719,10 +6719,21 @@ export class InboxService {
     const activeExisting = existingRes.Success
       ? existingRes.Results.find((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')
       : undefined;
-    const resolvedDisplayName =
-      (access.ResolvedName && access.ResolvedName.trim()) ||
-      (params.DisplayName && params.DisplayName.trim()) ||
-      null;
+    // Use ONLY the live caller-verified name from ResolveEntityHovercard (never fall back to
+    // caller-unverified params.DisplayName or stored TargetDisplayName, which may reflect another
+    // principal's FLS or stale data).
+    const canReadLinkDisplayName =
+      !this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links').has('targetdisplayname');
+    const verifiedName =
+      canReadLinkDisplayName && access.ResolvedName && access.ResolvedName.trim()
+        ? TruncateToEntityFieldMaxLength(
+            provider,
+            'MJ: Inbox Entity Links',
+            'TargetDisplayName',
+            access.ResolvedName.trim(),
+            DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+          )
+        : null;
 
     if (activeExisting) {
       if (activeExisting.State !== 'Confirmed') {
@@ -6741,7 +6752,7 @@ export class InboxService {
         EntityID: entityInfo.ID,
         EntityName: entityInfo.Name,
         RecordID: cleanRecordId,
-        DisplayName: activeExisting.TargetDisplayName ?? resolvedDisplayName,
+        DisplayName: verifiedName,
       };
     }
 
@@ -6763,15 +6774,7 @@ export class InboxService {
     link.ResolvedForUserID = user.ID;
     link.TargetEntityID = entityInfo.ID;
     link.TargetRecordID = cleanRecordId;
-    link.TargetDisplayName = resolvedDisplayName
-      ? TruncateToEntityFieldMaxLength(
-          provider,
-          'MJ: Inbox Entity Links',
-          'TargetDisplayName',
-          resolvedDisplayName,
-          DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
-        )
-      : null;
+    link.TargetDisplayName = verifiedName;
     link.ResolverID = resolver.ID;
     link.LinkKind = 'Private Link';
     link.Confidence = 1;
@@ -6789,7 +6792,7 @@ export class InboxService {
       EntityID: entityInfo.ID,
       EntityName: entityInfo.Name,
       RecordID: cleanRecordId,
-      DisplayName: link.TargetDisplayName ?? resolvedDisplayName,
+      DisplayName: verifiedName,
     };
   }
 

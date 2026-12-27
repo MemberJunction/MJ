@@ -951,4 +951,75 @@ describe('Axis 5: BaseInboxMessageAction & InboxMessageActionRegistry', () => {
     expect(capturedCtx!.Sender.Address).toBeNull();
     expect(capturedCtx!.Participants.some((p) => Boolean(p.Address))).toBe(false);
   });
+
+  it('CreateConfirmedLink returns null DisplayName when ResolvedName is hidden on existing or new link (H1 remainder)', async () => {
+    const key = 'Test.Security.HiddenNameLink';
+    registeredTestKeys.push(key);
+
+    @RegisterClass(BaseInboxMessageAction, key)
+    class HiddenNameLinkAction extends BaseInboxMessageAction {
+      public readonly ActionKey = key;
+      public readonly AppName = 'Common';
+      public async Evaluate(): Promise<ReadonlyArray<InboxMessageActionOffer>> {
+        return [
+          {
+            OfferID: 'confirm-hidden-name',
+            ActionKey: this.ActionKey,
+            Label: 'Confirm Link',
+            IconClass: 'fa-solid fa-link',
+            Group: 'Link',
+            Priority: 10,
+            AppName: 'Common',
+          },
+        ];
+      }
+      public async Execute(ctx: InboxMessageActionContext): Promise<InboxMessageActionResult> {
+        const existingRef = await ctx.CreateConfirmedLink!({
+          EntityName: 'MJ_BizApps_Common: People',
+          RecordID: PERSON_HENRI_ID,
+          DisplayName: 'Plugin Supplied Secret Name',
+        });
+        const newRef = await ctx.CreateConfirmedLink!({
+          EntityName: 'MJ_BizApps_Common: Organizations',
+          RecordID: ORG_CREAMERY_ID,
+          DisplayName: 'Plugin Supplied Org Name',
+        });
+        return {
+          Success: true,
+          RefreshConnectedRecords: true,
+          CreatedLinks: [existingRef, newRef],
+        };
+      }
+    }
+    void HiddenNameLinkAction;
+
+    const { provider, service, claire } = createInMemoryInboxHarness({
+      InitialLinks: [
+        {
+          ID: 'link-existing-hidden-name',
+          TargetEntityID: ENT_PEOPLE_ID,
+          TargetEntity: 'MJ_BizApps_Common: People',
+          TargetRecordID: PERSON_HENRI_ID,
+          TargetDisplayName: 'Stored Secret Name Should Not Leak',
+          LinkKind: 'Private Link',
+          State: 'Suggested',
+        },
+      ],
+    });
+
+    vi.spyOn(service, 'ResolveEntityHovercard').mockResolvedValue({
+      Allowed: true,
+      ResolvedName: null,
+    });
+
+    const res = await service.ExecuteMessageAction(provider, claire, {
+      ActionKey: key,
+      OfferID: 'confirm-hidden-name',
+      ThreadID: THREAD_HENRI_ID,
+    });
+    expect(res.Success).toBe(true);
+    expect(res.CreatedLinks).toHaveLength(2);
+    expect(res.CreatedLinks?.[0]?.DisplayName).toBeNull();
+    expect(res.CreatedLinks?.[1]?.DisplayName).toBeNull();
+  });
 });

@@ -311,6 +311,14 @@ export class MJInboxThreadDetailController {
     if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
       this.clearPerMessageOffersCache();
       this.messageOffersCacheSignature = nextOffersCacheSig;
+      if (this.openMessageActionsMenuId && this.options.Thread) {
+        const openMsg = this.options.Thread.Messages.find((m) =>
+          InboxIdsEqual(m.ID, this.openMessageActionsMenuId),
+        );
+        if (openMsg) {
+          this.ensurePerMessageOffersLoaded(this.options.Thread, openMsg);
+        }
+      }
     }
     const nextFingerprint = this.computeDetailRenderFingerprint();
     const nextInspectorHost = this.options.InspectorHost ?? null;
@@ -797,10 +805,7 @@ export class MJInboxThreadDetailController {
       .map((l) => `${l.EntityName.toLowerCase()}:${l.RecordID.toLowerCase()}:${l.State}`)
       .sort()
       .join(',');
-    const offersSig = (this.options.MessageActionOffers ?? [])
-      .map((o) => `${o.ActionKey}:${o.OfferID}`)
-      .join(',');
-    return `${thread.ID.toLowerCase()}|${linksSig}|${offersSig}`;
+    return `${thread.ID.toLowerCase()}|${linksSig}`;
   }
 
   private getDefaultActionMessageId(thread: InboxThreadModel): string | null {
@@ -850,8 +855,9 @@ export class MJInboxThreadDetailController {
       .then((res) => {
         if (this.isDestroyed || seq !== this.messageOffersRequestSeq) return;
         if (!InboxIdsEqual(this.options.Thread?.ID, targetThreadId)) return;
-        const offers = res.Success && Array.isArray(res.Offers) ? [...res.Offers] : [];
-        this.messageOffersByMsgId.set(cacheKey, offers);
+        if (res.Success && Array.isArray(res.Offers)) {
+          this.messageOffersByMsgId.set(cacheKey, [...res.Offers]);
+        }
         if (InboxIdsEqual(this.loadingMessageOffersId, targetMessageId)) {
           this.loadingMessageOffersId = null;
         }

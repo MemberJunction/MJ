@@ -415,9 +415,16 @@ export class MJInboxMessageActionPopoverController {
   }
 
   private focusFirstControl(): void {
-    const first = this.container?.querySelector<HTMLElement>(
-      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
+    const firstField = this.container?.querySelector<HTMLElement>(
+      '.mj-inbox-action-popover-form input:not([disabled]), .mj-inbox-action-popover-form select:not([disabled]), .mj-inbox-action-popover-form textarea:not([disabled])',
     );
-    first?.focus();
+    if (firstField) {
+      firstField.focus();
+      return;
+    }
+    const fallbackBtn = this.container?.querySelector<HTMLElement>(
+      '.mj-inbox-action-popover-footer button:not([disabled])',
+    );
+    fallbackBtn?.focus();
   }
 }
