@@ -251,6 +251,39 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             }
         });
 
+        it('leaves INFORMATION_SCHEMA.PARAMETERS and its columns bare while preserving alias and identifier quoting', () => {
+            // Exact query from ManageMetadataBase.pruneSupportsProtectedFieldNames
+            const parametersQuery =
+                'SELECT PARAMETER_NAME FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                "WHERE SPECIFIC_SCHEMA = '__mj' " +
+                "AND SPECIFIC_NAME LIKE 'spDeleteUnneededEntityFields%' AND PARAMETER_MODE = 'IN'";
+            expect(AutoQuotePostgreSQLIdentifiers(parametersQuery)).toBe(parametersQuery);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(parametersQuery))).toBe(parametersQuery);
+
+            // Unquoted PascalCase aliases and user identifiers in the same query still get quoted.
+            expect(
+                AutoQuotePostgreSQLIdentifiers(
+                    'SELECT PARAMETER_NAME AS ParameterName FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                    "WHERE SPECIFIC_SCHEMA = '__mj' AND SPECIFIC_NAME LIKE 'sp%' AND PARAMETER_MODE = 'IN' AND ParameterName = 'x'"
+                )
+            ).toBe(
+                'SELECT PARAMETER_NAME AS "ParameterName" FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                "WHERE SPECIFIC_SCHEMA = '__mj' AND SPECIFIC_NAME LIKE 'sp%' AND PARAMETER_MODE = 'IN' AND \"ParameterName\" = 'x'"
+            );
+
+            // Dot-qualified ALL-CAPS catalog columns stay bare while mixed-case user columns quote.
+            expect(
+                AutoQuotePostgreSQLIdentifiers('SELECT p.PARAMETER_NAME, p.Parameters FROM INFORMATION_SCHEMA.PARAMETERS p')
+            ).toBe(
+                'SELECT p.PARAMETER_NAME, p."Parameters" FROM INFORMATION_SCHEMA.PARAMETERS p'
+            );
+
+            // Mixed-case column names matching the INFORMATION_SCHEMA.PARAMETERS words still quote.
+            for (const col of ['Parameters', 'Parameter_Name', 'Parameter_Mode', 'Specific_Schema', 'Specific_Name']) {
+                expect(AutoQuotePostgreSQLIdentifiers(`SELECT ${col} FROM t`)).toBe(`SELECT "${col}" FROM t`);
+            }
+        });
+
         it('leaves the deliberately-excluded ambiguous words quoted', () => {
             // These are NON-reserved in PostgreSQL, so they are legal bare column names and a
             // customer schema may well have one. They stay quotable on purpose — see the comment
