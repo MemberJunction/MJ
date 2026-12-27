@@ -7,7 +7,7 @@ import {
     GetDocumentDesignPreset,
     IsValidDocumentDesignPresetID,
     ParseDocumentFrontmatter,
-} from '../custom/DocumentDesignPresets';
+} from '../document-design-presets.js';
 
 describe('DocumentDesignPresets & Frontmatter helpers', () => {
     it('exposes five distinct design presets with valid hex color palettes', () => {

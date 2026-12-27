@@ -17,7 +17,7 @@ import {
     XlsxCommentSyncAdapter,
     type SlideDeckSpec,
     type WorkbookSpec,
-} from '../index.js';
+} from '../../index.js';
 
 function bytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
     if (!a || !b || a.byteLength !== b.byteLength) return false;
@@ -59,9 +59,9 @@ describe('OfficeZipUtil security & format detection', () => {
     });
 
     it('detects Office and OpenDocument formats from magic ZIP structure', () => {
-        const docx = DocxOpenXmlAdapter.Instance.ExportToDocxBytes('# Hello').Bytes;
-        const odt = OdfOpenDocumentAdapter.Instance.ExportToOdtBytes('# Hello').Bytes;
-        const ods = OdfOpenDocumentAdapter.Instance.ExportToOdsBytes({
+        const docx = new DocxOpenXmlAdapter().ExportToDocxBytes('# Hello').Bytes;
+        const odt = new OdfOpenDocumentAdapter().ExportToOdtBytes('# Hello').Bytes;
+        const ods = new OdfOpenDocumentAdapter().ExportToOdsBytes({
             WorkbookID: 'wb1',
             Title: 'T',
             ActiveSheetID: 's1',
@@ -74,7 +74,7 @@ describe('OfficeZipUtil security & format detection', () => {
             CreatedAt: '',
             UpdatedAt: '',
         }).Bytes;
-        const odp = OdfOpenDocumentAdapter.Instance.ExportToOdpBytes({
+        const odp = new OdfOpenDocumentAdapter().ExportToOdpBytes({
             SchemaVersion: '1.0',
             DeckID: 'd1',
             Title: 'D',
@@ -131,7 +131,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
             { Name: 'word/media/logo.png', Data: logoBytes },
         ]);
 
-        const imported = DocxOpenXmlAdapter.Instance.ImportFromDocxBytes(sourceDocx, { FileName: 'brief.docx' });
+        const imported = new DocxOpenXmlAdapter().ImportFromDocxBytes(sourceDocx, { FileName: 'brief.docx' });
         expect(imported.Markdown).toContain('# Executive Brief');
         expect(imported.TrackedChanges.length).toBe(2);
         expect(imported.TrackedChanges.some((t) => t.DeletedText === '12%')).toBe(true);
@@ -148,7 +148,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
             'Untouched legal disclaimer.',
         ].join('\n\n');
 
-        const patched = DocxOpenXmlAdapter.Instance.PatchDocxBytes(sourceDocx, updatedMd, {
+        const patched = new DocxOpenXmlAdapter().PatchDocxBytes(sourceDocx, updatedMd, {
             FileName: 'brief-v2.docx',
             ExportMode: 'markup',
             Author: 'Amith',
@@ -190,7 +190,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
         expect(patchedDocXml).toContain('<w:delText xml:space="preserve">22%</w:delText>');
         expect(patchedDocXml).toContain('<w:t xml:space="preserve">22.4%</w:t>');
 
-        const reimported = DocxOpenXmlAdapter.Instance.ImportFromDocxBytes(patched.Bytes);
+        const reimported = new DocxOpenXmlAdapter().ImportFromDocxBytes(patched.Bytes);
         expect(reimported.Comments.some((c) => c.BodyText === 'Updated with audited numbers.')).toBe(true);
         expect(reimported.DesignConfig?.PresetID).toBe('executive-memo');
     });
@@ -221,7 +221,7 @@ describe('XlsxCommentSyncAdapter bidirectional Excel comments', () => {
             UpdatedAt: new Date().toISOString(),
         };
 
-        const xlsxBytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, {
+        const xlsxBytes = new SpreadsheetEngine().ExportToXlsxBytes(wb, true, {
             SkipEvaluate: true,
             ExportMode: 'markup',
             IncludeComments: true,
@@ -239,7 +239,7 @@ describe('XlsxCommentSyncAdapter bidirectional Excel comments', () => {
             ],
         });
 
-        const parsed = XlsxCommentSyncAdapter.Instance.ParseXlsxComments(xlsxBytes);
+        const parsed = new XlsxCommentSyncAdapter().ParseXlsxComments(xlsxBytes);
         expect(parsed.some((c) => c.AnchorKey === 'Revenue!B1' && c.BodyText === 'Check EMEA seasonality')).toBe(true);
         const threaded = parsed.find((c) => c.Replies && c.Replies.length > 0);
         expect(threaded?.Replies?.[0].BodyText).toBe('Adjusted +4%.');
@@ -272,7 +272,7 @@ describe('PptxPatchAdapter lossless round-trip', () => {
             ],
             UpdatedAt: new Date().toISOString(),
         };
-        const baseBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck);
+        const baseBytes = new SlideDeckEngine().ExportDeckToPptxBytes(deck);
         const entries = ExtractSafeZipArchive(baseBytes);
         const mediaBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7, 6]);
         entries.set('ppt/media/hero.jpg', mediaBytes);
@@ -298,7 +298,7 @@ describe('PptxPatchAdapter lossless round-trip', () => {
             ],
         };
 
-        const patched = PptxPatchAdapter.Instance.PatchPptxBytes(richPptx, updatedDeck, {
+        const patched = new PptxPatchAdapter().PatchPptxBytes(richPptx, updatedDeck, {
             FileName: 'board.pptx',
             ExportMode: 'markup',
             Author: 'Amith',
@@ -324,7 +324,7 @@ describe('PptxPatchAdapter lossless round-trip', () => {
         expect(patchedSlideXml).toContain('Q4 Audited Highlights');
         expect(patchedSlideXml).toContain('ARR up 44%');
 
-        const comments = PptxPatchAdapter.Instance.ParsePptxComments(patched.Bytes);
+        const comments = new PptxPatchAdapter().ParsePptxComments(patched.Bytes);
         expect(comments.length).toBe(1);
         expect(comments[0].BodyText).toBe('Highlight enterprise net retention');
         expect(comments[0].AnchorKey).toBe('slide:1');
@@ -333,7 +333,7 @@ describe('PptxPatchAdapter lossless round-trip', () => {
 
 describe('OdfOpenDocumentAdapter (.odt, .ods, .odp)', () => {
     it('round-trips .odt with tracked changes, annotations, and byte-for-byte styles.xml preservation', () => {
-        const created = OdfOpenDocumentAdapter.Instance.ExportToOdtBytes('# Roadmap\n\nLaunch Phase 1', {
+        const created = new OdfOpenDocumentAdapter().ExportToOdtBytes('# Roadmap\n\nLaunch Phase 1', {
             FileName: 'roadmap.odt',
             ExportMode: 'markup',
             Author: 'Amith',
@@ -343,12 +343,12 @@ describe('OdfOpenDocumentAdapter (.odt, .ods, .odp)', () => {
         const origEntries = ExtractSafeZipArchive(created.Bytes);
         const stylesBefore = origEntries.get('styles.xml');
 
-        const imported = OdfOpenDocumentAdapter.Instance.ImportFromOdtBytes(created.Bytes, { FileName: 'roadmap.odt' });
+        const imported = new OdfOpenDocumentAdapter().ImportFromOdtBytes(created.Bytes, { FileName: 'roadmap.odt' });
         expect(imported.Markdown).toContain('# Roadmap');
         expect(imported.TrackedChanges.length).toBe(1);
         expect(imported.Comments.some((c) => c.BodyText === 'Confirm timeline')).toBe(true);
 
-        const patched = OdfOpenDocumentAdapter.Instance.PatchOdtBytes(created.Bytes, '# Roadmap\n\nLaunch Phase 2');
+        const patched = new OdfOpenDocumentAdapter().PatchOdtBytes(created.Bytes, '# Roadmap\n\nLaunch Phase 2');
         expect(patched.Report.UsedLosslessPatch).toBe(true);
         const patchedEntries = ExtractSafeZipArchive(patched.Bytes);
         expect(bytesEqual(patchedEntries.get('styles.xml'), stylesBefore)).toBe(true);
@@ -379,15 +379,15 @@ describe('OdfOpenDocumentAdapter (.odt, .ods, .odp)', () => {
             CreatedAt: '',
             UpdatedAt: '',
         };
-        const ods = OdfOpenDocumentAdapter.Instance.ExportToOdsBytes(wb, {
+        const ods = new OdfOpenDocumentAdapter().ExportToOdsBytes(wb, {
             FileName: 'budget.ods',
             ExportMode: 'markup',
             Comments: [{ CommentID: 'o1', Author: 'Pat', Date: '2026-12-20T10:00:00Z', BodyText: 'Total verified', AnchorKey: 'Plan!A3' }],
         });
-        expect(OdfOpenDocumentAdapter.Instance.ConvertExcelToOpenFormula('=SUM(A1:A2)')).toBe('of:=SUM([.A1:.A2])');
-        expect(OdfOpenDocumentAdapter.Instance.ConvertOpenFormulaToExcel('of:=SUM([.A1:.A2])')).toBe('=SUM(A1:A2)');
+        expect(new OdfOpenDocumentAdapter().ConvertExcelToOpenFormula('=SUM(A1:A2)')).toBe('of:=SUM([.A1:.A2])');
+        expect(new OdfOpenDocumentAdapter().ConvertOpenFormulaToExcel('of:=SUM([.A1:.A2])')).toBe('=SUM(A1:A2)');
 
-        const imported = OdfOpenDocumentAdapter.Instance.ImportFromOdsBytes(ods.Bytes, { FileName: 'budget.ods' });
+        const imported = new OdfOpenDocumentAdapter().ImportFromOdsBytes(ods.Bytes, { FileName: 'budget.ods' });
         expect(imported.Workbook.Worksheets[0].Cells['A3'].Formula).toBe('=SUM(A1:A2)');
         expect(imported.Comments.some((c) => c.BodyText === 'Total verified')).toBe(true);
     });
@@ -412,12 +412,12 @@ describe('OdfOpenDocumentAdapter (.odt, .ods, .odp)', () => {
             ],
             UpdatedAt: '',
         };
-        const odp = OdfOpenDocumentAdapter.Instance.ExportToOdpBytes(deck, {
+        const odp = new OdfOpenDocumentAdapter().ExportToOdpBytes(deck, {
             FileName: 'pitch.odp',
             ExportMode: 'markup',
             Comments: [{ CommentID: 'c1', Author: 'Sam', Date: '2026-12-20T10:00:00Z', BodyText: 'Tighten intro', AnchorKey: 'slide:1' }],
         });
-        const imported = OdfOpenDocumentAdapter.Instance.ImportFromOdpBytes(odp.Bytes, { FileName: 'pitch.odp' });
+        const imported = new OdfOpenDocumentAdapter().ImportFromOdpBytes(odp.Bytes, { FileName: 'pitch.odp' });
         expect(imported.Deck.Slides[0].Title).toBe('Welcome');
         expect(imported.Deck.Slides[0].SpeakerNotes).toBe('Greet investors warmly');
         expect(imported.Comments.some((c) => c.BodyText === 'Tighten intro')).toBe(true);
