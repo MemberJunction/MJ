@@ -1,6 +1,7 @@
 import { LoadFieldNotesMobileResource } from '@/sample-app/FieldNotesResource';
 import { LoadDataExplorerMobileResources } from './data-explorer-resources';
 import { LoadGenericMobileResources } from './generic-resources';
+import { LoadInboxAndChatMobileResources } from './inbox-and-chat-resources';
 import { LoadMJInboxMobilePlugin } from './plugins/MJInboxMobilePlugin';
 import { LoadMJApprovalsMobilePlugin } from './plugins/MJApprovalsMobilePlugin';
 import { LoadReferenceEventsMobilePlugin } from './plugins/ReferenceEventsMobilePlugin';
@@ -46,6 +47,8 @@ export function LoadHostedMobileResources(): void {
     // Data Explorer — this app's own entity, query and dashboard surfaces, claimed by the driver
     // classes the application's nav metadata already names.
     LoadDataExplorerMobileResources();
+    // Inbox & Chat — native mobile surfaces for the Inbox and Chat applications in MJ: Applications.
+    LoadInboxAndChatMobileResources();
     // Sample application — the worked example behind the authoring guide.
     LoadFieldNotesMobileResource();
     // Extensible Mobile Module Plugins — companion Inbox & Approvals plus reference OpenApp Events plugin.

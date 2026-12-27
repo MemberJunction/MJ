@@ -34,6 +34,40 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 
+const MAX_UNREAD_PILL_DISPLAY_COUNT = 99; // standard compact badge ceiling ("99+") for thread list unread pills
+const LEGACY_TEAMS_PREFIX_RE = /^Teams:\s*/i;
+
+function normalizeConversationGroupTitle(subject: string | null | undefined): string {
+  const trimmed = (subject ?? '').trim();
+  if (!trimmed || trimmed === '(No subject)') return '';
+  return trimmed.replace(LEGACY_TEAMS_PREFIX_RE, '').trim();
+}
+
+function isMultiPartyConversationThread(thread: InboxThreadModel): boolean {
+  if (thread.ChannelShape !== 'Conversation') return false;
+  const vendor = ResolveVendorIconKind(thread);
+  const isChatVendor = vendor === 'teams' || vendor === 'slack';
+  if (!isChatVendor) return false;
+  const title = normalizeConversationGroupTitle(thread.Subject);
+  if (!title) return false;
+  const nonSelfCount = thread.Participants.filter((pt) => !pt.IsSelf && (pt.Name || pt.Address)).length;
+  const senderLower = (thread.SenderName ?? '').trim().toLowerCase();
+  const titleDiffersFromSender = senderLower.length === 0 || title.toLowerCase() !== senderLower;
+  return nonSelfCount > 1 || thread.Participants.length > 2 || titleDiffersFromSender;
+}
+
+function resolveThreadUnreadPillCount(thread: InboxThreadModel): number {
+  if (thread.IsRead) return 0;
+  if (typeof thread.UnreadCount === 'number' && Number.isFinite(thread.UnreadCount) && thread.UnreadCount > 0) {
+    return Math.floor(thread.UnreadCount);
+  }
+  return 1;
+}
+
+function formatUnreadPillLabel(count: number): string {
+  return count > MAX_UNREAD_PILL_DISPLAY_COUNT ? `${MAX_UNREAD_PILL_DISPLAY_COUNT}+` : String(count);
+}
+
 /** Configuration passed into {@link MJInboxThreadListController}. */
 export interface InboxThreadListControllerOptions {
   Threads: InboxThreadModel[];
@@ -468,6 +502,27 @@ export class MJInboxThreadListController {
     row.dataset['threadId'] = thread.ID;
     row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
 
+    const isGroupConversation = isMultiPartyConversationThread(thread);
+    if (isGroupConversation) {
+      row.dataset['conversationGroup'] = 'true';
+    }
+
+    const top = isGroupConversation
+      ? this.buildGroupConversationTop(doc, thread)
+      : this.buildStandardThreadTop(doc, thread);
+    const snippet = this.buildThreadSnippet(doc, thread, isGroupConversation);
+    const meta = this.buildThreadMetaChips(doc, thread, threshold);
+
+    if (isGroupConversation) {
+      row.append(top, snippet, meta);
+    } else {
+      const subject = CreateEl(doc, 'div', 'mj-inbox-thread-subject', thread.Subject);
+      row.append(top, subject, snippet, meta);
+    }
+    return row;
+  }
+
+  private buildStandardThreadTop(doc: Document, thread: InboxThreadModel): HTMLElement {
     const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
     const senderWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
     const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(thread.SenderName));
@@ -486,13 +541,62 @@ export class MJInboxThreadListController {
     senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-sender', thread.SenderName));
     const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt));
     top.append(senderWrap, time);
+    return top;
+  }
 
-    const subject = CreateEl(doc, 'div', 'mj-inbox-thread-subject', thread.Subject);
-    const snippet = CreateEl(doc, 'div', 'mj-inbox-thread-snippet', thread.Snippet);
-    const meta = this.buildThreadMetaChips(doc, thread, threshold);
+  private buildGroupConversationTop(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
+    const titleWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
+    const vendorKind = ResolveVendorIconKind(thread);
+    const badge = CreateEl(doc, 'span', 'mj-inbox-group-avatar');
+    badge.dataset['vendor'] = vendorKind;
+    badge.dataset['testid'] = 'inbox-thread-channel-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.appendChild(CreateVendorChannelIcon(doc, vendorKind, 15));
+    titleWrap.appendChild(badge);
 
-    row.append(top, subject, snippet, meta);
-    return row;
+    const groupTitle = normalizeConversationGroupTitle(thread.Subject) || thread.SenderName;
+    const titleEl = CreateEl(doc, 'span', 'mj-inbox-thread-sender mj-inbox-thread-group-title', groupTitle);
+    titleEl.dataset['testid'] = 'inbox-thread-group-title';
+    titleWrap.appendChild(titleEl);
+
+    const right = CreateEl(doc, 'span', 'mj-inbox-thread-top-right');
+    right.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt)));
+    const unreadCount = resolveThreadUnreadPillCount(thread);
+    if (unreadCount > 0) {
+      const pill = CreateEl(doc, 'span', 'mj-inbox-unread-count-pill', formatUnreadPillLabel(unreadCount));
+      pill.dataset['testid'] = 'inbox-thread-unread-pill';
+      pill.setAttribute('aria-label', `${unreadCount} unread`);
+      right.appendChild(pill);
+    }
+    top.append(titleWrap, right);
+    return top;
+  }
+
+  private buildThreadSnippet(
+    doc: Document,
+    thread: InboxThreadModel,
+    isGroupConversation: boolean,
+  ): HTMLElement {
+    const snippetEl = CreateEl(doc, 'div', 'mj-inbox-thread-snippet');
+    const rawSnippet = thread.Snippet ?? '';
+    if (!isGroupConversation) {
+      snippetEl.textContent = rawSnippet;
+      return snippetEl;
+    }
+    const speaker = (thread.SenderName ?? '').trim();
+    const hasMeaningfulSpeaker =
+      speaker.length > 0 &&
+      speaker !== '(Sender loading...)' &&
+      !rawSnippet.toLowerCase().startsWith(`${speaker.toLowerCase()}:`);
+    if (hasMeaningfulSpeaker) {
+      const speakerEl = CreateEl(doc, 'span', 'mj-inbox-snippet-speaker', `${speaker}: `);
+      speakerEl.dataset['testid'] = 'inbox-thread-snippet-speaker';
+      snippetEl.append(speakerEl, doc.createTextNode(rawSnippet));
+    } else {
+      snippetEl.textContent = rawSnippet;
+    }
+    return snippetEl;
   }
 
   private buildThreadMetaChips(

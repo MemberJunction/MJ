@@ -986,6 +986,7 @@ export interface InboxThreadModel extends InboxRecordSources {
   LastActivityAt: string;
   Status: InboxThreadStatus;
   IsRead: boolean;
+  UnreadCount?: number;
   IsStarred: boolean;
   NeedsReply: boolean;
   IsExternalAudience: boolean;

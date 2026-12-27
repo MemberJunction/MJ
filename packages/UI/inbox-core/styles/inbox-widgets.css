@@ -684,6 +684,52 @@
     color: var(--mj-inbox-text-primary);
   }
 
+  .mj-inbox-thread-top-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-group-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-bg-surface-sunken);
+    border: 1px solid var(--mj-border-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-thread-group-title {
+    font-weight: 600;
+    color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-unread-count-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-inbox-accent);
+    color: var(--mj-inbox-accent-on);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-snippet-speaker {
+    font-weight: 600;
+    color: var(--mj-inbox-text-secondary);
+  }
+
   .mj-inbox-thread-time {
     font-size: 11px;
     font-variant-numeric: tabular-nums;

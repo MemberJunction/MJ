@@ -611,7 +611,7 @@ export function NormalizeVendorChannelDisplayName(
 
 /**
  * Format a connected account clearly for Settings & Capabilities lists as
- * `Provider — address` (e.g. `Outlook — amith@bluecypress.io`), falling back
+ * `Provider — address` (e.g. `Outlook — claire@cheese-federation.org`), falling back
  * to `DisplayLabel` when no address/handle is present.
  */
 export function FormatAccountProviderAddressLabel(

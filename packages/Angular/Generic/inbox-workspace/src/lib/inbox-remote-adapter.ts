@@ -217,6 +217,7 @@ export type InboxThreadRow = Omit<
   'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt' | 'TriagePriority' | 'TriageSummary' | 'TriageCategory'
 > & {
   ProviderThreadID?: string | null;
+  UnreadCount?: number | null;
   LastMessageAt?: WireDate;
   SnoozedUntil?: WireDate;
   __mj_UpdatedAt?: WireDate;
@@ -3545,6 +3546,7 @@ export class InboxRemoteDataAdapter {
       LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
       Status: MapThreadStatus(row.Status),
       IsRead: Boolean(row.IsRead),
+      UnreadCount: typeof row.UnreadCount === 'number' ? row.UnreadCount : (row.IsRead ? 0 : 1),
       IsStarred: Boolean(row.IsStarred),
       NeedsReply: Boolean(row.NeedsReply),
       IsExternalAudience: Boolean(row.IsExternalAudience),
