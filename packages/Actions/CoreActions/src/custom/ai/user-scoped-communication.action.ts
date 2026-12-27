@@ -12,6 +12,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
+    type ActionableCommand,
     AgentUserPolicyEngine,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     LoadAndResolveEffectiveChannelPolicy,
@@ -44,6 +45,10 @@ import {
     DefaultUserDelegatedOAuthTokenResolver,
     type DelegatedCommunicationProviderCredentials,
     type DelegatedOAuthResolutionDecision,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
+    type InspectBrokenDelegatedConnectionOptions,
     InspectDelegatedAccountScopes,
     IsDelegatedEmailDomainAllowed,
     type IUserDelegatedOAuthTokenResolver,
@@ -53,8 +58,9 @@ import {
     type UserDelegatedOAuthToken,
 } from './user-delegated-oauth-resolver';
 import {
+    BuildActionableCommandForStructuredError,
     BuildInsufficientScopesStructuredError,
-    BuildInvokeOAuthConsentCommand,
+    BuildOpenConnectedAccountsCommand,
     BuildPolicyBlockedStructuredError,
     type CommunicationScopeCategory,
     EnrichProviderStructuredError,
@@ -99,6 +105,7 @@ export interface MailboxGateDecision {
         | 'UTILITY_MAILBOXES_ONLY'
         | 'UTILITY_MAILBOX_NOT_CONFIGURED'
         | 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY'
+        | 'AGENT_NOT_BOUND'
         | 'TOKEN_EXPIRED_REAUTH_REQUIRED'
         | 'INSUFFICIENT_PROVIDER_SCOPES'
         | 'ACCOUNT_NOT_CONNECTED'
@@ -117,6 +124,8 @@ export interface MailboxGateDecision {
     GrantedScopes?: readonly string[] | null;
     /** Optional standardized structured error when the gate denies access. */
     StructuredError?: CommunicationStructuredError;
+    /** Optional 1-click UI command emitted as `ActionableCommandJSON` so chat renders an inline CTA button. */
+    ActionableCommand?: ActionableCommand;
 }
 
 /**
@@ -248,16 +257,25 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
 
     /**
      * Attaches standardized structured error metadata (`ErrorCode`, `StructuredErrorJSON`, and
-     * when remediable via OAuth consent/reconnect, `ActionableCommandJSON`) onto action output params.
+     * when remediable via OAuth consent/reconnect or in-app navigation, `ActionableCommandJSON`)
+     * onto action output params.
      */
     protected attachStructuredError(
         params: RunActionParams,
         structuredError: CommunicationStructuredError,
-        onSuccessPrompt?: string
+        onSuccessPrompt?: string,
+        commandOverride?: ActionableCommand
     ): void {
         this.setOutputParam(params, 'ErrorCode', structuredError.Code);
         this.setOutputParam(params, 'StructuredErrorJSON', JSON.stringify(structuredError));
-        const command = BuildInvokeOAuthConsentCommand(structuredError, onSuccessPrompt);
+        const callingAgentId = this.resolveCallingAgentId(params);
+        const command =
+            commandOverride ??
+            BuildActionableCommandForStructuredError(structuredError, {
+                OnSuccessPrompt: onSuccessPrompt,
+                AgentId: callingAgentId,
+                AgentName: this.resolveAgentDisplayName(callingAgentId),
+            });
         if (command) {
             this.setOutputParam(params, 'ActionableCommandJSON', JSON.stringify(command));
         }
@@ -274,9 +292,15 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             ResultCodeOverride?: string;
             MessageOverride?: string;
             OnSuccessPrompt?: string;
+            ActionableCommandOverride?: ActionableCommand;
         }
     ): ActionResultSimple {
-        this.attachStructuredError(params, structuredError, options?.OnSuccessPrompt);
+        this.attachStructuredError(
+            params,
+            structuredError,
+            options?.OnSuccessPrompt,
+            options?.ActionableCommandOverride
+        );
         return {
             Success: false,
             ResultCode: options?.ResultCodeOverride ?? ResolveActionResultCodeForStructuredError(structuredError),
@@ -287,9 +311,10 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
 
     /**
      * Converts a denied {@link MailboxGateDecision} into an {@link ActionResultSimple}, surfacing
-     * structured OAuth/auth/connection ResultCodes (`INSUFFICIENT_PROVIDER_SCOPES`,
-     * `TOKEN_EXPIRED_REAUTH_REQUIRED`, `ACCOUNT_NOT_CONNECTED`) instead of masking them as tenant
-     * policy denials while preserving `gate.ReasonCode` for true tenant/policy blocks.
+     * structured OAuth/auth/binding/connection ResultCodes (`AGENT_NOT_BOUND`,
+     * `INSUFFICIENT_PROVIDER_SCOPES`, `TOKEN_EXPIRED_REAUTH_REQUIRED`, `ACCOUNT_NOT_CONNECTED`)
+     * instead of masking them as tenant policy denials while preserving `gate.ReasonCode` for true
+     * tenant/policy blocks.
      */
     protected buildGateFailureResult(
         params: RunActionParams,
@@ -297,7 +322,17 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         onSuccessPrompt: string
     ): ActionResultSimple {
         if (gate.StructuredError) {
-            this.attachStructuredError(params, gate.StructuredError, onSuccessPrompt);
+            this.attachStructuredError(params, gate.StructuredError, onSuccessPrompt, gate.ActionableCommand);
+        } else if (gate.ActionableCommand) {
+            this.setOutputParam(params, 'ActionableCommandJSON', JSON.stringify(gate.ActionableCommand));
+        }
+        if (gate.ReasonCode === 'AGENT_NOT_BOUND') {
+            return {
+                Success: false,
+                ResultCode: 'AGENT_NOT_BOUND',
+                Message: gate.Message,
+                Params: params.Params,
+            };
         }
         const structuredCode = gate.StructuredError?.Code;
         const useStructuredResultCode =
@@ -630,10 +665,24 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         }
     }
 
+    protected resolveAgentDisplayName(agentId: string | null | undefined): string | null {
+        const cleanId = agentId?.trim();
+        if (!cleanId) {
+            return null;
+        }
+        const agents = AIEngine.Instance?.Agents;
+        if (!Array.isArray(agents)) {
+            return null;
+        }
+        const match = agents.find((a) => UUIDsEqual(a.ID, cleanId));
+        return match?.Name?.trim() || null;
+    }
+
     protected async inspectBrokenDelegatedConnection(
         providerName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: InspectBrokenDelegatedConnectionOptions
     ): Promise<BrokenDelegatedConnectionInfo | null> {
         const resolver =
             BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
@@ -641,7 +690,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         if (typeof resolver.InspectBrokenDelegatedConnection !== 'function') {
             return null;
         }
-        return resolver.InspectBrokenDelegatedConnection(providerName, contextUser, metadataProvider);
+        return resolver.InspectBrokenDelegatedConnection(providerName, contextUser, metadataProvider, options);
     }
 
     /** Strips sensitive delegated credentials before exposing a gate decision in action output reports. */
@@ -656,6 +705,398 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             Message: gate.Message,
             CanReadMail: gate.CanReadMail,
             CanReadCalendar: gate.CanReadCalendar,
+            ...(gate.ActionableCommand ? { ActionableCommand: gate.ActionableCommand } : {}),
+        };
+    }
+
+    /**
+     * Converts a non-resolved {@link DelegatedOAuthResolutionDecision} into a truthful fail-closed
+     * {@link MailboxGateDecision}, ensuring binding/scope/policy denials NEVER fall through to
+     * misleading `"token is currently refreshing or unavailable"` errors.
+     */
+    private async buildDeniedDelegatedOAuthGate(params: {
+        ProviderName: string;
+        Channel: 'Mail' | 'Calendar';
+        ContextUser: UserInfo;
+        UserEmail: string;
+        ScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+        DelegatedDecision: Exclude<DelegatedOAuthResolutionDecision, { readonly Status: 'resolved' }>;
+        TargetAgentId: string | null;
+        TrustedCaller?: { AgentId?: string | null; ApplicationId?: string | null };
+        MetadataProvider?: IMetadataProvider;
+    }): Promise<MailboxGateDecision | null> {
+        const {
+            ProviderName,
+            Channel,
+            ContextUser,
+            UserEmail,
+            ScopeMode,
+            DelegatedDecision,
+            TargetAgentId,
+            TrustedCaller,
+            MetadataProvider,
+        } = params;
+        const agentName = this.resolveAgentDisplayName(TargetAgentId);
+        const requiredScopes = ResolveRequiredScopesForCommunicationChannel(ProviderName, Channel);
+
+        if (DelegatedDecision.Status === 'denied') {
+            const directGate = this.buildDirectDeniedReasonGate({
+                ProviderName,
+                ProviderDisplayName: ResolveProviderDisplayLabel(DelegatedDecision.Provider ?? ProviderName),
+                AccountTypeCode:
+                    DelegatedDecision.AccountTypeCode?.trim() ||
+                    MapCommunicationProviderToAccountTypeCode(ProviderName) ||
+                    null,
+                Channel,
+                UserEmail,
+                ScopeMode,
+                DenialReason: DelegatedDecision.Reason,
+                TargetAgentId,
+                AgentName: agentName,
+                GrantedScopes: DelegatedDecision.GrantedScopes ?? null,
+                MissingScopes: DelegatedDecision.MissingScopes ?? null,
+                RequiredScopes: DelegatedDecision.RequiredScopes ?? requiredScopes,
+            });
+            if (directGate) {
+                return directGate;
+            }
+        }
+
+        const broken = await this.inspectBrokenDelegatedConnection(ProviderName, ContextUser, MetadataProvider, {
+            DenialReason: DelegatedDecision.Status === 'denied' ? DelegatedDecision.Reason : null,
+            ConnectedAccountID: DelegatedDecision.Status === 'denied' ? (DelegatedDecision.ConnectedAccountID ?? null) : null,
+            AgentId: TrustedCaller?.AgentId ?? TargetAgentId,
+            AgentName: agentName,
+            ApplicationId: TrustedCaller?.ApplicationId ?? null,
+            RequiredScopes: requiredScopes,
+            RequireExplicitBinding: true,
+        });
+        if (broken) {
+            return this.buildBrokenConnectionGate({
+                ProviderName,
+                Channel,
+                UserEmail,
+                ScopeMode,
+                Broken: broken,
+                WasExplicitlyDenied: DelegatedDecision.Status === 'denied',
+                TargetAgentId,
+                AgentName: agentName,
+                RequiredScopes: requiredScopes,
+            });
+        }
+
+        if (DelegatedDecision.Status === 'denied') {
+            return this.buildFallbackDeniedGate({
+                ProviderName,
+                UserEmail,
+                ScopeMode,
+                Reason: DelegatedDecision.Reason,
+            });
+        }
+
+        return null;
+    }
+
+    /**
+     * Handles binding, scope, and org-policy denial reasons directly without re-running token vault
+     * inspection so truthful errors and 1-click navigation CTAs are emitted immediately.
+     */
+    private buildDirectDeniedReasonGate(params: {
+        ProviderName: string;
+        ProviderDisplayName: string;
+        AccountTypeCode: string | null;
+        Channel: 'Mail' | 'Calendar';
+        UserEmail: string;
+        ScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+        DenialReason: string;
+        TargetAgentId: string | null;
+        AgentName: string | null;
+        GrantedScopes: readonly string[] | null;
+        MissingScopes: readonly string[] | null;
+        RequiredScopes: readonly string[];
+    }): MailboxGateDecision | null {
+        const base = {
+            Allowed: false as const,
+            TargetMailbox: params.UserEmail,
+            UsingUtilityMailbox: false,
+            UsingDelegatedOAuth: true,
+            ScopeMode: params.ScopeMode,
+            CanReadMail: false,
+            CanReadCalendar: false,
+            AccountTypeCode: params.AccountTypeCode,
+            GrantedScopes: params.GrantedScopes,
+        };
+
+        if (
+            params.DenialReason === 'not_bound_or_disabled' ||
+            params.DenialReason === 'binding_required' ||
+            params.DenialReason === 'invalid_binding_scopes' ||
+            params.DenialReason === 'scope_denied'
+        ) {
+            return this.buildBindingOrScopeDeniedGate(base, params);
+        }
+        return this.buildOrgOrCallerPolicyDeniedGate(base, params.ProviderDisplayName, params.DenialReason);
+    }
+
+    private buildBindingOrScopeDeniedGate(
+        base: Omit<MailboxGateDecision, 'ReasonCode' | 'Message' | 'StructuredError' | 'ActionableCommand'>,
+        params: {
+            ProviderDisplayName: string;
+            AccountTypeCode: string | null;
+            Channel: 'Mail' | 'Calendar';
+            DenialReason: string;
+            TargetAgentId: string | null;
+            AgentName: string | null;
+            GrantedScopes: readonly string[] | null;
+            MissingScopes: readonly string[] | null;
+            RequiredScopes: readonly string[];
+        }
+    ): MailboxGateDecision {
+        const { ProviderDisplayName, AccountTypeCode, Channel, DenialReason, TargetAgentId, AgentName, GrantedScopes } = params;
+        if (DenialReason === 'scope_denied') {
+            const reportedScopes =
+                params.MissingScopes && params.MissingScopes.length > 0
+                    ? [...params.MissingScopes]
+                    : params.RequiredScopes.length > 0
+                      ? [...params.RequiredScopes]
+                      : [];
+            const message = FormatScopeDeniedMessage(ProviderDisplayName, reportedScopes, AgentName, Channel.toLowerCase());
+            return {
+                ...base,
+                ReasonCode: 'INSUFFICIENT_PROVIDER_SCOPES',
+                Message: message,
+                StructuredError: {
+                    Code: 'INSUFFICIENT_PROVIDER_SCOPES',
+                    Message: message,
+                    UserActionMessage: message,
+                    ProviderSlug: AccountTypeCode ?? undefined,
+                    AccountTypeCode: AccountTypeCode ?? undefined,
+                    MissingScopes: reportedScopes,
+                    GrantedScopes: GrantedScopes ? [...GrantedScopes] : undefined,
+                    RemediationKind: 'update_agent_policy',
+                    PolicyField: 'ConnectedAccountBinding',
+                },
+                ActionableCommand: BuildOpenConnectedAccountsCommand({
+                    AgentId: TargetAgentId,
+                    AgentName,
+                    ProviderDisplayName,
+                    Purpose: 'update_scopes',
+                }),
+            };
+        }
+
+        const isInvalidScopes = DenialReason === 'invalid_binding_scopes';
+        const message = isInvalidScopes
+            ? FormatInvalidBindingScopesMessage(ProviderDisplayName, AgentName)
+            : FormatAgentNotBoundMessage(ProviderDisplayName, AgentName);
+        return {
+            ...base,
+            ReasonCode: 'AGENT_NOT_BOUND',
+            Message: message,
+            StructuredError: {
+                ...BuildPolicyBlockedStructuredError({
+                    Message: message,
+                    PolicyField: 'ConnectedAccountBinding',
+                    UserActionMessage: message,
+                }),
+                ProviderSlug: AccountTypeCode ?? undefined,
+                AccountTypeCode: AccountTypeCode ?? undefined,
+            },
+            ActionableCommand: BuildOpenConnectedAccountsCommand({
+                AgentId: TargetAgentId,
+                AgentName,
+                ProviderDisplayName,
+                Purpose: isInvalidScopes ? 'update_scopes' : 'grant_access',
+            }),
+        };
+    }
+
+    private buildOrgOrCallerPolicyDeniedGate(
+        base: Omit<MailboxGateDecision, 'ReasonCode' | 'Message' | 'StructuredError' | 'ActionableCommand'>,
+        providerDisplayName: string,
+        denialReason: string
+    ): MailboxGateDecision | null {
+        const orgPolicyGate = (message: string, policyField: string): MailboxGateDecision => ({
+            ...base,
+            ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+            Message: message,
+            StructuredError: BuildPolicyBlockedStructuredError({
+                Message: message,
+                PolicyField: policyField,
+                UserActionMessage: message,
+            }),
+        });
+
+        switch (denialReason) {
+            case 'type_disabled':
+                return orgPolicyGate(
+                    `Use of personal '${providerDisplayName}' OAuth connections is disabled for this organization.`,
+                    'CommunicationProviderPolicy'
+                );
+            case 'communication_provider_policy_denied':
+                return orgPolicyGate(
+                    `Your connected '${providerDisplayName}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                    'CommunicationProviderPolicy'
+                );
+            case 'missing_caller_identity':
+            case 'owner_mismatch':
+                return orgPolicyGate(
+                    `Access to your connected '${providerDisplayName}' account was denied (${denialReason}); enterprise credential fallback is blocked.`,
+                    'ConnectedAccountAccess'
+                );
+            case 'binding_lookup_failed':
+            case 'account_lookup_failed':
+            case 'system_user_unavailable':
+            case 'type_not_found':
+                return orgPolicyGate(
+                    `Unable to verify personal '${providerDisplayName}' OAuth access (${denialReason}); refusing silent organization fallback.`,
+                    'CommunicationProviderPolicy'
+                );
+            default:
+                return null;
+        }
+    }
+
+    private buildBrokenConnectionGate(params: {
+        ProviderName: string;
+        Channel: 'Mail' | 'Calendar';
+        UserEmail: string;
+        ScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+        Broken: BrokenDelegatedConnectionInfo;
+        WasExplicitlyDenied: boolean;
+        TargetAgentId: string | null;
+        AgentName: string | null;
+        RequiredScopes: readonly string[];
+    }): MailboxGateDecision {
+        const {
+            ProviderName,
+            Channel,
+            UserEmail,
+            ScopeMode,
+            Broken,
+            WasExplicitlyDenied,
+            TargetAgentId,
+            AgentName,
+            RequiredScopes,
+        } = params;
+        const brokenTypeCode =
+            Broken.AccountTypeCode?.trim() ||
+            MapCommunicationProviderToAccountTypeCode(ProviderName) ||
+            undefined;
+
+        if (Broken.DenialReason) {
+            const directFromBroken = this.buildDirectDeniedReasonGate({
+                ProviderName,
+                ProviderDisplayName: ResolveProviderDisplayLabel(Broken.Provider ?? ProviderName),
+                AccountTypeCode: brokenTypeCode ?? null,
+                Channel,
+                UserEmail,
+                ScopeMode,
+                DenialReason: Broken.DenialReason,
+                TargetAgentId,
+                AgentName,
+                GrantedScopes: Broken.GrantedScopes ?? null,
+                MissingScopes: Broken.MissingScopes ?? null,
+                RequiredScopes,
+            });
+            if (directFromBroken) {
+                return directFromBroken;
+            }
+        }
+
+        const brokenMessage =
+            Broken.FailureDetail?.trim() ||
+            `Your personal '${ProviderName}' OAuth connection is in '${Broken.Status}' state and could not be refreshed${Broken.LastError ? ` (${Broken.LastError})` : ''}. Please reconnect your account in My Connected Accounts.`;
+        const isPolicyBlocked =
+            Broken.Status === 'Connected' &&
+            Boolean(Broken.FailureDetail) &&
+            /disabled for this organization|organization communication policy/i.test(Broken.FailureDetail ?? '');
+        const isTransientInfra =
+            Boolean(Broken.FailureDetail) &&
+            ((Broken.Status === 'Connected' && /currently refreshing|\blease\b/i.test(Broken.FailureDetail ?? '')) ||
+                /unable to verify personal/i.test(Broken.FailureDetail ?? ''));
+        const brokenStructuredError: CommunicationStructuredError =
+            isPolicyBlocked || isTransientInfra
+                ? BuildPolicyBlockedStructuredError({
+                      Message: brokenMessage,
+                      PolicyField: 'CommunicationProviderPolicy',
+                      UserActionMessage: brokenMessage,
+                  })
+                : {
+                      Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
+                      Message: brokenMessage,
+                      UserActionMessage: `Your ${ResolveProviderDisplayLabel(ProviderName)} connection has expired or needs re-authentication. Reconnect your account to continue.`,
+                      ProviderSlug: brokenTypeCode,
+                      AccountTypeCode: brokenTypeCode,
+                      GrantedScopes: Broken.GrantedScopes ? [...Broken.GrantedScopes] : undefined,
+                      RemediationKind: 'reauthenticate_account',
+                  };
+        return {
+            Allowed: false,
+            TargetMailbox: UserEmail,
+            UsingUtilityMailbox: false,
+            UsingDelegatedOAuth: WasExplicitlyDenied,
+            ScopeMode,
+            ReasonCode:
+                brokenStructuredError.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                    ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                    : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+            Message: brokenMessage,
+            CanReadMail: false,
+            CanReadCalendar: false,
+            AccountTypeCode: brokenTypeCode ?? null,
+            GrantedScopes: Broken.GrantedScopes ?? null,
+            StructuredError: brokenStructuredError,
+        };
+    }
+
+    private buildFallbackDeniedGate(params: {
+        ProviderName: string;
+        UserEmail: string;
+        ScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+        Reason: string;
+    }): MailboxGateDecision {
+        const deniedTypeCode = MapCommunicationProviderToAccountTypeCode(params.ProviderName) || undefined;
+        const isTokenIssue = /expired|revoked|token_unavailable/i.test(params.Reason);
+        const isBindingDenial = /not_bound|binding_disabled|binding_scope/i.test(params.Reason);
+        const deniedMessage = `Personal delegated OAuth connection for '${params.ProviderName}' was denied (${params.Reason}); enterprise credential fallback is blocked.`;
+        return {
+            Allowed: false,
+            TargetMailbox: params.UserEmail,
+            UsingUtilityMailbox: false,
+            UsingDelegatedOAuth: true,
+            ScopeMode: params.ScopeMode,
+            ReasonCode: isTokenIssue
+                ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+            Message: deniedMessage,
+            CanReadMail: false,
+            CanReadCalendar: false,
+            AccountTypeCode: deniedTypeCode ?? null,
+            StructuredError: isTokenIssue
+                ? {
+                      Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
+                      Message: deniedMessage,
+                      UserActionMessage: `Your ${ResolveProviderDisplayLabel(params.ProviderName)} connection requires re-authentication before continuing.`,
+                      ProviderSlug: deniedTypeCode,
+                      AccountTypeCode: deniedTypeCode,
+                      RemediationKind: 'reauthenticate_account',
+                  }
+                : isBindingDenial
+                  ? {
+                        ...BuildPolicyBlockedStructuredError({
+                            Message: deniedMessage,
+                            PolicyField: 'ConnectedAccountBinding',
+                            UserActionMessage: `Grant this agent access to your ${ResolveProviderDisplayLabel(params.ProviderName)} account to continue.`,
+                        }),
+                        ProviderSlug: deniedTypeCode,
+                        AccountTypeCode: deniedTypeCode,
+                    }
+                  : BuildPolicyBlockedStructuredError({
+                        Message: deniedMessage,
+                        PolicyField: 'ConnectedAccountAccess',
+                        UserActionMessage: deniedMessage,
+                    }),
         };
     }
 
@@ -730,102 +1171,19 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 trustedCaller
             );
             if (delegatedDecision.Status !== 'resolved') {
-                const broken = await this.inspectBrokenDelegatedConnection(
-                    providerEntity.Name,
-                    contextUser,
-                    metadataProvider
-                );
-                if (broken) {
-                    const brokenMessage =
-                        broken.FailureDetail?.trim() ||
-                        `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in My Connected Accounts.`;
-                    const brokenTypeCode =
-                        broken.AccountTypeCode?.trim() ||
-                        MapCommunicationProviderToAccountTypeCode(providerEntity.Name) ||
-                        undefined;
-                    const isPolicyBlocked =
-                        broken.Status === 'Connected' &&
-                        Boolean(broken.FailureDetail) &&
-                        /disabled for this organization|organization communication policy/i.test(broken.FailureDetail ?? '');
-                    const isTransientInfra =
-                        Boolean(broken.FailureDetail) &&
-                        ((broken.Status === 'Connected' && /currently refreshing|\blease\b/i.test(broken.FailureDetail ?? '')) ||
-                            /unable to verify personal/i.test(broken.FailureDetail ?? ''));
-                    const brokenStructuredError: CommunicationStructuredError =
-                        isPolicyBlocked || isTransientInfra
-                            ? BuildPolicyBlockedStructuredError({
-                                  Message: brokenMessage,
-                                  PolicyField: 'CommunicationProviderPolicy',
-                              })
-                            : {
-                                  Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
-                                  Message: brokenMessage,
-                                  UserActionMessage: `Your ${ResolveProviderDisplayLabel(providerEntity.Name)} connection has expired or needs re-authentication. Reconnect your account to continue.`,
-                                  ProviderSlug: brokenTypeCode,
-                                  AccountTypeCode: brokenTypeCode,
-                                  GrantedScopes: broken.GrantedScopes ? [...broken.GrantedScopes] : undefined,
-                                  RemediationKind: 'reauthenticate_account',
-                              };
-                    return {
-                        Allowed: false,
-                        TargetMailbox: userEmail,
-                        UsingUtilityMailbox: false,
-                        UsingDelegatedOAuth: delegatedDecision.Status === 'denied',
-                        ScopeMode: scopeMode,
-                        ReasonCode:
-                            brokenStructuredError.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED'
-                                ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
-                                : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                        Message: brokenMessage,
-                        CanReadMail: false,
-                        CanReadCalendar: false,
-                        AccountTypeCode: brokenTypeCode ?? null,
-                        GrantedScopes: broken.GrantedScopes ?? null,
-                        StructuredError: brokenStructuredError,
-                    };
-                }
-                if (delegatedDecision.Status === 'denied') {
-                    const deniedTypeCode = MapCommunicationProviderToAccountTypeCode(providerEntity.Name) || undefined;
-                    const isTokenIssue = /expired|revoked|token_unavailable/i.test(delegatedDecision.Reason);
-                    const isBindingDenial = /not_bound|binding_disabled|binding_scope/i.test(delegatedDecision.Reason);
-                    const deniedMessage = `Personal delegated OAuth connection for '${providerEntity.Name}' was denied (${delegatedDecision.Reason}); enterprise credential fallback is blocked.`;
-                    return {
-                        Allowed: false,
-                        TargetMailbox: userEmail,
-                        UsingUtilityMailbox: false,
-                        UsingDelegatedOAuth: true,
-                        ScopeMode: scopeMode,
-                        ReasonCode: isTokenIssue
-                            ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
-                            : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                        Message: deniedMessage,
-                        CanReadMail: false,
-                        CanReadCalendar: false,
-                        AccountTypeCode: deniedTypeCode ?? null,
-                        StructuredError: isTokenIssue
-                            ? {
-                                  Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
-                                  Message: deniedMessage,
-                                  UserActionMessage: `Your ${ResolveProviderDisplayLabel(providerEntity.Name)} connection requires re-authentication before continuing.`,
-                                  ProviderSlug: deniedTypeCode,
-                                  AccountTypeCode: deniedTypeCode,
-                                  RemediationKind: 'reauthenticate_account',
-                              }
-                            : isBindingDenial
-                              ? {
-                                    ...BuildPolicyBlockedStructuredError({
-                                        Message: deniedMessage,
-                                        PolicyField: 'ConnectedAccountBinding',
-                                        UserActionMessage: `Grant this agent access to your ${ResolveProviderDisplayLabel(providerEntity.Name)} account to continue.`,
-                                    }),
-                                    ProviderSlug: deniedTypeCode,
-                                    AccountTypeCode: deniedTypeCode,
-                                }
-                              : BuildPolicyBlockedStructuredError({
-                                    Message: deniedMessage,
-                                    PolicyField: 'ConnectedAccountAccess',
-                                }),
-                    };
+                const deniedGate = await this.buildDeniedDelegatedOAuthGate({
+                    ProviderName: providerEntity.Name,
+                    Channel: channel,
+                    ContextUser: contextUser,
+                    UserEmail: userEmail,
+                    ScopeMode: scopeMode,
+                    DelegatedDecision: delegatedDecision,
+                    TargetAgentId: trustedCaller?.AgentId?.trim() || agentId?.trim() || null,
+                    TrustedCaller: trustedCaller,
+                    MetadataProvider: metadataProvider,
+                });
+                if (deniedGate) {
+                    return deniedGate;
                 }
             } else {
                 const delegated = delegatedDecision.Token;

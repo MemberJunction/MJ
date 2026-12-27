@@ -104,6 +104,8 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public ShowFiredRoutines = false;
     /** On mobile/tablet (<= 900px), toggles between the full-width Roster list and the Agent Detail pane. */
     public MobileShowingDetail = false;
+    /** Explicit `?tab=` deep-link value that must win over saved/default user preferences until the user clicks another tab. */
+    private explicitTabFromQueryParam: AgentDetailSubTab | null = null;
 
     // ── Hero quick actions state ─────────────────────────────────────────────────────────
     public IsUpdatingPrimary = false;
@@ -330,7 +332,31 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         );
     }
 
+    private parseValidSubTab(raw: string | undefined): AgentDetailSubTab | null {
+        if (
+            raw === 'activity' ||
+            raw === 'persona' ||
+            raw === 'governance' ||
+            raw === 'connected-accounts' ||
+            raw === 'sharing'
+        ) {
+            return raw;
+        }
+        return null;
+    }
+
     protected override OnDashboardPreferencesLoaded(prefs: MyAgentsDashboardPreferences): void {
+        if (this.explicitTabFromQueryParam) {
+            this.ActiveSubTab = this.explicitTabFromQueryParam;
+            this.DashboardPrefs = {
+                ...this.effectiveDashboardPrefs,
+                activeAgentSubTab: this.explicitTabFromQueryParam,
+            };
+            if (this.ActiveSubTab === 'sharing' && this.SelectedAgentID) {
+                void this.LoadAgentPermissions();
+            }
+            return;
+        }
         if (prefs.activeAgentSubTab && this.ActiveSubTab !== prefs.activeAgentSubTab) {
             this.ActiveSubTab = prefs.activeAgentSubTab;
             if (prefs.activeAgentSubTab === 'sharing' && this.SelectedAgentID) {
@@ -355,8 +381,9 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
         }
-        const tab = params['tab'] as AgentDetailSubTab | undefined;
-        if (tab && (tab === 'activity' || tab === 'persona' || tab === 'governance' || tab === 'connected-accounts' || tab === 'sharing')) {
+        const tab = this.parseValidSubTab(params['tab']);
+        if (tab) {
+            this.explicitTabFromQueryParam = tab;
             this.ActiveSubTab = tab;
         }
     }
@@ -365,16 +392,23 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         params: Record<string, string>,
         source: 'popstate' | 'deeplink',
     ): void {
+        const tab = this.parseValidSubTab(params['tab']);
+        if (tab) {
+            this.explicitTabFromQueryParam = tab;
+            this.ActiveSubTab = tab;
+            // Sync in-memory preferences BEFORE super.OnQueryParamsChanged triggers an agent switch
+            // so persisting selectedAgentId does not write a stale activeAgentSubTab and reset the tab.
+            this.DashboardPrefs = {
+                ...this.effectiveDashboardPrefs,
+                activeAgentSubTab: tab,
+            };
+        }
         super.OnQueryParamsChanged(params, source);
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
         }
-        const tab = params['tab'] as AgentDetailSubTab | undefined;
-        if (tab && (tab === 'activity' || tab === 'persona' || tab === 'governance' || tab === 'connected-accounts' || tab === 'sharing')) {
-            this.ActiveSubTab = tab;
-            if (tab === 'sharing') {
-                void this.LoadAgentPermissions();
-            }
+        if (tab === 'sharing') {
+            void this.LoadAgentPermissions();
         }
         this.cdr.markForCheck();
     }
@@ -403,6 +437,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public SetActiveSubTab(tab: AgentDetailSubTab): void {
+        this.explicitTabFromQueryParam = null;
         if (this.ActiveSubTab === tab) {
             return;
         }

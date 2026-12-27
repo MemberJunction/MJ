@@ -25,7 +25,12 @@ import {
     type DelegatedOAuthResolutionDecision,
     type DelegatedOAuthResolveOptions,
     DISTRIBUTED_REFRESH_LEASE_STORE_KEY,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
     HasDelegatedAllowlistEntries,
+    type InspectBrokenDelegatedConnectionOptions,
+    InspectDelegatedAccountScopes,
     IsDelegatedEmailDomainAllowed,
     IsDelegatedTenantAllowed,
     IsMultiTenantEntraAuthority,
@@ -77,7 +82,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         communicationProviderName: string,
         contextUser: UserInfo,
         metadataProvider?: IMetadataProvider,
-        options?: { readonly SkipMailboxScopeCheck?: boolean }
+        options?: InspectBrokenDelegatedConnectionOptions
     ): Promise<BrokenDelegatedConnectionInfo | null> {
         const connectedProvider = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
         if (!connectedProvider || !contextUser?.ID?.trim()) {
@@ -90,6 +95,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 Provider: connectedProvider,
                 Status: 'Error',
                 LastError: null,
+                DenialReason: 'system_user_unavailable',
                 FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth status because the server System user is unavailable; refusing silent organization fallback.`,
             };
         }
@@ -106,6 +112,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                     ExtraFilter: accountFilter,
+                    OrderBy: '__mj_CreatedAt ASC, ID ASC',
                     MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                     ResultType: 'entity_object',
                 },
@@ -117,6 +124,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                     Provider: connectedProvider,
                     Status: 'Error',
                     LastError: null,
+                    DenialReason: 'account_lookup_failed',
                     FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth connection state (${RedactOAuthSecrets(res.ErrorMessage ?? 'query failed')}); refusing silent organization fallback.`,
                 };
             }
@@ -126,55 +134,87 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (candidates.length === 0) {
                 return null;
             }
-            const acct = candidates[0];
-            const accountTypeCode = accountType?.Code?.trim() || MapCommunicationProviderToAccountTypeCode(accountType?.Name ?? connectedProvider);
+            const requestedAccountId = options?.ConnectedAccountID?.trim() || null;
+            const acct =
+                (requestedAccountId ? candidates.find((c) => UUIDsEqual(c.ID, requestedAccountId)) : undefined) ??
+                candidates[0];
+            const providerLabel = accountType?.Name ?? connectedProvider;
+            const accountTypeCode = accountType?.Code?.trim() || MapCommunicationProviderToAccountTypeCode(providerLabel);
             const parsedGrantedScopes = ParseScopeList(acct.GrantedScopes);
             const brokenGrantedScopes = parsedGrantedScopes.length > 0 ? parsedGrantedScopes : null;
+
             if (acct.Status === 'Error' || acct.Status === 'Expired' || acct.Status === 'Revoked') {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: accountType?.Name ?? connectedProvider,
+                    Provider: providerLabel,
                     AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: acct.Status,
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: null,
                     GrantedScopes: brokenGrantedScopes,
+                    DenialReason: acct.Status.toLowerCase(),
                 };
             }
 
             if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: accountType?.Name ?? connectedProvider,
+                    Provider: providerLabel,
                     AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
-                    FailureDetail: `Use of personal '${connectedProvider}' OAuth connections is disabled for this organization.`,
+                    FailureDetail: `Use of personal '${providerLabel}' OAuth connections is disabled for this organization.`,
                     GrantedScopes: brokenGrantedScopes,
+                    DenialReason: 'type_disabled',
                 };
             }
 
-            const policyAllowed = await this.verifyCommunicationProviderUsePolicy(
-                rv,
-                accountType.Name ?? connectedProvider,
+            const effectiveDenialReason = await this.resolveEffectiveDenialReasonForInspection(
                 acct,
                 accountType,
+                contextUser,
                 systemUser,
                 metadataProvider,
-                options?.SkipMailboxScopeCheck === true
+                options
             );
+            const bindingDenialInfo = this.buildBindingOrCallerDenialInfo({
+                Account: acct,
+                ProviderLabel: providerLabel,
+                AccountTypeCode: accountTypeCode,
+                GrantedScopes: brokenGrantedScopes,
+                DenialReason: effectiveDenialReason,
+                AgentName: options?.AgentName ?? null,
+                RequiredScopes: options?.RequiredScopes,
+            });
+            if (bindingDenialInfo) {
+                return bindingDenialInfo;
+            }
+
+            const policyAllowed =
+                effectiveDenialReason === 'communication_provider_policy_denied'
+                    ? false
+                    : await this.verifyCommunicationProviderUsePolicy(
+                          rv,
+                          providerLabel,
+                          acct,
+                          accountType,
+                          systemUser,
+                          metadataProvider,
+                          options?.SkipMailboxScopeCheck === true
+                      );
             if (!policyAllowed) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: accountType.Name ?? connectedProvider,
+                    Provider: providerLabel,
                     AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
-                    FailureDetail: `Your connected '${connectedProvider}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                    FailureDetail: `Your connected '${providerLabel}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
                     GrantedScopes: brokenGrantedScopes,
+                    DenialReason: 'communication_provider_policy_denied',
                 };
             }
 
@@ -192,25 +232,42 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (!tokenRow || !parsedPayload) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: accountType.Name ?? connectedProvider,
+                    Provider: providerLabel,
                     AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
-                    FailureDetail: `Your personal '${connectedProvider}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in My Connected Accounts.`,
+                    FailureDetail: `Your personal '${providerLabel}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in My Connected Accounts.`,
                     GrantedScopes: brokenGrantedScopes,
+                    DenialReason: 'token_unavailable_or_expired',
+                };
+            }
+
+            // ONLY report "currently refreshing or unavailable" when the failure actually came from token refresh / availability.
+            if (effectiveDenialReason && effectiveDenialReason !== 'token_unavailable_or_expired' && effectiveDenialReason !== 'delegated_oauth_denied') {
+                return {
+                    ConnectedAccountID: acct.ID,
+                    Provider: providerLabel,
+                    AccountTypeCode: accountTypeCode,
+                    TypeID: acct.TypeID,
+                    Status: 'Connected',
+                    LastError: acct.LastError?.trim() || null,
+                    FailureDetail: `Access to your connected '${providerLabel}' account was denied (${effectiveDenialReason}). Review your connection and agent bindings in My Connected Accounts.`,
+                    GrantedScopes: brokenGrantedScopes,
+                    DenialReason: effectiveDenialReason,
                 };
             }
 
             return {
                 ConnectedAccountID: acct.ID,
-                Provider: accountType.Name ?? connectedProvider,
+                Provider: providerLabel,
                 AccountTypeCode: accountTypeCode,
                 TypeID: acct.TypeID,
                 Status: 'Connected',
                 LastError: acct.LastError?.trim() || null,
-                FailureDetail: `Your personal '${connectedProvider}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in My Connected Accounts.`,
+                FailureDetail: `Your personal '${providerLabel}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in My Connected Accounts.`,
                 GrantedScopes: brokenGrantedScopes,
+                DenialReason: 'token_unavailable_or_expired',
             };
         } catch (error) {
             LogError(
@@ -225,6 +282,141 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 LastError: null,
                 FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth connection status cleanly; refusing silent organization fallback.`,
             };
+        }
+    }
+
+    private async resolveEffectiveDenialReasonForInspection(
+        account: MJUserConnectedAccountEntity,
+        accountType: MJUserConnectedAccountTypeEntity,
+        contextUser: UserInfo,
+        systemUser: UserInfo,
+        metadataProvider: IMetadataProvider | undefined,
+        options: InspectBrokenDelegatedConnectionOptions | undefined
+    ): Promise<string | null> {
+        const precomputed = options?.DenialReason?.trim() || null;
+        if (precomputed && precomputed !== 'delegated_oauth_denied') {
+            return precomputed;
+        }
+        const hasCallerBindingCheck = Boolean(
+            options?.AgentId?.trim() || options?.ApplicationId?.trim() || options?.RequireExplicitBinding
+        );
+        if (!hasCallerBindingCheck) {
+            return precomputed;
+        }
+        const access = await EvaluateConnectedAccountAccess({
+            Account: account,
+            OwnerUserId: contextUser.ID,
+            SystemUser: systemUser,
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes: options?.RequiredScopes,
+            RequireExplicitBinding: options?.RequireExplicitBinding,
+            AccountTypeOverride: accountType,
+            MetadataProvider: metadataProvider,
+        });
+        return access.Allowed === false ? access.Reason : precomputed;
+    }
+
+    private computeDeniedScopesList(
+        grantedScopes: readonly string[] | null,
+        requiredScopes: readonly string[] | undefined
+    ): string[] {
+        const required = (requiredScopes ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+        if (required.length === 0) {
+            return [];
+        }
+        if (grantedScopes && grantedScopes.length > 0) {
+            const missingFromGrant = InspectDelegatedAccountScopes(grantedScopes, required).MissingScopes;
+            if (missingFromGrant.length > 0) {
+                return missingFromGrant;
+            }
+        }
+        return required;
+    }
+
+    private buildBindingOrCallerDenialInfo(params: {
+        Account: MJUserConnectedAccountEntity;
+        ProviderLabel: string;
+        AccountTypeCode: string | null;
+        GrantedScopes: readonly string[] | null;
+        DenialReason: string | null;
+        AgentName: string | null;
+        RequiredScopes: readonly string[] | undefined;
+    }): BrokenDelegatedConnectionInfo | null {
+        const reason = params.DenialReason;
+        if (!reason) {
+            return null;
+        }
+        const baseInfo = {
+            ConnectedAccountID: params.Account.ID,
+            Provider: params.ProviderLabel,
+            AccountTypeCode: params.AccountTypeCode,
+            TypeID: params.Account.TypeID,
+            Status: 'Connected' as const,
+            LastError: params.Account.LastError?.trim() || null,
+            GrantedScopes: params.GrantedScopes,
+            DenialReason: reason,
+        };
+
+        switch (reason) {
+            case 'not_bound_or_disabled':
+            case 'binding_required':
+                return {
+                    ...baseInfo,
+                    FailureDetail: FormatAgentNotBoundMessage(params.ProviderLabel, params.AgentName),
+                };
+            case 'scope_denied': {
+                const deniedScopes = this.computeDeniedScopesList(params.GrantedScopes, params.RequiredScopes);
+                return {
+                    ...baseInfo,
+                    MissingScopes: deniedScopes.length > 0 ? deniedScopes : null,
+                    FailureDetail: FormatScopeDeniedMessage(params.ProviderLabel, deniedScopes, params.AgentName),
+                };
+            }
+            case 'invalid_binding_scopes':
+                return {
+                    ...baseInfo,
+                    FailureDetail: FormatInvalidBindingScopesMessage(params.ProviderLabel, params.AgentName),
+                };
+            case 'binding_lookup_failed':
+                return {
+                    ...baseInfo,
+                    FailureDetail: `Unable to verify agent access bindings for your connected '${params.ProviderLabel}' account; refusing silent organization fallback.`,
+                };
+            case 'missing_caller_identity':
+            case 'owner_mismatch':
+                return {
+                    ...baseInfo,
+                    FailureDetail: `Access to your connected '${params.ProviderLabel}' account was denied (${reason}); enterprise credential fallback is blocked.`,
+                };
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Ranks denial reasons when a user holds multiple connected accounts of the same type so
+     * the most specific, actionable failure (e.g. a bound account with an expired/unavailable token
+     * over a separate unbound account) always wins regardless of row order.
+     */
+    private rankDenialReasonPriority(reason: string): number {
+        switch (reason) {
+            case 'token_unavailable_or_expired':
+            case 'expired':
+            case 'revoked':
+            case 'error':
+                return 50;
+            case 'scope_denied':
+            case 'invalid_binding_scopes':
+                return 40;
+            case 'communication_provider_policy_denied':
+            case 'type_disabled':
+                return 30;
+            case 'not_bound_or_disabled':
+            case 'binding_required':
+                return 20;
+            default:
+                return 10;
         }
     }
 
@@ -319,6 +511,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                 ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`,
+                OrderBy: '__mj_CreatedAt ASC, ID ASC',
                 MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                 ResultType: 'entity_object',
             },
@@ -333,12 +526,22 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
 
         let anyDenied = false;
-        let lastDenialReason = 'denied';
+        let bestDenialReason = 'denied';
+        let bestDenialPriority = -1;
+        let bestDeniedAccount: MJUserConnectedAccountEntity | null = null;
+        const recordDenial = (reason: string, account: MJUserConnectedAccountEntity): void => {
+            anyDenied = true;
+            const priority = this.rankDenialReasonPriority(reason);
+            if (priority > bestDenialPriority) {
+                bestDenialPriority = priority;
+                bestDenialReason = reason;
+                bestDeniedAccount = account;
+            }
+        };
 
         for (const account of candidates) {
             if (account.Status !== 'Connected') {
-                anyDenied = true;
-                lastDenialReason = account.Status.toLowerCase();
+                recordDenial(account.Status.toLowerCase(), account);
                 continue;
             }
             const access = await EvaluateConnectedAccountAccess({
@@ -353,8 +556,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 MetadataProvider: metadataProvider,
             });
             if (access.Allowed === false) {
-                anyDenied = true;
-                lastDenialReason = 'Reason' in access ? access.Reason : 'denied';
+                recordDenial('Reason' in access ? access.Reason : 'denied', account);
                 continue;
             }
 
@@ -370,8 +572,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
-                anyDenied = true;
-                lastDenialReason = 'communication_provider_policy_denied';
+                recordDenial('communication_provider_policy_denied', account);
                 continue;
             }
 
@@ -387,11 +588,32 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (token) {
                 return { Status: 'resolved', Token: token };
             }
-            anyDenied = true;
-            lastDenialReason = 'token_unavailable_or_expired';
+            recordDenial('token_unavailable_or_expired', account);
         }
 
-        return anyDenied ? { Status: 'denied', Reason: lastDenialReason } : { Status: 'no_account' };
+        if (!anyDenied) {
+            return { Status: 'no_account' };
+        }
+        const winningAccount: MJUserConnectedAccountEntity | null = bestDeniedAccount;
+        const providerName = accountType.Name ?? cleanType;
+        const accountTypeCode = accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(providerName);
+        const parsedGranted = winningAccount ? ParseScopeList(winningAccount.GrantedScopes) : [];
+        const grantedScopes = parsedGranted.length > 0 ? parsedGranted : null;
+        const requiredScopes = options?.RequiredScopes ? [...options.RequiredScopes] : undefined;
+        const missingScopes =
+            bestDenialReason === 'scope_denied'
+                ? this.computeDeniedScopesList(grantedScopes, requiredScopes)
+                : undefined;
+        return {
+            Status: 'denied',
+            Reason: bestDenialReason,
+            ConnectedAccountID: winningAccount?.ID,
+            Provider: providerName,
+            AccountTypeCode: accountTypeCode,
+            GrantedScopes: grantedScopes,
+            RequiredScopes: requiredScopes,
+            MissingScopes: missingScopes && missingScopes.length > 0 ? missingScopes : undefined,
+        };
     }
 
     private async verifyCommunicationProviderUsePolicy(

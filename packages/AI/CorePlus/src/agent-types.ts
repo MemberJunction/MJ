@@ -1752,7 +1752,7 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     parentActivatedSkillIDs?: readonly string[];
     /**
      * Ancestor agent IDs whose narrowed `MJ: AI Agent User Policies` apply as strict policy ceilings
-     * for this sub-agent run (for example Chief of Staff delegating to `Align Strategic Planning Coach`).
+     * for this sub-agent run (for example Chief of Staff delegating to `Strategic Planning Coach`).
      * Set automatically by `BaseAgent.ExecuteSubAgent`; enforced by both `BaseAgent.checkUserActionPolicy`
      * and `TypedActionPolicyGuard`.
      */
