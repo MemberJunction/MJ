@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { ConfigLoader } from '../utils/config-loader.js';
 import { StateManager } from '../state/StateManager.js';
-import { SQLGenerator } from '../generators/SQLGenerator.js';
+import { SQLGenerator, type SQLGeneratorProvider } from '../generators/SQLGenerator.js';
 import { MarkdownGenerator } from '../generators/MarkdownGenerator.js';
 import { ReportGenerator } from '../generators/ReportGenerator.js';
 import { HTMLGenerator } from '../generators/HTMLGenerator.js';
@@ -25,13 +25,40 @@ import { PluginManager } from '../plugins/PluginManager.js';
 import { BUILT_IN_PLUGINS } from '../plugins/builtins.js';
 import type { AutoDocExporter, AutoDocExporterOptions, AutoDocPluginConfigEntry } from '../plugins/types.js';
 import type { DatabaseDocumentation } from '../types/state.js';
+import type { AutoDocConnectionConfig } from '../types/driver.js';
 // DatabaseConnection is lazy-imported only when --apply is used (requires DB credentials)
+
+export type ExportProvider = AutoDocExporterOptions['Provider'];
 
 /** Sub-directory of the output directory that holds the subject-area diagrams. */
 const ERD_CLUSTER_DIR = 'erd';
 
 const ERD_MODES: ErdMode[] = ['full', 'clusters', 'both'];
 const ERD_COLUMN_MODES: ErdColumnMode[] = ['all', 'keys', 'none'];
+const EXPORT_PROVIDERS: ExportProvider[] = ['sqlserver', 'mysql', 'postgresql'];
+
+/**
+ * Resolves the database platform for dialect-specific export outputs.
+ * Precedence: explicit `--provider` flag > `state.database.provider` > `config.database.provider` > `'sqlserver'`.
+ */
+export function ResolveExportProvider(
+  flagProvider: ExportProvider | undefined,
+  stateProvider: DatabaseDocumentation['database']['provider'],
+  configProvider: DBAutoDocConfig['database']['provider']
+): ExportProvider {
+  const candidate = flagProvider ?? stateProvider ?? configProvider;
+  if (candidate === 'postgresql' || candidate === 'mysql' || candidate === 'sqlserver') {
+    return candidate;
+  }
+  return 'sqlserver';
+}
+
+/**
+ * Maps an export provider to the SQL dialect supported by SQLGenerator.
+ */
+export function ResolveSQLGeneratorProvider(provider: ExportProvider): SQLGeneratorProvider {
+  return provider === 'postgresql' ? 'postgresql' : 'sqlserver';
+}
 
 type ExportFlags = Interfaces.InferredFlags<typeof Export.flags>;
 
@@ -94,9 +121,8 @@ export default class Export extends Command {
       multiple: true
     }),
     'list-formats': Flags.boolean({ description: 'List the export formats contributed by plugins and exit', default: false }),
-    provider: Flags.string({
-      description: 'Database platform for dialect-specific output (defaults to the state file, then config, then sqlserver)',
-      options: ['sqlserver', 'mysql', 'postgresql']
+    provider: Flags.custom<ExportProvider>({ options: EXPORT_PROVIDERS })({
+      description: 'Database platform for dialect-specific output (defaults to the state file, then config, then sqlserver)'
     }),
     'file-prefix': Flags.string({ description: 'File name prefix override for plugin exports (e.g. a migration version prefix)' })
   };
@@ -126,6 +152,13 @@ export default class Export extends Command {
         outputDir = path.dirname(config.output.sqlFile);
       }
 
+      if (flags.apply && !config) {
+        throw new Error(
+          '--apply requires a config file with database connection settings and cannot be used with --state-file. '
+          + 'Run "db-auto-doc export --sql --apply" with a config.json, or omit --apply to only write the SQL file.'
+        );
+      }
+
       // Load state
       spinner.start('Loading state');
       const stateManager = new StateManager(stateFilePath);
@@ -151,9 +184,9 @@ export default class Export extends Command {
         this.listFormats(exporters);
         return;
       }
-      // One platform for every dialect-specific output, so proposed index names in
-      // additionalSchemaInfo.json match the index migration's names.
-      const provider = (flags.provider ?? state.database.provider ?? config?.database?.provider ?? 'sqlserver') as AutoDocExporterOptions['Provider'];
+      // One platform for every dialect-specific output (plugin exports, SQL script,
+      // database application, and proposed index names in additionalSchemaInfo.json).
+      const provider = ResolveExportProvider(flags.provider, state.database.provider, config?.database?.provider);
       if (flags.format?.length) {
         await this.runPluginExports(flags.format, exporters, state, outputDir, { Provider: provider, FileNamePrefix: flags['file-prefix'] }, spinner);
       }
@@ -166,54 +199,26 @@ export default class Export extends Command {
       const generateCSV = flags.csv;
       const generateMermaid = flags.mermaid;
 
-      // Prepare generator options. The SQL generator is dialect-aware (PostgreSQL
-      // emits COMMENT ON; SQL Server emits sp_addextendedproperty), so pass the
-      // configured provider through; defaults to 'sqlserver' when no config.
-      const generatorOptions = {
+      const commonGeneratorOptions = {
         approvedOnly: flags['approved-only'],
-        confidenceThreshold: parseFloat(flags['confidence-threshold']),
-        provider: (config?.database?.provider as 'sqlserver' | 'postgresql') || 'sqlserver'
+        confidenceThreshold: parseFloat(flags['confidence-threshold'])
       };
 
       // Generate SQL
       if (generateSQL) {
         spinner.start('Generating SQL script');
         const sqlGen = new SQLGenerator();
-        const sql = sqlGen.generate(state, generatorOptions);
+        const sql = sqlGen.Generate(state, {
+          ...commonGeneratorOptions,
+          provider: ResolveSQLGeneratorProvider(provider)
+        });
 
         const sqlPath = path.join(outputDir, 'extended-props.sql');
         await fs.writeFile(sqlPath, sql, 'utf-8');
         spinner.succeed(`SQL script saved to ${sqlPath}`);
 
-        // Apply to database if requested
         if (flags.apply) {
-          if (!config) {
-            this.warn('--apply requires a config file. Skipping database application.');
-          } else {
-            spinner.start('Applying SQL to database');
-            const { DatabaseConnection } = await import('../database/Database.js');
-            const dbConfig = {
-              provider: (config.database.provider as 'sqlserver' | 'postgresql') || 'sqlserver',
-              host: config.database.server,
-              port: config.database.port,
-              database: config.database.database,
-              user: config.database.user,
-              password: config.database.password,
-              encrypt: config.database.encrypt,
-              trustServerCertificate: config.database.trustServerCertificate
-            };
-            const db = new DatabaseConnection(dbConfig);
-            await db.connect();
-
-            const result = await db.query(sql);
-            await db.close();
-
-            if (result.success) {
-              spinner.succeed('SQL applied successfully');
-            } else {
-              spinner.fail(`SQL application failed: ${result.errorMessage}`);
-            }
-          }
+          await this.applySqlToDatabase(sql, config, provider, spinner);
         }
       }
 
@@ -251,7 +256,7 @@ export default class Export extends Command {
       if (generateHTML) {
         spinner.start('Generating HTML documentation');
         const htmlGen = new HTMLGenerator();
-        const html = htmlGen.generate(state, { ...generatorOptions, clusterPlan, clusterDir: ERD_CLUSTER_DIR });
+        const html = htmlGen.generate(state, { ...commonGeneratorOptions, clusterPlan, clusterDir: ERD_CLUSTER_DIR });
 
         const htmlPath = path.join(outputDir, 'documentation.html');
         await fs.writeFile(htmlPath, html, 'utf-8');
@@ -262,7 +267,7 @@ export default class Export extends Command {
       if (generateCSV) {
         spinner.start('Generating CSV exports');
         const csvGen = new CSVGenerator();
-        const csvExport = csvGen.generate(state, generatorOptions);
+        const csvExport = csvGen.generate(state, commonGeneratorOptions);
 
         const tablesPath = path.join(outputDir, 'tables.csv');
         const columnsPath = path.join(outputDir, 'columns.csv');
@@ -278,7 +283,7 @@ export default class Export extends Command {
         if (erd.mode === 'full' || erd.mode === 'both') {
           spinner.start('Generating Mermaid diagram');
           const mermaidGen = new MermaidGenerator();
-          const fullOptions = { ...generatorOptions, columns: erd.columns === 'keys' || erd.columns === 'none' ? erd.columns : 'all' as const };
+          const fullOptions = { ...commonGeneratorOptions, columns: erd.columns === 'keys' || erd.columns === 'none' ? erd.columns : 'all' as const };
           const mermaidDiagram = mermaidGen.generate(state, fullOptions);
           const mermaidHtml = mermaidGen.generateHtml(state, fullOptions);
 
@@ -358,6 +363,44 @@ export default class Export extends Command {
     } catch (error) {
       spinner.fail('Export failed');
       this.error((error as Error).message);
+    }
+  }
+
+  private async applySqlToDatabase(
+    sql: string,
+    config: DBAutoDocConfig | null,
+    provider: ExportProvider,
+    spinner: ReturnType<typeof ora>
+  ): Promise<void> {
+    if (!config) {
+      throw new Error(
+        '--apply requires a config file with database connection settings and cannot be used with --state-file.'
+      );
+    }
+
+    spinner.start('Applying SQL to database');
+    const { DatabaseConnection } = await import('../database/Database.js');
+    const dbConfig: AutoDocConnectionConfig = {
+      provider,
+      host: config.database.server,
+      port: config.database.port,
+      database: config.database.database,
+      user: config.database.user,
+      password: config.database.password,
+      encrypt: config.database.encrypt,
+      trustServerCertificate: config.database.trustServerCertificate
+    };
+    const db = new DatabaseConnection(dbConfig);
+    await db.Connect();
+    try {
+      const result = await db.Query(sql);
+      if (result.success) {
+        spinner.succeed('SQL applied successfully');
+      } else {
+        spinner.fail(`SQL application failed: ${result.errorMessage}`);
+      }
+    } finally {
+      await db.Close();
     }
   }
 
