@@ -2096,25 +2096,71 @@ function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArra
   return ClassifyRecipientsServerSide(out, internalDomains);
 }
 
+const PLAIN_TEXT_HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'",
+};
+
+const BLOCK_CLOSING_TAGS = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
 /**
  * Convert HTML explicitly declared as `contentType: 'html'` into plain text.
- * Callers MUST only invoke this when the provider explicitly declared HTML AND has not
- * already converted the body to plain text (F-20).
+ * Uses a single-pass tag scanner and single-pass entity decoder (no HTML-filtering regexes or
+ * double-unescaping). Callers MUST only invoke this when the provider explicitly declared HTML
+ * AND has not already converted the body to plain text (F-20).
  */
 export function StripHtmlToPlainText(html: string): string {
   if (!html) return '';
-  return html
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+  const chunks: string[] = [];
+  let skipUntilTag: 'script' | 'style' | null = null;
+  let i = 0;
+
+  while (i < html.length) {
+    if (html[i] === '<') {
+      const closeIdx = html.indexOf('>', i + 1);
+      if (closeIdx === -1) {
+        // Unterminated angle bracket: drop the remainder to avoid partial tag leakage.
+        break;
+      }
+      const rawTag = html.slice(i + 1, closeIdx).trim();
+      const isClosing = rawTag.startsWith('/');
+      const nameBody = isClosing ? rawTag.slice(1).trim() : rawTag;
+      const nameMatch = /^([a-z][a-z0-9-]*)/i.exec(nameBody);
+      const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : '';
+
+      if (skipUntilTag) {
+        if (isClosing && tagName === skipUntilTag) {
+          skipUntilTag = null;
+          chunks.push(' ');
+        }
+      } else if (!isClosing && (tagName === 'script' || tagName === 'style')) {
+        if (!rawTag.endsWith('/')) {
+          skipUntilTag = tagName;
+        }
+      } else if (tagName === 'br' || (isClosing && BLOCK_CLOSING_TAGS.has(tagName))) {
+        chunks.push('\n');
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+
+    const nextTag = html.indexOf('<', i);
+    const segmentEnd = nextTag === -1 ? html.length : nextTag;
+    if (!skipUntilTag) {
+      chunks.push(html.slice(i, segmentEnd));
+    }
+    i = segmentEnd;
+  }
+
+  return chunks
+    .join('')
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/gi, (match, key: string) => {
+      return PLAIN_TEXT_HTML_ENTITY_MAP[key.toLowerCase()] ?? match;
+    })
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
