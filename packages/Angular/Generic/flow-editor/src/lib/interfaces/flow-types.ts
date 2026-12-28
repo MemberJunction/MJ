@@ -125,6 +125,9 @@ export interface FlowNode {
 /** Visual style for a connection line */
 export type FlowConnectionStyle = 'solid' | 'dashed' | 'dotted';
 
+/** Edge routing style: Visio-style obstacle-avoiding right-angle arrows or smooth Bézier curves. */
+export type FlowRoutingStyle = 'orthogonal' | 'curved';
+
 /** A connection (edge) between two nodes */
 export interface FlowConnection {
   ID: string;

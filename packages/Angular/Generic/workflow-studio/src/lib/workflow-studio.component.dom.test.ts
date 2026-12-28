@@ -1,11 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Subject } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { WorkflowStudioComponent } from './workflow-studio.component';
 import { WorkflowStudioModule } from './workflow-studio.module';
 import { WorkflowStudioSessionService } from './workflow-studio-session.service';
+import { WORKFLOW_STUDIO_PREFS_KEY } from './workflow-studio-prefs.util';
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 function setup() {
     const remote = new Subject<string>();
@@ -105,7 +109,14 @@ describe('Workflow Studio', () => {
         await component.Preview();
         fixture.changeDetectorRef.markForCheck();
         fixture.detectChanges();
-        expect(root.textContent).toContain('Preview simulates changes');
+        expect(component.Panel).toBe('Test Run');
+        expect(root.querySelector('.ws-preview-panel')).toBeTruthy();
+        expect(root.querySelector('.ws-sim-pill')?.textContent).toContain('Simulated · 0 external sends');
+        expect(root.querySelector('.ws-sim-popover')).toBeNull();
+        root.querySelector<HTMLButtonElement>('.ws-sim-info-btn')!.click();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.querySelector('.ws-sim-popover')?.textContent).toContain('Preview simulates changes');
         expect(session.Preview.mock.calls[0][0].AllowAIExecution).toBe(false);
         click('Run with AI Budget');
         await vi.waitFor(() => expect(component.Busy).toBe(""));
@@ -189,5 +200,87 @@ describe('Workflow Studio', () => {
         expect(component.Dirty).toBe(false);
         expect(component.Approval).toBeNull();
         expect(session.Publish).not.toHaveBeenCalled();
+    });
+
+    it('defaults to Clean Flow View in embedded artifact mode and persists prefs via UserInfoEngine', async () => {
+        const engine = UserInfoEngine.Instance;
+        vi.spyOn(engine, 'GetSetting').mockReturnValue(undefined);
+        const setSetting = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation(() => undefined);
+
+        const { fixture, component, root } = setup();
+        fixture.componentRef.setInput('EmbeddedArtifact', true);
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        expect(component.IsCleanEmbeddedView).toBe(true);
+        expect(component.EffectiveShowPalette).toBe(false);
+        expect(component.EffectiveShowMinimap).toBe(false);
+        expect(component.RoutingStyle).toBe('orthogonal');
+        expect(root.querySelector('.ws-header--compact')).toBeTruthy();
+        expect(root.querySelector('.ws-compact-meta')?.textContent?.trim()).toBe('2 steps');
+
+        component.ToggleShowControls();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(component.IsCleanEmbeddedView).toBe(false);
+        expect(root.querySelector('.ws-header--compact')).toBeNull();
+        expect(setSetting).toHaveBeenCalledWith(
+            WORKFLOW_STUDIO_PREFS_KEY,
+            expect.stringContaining('"ShowControls":true'),
+        );
+
+        component.OnRoutingStyleChanged('curved');
+        component.OnMinimapChanged(true);
+        expect(setSetting).toHaveBeenLastCalledWith(
+            WORKFLOW_STUDIO_PREFS_KEY,
+            expect.stringContaining('"ShowMinimap":true'),
+        );
+        // Clean Flow View always hides minimap even if ShowMinimap preference is true (M3)
+        component.ToggleShowControls();
+        expect(component.IsCleanEmbeddedView).toBe(true);
+        expect(component.EffectiveShowMinimap).toBe(false);
+    });
+
+    it('keeps Test Run reachable from path inspection, selects latest step on step-through, and flushes before Open in Workflows', async () => {
+        const { fixture, component, root, session } = setup();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.componentRef.setInput('EmbeddedArtifact', true);
+        session.Preview
+            .mockResolvedValueOnce({ Status: 'Paused', UnpinnedAIStepIDs: [], Trace: [{ StepID: 'brief', Status: 'Completed', Kind: 'Prompt' }], ActualCostUSD: 0 })
+            .mockResolvedValueOnce({ Status: 'Completed', UnpinnedAIStepIDs: [], Trace: [{ StepID: 'brief', Status: 'Completed', Kind: 'Prompt' }, { StepID: 'review', Status: 'Simulated', Kind: 'Human' }], ActualCostUSD: 0 });
+
+        await component.Preview({ StepThrough: true, ThroughStep: 1 });
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(component.SelectedTrace?.StepID).toBe('brief');
+
+        // Selecting a step not reached yet shows explicit message instead of falling back to trace[0] (M2)
+        component.SelectTraceStep('review');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(component.SelectedTrace).toBeNull();
+        expect(component.SelectedTraceNotReached).toBe(true);
+        expect(root.textContent).toContain('was not reached in this preview');
+
+        // Stepping forward selects the newly reached last step (M2)
+        await component.Preview({ StepThrough: true, ThroughStep: 2 });
+        expect(component.SelectedTrace?.StepID).toBe('review');
+
+        // Clicking a path keeps the Test Run switcher visible (M1)
+        component.SelectPath('path');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(root.querySelector('.ws-drawer-switch')?.textContent).toContain('Test Run');
+
+        // Dirty edits flush before OpenInWorkflows emits (M5)
+        component.Rename('ICF Updated');
+        const nav = vi.fn();
+        component.OpenInWorkflowsRequested.subscribe(nav);
+        await component.OpenInWorkflows();
+        expect(session.Save).toHaveBeenCalledOnce();
+        expect(nav).toHaveBeenCalledOnce();
     });
 });

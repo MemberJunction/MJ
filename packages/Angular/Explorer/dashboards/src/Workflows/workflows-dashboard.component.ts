@@ -1,14 +1,17 @@
-import {WORKFLOW_STARTER_RECIPES, type WorkflowStarterRecipe} from './workflows.types';
 import { WorkflowStudioComponent, type WorkflowStudioContext } from '@memberjunction/ng-workflow-studio';
 import type { WorkflowPublishOutput } from '@memberjunction/ai-core-plus';
 import type { WorkflowAccountBinding } from '@memberjunction/workflow-studio-core/dom';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, ViewChild, ViewContainerRef, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, ViewChild, ViewContainerRef, inject } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import {
+    MJAIAgentCategoryEntity,
     MJAIAgentEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJArtifactEntity,
+    MJArtifactVersionEntity,
+    MJRecordArtifactEntity,
     MJScheduledJobEntity,
     MJTaskEntity,
     ResourceData,
@@ -26,6 +29,18 @@ import {
     BuildRunSparkBars,
     FormatShortDuration,
 } from './workflow-blueprint.util';
+import {
+    BuildWorkflowFolderSummary,
+    ClampCatalogSidebarWidth,
+    DEFAULT_SIDEBAR_WIDTH_PCT,
+    FilterAndSortWorkflows,
+    IsFolderAvailable,
+    LoadWorkflowCatalogPrefs,
+    SaveWorkflowCatalogPrefs,
+    type WorkflowCatalogPrefStore,
+    type WorkflowCatalogSortField,
+    type WorkflowFolderSummary,
+} from './workflow-catalog-prefs.util';
 import type {
     PendingPersonDecision,
     WorkflowDraftRequest,
@@ -33,8 +48,6 @@ import type {
     WorkflowsCatalogViewMode,
     WorkflowTriggerKind,
 } from './workflows.types';
-
-const VIEW_PREF_KEY = 'mj.workflows.catalogView.v1';
 
 type WorkflowsAgentTool = {
     Name: string;
@@ -67,7 +80,7 @@ export interface StudioWorkflowRunItem {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 @RegisterClass(BaseDashboard, 'WorkflowsDashboard')
-export class WorkflowsDashboardComponent extends BaseDashboard implements AfterViewInit {
+export class WorkflowsDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
     /** Optional tab ResourceData forwarded by `<mj-workflows-resource>` so query-param updates know their tab ID. */
     @Input()
     public set HostData(value: ResourceData | undefined) {
@@ -78,7 +91,22 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
 
     public IsLoading = false;
     public Workflows: WorkflowListItem[] = [];
+    public Categories: Array<{ ID: string; Name: string; ParentID: string | null }> = [];
     public LoadError: string | null = null;
+
+    /** Category / Folder sidebar & sorting preferences (persisted via UserInfoEngine). */
+    public SidebarCollapsed = false;
+    public SidebarWidthPct = DEFAULT_SIDEBAR_WIDTH_PCT;
+    public SelectedFolder = 'all';
+    public SortBy: WorkflowCatalogSortField = 'updated';
+    public SortDesc = true;
+
+    public readonly SortOptions: ReadonlyArray<{ Value: WorkflowCatalogSortField; Label: string }> = [
+        { Value: 'updated', Label: 'Recently updated' },
+        { Value: 'name', Label: 'Name' },
+        { Value: 'steps', Label: 'Step count' },
+        { Value: 'status', Label: 'Status' },
+    ];
 
     /** Search & filter state for the catalog. */
     public SearchText = '';
@@ -143,10 +171,6 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     /** Active workflow opened inside the In-App Authoring Studio, or null when browsing catalog. */
     public ActiveStudioWorkflow: WorkflowListItem | null = null;
     @ViewChild(WorkflowStudioComponent) private studio?: WorkflowStudioComponent;
-    public readonly Recipes = WORKFLOW_STARTER_RECIPES;
-    public StartRecipe(recipe: WorkflowStarterRecipe): void {
-        this.OnCreated({Mode:'describe',Name:recipe.Name,Description:recipe.Prompt});
-    }
     public RequestClose(): void {
         if (this.studio?.Dirty) { this.StudioTab = 'canvas'; this.studio.DiscardPrompt = true; }
         else this.OnBackToCatalog();
@@ -184,17 +208,53 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         return 'Workflows';
     }
 
+    private readonly catalogPrefStore: WorkflowCatalogPrefStore = {
+        Get: (key) => UserInfoEngine.Instance.GetSetting(key),
+        Set: (key, value) => UserInfoEngine.Instance.SetSettingDebounced(key, value),
+    };
+
     initDashboard(): void {
-        try {
-            const savedView = UserInfoEngine.Instance.GetSetting(VIEW_PREF_KEY);
-            if (savedView === 'blueprints' || savedView === 'table') {
-                this.ViewMode = savedView;
-            }
-        } catch {
-            // Engine not bootstrapped in unit tests
+        const prefs = LoadWorkflowCatalogPrefs(this.catalogPrefStore);
+        if (prefs.ViewMode) this.ViewMode = prefs.ViewMode;
+        if (typeof prefs.SidebarCollapsed === 'boolean') this.SidebarCollapsed = prefs.SidebarCollapsed;
+        if (typeof prefs.SidebarWidthPct === 'number') this.SidebarWidthPct = prefs.SidebarWidthPct;
+        if (prefs.SelectedFolder) this.SelectedFolder = prefs.SelectedFolder;
+        if (prefs.SortBy) this.SortBy = prefs.SortBy;
+        if (typeof prefs.SortDesc === 'boolean') this.SortDesc = prefs.SortDesc;
+        if (prefs.FilterValues) {
+            this.FilterValues = {
+                status: prefs.FilterValues['status'] ?? 'all',
+                trigger: prefs.FilterValues['trigger'] ?? 'all',
+                feature: prefs.FilterValues['feature'] ?? 'all',
+            };
         }
         const params = this.GetQueryParams();
         this.applyParams(params);
+    }
+
+    public override ngOnDestroy(): void {
+        try {
+            void UserInfoEngine.Instance.FlushPendingSettings();
+        } catch {
+            // Engine may not be bootstrapped in unit tests.
+        }
+        super.ngOnDestroy();
+    }
+
+    private persistCatalogPrefs(): void {
+        SaveWorkflowCatalogPrefs(this.catalogPrefStore, {
+            ViewMode: this.ViewMode,
+            SidebarCollapsed: this.SidebarCollapsed,
+            SidebarWidthPct: this.SidebarWidthPct,
+            SelectedFolder: this.SelectedFolder,
+            SortBy: this.SortBy,
+            SortDesc: this.SortDesc,
+            FilterValues: {
+                status: String(this.FilterValues['status'] ?? 'all'),
+                trigger: String(this.FilterValues['trigger'] ?? 'all'),
+                feature: String(this.FilterValues['feature'] ?? 'all'),
+            },
+        });
     }
 
     ngAfterViewInit(): void {
@@ -255,22 +315,31 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         return count;
     }
 
-    public get FilteredWorkflows(): WorkflowListItem[] {
-        const q = this.SearchText.trim().toLowerCase();
-        const statusFilter = String(this.FilterValues['status'] ?? 'all');
-        const triggerFilter = String(this.FilterValues['trigger'] ?? 'all');
-        const featureFilter = String(this.FilterValues['feature'] ?? 'all');
+    public get FolderSummary(): WorkflowFolderSummary {
+        return BuildWorkflowFolderSummary(this.Categories, this.Workflows);
+    }
 
-        return this.Workflows.filter((w) => {
-            if (q) {
-                const hay = `${w.Name} ${w.Description ?? ''} ${w.TriggerSummary}`.toLowerCase();
-                if (!hay.includes(q)) return false;
-            }
-            if (statusFilter !== 'all' && w.Status !== statusFilter) return false;
-            if (triggerFilter !== 'all' && w.TriggerKind !== triggerFilter && !(triggerFilter === 'event' && w.HasEventTrigger)) return false;
-            if (featureFilter === 'human' && !w.HasHumanStep) return false;
-            if (featureFilter === 'loop' && !w.HasLoop) return false;
-            return true;
+    public get ActiveFolderLabel(): string {
+        if (this.SelectedFolder === 'all') return 'All Workflows';
+        if (this.SelectedFolder === 'status:Active') return 'Active';
+        if (this.SelectedFolder === 'status:Drafts') return 'Drafts';
+        if (this.SelectedFolder === 'status:Disabled') return 'Disabled';
+        if (this.SelectedFolder === 'category:uncategorized') return 'Uncategorized';
+        if (this.SelectedFolder.startsWith('category:')) {
+            const id = this.SelectedFolder.slice('category:'.length);
+            return this.Categories.find((c) => UUIDsEqual(c.ID, id))?.Name ?? 'Category';
+        }
+        return 'All Workflows';
+    }
+
+    public get FilteredWorkflows(): WorkflowListItem[] {
+        return FilterAndSortWorkflows(this.Workflows, {
+            Folder: this.SelectedFolder,
+            SearchText: this.SearchText,
+            FilterValues: this.FilterValues,
+            SortBy: this.SortBy,
+            SortDesc: this.SortDesc,
+            Categories: this.Categories,
         });
     }
 
@@ -284,11 +353,17 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.cdr.markForCheck();
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [agentsRes, jobsRes, runsRes, humanTasksRes, eventAgents] = await Promise.all([
+            const [agentsRes, categoriesRes, jobsRes, runsRes, humanTasksRes, eventAgents, draftLinksRes, workflowArtifactsRes] = await Promise.all([
                 rv.RunView<MJAIAgentEntity>({
                     EntityName: 'MJ: AI Agents',
                     ExtraFilter: `TypeID IN (SELECT ID FROM __mj.vwAIAgentTypes WHERE Name='Flow')`,
                     OrderBy: '__mj_UpdatedAt DESC',
+                    ResultType: 'entity_object',
+                }),
+                rv.RunView<MJAIAgentCategoryEntity>({
+                    EntityName: 'MJ: AI Agent Categories',
+                    ExtraFilter: `Status='Active'`,
+                    OrderBy: 'Name ASC',
                     ResultType: 'entity_object',
                 }),
                 rv.RunView<MJScheduledJobEntity>({
@@ -313,6 +388,19 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                     BypassCache: true,
                 }),
                 LoadWorkflowEventAgents(this.ProviderToUse),
+                rv.RunView<Pick<MJRecordArtifactEntity, 'RecordID' | 'ArtifactID' | 'PinnedArtifactVersionID'>>({
+                    EntityName: 'MJ: Record Artifacts',
+                    ExtraFilter: `Role='Workflow Draft'`,
+                    Fields: ['RecordID', 'ArtifactID', 'PinnedArtifactVersionID'],
+                    ResultType: 'simple',
+                }),
+                rv.RunView<Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | '__mj_UpdatedAt'>>({
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `TypeID IN (SELECT ID FROM __mj.vwArtifactTypes WHERE Name='Workflow') AND EnvironmentID='${this.EnvironmentID}'`,
+                    Fields: ['ID', 'Name', 'Description', '__mj_UpdatedAt'],
+                    OrderBy: '__mj_UpdatedAt DESC',
+                    ResultType: 'simple',
+                }),
             ]);
 
             if (!agentsRes.Success) {
@@ -322,6 +410,15 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
             }
 
             const agents = (agentsRes.Results ?? []).filter(agent => agent.InstantiationMode !== 'Required');
+            const categoryRows = categoriesRes.Success ? (categoriesRes.Results ?? []) : [];
+            this.Categories = categoryRows.map((c) => ({
+                ID: c.ID,
+                Name: c.Name,
+                ParentID: c.ParentID ?? null,
+            }));
+            const categoryNameById = new Map<string, string>(
+                this.Categories.map((c) => [NormalizeUUID(c.ID), c.Name]),
+            );
             const agentIds = agents.map((a) => a.ID);
 
             // Load steps and paths in parallel for miniature Blueprint SVG previews
@@ -396,7 +493,42 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 StartedAt: t.StartedAt,
             }));
 
-            this.Workflows = agents.map((a) => {
+            const linkedArtifactIds = new Set<string>();
+            const unpinnedDraftAgentIds = new Set<string>();
+            const draftLinks = draftLinksRes.Success ? (draftLinksRes.Results ?? []) : [];
+            if (draftLinks.length > 0) {
+                const artIdsToCheck = [...new Set(draftLinks.map((l) => l.ArtifactID).filter((id): id is string => !!id))];
+                const latestVersionByArtifact = new Map<string, string>();
+                if (artIdsToCheck.length > 0) {
+                    const artInClause = artIdsToCheck.map((id) => `'${id}'`).join(',');
+                    const versionsRes = await rv.RunView<Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber'>>({
+                        EntityName: 'MJ: Artifact Versions',
+                        ExtraFilter: `ArtifactID IN (${artInClause})`,
+                        Fields: ['ID', 'ArtifactID', 'VersionNumber'],
+                        OrderBy: 'VersionNumber DESC',
+                        IgnoreMaxRows: true,
+                        ResultType: 'simple',
+                    });
+                    if (versionsRes.Success) {
+                        for (const ver of versionsRes.Results ?? []) {
+                            const key = NormalizeUUID(ver.ArtifactID);
+                            if (!latestVersionByArtifact.has(key)) {
+                                latestVersionByArtifact.set(key, ver.ID);
+                            }
+                        }
+                    }
+                }
+                for (const link of draftLinks) {
+                    if (link.ArtifactID) linkedArtifactIds.add(NormalizeUUID(link.ArtifactID));
+                    if (!link.RecordID) continue;
+                    const latestVerId = link.ArtifactID ? latestVersionByArtifact.get(NormalizeUUID(link.ArtifactID)) : undefined;
+                    if (!link.PinnedArtifactVersionID || (latestVerId && !UUIDsEqual(latestVerId, link.PinnedArtifactVersionID))) {
+                        unpinnedDraftAgentIds.add(NormalizeUUID(link.RecordID));
+                    }
+                }
+            }
+
+            const agentItems: WorkflowListItem[] = agents.map((a) => {
                 const key = a.ID.toLowerCase();
                 const steps = stepsByAgent.get(key) ?? [];
                 const paths = pathsByAgent.get(key) ?? [];
@@ -409,10 +541,18 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                 const triggerSummary = [scheduleLabel, event ? 'Event · Record change' : null].filter(Boolean).join(' · ')
                     || (triggerKind ? 'On Demand' : 'Trigger details unavailable');
 
+                const categoryId = a.CategoryID ?? null;
+                const categoryName = categoryId
+                    ? (categoryNameById.get(NormalizeUUID(categoryId)) ?? a.Category ?? null)
+                    : null;
+
                 return {
                     ID: a.ID,
                     Name: a.Name ?? '(unnamed workflow)',
                     Description: a.Description,
+                    CategoryID: categoryId,
+                    CategoryName: categoryName,
+                    HasUnpublishedDraft: unpinnedDraftAgentIds.has(NormalizeUUID(a.ID)),
                     Status: a.Status,
                     TriggerSummary: triggerSummary,
                     TriggerKind: triggerKind,
@@ -433,6 +573,36 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
                     ExposeAsAction: a.ExposeAsAction,
                 };
             });
+
+            const standaloneDraftItems: WorkflowListItem[] = [];
+            if (draftLinksRes.Success && workflowArtifactsRes.Success) {
+                for (const art of workflowArtifactsRes.Results ?? []) {
+                    if (linkedArtifactIds.has(NormalizeUUID(art.ID))) continue;
+                    standaloneDraftItems.push({
+                        ID: `draft:${art.ID}`,
+                        DraftArtifactID: art.ID,
+                        IsUnpublishedDraft: true,
+                        HasUnpublishedDraft: true,
+                        Name: art.Name || 'Untitled workflow draft',
+                        Description: art.Description ?? null,
+                        CategoryID: null,
+                        CategoryName: null,
+                        Status: 'Pending',
+                        TriggerSummary: 'Draft · Not yet published',
+                        TriggerKind: 'manual',
+                        UpdatedAt: art.__mj_UpdatedAt ?? null,
+                        IconClass: 'fa-solid fa-file-pen',
+                        StepCount: 0,
+                    });
+                }
+            }
+
+            this.Workflows = [...standaloneDraftItems, ...agentItems];
+
+            if (!IsFolderAvailable(this.SelectedFolder, this.FolderSummary)) {
+                this.SelectedFolder = 'all';
+                this.persistCatalogPrefs();
+            }
 
             // Resolve pending deep-link workflow if any, or refresh active studio reference
             const targetId = this.pendingWorkflowQueryID ?? this.ActiveStudioWorkflow?.ID ?? null;
@@ -458,23 +628,65 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
 
     public OnFilterValuesChange(values: Record<string, unknown>): void {
         this.FilterValues = { ...values };
+        this.persistCatalogPrefs();
         this.cdr.markForCheck();
     }
 
     public OnResetFilters(): void {
         this.FilterValues = { status: 'all', trigger: 'all', feature: 'all' };
         this.SearchText = '';
+        this.SelectedFolder = 'all';
+        this.persistCatalogPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnSelectFolder(folder: string): void {
+        if (this.SelectedFolder === folder) return;
+        this.SelectedFolder = folder;
+        this.persistCatalogPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnToggleSidebar(): void {
+        this.SidebarCollapsed = !this.SidebarCollapsed;
+        this.persistCatalogPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnSidebarSplitDragEnd(sizes: readonly (number | '*')[]): void {
+        if (this.SidebarCollapsed) return;
+        const left = sizes[0];
+        if (typeof left === 'number' && Number.isFinite(left) && left > 0) {
+            this.SidebarWidthPct = ClampCatalogSidebarWidth(left);
+            this.persistCatalogPrefs();
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnResetSidebarSplit(): void {
+        this.SidebarWidthPct = DEFAULT_SIDEBAR_WIDTH_PCT;
+        this.persistCatalogPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnSortByChange(value: string): void {
+        if (value !== 'updated' && value !== 'name' && value !== 'steps' && value !== 'status') return;
+        this.SortBy = value;
+        this.SortDesc = value === 'updated' || value === 'steps';
+        this.persistCatalogPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnToggleSortDirection(): void {
+        this.SortDesc = !this.SortDesc;
+        this.persistCatalogPrefs();
         this.cdr.markForCheck();
     }
 
     public OnViewModeChange(key: string): void {
         if (key !== 'blueprints' && key !== 'table') return;
         this.ViewMode = key;
-        try {
-            UserInfoEngine.Instance.SetSettingDebounced(VIEW_PREF_KEY, key);
-        } catch {
-            // Engine not bootstrapped in unit tests
-        }
+        this.persistCatalogPrefs();
         this.UpdateQueryParams({ view: key });
         this.cdr.markForCheck();
     }
@@ -573,11 +785,22 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         void this.loadData();
     }
 
-    /** Opens a saved workflow inside the In-App Studio with full query-param persistence. */
+    /** Opens a saved workflow or unpublished draft inside the In-App Studio with query-param persistence. */
     public OnOpenWorkflow(item: WorkflowListItem): void {
         this.resetStudio();
         this.IsCreating = false;
         this.SaveWarning = null;
+        if (item.IsUnpublishedDraft && item.DraftArtifactID) {
+            this.DraftArtifactID = item.DraftArtifactID;
+            this.ActiveStudioWorkflow = { ...item, ID: '' };
+            this.StudioTab = 'canvas';
+            this.StudioRuns = [];
+            this.SelectedStudioRunID = null;
+            this.UpdateQueryParams({ draft: item.DraftArtifactID, workflow: null, tab: 'canvas' });
+            this.publishAgentContext();
+            this.cdr.markForCheck();
+            return;
+        }
         this.ActiveStudioWorkflow = item;
         this.StudioTab = 'canvas';
         this.StudioRuns = [];
@@ -612,6 +835,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     /** Launches the workflow runner modal (`AITestHarnessDialogService` in workflow Run mode). */
     public OnRunWorkflow(item: WorkflowListItem, event?: Event): void {
         event?.stopPropagation();
+        if (item.IsUnpublishedDraft || !item.ID || item.ID.startsWith('draft:')) return;
         this.RunPublished(item.ID);
     }
 

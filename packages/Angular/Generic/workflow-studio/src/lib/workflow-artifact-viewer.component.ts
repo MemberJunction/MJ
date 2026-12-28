@@ -1,10 +1,10 @@
-import { Component, ViewChild } from '@angular/core';
+import { Component, EventEmitter, Output, ViewChild } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
-import { BaseArtifactViewerPluginComponent } from '@memberjunction/ng-artifacts';
+import { BaseArtifactViewerPluginComponent, type NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
-import { WorkflowStudioComponent } from './workflow-studio.component';
+import { WorkflowStudioComponent, type WorkflowOpenInAppEvent } from './workflow-studio.component';
 import { ParseWorkflow } from './workflow-studio-session.service';
 
 @Component({
@@ -15,7 +15,9 @@ import { ParseWorkflow } from './workflow-studio-session.service';
             @for (session of [{Key:SessionKey}]; track session.Key) {
                 <mj-workflow-studio [Provider]="Provider" [ArtifactID]="artifactVersion.ArtifactID"
                     [ArtifactVersionID]="artifactVersion.ID" [DraftDocument]="Draft" [ShowAgentManagerToggle]="false"
+                    [EmbeddedArtifact]="true"
                     [ReadOnly]="ViewOnly"
+                    (OpenInWorkflowsRequested)="OnOpenInWorkflows($event)"
                     (DraftSaved)="Committed($event)" />
             }
         } @else { <p role="alert">This version does not contain a valid workflow.</p> }
@@ -23,6 +25,8 @@ import { ParseWorkflow } from './workflow-studio-session.service';
 })
 @RegisterClass(BaseArtifactViewerPluginComponent, 'WorkflowArtifactViewerPlugin')
 export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginComponent {
+    @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
+
     public Draft: WorkflowDraftDocument | null = null;
     @ViewChild(WorkflowStudioComponent) private studio?: WorkflowStudioComponent;
     private sessionVersion = '';
@@ -38,6 +42,18 @@ export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginCom
         if (!UUIDsEqual(this.studio?.Version?.VersionID,version.ID)) this.sessionVersion = version.ID;
         try { this.Draft = ParseWorkflow(version.Content); }
         catch { this.Draft = null; }
+    }
+    public OnOpenInWorkflows(event: WorkflowOpenInAppEvent): void {
+        const agentId = event.AgentID ?? this.Draft?.Base?.AgentID ?? null;
+        const artifactId = event.ArtifactID || this.artifactVersion?.ArtifactID || '';
+        const queryParams: Record<string, string> = agentId
+            ? { workflow: agentId }
+            : (artifactId ? { draft: artifactId } : {});
+        this.navigationRequest.emit({
+            appName: 'Workflows',
+            navItemName: 'Workflows',
+            queryParams,
+        });
     }
     public Committed(draft: WorkflowDraftDocument): void {
         if (this.ViewOnly) return;

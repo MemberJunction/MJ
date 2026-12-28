@@ -8,7 +8,7 @@ import {
 import { RunView, CompositeKey, TransactionGroupBase } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { FlowNode, FlowConnection, FlowNodeAddedEvent, FlowConnectionCreatedEvent, FlowConnectionReassignedEvent, FlowNodeTypeConfig, FlowLayoutDirection, PromptOption } from '../interfaces/flow-types';
+import { FlowNode, FlowConnection, FlowNodeAddedEvent, FlowConnectionCreatedEvent, FlowConnectionReassignedEvent, FlowNodeTypeConfig, FlowLayoutDirection, FlowRoutingStyle, FlowToolbarVisibility, PromptOption } from '../interfaces/flow-types';
 import { FlowEditorComponent } from '../components/flow-editor.component';
 import { AgentFlowTransformerService, AGENT_STEP_TYPE_CONFIGS } from './agent-flow-transformer.service';
 import { DefaultWaitingStepConfiguration, IsWaitingStepType } from './waiting-step-config';
@@ -83,6 +83,13 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   @Input() EditMode = true;
   @Input() FullScreen = false;
+  /** When true, hides the secondary agent-editor toolbar (used by clean embedded Chat Artifact view). */
+  @Input() CompactChrome = false;
+  /** Optional host overrides for palette, minimap, routing style, and canvas toolbar visibility. */
+  @Input() ShowPaletteOverride: boolean | null = null;
+  @Input() ShowMinimapOverride: boolean | null = null;
+  @Input() RoutingStyleOverride: FlowRoutingStyle | null = null;
+  @Input() ToolbarVisibility: FlowToolbarVisibility = 'shown';
   /** Optional initial view lens ('diagram' | 'split' | 'list'). */
   @Input()
   public set DefaultViewMode(value: AgentEditorViewMode) {
@@ -121,6 +128,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   @Output() StepSelected = new EventEmitter<string | null>();
   @Output() PathSelected = new EventEmitter<string | null>();
   @Output() DraftDocumentChange = new EventEmitter<WorkflowDraftDocument>();
+  @Output() RoutingStyleChanged = new EventEmitter<FlowRoutingStyle>();
+  @Output() MinimapChanged = new EventEmitter<boolean>();
 
   private draft: WorkflowDraftDocument | null = null;
   private presence: string | null = null;
@@ -149,8 +158,36 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.isLoading = false;
     this.showPropertiesPanel = false;
     this.runProblems = [];
-    this.nodes = DraftNodes(this.draft, this.nodeTypes, this.presence, this.statuses);
+    const built = DraftNodes(this.draft, this.nodeTypes, this.presence, this.statuses, this.prefLayoutDirection);
+    if (!this.isEditingActive && this.readonlyDraftPositions.size > 0) {
+      for (const node of built) {
+        const localPos = this.readonlyDraftPositions.get(node.ID);
+        if (localPos) node.Position = { ...localPos };
+      }
+    }
+    this.nodes = built;
     this.connections = DraftConnections(this.draft, this.studioMode === 'pro');
+  }
+
+  private readonlyDraftPositions = new Map<string, FlowNode['Position']>();
+
+  /** Programmatically re-fit the flow canvas (e.g., when a side drawer or Test Run opens). */
+  public ZoomToFit(persist = false): void {
+    this.flowEditor?.ZoomToFit(persist);
+  }
+
+  protected get effectiveShowPalette(): boolean {
+    if (this.ShowPaletteOverride !== null) return this.ShowPaletteOverride;
+    return this.isEditingActive;
+  }
+
+  protected get effectiveShowMinimap(): boolean {
+    if (this.ShowMinimapOverride !== null) return this.ShowMinimapOverride;
+    return this.prefShowMinimap;
+  }
+
+  protected get effectiveRoutingStyle(): FlowRoutingStyle {
+    return this.RoutingStyleOverride ?? this.prefRoutingStyle;
   }
 
   private emitDraft(doc: WorkflowDraftDocument): void {
@@ -207,8 +244,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   // User view preferences (persisted via UserInfoEngine)
   protected prefShowGrid = true;
   protected prefShowMinimap = true;
-  protected prefShowLegend = true;
+  protected prefShowLegend = false;
   protected prefLayoutDirection: FlowLayoutDirection = 'horizontal';
+  protected prefRoutingStyle: FlowRoutingStyle = 'orthogonal';
 
   private static readonly PREF_KEY = 'flow-editor/view-prefs';
 
@@ -236,12 +274,12 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.isInitialized = true;
     // Built-in step types plus every registered domain step preset (FlowStepDomainPreset).
     this.nodeTypes = this.transformer.GetNodeTypeConfigs();
+    this.loadViewPreferences();
     if (this.draft) {
       this.drawDraft();
       this.setupInitialZoomObserver();
       return;
     }
-    this.loadViewPreferences();
     this.checkUpdatePermission();
     if (this.AgentID) {
       this.loadAll();
@@ -785,7 +823,17 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onNodesChanged(nodes: FlowNode[]): void {
-    if (this.draft) return this.emitDraft(MoveDraftNodes(this.draft, nodes));
+    if (this.draft) {
+      if (!this.isEditingActive) {
+        this.readonlyDraftPositions.clear();
+        for (const node of nodes) {
+          this.readonlyDraftPositions.set(node.ID, { ...node.Position });
+        }
+        this.nodes = nodes;
+        return;
+      }
+      return this.emitDraft(MoveDraftNodes(this.draft, nodes));
+    }
     this.nodes = nodes;
     // Sync canvas positions back to entities immediately so that
     // any subsequent rebuildFlowModel() preserves drag changes.
@@ -1123,15 +1171,29 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   // ── View Preference Persistence ─────────────────────────────
 
   private loadViewPreferences(): void {
-    const raw = UserInfoEngine.Instance.GetSetting(FlowAgentEditorComponent.PREF_KEY);
+    let raw: string | undefined;
+    try {
+      raw = UserInfoEngine.Instance.GetSetting(FlowAgentEditorComponent.PREF_KEY);
+    } catch {
+      return;
+    }
     if (raw) {
       try {
-        const prefs = JSON.parse(raw) as { grid?: boolean; minimap?: boolean; legend?: boolean; layoutDirection?: FlowLayoutDirection };
+        const prefs = JSON.parse(raw) as {
+          grid?: boolean;
+          minimap?: boolean;
+          legend?: boolean;
+          layoutDirection?: FlowLayoutDirection;
+          routingStyle?: FlowRoutingStyle;
+        };
         if (prefs.grid != null) this.prefShowGrid = prefs.grid;
         if (prefs.minimap != null) this.prefShowMinimap = prefs.minimap;
         if (prefs.legend != null) this.prefShowLegend = prefs.legend;
         if (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical') {
           this.prefLayoutDirection = prefs.layoutDirection;
+        }
+        if (prefs.routingStyle === 'orthogonal' || prefs.routingStyle === 'curved') {
+          this.prefRoutingStyle = prefs.routingStyle;
         }
       } catch {
         // Ignore malformed preference data
@@ -1144,14 +1206,28 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       grid: this.prefShowGrid,
       minimap: this.prefShowMinimap,
       legend: this.prefShowLegend,
-      layoutDirection: this.prefLayoutDirection
+      layoutDirection: this.prefLayoutDirection,
+      routingStyle: this.prefRoutingStyle
     });
     // Fire-and-forget — preference save errors are non-critical
-    UserInfoEngine.Instance.SetSettingDebounced(FlowAgentEditorComponent.PREF_KEY, prefs);
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(FlowAgentEditorComponent.PREF_KEY, prefs);
+    } catch {
+      // Engine not bootstrapped in isolated DOM tests
+    }
   }
 
   protected onLayoutDirectionPrefChanged(direction: FlowLayoutDirection): void {
     this.prefLayoutDirection = direction;
+    if (this.draft) {
+      this.drawDraft();
+    }
+    this.saveViewPreferences();
+  }
+
+  protected onRoutingStylePrefChanged(style: FlowRoutingStyle): void {
+    this.prefRoutingStyle = style;
+    this.RoutingStyleChanged.emit(style);
     this.saveViewPreferences();
   }
 
@@ -1162,6 +1238,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   protected onMinimapPrefChanged(show: boolean): void {
     this.prefShowMinimap = show;
+    this.MinimapChanged.emit(show);
     this.saveViewPreferences();
   }
 

@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { ActionOutputTrustLevel } from '@memberjunction/actions-base';
 import type {
@@ -99,4 +99,20 @@ export async function ExecuteOpenWorkflowDraftTool(
 
 export function MatchesArtifactId(candidate: string | undefined, target: string): boolean {
     return Boolean(candidate && UUIDsEqual(candidate, target));
+}
+
+/** Keep explicit authorized inputs (including pinned version & delivery policy); add unseen branch history. */
+export function MergeAgentInputArtifacts(supplied: InputArtifact[], history: InputArtifact[]): InputArtifact[] {
+    const ids = new UUIDSet(supplied.map((input) => input.artifactId));
+    const versions = new UUIDSet(supplied.map((input) => input.versionId));
+    return supplied.concat(
+        history.filter((input) => {
+            if ((input.artifactId && ids.Has(input.artifactId)) || (input.versionId && versions.Has(input.versionId))) {
+                return false;
+            }
+            if (input.artifactId) ids.Add(input.artifactId);
+            if (input.versionId) versions.Add(input.versionId);
+            return true;
+        }),
+    );
 }

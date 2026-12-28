@@ -60,7 +60,7 @@ export const WORKFLOW_START_OPTIONS: readonly WorkflowStartOption[] = [
 /** The door the front door opens on. */
 export const DEFAULT_WORKFLOW_START_MODE: WorkflowStartMode = 'describe';
 
-/** Starter recipe chip on the Create Front Door (pure D18 vocabulary). */
+/** Starter workflow template chip on the Create Front Door (pure D18 vocabulary). */
 export type WorkflowStarterRecipe = {
     ID: string;
     Label: string;
@@ -118,6 +118,15 @@ export type WorkflowListItem = {
     ID: string;
     Name: string;
     Description: string | null;
+    /** Optional MJ: AI Agent Categories link for sidebar folder grouping. */
+    CategoryID?: string | null;
+    CategoryName?: string | null;
+    /** Set when this entry represents an unpublished Workflow draft artifact not yet published as an agent. */
+    DraftArtifactID?: string | null;
+    /** True when the workflow has an unpublished draft (either standalone artifact or unpinned RecordArtifact). */
+    HasUnpublishedDraft?: boolean;
+    /** True when this entry has no published agent yet and opens directly as a draft artifact. */
+    IsUnpublishedDraft?: boolean;
     /** Derived from MJAIAgentEntity['Status']. `Active` fires; others stay dormant. */
     Status: MJAIAgentEntity['Status'];
     /** How it starts — reconciled from Scheduled Jobs / Entity Actions, or "On demand". */

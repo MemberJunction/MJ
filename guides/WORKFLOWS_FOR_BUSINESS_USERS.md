@@ -11,17 +11,19 @@ running as before.
 > **Choose Preview to test a draft.** A Test Run simulates messages and changes in memory.
 > **Run live** uses the published version and can send a real message or update records.
 
-## 1. Open a workflow or start from a recipe
+## 1. Browse workflows by folder or create a new one
 
-Open **Workflows** in the app switcher. Look under **Your Workflows** for **ICF Morning Grant
-Triage**. Open the card to edit it, or choose **Preview** to test it. A published version and an
+Open **Workflows** in the app switcher. Use the resizable **Folders** sidebar on the left to filter
+by status (**All Workflows**, **Active**, **Drafts**, **Disabled**) or **Categories**
+(from `MJ: AI Agent Categories`), or switch between **Blueprints** and **Ops Table**. Open **ICF
+Morning Grant Triage** to edit it, or choose **Preview** to test it. A published version and an
 open draft can exist at the same time.
 
-![ICF Workflows catalog with a published morning triage workflow, a draft and three starter recipes](images/workflow-studio/01-workflows-catalog-and-recipes.png)
+![ICF Workflows catalog with folder and category sidebar, clean blueprint cards, and sort controls](images/workflow-studio/01-workflows-catalog-and-recipes.png)
 
-To start your own draft, choose **New Workflow** or **Create Workflow**. You can also pick a
-**Quick-Start Recipe** and edit the suggested description. For ICF, **Approval Gate + Follow-Up**
-already describes the review Claire needs. She can add the weekday schedule in Studio.
+To start your own draft, choose **Create Workflow**. Inside **Create Workflow**, pick a starter
+workflow template, describe your goal for Agent Manager, start from a blank canvas, or promote a
+finished run. Claire can add the weekday schedule in Studio.
 
 Use a workflow when a decision, a handoff or a wait connects several steps. For one bulk update,
 such as marking a list of ICF proposals for review, consider a
@@ -29,9 +31,11 @@ such as marking a list of ICF proposals for review, consider a
 
 ## 2. Follow the steps in Basic Mode
 
-**Basic Mode** (also called **Simple Mode**) shows the steps and the paths between them. Start
-at **Load New Proposals** and follow the arrows. Switch to **Playbook** for a written sequence
-or **Split** to keep the canvas in view while reading.
+**Basic Mode** (also called **Simple Mode**) shows the steps and obstacle-avoiding orthogonal
+connectors between them. Switch connector routing between **Orthogonal** (default) and **Curved**
+in the canvas toolbar — your preference persists across sessions. Start at **Load New Proposals**
+and follow the arrows. Switch to **Playbook** for a written sequence or **Split** to keep the
+canvas in view while reading.
 
 ![Basic Mode showing the priority branch, Claire’s review and the input settings for the ICF grants post](images/workflow-studio/02-existing-workflow-basic-mode.png)
 
@@ -75,9 +79,12 @@ account, approve AI spending or publish. **Save draft** keeps this version for l
 
 ## 5. Preview a Test Run safely
 
-Select **Preview** to open **Test Run**, or select a step and choose **Test this step**. On the
-draft toolbar, **Step through** and **Next step** advance the simulation. A preview creates no
-production tasks and sends no workflow messages, notifications or external updates.
+Select **Preview** to open the right-docked **Test Run** panel while keeping the canvas full-height
+and auto-fitted, or select a step and choose **Test this step**. The calm status pill
+(`Simulated · 0 external sends · $0.00`) confirms zero real sends, with a `?` button for full
+simulation details. On the draft toolbar, **Step through** and **Next step** advance the
+simulation. A preview creates no production tasks and sends no workflow messages, notifications or
+external updates.
 
 1. **Start with sample data.** A fixture is a saved example of what a step would return. Use
    synthetic or redacted values. Pin the sample output on the step so you can test the same
@@ -135,14 +142,24 @@ choose a schedule or leave the workflow on demand.
 ## 7. Continue the same workflow in Chat
 
 In **Chat**, ask Agent Manager to create or open a workflow. Choose **Open in Panel** on the
-Workflow artifact card. The panel uses the same Studio and draft as Workflows. Open the artifact
-in the Workflows app when you need more room.
+Workflow artifact card. The panel opens in **Clean Flow View** by default — hiding the step
+palette, minimap, and multi-row toolbar so the diagram fills the pane at readable zoom — with
+1-click **Preview**, **Show Controls** (to expand the full studio controls), and **Open in
+Workflows** buttons. Your viewing preferences persist in your user settings.
 
-![ICF Workflow artifact open beside Chat, where Claire asks Agent Manager to change the threshold from 75 to 80](images/workflow-studio/06-chat-workflow-artifact-panel.png)
+![ICF Workflow artifact open beside Chat in Clean Flow View with compact header and orthogonal diagram](images/workflow-studio/06-chat-workflow-artifact-panel.png)
 
 Claire asks to raise the threshold from 75 to 80. She checks the updated arrow in the panel,
 previews scores of 79 and 80, and reviews the change before publishing. If the panel is read-only,
 open the current draft with edit access. A chat reply alone never publishes the change.
+
+## 8. Filter and inspect live runs
+
+Open the **Runs** tab in the Workflows app to track every scheduled, event-driven, agent-launched,
+or on-demand execution. Filter runs by **Status**, **Workflow**, **Trigger type**, **Date range**,
+and search text — all filter and layout preferences persist in your user settings.
+
+![Workflows Runs tab with Workflow, Trigger, Date Range, and Status filters](images/workflow-studio/07-workflow-runs-filtered.png)
 
 ## Troubleshooting
 

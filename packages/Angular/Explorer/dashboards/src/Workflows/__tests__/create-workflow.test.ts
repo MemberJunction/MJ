@@ -65,6 +65,8 @@ describe('D18 vocabulary — end users see "Workflow", never the substrate', () 
         { word: 'DAG', re: /\bDAGs?\b/ },
         { word: 'node', re: /\bnodes?\b/i },
         { word: 'flow agent', re: /\bflow agents?\b/i },
+        { word: 'Mad-Libs', re: /\bmad-?libs?\b/i },
+        { word: 'Recipes', re: /\brecipes?\b/i },
     ];
 
     for (const file of [TEMPLATE, DASHBOARD_TEMPLATE]) {

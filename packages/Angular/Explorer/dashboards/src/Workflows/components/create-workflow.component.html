@@ -28,12 +28,12 @@
     @switch (SelectedMode) {
       @case ('describe') {
         <div class="cw-recipes">
-          <span class="cw-recipes-label">Mad-Libs Recipes · Choose a brief and edit the details</span>
+          <span class="cw-recipes-label">Starter workflows · Pick a starting point and tailor the details</span>
           <div class="cw-recipe-chips">
-            @for (recipe of StarterRecipes; track recipe.ID) {
-              <button type="button" class="cw-recipe-chip" (click)="OnApplyRecipe(recipe)">
-                <i [ngClass]="recipe.Icon" aria-hidden="true"></i>
-                {{ recipe.Label }}
+            @for (starter of StarterRecipes; track starter.ID) {
+              <button type="button" class="cw-recipe-chip" (click)="OnApplyRecipe(starter)">
+                <i [ngClass]="starter.Icon" aria-hidden="true"></i>
+                {{ starter.Label }}
               </button>
             }
           </div>
@@ -163,7 +163,7 @@
           @switch (SelectedMode) {
             @case ('describe') {
               <b>Your brief for Agent Manager</b>
-              <p>{{ Description || 'Choose a recipe or describe your workflow.' }}</p>
+              <p>{{ Description || 'Pick a starter workflow or describe what you want to automate.' }}</p>
             }
             @case ('past-run') {
               <b>Select a finished run to preview its steps</b>

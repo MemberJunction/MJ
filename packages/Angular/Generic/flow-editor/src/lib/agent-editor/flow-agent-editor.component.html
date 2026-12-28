@@ -1,6 +1,7 @@
 <div class="mj-agent-editor">
 
   <!-- ── Toolbar ─────────────────────────────────────────────── -->
+  @if (!CompactChrome) {
   <div class="mj-agent-editor-toolbar" [class.mj-agent-editor-toolbar--editing]="isEditingActive">
     <div class="mj-agent-editor-toolbar-left">
       <!-- Undo / Redo (edit mode only) -->
@@ -116,6 +117,7 @@
       }
     </div>
   </div>
+  }
 
   <!-- ── Loading State ─────────────────────────────────────── -->
   @if (isLoading) {
@@ -163,13 +165,15 @@
             [NodeTypes]="nodeTypes"
             [ViewportKey]="AgentID ? 'agent:' + AgentID : null"
             [ReadOnly]="!isEditingActive"
-            [ShowMinimap]="prefShowMinimap"
-            [ShowPalette]="isEditingActive"
+            [ShowMinimap]="effectiveShowMinimap"
+            [ShowPalette]="effectiveShowPalette"
             [ShowGrid]="prefShowGrid"
             [ShowLegend]="prefShowLegend"
-            [ShowStatusBar]="true"
-            [ShowToolbar]="true"
+            [ShowStatusBar]="!CompactChrome"
+            [ShowToolbar]="!CompactChrome"
+            [ToolbarVisibility]="ToolbarVisibility"
             [AutoLayoutDirection]="prefLayoutDirection"
+            [RoutingStyle]="effectiveRoutingStyle"
             (NodeSelected)="onNodeSelected($event)"
             (NodeAdded)="onNodeAdded($event)"
             (NodeRemoved)="onNodeRemoved($event)"
@@ -183,7 +187,8 @@
             (GridToggled)="onGridPrefChanged($event)"
             (MinimapToggled)="onMinimapPrefChanged($event)"
             (LegendToggled)="onLegendPrefChanged($event)"
-            (LayoutDirectionChanged)="onLayoutDirectionPrefChanged($event)">
+            (LayoutDirectionChanged)="onLayoutDirectionPrefChanged($event)"
+            (RoutingStyleChanged)="onRoutingStylePrefChanged($event)">
           </mj-flow-editor>
           <!-- Properties Panel -->
           @if (!DraftDocument) {

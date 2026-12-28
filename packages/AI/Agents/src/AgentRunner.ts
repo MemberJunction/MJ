@@ -12,7 +12,8 @@
 
 import { createHash } from 'crypto';
 import { BaseEntity, LogError, LogStatusEx, IsVerboseLoggingEnabled, LogStatus, Metadata, RunView, RunQuery, UserInfo, IMetadataProvider, DatabaseProviderBase, ProviderType } from '@memberjunction/core';
-import { MJGlobal, UUIDSet, UUIDsEqual, NormalizeUUID, IsValidUUID, EscapeSQLString, IndexByUUID } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual, NormalizeUUID, IsValidUUID, EscapeSQLString, IndexByUUID } from '@memberjunction/global';
+import { MergeAgentInputArtifacts } from './artifact-tools/workflow-draft-tool-handler';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AgentPromptExecutionScope, DelegatedPIIScope } from './helpers/AgentPIIScope.js';
@@ -778,7 +779,7 @@ export class AgentRunner {
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
-            const inputArtifacts = this.mergeInputArtifacts(params.inputArtifacts ?? [], historyArtifacts);
+            const inputArtifacts = MergeAgentInputArtifacts(params.inputArtifacts ?? [], historyArtifacts);
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
@@ -3598,22 +3599,6 @@ export class AgentRunner {
         } catch (e) {
             LogError(`[ReturningVisitor] failed to derive memory scope for conversation ${conversationId}: ${e instanceof Error ? e.message : String(e)}`);
         }
-    }
-
-    /** Keep explicit authorized inputs (including their pinned version and delivery policy).
-     * Add branch history only for artifacts the caller did not supply. Anonymous inputs are distinct. */
-    private mergeInputArtifacts(supplied: InputArtifact[], history: InputArtifact[]): InputArtifact[] {
-        // The caller may explicitly compare multiple versions of one artifact.
-        const ids = new UUIDSet(supplied.map(input => input.artifactId));
-        const versions = new UUIDSet(supplied.map(input => input.versionId));
-        return supplied.concat(history.filter(input => {
-            if ((input.artifactId && ids.Has(input.artifactId)) || (input.versionId && versions.Has(input.versionId))) {
-                return false;
-            }
-            if (input.artifactId) ids.Add(input.artifactId);
-            if (input.versionId) versions.Add(input.versionId);
-            return true;
-        }));
     }
 
     /**

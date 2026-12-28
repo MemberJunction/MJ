@@ -3,6 +3,7 @@ import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, Output, 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import type { DocumentCollaborationSession } from '@memberjunction/ng-artifacts';
+import { FlowAgentEditorComponent, type FlowRoutingStyle } from '@memberjunction/ng-flow-editor';
 import { Subscription } from 'rxjs';
 import type {
     WorkflowRebaseDraftInput, WorkflowPublishOutput, WorkflowPreparePublishOutput, WorkflowPreviewOutput, WorkflowPreviewOptions, WorkflowPreviewTrace
@@ -17,15 +18,23 @@ import {
 } from '@memberjunction/workflow-studio-core/dom';
 import { ParseWorkflow, WorkflowStudioSessionService, type StudioVersion } from './workflow-studio-session.service';
 import { DescribeChange, TraceBadges, TriggerLabel } from './workflow-presenter';
+import {
+    ClampStudioDrawerWidth, LoadWorkflowStudioPrefs, SaveWorkflowStudioPrefs,
+    type WorkflowStudioMode, type WorkflowStudioViewPrefs
+} from './workflow-studio-prefs.util';
 
-type Mode = 'simple' | 'pro';
-type Panel = 'Inspector' | 'Governance' | 'Diagnostics' | 'Raw Draft JSON' | 'Version Diff';
+type Mode = WorkflowStudioMode;
+type Panel = 'Inspector' | 'Test Run' | 'Governance' | 'Diagnostics' | 'Raw Draft JSON' | 'Version Diff';
 type Edit<T> = T extends WorkflowDraftOperation ? Omit<T,'ExpectedRevision'> : never;
 export interface WorkflowStudioContext {
     ArtifactID: string;
     AgentID: string | null;
     Mode: Mode;
     VersionID: string;
+}
+export interface WorkflowOpenInAppEvent {
+    ArtifactID: string;
+    AgentID: string | null;
 }
 
 @Component({
@@ -43,6 +52,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     @Input() public InitialMode: Mode = 'simple';
     @Input() public ReadOnly = false;
     @Input() public StartPreview = false;
+    @Input() public EmbeddedArtifact = false;
     @Input() public InitialName = '';
     @Input() public InitialBrief = '';
     @Input() public InitialGraph: TaskGraphSpec | null = null;
@@ -53,6 +63,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     @Output() public ConnectAccountRequested = new EventEmitter<WorkflowAccountBinding>();
     @Output() public RunLiveRequested = new EventEmitter<string>();
     @Output() public RecordOpenRequested = new EventEmitter<{EntityName:string; RecordID:string}>();
+    @Output() public OpenInWorkflowsRequested = new EventEmitter<WorkflowOpenInAppEvent>();
     @Output() public DraftPublished = new EventEmitter<WorkflowPublishOutput>();
     @Output() public DraftChanged = new EventEmitter<WorkflowDraftDocument>();
     @Output() public DraftSaved = new EventEmitter<WorkflowDraftDocument>();
@@ -62,6 +73,12 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public readonly Tabs: Panel[] = ['Inspector','Governance','Diagnostics','Raw Draft JSON','Version Diff'];
     public Panel: Panel = 'Inspector';
     public Mode: Mode = 'simple';
+    public ShowControls = false;
+    public ShowMinimap: boolean | undefined = undefined;
+    public RoutingStyle: FlowRoutingStyle = 'orthogonal';
+    public DrawerWidthPct = 38;
+    public PreviewInfoOpen = false;
+    public SelectedTraceStepID: string | null = null;
     public Document: WorkflowDraftDocument | null = null;
     public Version: StudioVersion | null = null;
     public Dirty = false;
@@ -104,6 +121,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     private selection = 0;
     private destroyed = false;
     private pendingRefresh = false;
+    private autoFitTimer: ReturnType<typeof setTimeout> | null = null;
+    private loadedPrefs: WorkflowStudioViewPrefs = {};
+
+    @ViewChild(FlowAgentEditorComponent) private flowEditor?: FlowAgentEditorComponent;
 
     @ViewChild('widget') public set Widget(ref: ElementRef<HTMLElement> | undefined) {
         this.host = ref?.nativeElement;
@@ -112,7 +133,31 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
 
     public get Diagnostics() { return this.Document ? ValidateWorkflowDraftStructure(this.Document) : []; }
     public get Diff() { return this.Document && this.initial ? ComputeWorkflowDraftDiff(this.initial,this.Document) : []; }
-    public get ShowDrawer(): boolean { return !!this.StepID || !!this.PathID || this.Panel !== 'Inspector'; }
+    public get IsCleanEmbeddedView(): boolean { return this.EmbeddedArtifact && !this.ShowControls; }
+    public get EffectiveShowPalette(): boolean | null { return this.IsCleanEmbeddedView ? false : null; }
+    public get EffectiveShowMinimap(): boolean | null {
+        if (this.IsCleanEmbeddedView) return false;
+        if (this.ShowMinimap !== undefined) return this.ShowMinimap;
+        return this.EmbeddedArtifact ? false : null;
+    }
+    public get ShowDrawer(): boolean { return this.PreviewOpen || !!this.StepID || !!this.PathID || this.Panel !== 'Inspector'; }
+    public get CanvasAreaSize(): number { return this.ShowDrawer ? Math.max(44, 100 - this.DrawerWidthPct) : 100; }
+    public get SimulatedStatusText(): string {
+        if (this.PreviewResult?.Status === 'NeedsAIConsent') return 'Simulated · 0 external sends · AI consent needed';
+        const cost = this.PreviewResult ? this.PreviewResult.ActualCostUSD.toFixed(2) : '0.00';
+        return `Simulated · 0 external sends · $${cost}`;
+    }
+    public get SelectedTrace(): WorkflowPreviewTrace | null {
+        const list = this.PreviewResult?.Trace ?? [];
+        if (list.length === 0) return null;
+        if (this.SelectedTraceStepID) {
+            return list.find(t => t.StepID === this.SelectedTraceStepID) ?? null;
+        }
+        return list[0];
+    }
+    public get SelectedTraceNotReached(): boolean {
+        return !!this.PreviewResult && !!this.SelectedTraceStepID && !this.SelectedTrace;
+    }
     public get CanRun(): boolean { return !!this.Version?.AgentID && this.RunLiveRequested.observed; }
     public get Context(): WorkflowStudioContext {
         return { ArtifactID:this.ArtifactID ?? '', AgentID:this.Version?.AgentID ?? this.AgentID, Mode:this.Mode, VersionID:this.Version?.VersionID ?? '' };
@@ -120,15 +165,114 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public get CanWrite(): boolean { return !this.ReadOnly && !this.Busy && !this.Approval && !this.Conflict; }
 
     public ngOnInit(): void {
-        this.Mode = this.InitialMode;
+        this.loadedPrefs = LoadWorkflowStudioPrefs();
+        this.Mode = this.InitialMode !== 'simple' ? this.InitialMode : (this.loadedPrefs.Mode ?? this.InitialMode);
+        if (this.loadedPrefs.ShowControls !== undefined) this.ShowControls = this.loadedPrefs.ShowControls;
+        if (this.loadedPrefs.ShowMinimap !== undefined) this.ShowMinimap = this.loadedPrefs.ShowMinimap;
+        if (this.loadedPrefs.RoutingStyle) this.RoutingStyle = this.loadedPrefs.RoutingStyle;
+        if (this.loadedPrefs.DrawerWidthPct !== undefined) this.DrawerWidthPct = this.loadedPrefs.DrawerWidthPct;
         this.session.ProviderToUse = this.ProviderToUse;
         void this.open();
     }
     public ngOnDestroy(): void {
         this.destroyed = true;
+        if (this.autoFitTimer != null) {
+            clearTimeout(this.autoFitTimer);
+            this.autoFitTimer = null;
+        }
         this.subscriptions.unsubscribe();
         this.room?.Destroy();
         this.unmount();
+    }
+
+    private persistViewPrefs(): void {
+        const prefs: WorkflowStudioViewPrefs = {
+            ...this.loadedPrefs,
+            Mode: this.Mode,
+            RoutingStyle: this.RoutingStyle,
+            DrawerWidthPct: this.DrawerWidthPct,
+        };
+        if (this.EmbeddedArtifact) prefs.ShowControls = this.ShowControls;
+        if (this.ShowMinimap !== undefined) prefs.ShowMinimap = this.ShowMinimap;
+        this.loadedPrefs = prefs;
+        SaveWorkflowStudioPrefs(prefs);
+    }
+
+    private scheduleAutoFit(delayMs = 140): void {
+        if (this.destroyed) return;
+        if (this.autoFitTimer != null) clearTimeout(this.autoFitTimer);
+        this.autoFitTimer = setTimeout(() => {
+            this.autoFitTimer = null;
+            if (!this.destroyed) this.flowEditor?.ZoomToFit(false);
+        }, delayMs);
+    }
+
+    public ToggleShowControls(): void {
+        this.ShowControls = !this.ShowControls;
+        this.persistViewPrefs();
+        this.scheduleAutoFit(160);
+        this.cdr.markForCheck();
+    }
+
+    public OnRoutingStyleChanged(style: FlowRoutingStyle): void {
+        if (this.RoutingStyle === style) return;
+        this.RoutingStyle = style;
+        this.persistViewPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnMinimapChanged(show: boolean): void {
+        if (this.ShowMinimap === show) return;
+        this.ShowMinimap = show;
+        this.persistViewPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnDrawerSplitDragEnd(sizes: readonly (number | '*')[]): void {
+        if (!this.ShowDrawer) return;
+        const right = sizes[1];
+        if (typeof right === 'number' && Number.isFinite(right) && right > 0) {
+            this.DrawerWidthPct = ClampStudioDrawerWidth(right);
+            this.persistViewPrefs();
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnResetDrawerSplit(): void {
+        this.DrawerWidthPct = 38;
+        this.persistViewPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public TogglePreviewInfo(): void {
+        this.PreviewInfoOpen = !this.PreviewInfoOpen;
+        this.cdr.markForCheck();
+    }
+
+    public async OpenInWorkflows(): Promise<void> {
+        if (this.Conflict || this.Busy) return;
+        if (this.Dirty && this.CanWrite) {
+            await this.work('Saving draft', () => this.flush());
+            if (this.Error) return;
+        }
+        this.OpenInWorkflowsRequested.emit({
+            ArtifactID: this.ArtifactID ?? '',
+            AgentID: this.Version?.AgentID ?? this.AgentID,
+        });
+    }
+
+    public SwitchDrawerPanel(panel: Panel): void {
+        this.Panel = panel;
+        if (panel === 'Inspector') this.mount();
+        this.cdr.markForCheck();
+    }
+
+    public SelectTraceStep(stepID: string): void {
+        this.SelectedTraceStepID = stepID;
+        this.StepID = stepID;
+        this.PathID = null;
+        this.Panel = 'Test Run';
+        this.cdr.markForCheck();
     }
 
     private async open(): Promise<void> {
@@ -162,6 +306,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             }
         });
         if (this.StartPreview && this.Version && !this.Error) await this.Preview();
+        else if (this.EmbeddedArtifact && this.Document && !this.Error) this.scheduleAutoFit(180);
     }
 
     private join(): void {
@@ -257,7 +402,8 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
 
     public SetMode(mode: Mode): void {
         this.Mode = mode;
-        this.Panel = 'Inspector';
+        this.Panel = this.PreviewOpen ? 'Test Run' : 'Inspector';
+        this.persistViewPrefs();
         this.mount();
         this.ContextChanged.emit(this.Context);
     }
@@ -299,6 +445,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     }
 
     public SelectStep(id:string|null): void {
+        if (id && this.PreviewOpen && this.Panel === 'Test Run') {
+            this.SelectTraceStep(id);
+            return;
+        }
         if (id) { this.PathID = null; this.Panel = 'Inspector'; }
         if (this.StepID === id) return;
         this.StepID = id;
@@ -311,7 +461,16 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.PathID = id;
         this.mount();
     }
-    public CloseDrawer(): void { this.Panel = 'Inspector'; this.SelectStep(null); this.SelectPath(null); }
+    public CloseDrawer(): void {
+        const hadPreview = this.PreviewOpen;
+        this.PreviewOpen = false;
+        this.PreviewInfoOpen = false;
+        this.SelectedTraceStepID = null;
+        this.Panel = 'Inspector';
+        this.SelectStep(null);
+        this.SelectPath(null);
+        if (hadPreview) this.scheduleAutoFit(120);
+    }
     private unmount(): void {
         this.selection++;
         this.inspector?.Destroy();
@@ -405,7 +564,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
 
     public async Preview(options:WorkflowPreviewOptions = {}, consent = false): Promise<void> {
         if (!this.CanWrite) return;
+        const wasOpen = this.PreviewOpen;
         this.PreviewOpen = true;
+        this.Panel = 'Test Run';
+        this.PreviewInfoOpen = false;
         this.Approval = null;
         this.previewOptions = options;
         this.PreviewResult = null;
@@ -413,6 +575,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.Badges = {};
         const running = options.TestStepID ?? Object.entries(this.Document?.StepsByID ?? {}).find(([,step])=>step.StartingStep)?.[0];
         if (running) this.Badges[running] = 'running';
+        if (!wasOpen) this.scheduleAutoFit(140);
         await this.work('Running preview', async () => {
             const Payload: WorkflowObject = JSON.parse(this.Payload);
             if (!Payload || typeof Payload !== 'object' || Array.isArray(Payload)) throw new Error('Preview input must be a JSON object.');
@@ -427,7 +590,13 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             this.Budget = Math.min(rounded, result.BudgetCeilingUSD ?? rounded);
             this.Badges = Object.fromEntries(result.Trace.map(t => [t.StepID, TraceBadges[t.Status]]));
             for (const id of result.UnpinnedAIStepIDs) if (!this.Badges[id]) this.Badges[id] = 'needs-sample';
+            if (options.StepThrough && result.Trace.length > 0) {
+                this.SelectedTraceStepID = result.Trace[result.Trace.length - 1].StepID;
+            } else if (!this.SelectedTraceStepID || !result.Trace.some(t => t.StepID === this.SelectedTraceStepID)) {
+                this.SelectedTraceStepID = options.TestStepID ?? result.Trace[0]?.StepID ?? null;
+            }
             this.mount();
+            this.scheduleAutoFit(140);
         });
         if (!this.PreviewResult) this.Badges = {};
     }
@@ -445,6 +614,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             this.RebaseConflicts = null;
             this.Approval = approval;
             this.PreviewOpen = false;
+            if (this.Panel === 'Test Run') this.Panel = 'Inspector';
         });
     }
     public get NeedsRebase(): boolean {

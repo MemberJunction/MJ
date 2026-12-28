@@ -39,7 +39,9 @@ class StubFlowEditorComponent {
   @Input() ShowLegend: unknown;
   @Input() ShowStatusBar: unknown;
   @Input() ShowToolbar: unknown;
+  @Input() ToolbarVisibility: unknown;
   @Input() AutoLayoutDirection: unknown;
+  @Input() RoutingStyle: unknown;
   @Output() NodeSelected = new EventEmitter<unknown>();
   @Output() NodeAdded = new EventEmitter<unknown>();
   @Output() NodeRemoved = new EventEmitter<unknown>();
@@ -54,6 +56,7 @@ class StubFlowEditorComponent {
   @Output() MinimapToggled = new EventEmitter<unknown>();
   @Output() LegendToggled = new EventEmitter<unknown>();
   @Output() LayoutDirectionChanged = new EventEmitter<unknown>();
+  @Output() RoutingStyleChanged = new EventEmitter<unknown>();
 }
 
 @Component({ selector: 'mj-agent-properties-panel', template: '' })

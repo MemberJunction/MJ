@@ -65,3 +65,28 @@ it('opens a session on inline edit and keeps preview state through its own versi
     expect(studio().PreviewOpen).toBe(true);
     expect(latest).toHaveBeenCalledOnce();
 });
+
+it('enables Clean Flow View by default and emits NavigationRequest for Open in Workflows', async () => {
+    TestBed.configureTestingModule({ imports: [WorkflowStudioModule] });
+    const fixture = TestBed.createComponent(WorkflowArtifactViewerComponent);
+    const draft = CreateWorkflowDraft({ Name: 'ICF Grant Review' });
+    draft.Base.AgentID = 'agent-123';
+    fixture.componentRef.setInput('artifactVersion', { Content: JSON.stringify(draft), ID: 'v1', ArtifactID: 'art-456' });
+    fixture.detectChanges();
+
+    const studio: WorkflowStudioComponent = fixture.debugElement.query(By.directive(WorkflowStudioComponent)).componentInstance;
+    await vi.waitFor(() => expect(studio.Busy).toBe(''));
+    expect(studio.EmbeddedArtifact).toBe(true);
+    expect(studio.IsCleanEmbeddedView).toBe(true);
+
+    const navEvents: unknown[] = [];
+    fixture.componentInstance.navigationRequest.subscribe((evt) => navEvents.push(evt));
+    await studio.OpenInWorkflows();
+    expect(navEvents).toEqual([
+        {
+            appName: 'Workflows',
+            navItemName: 'Workflows',
+            queryParams: { workflow: 'agent-123' },
+        },
+    ]);
+});
