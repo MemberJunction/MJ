@@ -240,6 +240,10 @@ describe('extended graph', () => {
                 },
             }),
         ).toThrow();
+        const store = new DiagramDocumentStore(base);
+        const data = new Proxy({ toJSON() { called = true; } }, {});
+        expect(() => store.UpdateNode(node.ID, { Data: data })).toThrow();
+        expect(store.CanUndo).toBe(false);
         expect(called).toBe(false);
     });
 });

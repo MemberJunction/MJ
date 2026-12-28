@@ -244,7 +244,7 @@ interface GlobalWithStructuredClone {
 /**
  * Upgrade complete document snapshots before history comparison. For other
  * serializable diagram values, deep-clone using native `structuredClone`
- * when available, falling back cleanly to JSON round-trip when encountering
+ * when available, falling back to a data-only copy when encountering
  * Proxy-backed or non-structured-cloneable host metadata.
  */
 export function CloneDiagramValue<T>(value: T): T {
@@ -265,10 +265,11 @@ export function CloneDiagramValue<T>(value: T): T {
         try {
             return cloneFn(value);
         } catch {
-            // Fall through to JSON round-trip for Proxy-wrapped host Data payloads
+            // Copy Proxy-backed data descriptors without calling host serialization hooks.
         }
     }
-    return JSON.parse(JSON.stringify(value)) as T;
+    const wrapper = CopyDiagramData({ value }) as Fields;
+    return wrapper.value as T;
 }
 
 /**

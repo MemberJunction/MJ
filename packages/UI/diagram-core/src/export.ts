@@ -397,7 +397,7 @@ function stencilPath(kind: DiagramShapeKind): string | undefined {
         case 'subprocess': return 'M0 0H100V100H0Z M10 0V100 M90 0V100';
         case 'data': return 'M15 0H100L85 100H0Z';
         case 'document': return 'M0 0H100V88C65 55 35 120 0 88Z';
-        case 'actor': return 'M50 0A12 12 0 1 1 50 24A12 12 0 1 1 50 0 M50 24V60L20 100 M50 60L80 100 M12 38H88';
+        case 'actor': return 'M50 0A6 10 0 1 1 50 20A6 10 0 1 1 50 0 M50 20V46L35 70 M50 46L65 70 M32 29H68';
         case 'manual-operation': return 'M0 0H100L85 100H15Z';
         case 'sticky': return 'M0 0H100V75L80 100H0Z M80 100V75H100';
         case 'callout': return 'M0 0H100V80H40L20 100V80H0Z';
@@ -410,7 +410,7 @@ function stencilPath(kind: DiagramShapeKind): string | undefined {
 
 function labelY(kind: DiagramShapeKind): number {
     switch (kind) {
-        case 'actor': return 0.48;
+        case 'actor': return 0.86;
         case 'table': case 'lifeline': return 0.15;
         case 'callout': case 'page-reference': return 0.4;
         default: return 0.5;
@@ -435,11 +435,17 @@ export function RenderDiagramStencil<T extends SvgPart>(
     outline.setAttribute('d', path);
     outline.setAttribute('transform', `scale(${Width / 100} ${Height / 100})`);
     outline.setAttribute('fill', node.Kind === 'actor' ? 'none' : theme.Surface);
-    outline.setAttribute('stroke', theme.Accent);
+    const accent = node.AccentColor ?? theme.Accent;
+    CheckDiagramColor(accent, 'AccentColor');
+    outline.setAttribute('stroke', accent);
+    outline.setAttribute('stroke-width', '2');
     outline.setAttribute('vector-effect', 'non-scaling-stroke');
     const label = create('text');
     label.setAttribute('x', String(Width / 2));
     label.setAttribute('y', String(Height * labelY(node.Kind)));
+    label.setAttribute('font-family', 'system-ui, sans-serif');
+    label.setAttribute('font-size', '13');
+    label.setAttribute('font-weight', '600');
     label.setAttribute('text-anchor', 'middle');
     label.setAttribute('dominant-baseline', 'middle');
     label.setAttribute('fill', theme.TextPrimary);
