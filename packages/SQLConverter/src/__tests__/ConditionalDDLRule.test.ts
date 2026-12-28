@@ -661,6 +661,16 @@ END`;
     expect(result).toContain(`VALUES ('1111', '__mj_bizappscommon')`);
   });
 
+  it('folds mixed-case schema literals in guarded SchemaInfo.SchemaName INSERT and its IF guard (Opus R5 Med #14)', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM [__mj].[SchemaInfo] WHERE [SchemaName] = 'AppData')
+BEGIN
+    INSERT INTO [__mj].[SchemaInfo] ([ID], [SchemaName]) VALUES ('1111', 'AppData');
+END`;
+    const result = convert(sql);
+    expect(result).toContain(`WHERE "SchemaName" = 'appdata'`);
+    expect(result).toContain(`VALUES ('1111', 'appdata')`);
+  });
+
   it('preserves __mj_UDT in guarded SchemaInfo INSERT', () => {
     const sql = `IF NOT EXISTS (SELECT 1 FROM [__mj].[SchemaInfo] WHERE [Name] = '__mj_UDT')
 BEGIN

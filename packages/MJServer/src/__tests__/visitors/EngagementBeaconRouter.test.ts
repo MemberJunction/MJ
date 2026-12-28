@@ -2844,7 +2844,9 @@ describe('EngagementBeaconRouter — isolated provider lifecycle, dedup invalida
                 QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
                 QuoteIdentifier: (c: string) => `[${c}]`,
                 BuildParameterPlaceholder: (i: number) => `@p${i}`,
-                ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(): Promise<T[]> => [{ UpdatedCount: 1 } as T]),
+                ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(sql: string): Promise<T[]> =>
+                    (sql.includes('sp_getapplock') ? [{ LockResult: 0 }] : [{ UpdatedCount: 1 }]) as T[],
+                ),
                 EntityByName: () => undefined,
                 RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
                     if (p.EntityName === 'MJ: Public Endpoints') {
@@ -2994,7 +2996,9 @@ describe('EngagementBeaconRouter — isolated provider lifecycle, dedup invalida
                 QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
                 QuoteIdentifier: (c: string) => `[${c}]`,
                 BuildParameterPlaceholder: (i: number) => `@p${i}`,
-                ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(): Promise<T[]> => [{ UpdatedCount: 1 } as T]),
+                ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(sql: string): Promise<T[]> =>
+                    (sql.includes('sp_getapplock') ? [{ LockResult: 0 }] : [{ UpdatedCount: 1 }]) as T[],
+                ),
                 EntityByName: () => undefined,
                 RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
                     if (p.EntityName === 'MJ: Public Endpoints') {
@@ -3182,7 +3186,9 @@ describe('TestRatchet — direct-SQL RunView dedup invalidation under ProviderAl
                     QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
                     QuoteIdentifier: (c: string) => `[${c}]`,
                     BuildParameterPlaceholder: (i: number) => `@p${i}`,
-                    ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(): Promise<T[]> => [{ UpdatedCount: 1 } as T]),
+                    ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(sql: string): Promise<T[]> =>
+                    (sql.includes('sp_getapplock') ? [{ LockResult: 0 }] : [{ UpdatedCount: 1 }]) as T[],
+                ),
                     EntityByName: () => undefined,
                     RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
                         const rows =

@@ -15722,6 +15722,9 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
+      decimal.js:
+        specifier: ^10.6.0
+        version: 10.6.0
       diff:
         specifier: 8.0.3
         version: 8.0.3
@@ -15815,6 +15818,9 @@ importers:
       react:
         specifier: 19.1.0
         version: 19.1.0
+      react-aria:
+        specifier: ^3.53.1
+        version: 3.53.1(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
       react-dom:
         specifier: 19.1.0
         version: 19.1.0(react@19.1.0)
