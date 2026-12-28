@@ -652,7 +652,8 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     expect(row?.CreatedShareUrl).toBeNull();
     expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
 
-    // Round 5 H3: Mutating principal in-place (without triggering @Input setter) and reopening MUST hide banner!
+    // Round 5 H3 + Round 6 H2: Mutating principal in-place (without triggering @Input setter) and reopening
+    // MUST synchronously purge materialized GuestLinks copy buttons & banner even while permission reload is pending!
     await f.componentInstance.CreateGuestShareLink();
     await flushMicrotasks();
     expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toContain('secret-token-for-alice');
@@ -662,9 +663,20 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       configurable: true,
       writable: true,
     });
+    let finishIsOwner!: (value: boolean) => void;
+    permissionServiceMock.isOwner.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finishIsOwner = resolve;
+      }),
+    );
     f.componentRef.setInput('IsOpen', true);
     await flushMicrotasks();
     f.detectChanges();
+    const copyBtnDuringPendingReload = query(f, '[data-testid="copy-guest-link-link-new-2"]');
+    finishIsOwner(false);
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(copyBtnDuringPendingReload).toBeNull();
     expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
     expect(query(f, '[data-testid="guest-link-created-banner"]')).toBeNull();
   });

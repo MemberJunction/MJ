@@ -237,6 +237,30 @@ async function withArtifactLinkMutex<T>(artifactId: string, fn: () => Promise<T>
 }
 
 /**
+ * Returns `true` when `group` already holds a queued Video Production version state for
+ * `(artifactId, versionId)` so subsequent saves of that version in the same `TransactionGroup`
+ * still reconcile even if `Content` was restored back to its persisted `OldValue` (`Dirty === false`).
+ */
+export function HasPendingVideoProductionVersionInGroup(
+    group: TransactionGroupBase | null | undefined,
+    artifactId: string,
+    versionId: string | null | undefined,
+): boolean {
+    if (!group || !IsValidUUID(artifactId)) {
+        return false;
+    }
+    const byArtifact = groupArtifactTxStates.get(group);
+    const state = byArtifact?.get(NormalizeUUID(artifactId));
+    if (!state) {
+        return false;
+    }
+    if (versionId && IsValidUUID(versionId)) {
+        return state.PendingVersions.has(NormalizeUUID(versionId));
+    }
+    return state.PendingVersions.size > 0;
+}
+
+/**
  * Returns `true` when the artifact type name, MIME type, or type ID identifies a `Video Production`.
  */
 export function IsVideoProductionArtifact(
@@ -1485,6 +1509,7 @@ async function cleanupRemovedSpecLinks(
         params.DeletedVersionID ?? null,
         params.CurrentVersionID ?? null,
         desiredFileIds,
+        params.CurrentVersionFileID ?? null,
         systemUser,
         groupState,
         params.InternalVersionQueryGuard,
@@ -1566,11 +1591,16 @@ async function loadRetainedFileIdsAcrossArtifactVersions(
     deletedVersionId: string | null,
     currentVersionId: string | null,
     currentFileIds: readonly string[],
+    currentVersionFileId: string | null,
     systemUser: UserInfo,
     groupState: GroupArtifactTxState | null,
     internalGuard?: (params: RunViewParams) => void,
 ): Promise<RetainedFilesResult> {
     const retained = new UUIDSet(currentFileIds);
+    // Retain the current version's own FileID column before skipping its stale DB row (R6-M4).
+    if (!deletedVersionId && currentVersionFileId && IsValidUUID(currentVersionFileId.trim())) {
+        retained.Add(currentVersionFileId.trim());
+    }
     const versionParams: RunViewParams = {
         EntityName: 'MJ: Artifact Versions',
         ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,

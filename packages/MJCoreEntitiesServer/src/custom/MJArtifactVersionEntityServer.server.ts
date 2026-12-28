@@ -1,6 +1,7 @@
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
+    HasPendingVideoProductionVersionInGroup,
     IsVideoProductionArtifact,
     PrepareVideoProductionVersionSaveConfig,
     ReconcileVideoProductionArtifactFileLinks,
@@ -1157,8 +1158,17 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             }
 
             let preVerifiedVideoFileIDs: string[] | undefined;
+            const hasPendingVideoVersionInGroup = Boolean(
+                group &&
+                    IsValidUUID(this.ArtifactID) &&
+                    HasPendingVideoProductionVersionInGroup(group, this.ArtifactID, this.safeReadId()),
+            );
             const needsVideoProductionReconcile = Boolean(
-                videoProduction && contentDirty && currentContentMode !== 'File' && provider && IsValidUUID(this.ArtifactID),
+                videoProduction &&
+                    (contentDirty || hasPendingVideoVersionInGroup) &&
+                    currentContentMode !== 'File' &&
+                    provider &&
+                    IsValidUUID(this.ArtifactID),
             );
             if (needsVideoProductionReconcile && provider) {
                 const effectiveContent = this.safeReadStringProp('Content') ?? '';

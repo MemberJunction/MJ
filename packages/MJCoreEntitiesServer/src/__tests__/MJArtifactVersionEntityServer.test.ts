@@ -17,6 +17,8 @@ import {
     RoleInfo,
     RunViewParams,
     RunViewResult,
+    TransactionGroupBase,
+    type TransactionResult,
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
@@ -2577,6 +2579,33 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         expect(providerSaveCount).toBe(2);
         expect(commitCount).toBe(1);
         expect(ent.IsSaved).toBe(true);
+
+        // Round 6 H1: Load persisted '{}', queue an update with video spec in a TransactionGroup, then
+        // restore Content back to '{}' (Dirty === false!) and save again with IgnoreDirtyState: true ->
+        // Save() MUST still reconcile and call group.CancelPendingTransaction()!
+        for (const field of versionMeta.Fields) {
+            if (field.Name === 'Content' || field.Name === 'Configuration') {
+                field.AllowUpdateAPI = true;
+            }
+        }
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        const group = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = group;
+        const cancelSpy = vi.spyOn(group, 'CancelPendingTransaction');
+
+        for (const content of [specJson, '{}']) {
+            ent.Content = content;
+            MarkTrustedCompactionVersionSave(ent);
+            expect(await ent.Save({ IgnoreDirtyState: true })).toBe(true);
+        }
+        expect(cancelSpy).toHaveBeenCalledOnce();
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

@@ -1260,5 +1260,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     await flushAsync();
     fixture.detectChanges();
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+    // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
   });
 });

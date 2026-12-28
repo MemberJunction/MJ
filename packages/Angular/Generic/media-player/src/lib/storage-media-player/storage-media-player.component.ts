@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  DoCheck,
   Input,
   OnInit,
   inject,
@@ -47,7 +48,7 @@ interface CachedAuxUrlEntry {
   styleUrls: ['./storage-media-player.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MJStorageMediaPlayerComponent implements OnInit {
+export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
   private cdr = inject(ChangeDetectorRef);
 
   private static readonly URL_EXPIRY_MARGIN_MS = 60_000; // re-mint signed URLs 60s before token expiry
@@ -67,6 +68,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
       this._captionsErrorRetryCount = 0;
       this._resumeAtMs = null;
       this._resolvedTracks = [];
+      this._resolvedTracksScope = null;
       if (this._initialized) {
         void this.resolveTracks();
       }
@@ -224,6 +226,8 @@ export class MJStorageMediaPlayerComponent implements OnInit {
   private _initialized = false;
   private _resolvedTracks: MediaTrack[] = [];
   private _resolvedTracksScope: string | null = null;
+  private _activeResolveScope: string | null = null;
+  private _principalInvalidationQueued = false;
   private _trackCache = new Map<string, CachedTrackEntry>();
   private _posterCache = new Map<string, CachedAuxUrlEntry>();
   private _captionsCache = new Map<string, CachedAuxUrlEntry>();
@@ -237,6 +241,23 @@ export class MJStorageMediaPlayerComponent implements OnInit {
   private _captionsResolveToken = 0;
 
   get ResolvedTracks(): MediaTrack[] {
+    if (
+      this._resolvedTracks.length > 0 &&
+      this._resolvedTracksScope !== null &&
+      this._resolvedTracksScope !== this.getProviderScopeTag(this.ProviderToUse)
+    ) {
+      // Principal changed in-place without input changes: never expose previous principal's URLs
+      // to the template, and schedule a clean re-resolution on the next microtask (R6-H3).
+      if (!this._principalInvalidationQueued) {
+        this._principalInvalidationQueued = true;
+        const staleScope = this._resolvedTracksScope;
+        queueMicrotask(() => {
+          this._principalInvalidationQueued = false;
+          this.ensureScopeMatchesOrReset(staleScope, true);
+        });
+      }
+      return [];
+    }
     return this._resolvedTracks;
   }
   get EffectiveStartAtMs(): number | null {
@@ -255,6 +276,25 @@ export class MJStorageMediaPlayerComponent implements OnInit {
   async ngOnInit(): Promise<void> {
     this._initialized = true;
     await this.resolveTracks();
+  }
+
+  /**
+   * Detects in-place `Provider.CurrentUser` mutations on the same `Provider` reference during
+   * change detection (which bypass `@Input()` setters) so stale signed URLs are purged immediately
+   * and re-resolved for the active principal (R6-H3).
+   */
+  ngDoCheck(): void {
+    if (!this._initialized) {
+      return;
+    }
+    const currentScope = this.getProviderScopeTag(this.ProviderToUse);
+    if (
+      this._resolvedTracks.length > 0 &&
+      this._resolvedTracksScope !== null &&
+      this._resolvedTracksScope !== currentScope
+    ) {
+      this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -503,6 +543,14 @@ export class MJStorageMediaPlayerComponent implements OnInit {
   /** Updates captions metadata on already-resolved tracks reactively without re-minting URLs or resetting playback (M9). */
   private syncResolvedCaptionsMetadata(): void {
     if (this._resolvedTracks.length === 0) {
+      // If an initial resolution is in flight under an older principal, restart under the current principal (R6-H3).
+      if (
+        this._isLoading &&
+        this._activeResolveScope &&
+        this._activeResolveScope !== this.getProviderScopeTag(this.ProviderToUse)
+      ) {
+        this.ensureScopeMatchesOrReset(this._activeResolveScope, true);
+      }
       return;
     }
     // If the principal changed since tracks were resolved, invalidate stale tracks and restart resolution (R5-H4).
@@ -543,9 +591,12 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     // start fresh
     this._resolvedTracks = [];
     this._resolvedTracksScope = null;
+    this._activeResolveScope = scope;
+    this._principalInvalidationQueued = false;
     this._accessError = null;
 
     if (ids.length === 0) {
+      this._activeResolveScope = null;
       this._isLoading = false;
       this.cdr.markForCheck();
       return;
@@ -597,6 +648,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     if (token !== this._resolveToken) {
       return;
     }
+    this._activeResolveScope = null;
     if (!this.ensureScopeMatchesOrReset(scope, false)) {
       return;
     }

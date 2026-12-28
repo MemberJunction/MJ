@@ -813,6 +813,40 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(realGroup.PendingCount).toBe(0);
     });
 
+    it('retains a managed link still referenced by CurrentVersionFileID when Content no longer references it (Round 6 M4)', async () => {
+        const { provider } = createProviderMock();
+        const existingLink = {
+            ID: 'link-col-1',
+            FileID: MP4_16_9,
+            EntityID: ARTIFACTS_ENTITY_ID,
+            RecordID: ARTIFACT_ID,
+            Delete: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: '' },
+        };
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [existingLink] })
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, Content: '{}', FileID: MP4_16_9 }],
+            });
+
+        const res = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentVersionID: VERSION_1_ID,
+            CurrentVersionFileID: MP4_16_9,
+            CurrentContent: '{}',
+            PreviousContent: JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } }),
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [MP4_16_9] }),
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+
+        expect(res.Success).toBe(true);
+        expect(res.RemovedFileIDs).toEqual([]);
+        expect(existingLink.Delete).not.toHaveBeenCalled();
+    });
+
     it('reports failed compensating configuration restoration when repair fails on a second version and restore Save() returns false (Round 4 M1)', async () => {
         const VERSION_2_ID = '82828282-8282-4828-8828-828282828282';
         // Attempt 1 (v2 save) succeeds; attempt 2 (v1 save) fails; attempt 3 (compensating restore of v2) ALSO returns false!

@@ -620,6 +620,8 @@ export class ArtifactShareModalComponent implements OnInit {
     private isInitialized = false;
     private modalLoadToken = 0;
     private activeMutationToken = 0;
+    private activeGuestCreateToken = 0;
+    private activeGuestRevokeToken = 0;
     private lastModalContextScope: string | null = null;
     private _newlyCreatedGuestLinkUrl: string | null = null;
     private newlyCreatedGuestLinkScope: string | null = null;
@@ -653,9 +655,11 @@ export class ArtifactShareModalComponent implements OnInit {
         this._isOpen = Boolean(value);
         if (wasOpen && !this._isOpen) {
             // Invalidate any in-flight modal loads or pending mutations when closed and release
-            // mutation locks so reopening the same artifact is never stuck disabled (H4, R5-M1).
+            // mutation locks so reopening the same artifact is never stuck disabled (H4, R5-M1, R6-M1).
             this.modalLoadToken++;
             this.activeMutationToken++;
+            this.activeGuestCreateToken++;
+            this.activeGuestRevokeToken++;
             this.IsMutatingPermissions = false;
             this.IsLoadingPermissions = false;
             this.IsCreatingGuestLink = false;
@@ -856,6 +860,8 @@ export class ArtifactShareModalComponent implements OnInit {
     private resetArtifactScopedState(hasTargetArtifact: boolean): void {
         this.modalLoadToken++;
         this.activeMutationToken++;
+        this.activeGuestCreateToken++;
+        this.activeGuestRevokeToken++;
         this.Permissions = [];
         this.CanModifyPermissions = false;
         this.AvailablePermissions = [];
@@ -934,10 +940,14 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
         if (this.lastModalContextScope !== null && this.lastModalContextScope !== contextScope) {
-            // Effective principal/provider changed in-place: purge cached one-time guest URLs & banner (R5-H3).
+            // Effective principal/provider changed in-place: synchronously purge cached one-time URLs,
+            // banner, and materialized guest-link rows BEFORE async permission reload completes (R5-H3, R6-H2).
             this.sessionCreatedUrls.clear();
             this._newlyCreatedGuestLinkUrl = null;
             this.newlyCreatedGuestLinkScope = null;
+            this.GuestLinks = [];
+            this.Permissions = [];
+            this.CanModifyPermissions = false;
         }
         this.lastModalContextScope = contextScope;
         this.IsLoadingPermissions = true;
@@ -1534,6 +1544,7 @@ export class ArtifactShareModalComponent implements OnInit {
             return;
         }
         const token = this.modalLoadToken;
+        const createToken = ++this.activeGuestCreateToken;
         const provider = this.ProviderToUse;
         const contextScope = this.getContextScope(provider, this.CurrentUser);
         this.IsCreatingGuestLink = true;
@@ -1573,11 +1584,9 @@ export class ArtifactShareModalComponent implements OnInit {
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (this.activeGuestCreateToken === createToken) {
                 this.IsCreatingGuestLink = false;
                 this.cdr.detectChanges();
-            } else {
-                this.IsCreatingGuestLink = false;
             }
         }
     }
@@ -1585,6 +1594,22 @@ export class ArtifactShareModalComponent implements OnInit {
     public async CopyGuestShareUrl(url: string | null | undefined): Promise<boolean> {
         const trimmed = (url ?? '').trim();
         if (!trimmed) {
+            return false;
+        }
+        // Reject copying if the effective principal/provider scope changed or the URL belongs to another principal (R6-H2).
+        const currentScope = this.getContextScope();
+        if (this.lastModalContextScope !== null && this.lastModalContextScope !== currentScope) {
+            this.sessionCreatedUrls.clear();
+            this._newlyCreatedGuestLinkUrl = null;
+            this.newlyCreatedGuestLinkScope = null;
+            this.GuestLinks = [];
+            this.cdr.markForCheck();
+            return false;
+        }
+        const belongsToOtherScope = Array.from(this.sessionCreatedUrls.entries()).some(
+            ([key, value]) => value === trimmed && !key.startsWith(`${currentScope}:`),
+        );
+        if (belongsToOtherScope) {
             return false;
         }
         try {
@@ -1626,6 +1651,7 @@ export class ArtifactShareModalComponent implements OnInit {
             return;
         }
 
+        const revokeToken = ++this.activeGuestRevokeToken;
         this.RevokingGuestLinkId = link.ID;
         this.GuestLinksError = null;
         this.cdr.detectChanges();
@@ -1662,11 +1688,9 @@ export class ArtifactShareModalComponent implements OnInit {
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (this.activeGuestRevokeToken === revokeToken) {
                 this.RevokingGuestLinkId = null;
                 this.cdr.detectChanges();
-            } else {
-                this.RevokingGuestLinkId = null;
             }
         }
     }

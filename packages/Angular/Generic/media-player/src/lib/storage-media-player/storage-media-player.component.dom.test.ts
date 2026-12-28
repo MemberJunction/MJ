@@ -378,11 +378,27 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-B');
     expect(fixture2.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe('https://stub/CAP-2-for-B');
 
-    // Part 3 (R5-H4): Switching principal DURING an auxiliary captions mint clears User B's primary video URL and resolves for User C!
-    let resolveDelayedCap: ((val: unknown) => void) | null = null;
+    // Part 2b (R6-H3): In-place principal switch with NO other input changes MUST clear User B's src on CD and re-resolve for User C!
+    fixture2.changeDetectorRef.markForCheck();
+    fixture2.detectChanges();
+    await fixture2.whenStable();
+    activeUserTag = 'C0';
+    userAwareProvider.CurrentUser = new UserInfo(undefined, { ID: 'C0', Name: 'User C0', Email: 'c0@example.com' });
+    fixture2.changeDetectorRef.markForCheck();
+    fixture2.detectChanges();
+    await flush();
+    await flush();
+    fixture2.detectChanges();
+    expect(fixture2.nativeElement.querySelector('video')?.getAttribute('src')).not.toBe('https://stub/VID-1-for-B');
+    expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-C0');
+
+    // Part 3 (R5-H4 + R6-M3): Switching principal DURING an auxiliary captions mint clears prior primary video URL and resolves for User C!
+    let resolveDelayedCap:
+      | ((val: { CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }) => void)
+      | null = null;
     ExecuteGQL.mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise<{ CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }>((resolve) => {
           resolveDelayedCap = resolve;
         }),
     );
@@ -403,6 +419,41 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     await flush();
     expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-D');
     expect(fixture2.componentInstance.ResolvedTracks[0].CaptionsLang).toBe('es');
+
+    // Part 5 (R6-H3): During initial resolution, switching principal and updating CaptionsLang restarts resolution for User E (never empty)!
+    let resolveInitialForD:
+      | ((val: { CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }) => void)
+      | null = null;
+    const initExec = vi.fn(async (_query: string, vars: { fileId: string }) => ({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `https://stub/${vars.fileId}-for-${activeUserTag}`,
+        MimeType: 'video/mp4',
+      },
+    }));
+    initExec.mockImplementationOnce(
+      () =>
+        new Promise<{ CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }>((resolve) => {
+          resolveInitialForD = resolve;
+        }),
+    );
+    activeUserTag = 'D';
+    const initProvider = {
+      ExecuteGQL: initExec,
+      CurrentUser: new UserInfo(undefined, { ID: 'D', Name: 'User D', Email: 'd@example.com' }),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+    const fixture3 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: initProvider, FileID: 'VID-INIT' },
+    });
+    activeUserTag = 'E';
+    initProvider.CurrentUser = new UserInfo(undefined, { ID: 'E', Name: 'User E', Email: 'e@example.com' });
+    fixture3.componentInstance.CaptionsLang = 'de';
+    resolveInitialForD!({
+      CreateMediaAccessToken: { Success: true, Url: 'https://stub/VID-INIT-for-D', MimeType: 'video/mp4' },
+    });
+    await flush();
+    await flush();
+    expect(fixture3.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-for-E');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {

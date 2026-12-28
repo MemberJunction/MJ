@@ -3102,6 +3102,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly posterUrlCache = new Map<string, { url: string; expiresAtMs: number | null }>();
   private readonly posterUrlInFlight = new Map<string, Promise<void>>();
   private readonly failedPosterKeys = new Set<string>();
+  private lastPosterScopeKey: string | null = null;
 
   private getPosterScopeKey(): string {
     let providerScope = 'default';
@@ -3192,12 +3193,27 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * (such as Video Production artifacts) with bounded concurrency, principal/provider-scoped expiry
    * caching, and generation checks so obsolete async responses are discarded (M7, M8).
    */
+  private clearStalePostersIfScopeChanged(currentScope: string): void {
+    if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
+      this.failedPosterKeys.clear();
+      const hadAnyPosterUrl = this.AllItems.some((item) => Boolean(item.PosterUrl));
+      if (hadAnyPosterUrl) {
+        this.AllItems = this.AllItems.map((item) =>
+          item.PosterUrl ? { ...item, PosterUrl: null } : item,
+        );
+        this.cdr.markForCheck();
+      }
+    }
+    this.lastPosterScopeKey = currentScope;
+  }
+
   private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
     if (!this.hasExecuteGQL(this.ProviderToUse) || !this.ShowCardThumbnails) {
       return;
     }
 
     const scopeKey = this.getPosterScopeKey();
+    this.clearStalePostersIfScopeChanged(scopeKey);
     const provider = this.ProviderToUse;
     const pendingEntries: Array<{ fileId: string; cacheKey: string }> = [];
     const awaitedExisting: Promise<void>[] = [];
@@ -3266,7 +3282,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     // Only discard if provider/principal scope changed or thumbnails were turned off (R4-M4:
     // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
-    if (this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
+    const currentScopeKey = this.getPosterScopeKey();
+    if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
+      if (currentScopeKey !== scopeKey) {
+        this.clearStalePostersIfScopeChanged(currentScopeKey);
+      }
       return;
     }
 
@@ -3279,9 +3299,17 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       const cacheKey = this.getPosterCacheKey(posterId);
       const cached = this.posterUrlCache.get(cacheKey);
       const isUsable = Boolean(cached && (cached.expiresAtMs == null || Date.now() < cached.expiresAtMs));
-      if (cached && isUsable && item.PosterUrl !== cached.url) {
+      if (cached && isUsable) {
+        if (item.PosterUrl !== cached.url) {
+          appliedChange = true;
+          return { ...item, PosterUrl: cached.url };
+        }
+        return item;
+      }
+      // Never retain a previous principal's or denied poster URL on cards (R6-M2).
+      if (item.PosterUrl) {
         appliedChange = true;
-        return { ...item, PosterUrl: cached.url };
+        return { ...item, PosterUrl: null };
       }
       return item;
     });
