@@ -192,6 +192,7 @@ export class MJInboxComposerController {
   private previewSeq = 0;
   private isDestroyed = false;
   private pendingToInputValue = '';
+  private chatToolbarOpen = false;
   private endResizeDrag?: () => void;
 
   constructor(options: InboxComposerControllerOptions) {
@@ -222,6 +223,7 @@ export class MJInboxComposerController {
         this.draftsByThread.set(prevKey, this.draft);
       }
       this.pendingToInputValue = '';
+      this.chatToolbarOpen = false;
       const needsPreview = this.syncThread(
         nextThread,
         next.InitialMode ?? this.options.InitialMode ?? 'reply',
@@ -355,6 +357,22 @@ export class MJInboxComposerController {
     this.saveActiveDraft();
     this.Render();
     return true;
+  }
+
+  /** Insert a quoted-reply citation into the active composer and focus the editing surface. */
+  public InsertQuotedMessage(senderName: string, snippet: string): void {
+    if (!this.draft) return;
+    const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
+    if (!cleanSnippet) {
+      this.FocusEditor();
+      return;
+    }
+    const cleanSender = senderName.trim();
+    const quoteLine = cleanSender ? `> ${cleanSender}: ${cleanSnippet}` : `> ${cleanSnippet}`;
+    const existing = this.draft.BodyPlainText.trim();
+    const nextPlain = existing ? `${quoteLine}\n\n${existing}` : `${quoteLine}\n\n`;
+    this.SetDraftBody(nextPlain, null);
+    this.FocusEditor();
   }
 
   public FocusEditor(): void {
@@ -530,12 +548,16 @@ export class MJInboxComposerController {
 
     const isChatThread = IsChatChannelThread(this.options.Thread);
     if (isChatThread && this.options.Thread) {
-      card.dataset['channelMode'] = 'chat';
-      card.appendChild(this.buildChatComposerHeader(doc, this.options.Thread));
-    } else {
-      card.appendChild(this.buildRouteBar(doc, draft));
-      card.appendChild(this.buildEditableRecipientBar(doc, draft));
+      this.renderCompactChatComposer(doc, card, this.options.Thread, draft, validation);
+      this.container.appendChild(card);
+      if (hadFocus) {
+        this.editorHandle?.Focus();
+      }
+      return;
     }
+
+    card.appendChild(this.buildRouteBar(doc, draft));
+    card.appendChild(this.buildEditableRecipientBar(doc, draft));
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
@@ -549,14 +571,8 @@ export class MJInboxComposerController {
     }
 
     const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot');
-    const ariaLabel =
-      isChatThread && this.options.Thread
-        ? `Message ${this.options.Thread.Subject || 'chat'}`
-        : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}`;
-    const placeholder =
-      isChatThread && this.options.Thread
-        ? `Message ${this.options.Thread.Subject || 'chat'}...`
-        : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
+    const ariaLabel = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}`;
+    const placeholder = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
 
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
@@ -570,23 +586,8 @@ export class MJInboxComposerController {
       MinHeight: this.options.IsExpanded ? '12rem' : '4.5rem',
       MaxHeight: this.options.IsExpanded ? null : '14rem',
       Disabled: this.isActiveThreadSending(),
-      OnBodyChange: (nextPlain, nextHtml) => {
-        if (!this.draft) return;
-        this.draft = {
-          ...this.draft,
-          BodyPlainText: nextPlain,
-          BodyHTML: nextHtml,
-        };
-        if (this.draft.Mode !== 'forward' && this.lastThreadId) {
-          const mem = this.modeMemoryByThread.get(this.lastThreadId.toLowerCase());
-          if (mem) {
-            mem.ReplyBody = nextPlain;
-            mem.ReplyBodyHtml = nextHtml;
-          }
-        }
-        this.saveActiveDraft();
-        this.updateSendButtonState();
-      },
+      EnterToSubmit: false,
+      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
       OnSendShortcut: () => {
         void this.handleSend();
       },
@@ -609,6 +610,164 @@ export class MJInboxComposerController {
     if (hadFocus) {
       this.editorHandle.Focus();
     }
+  }
+
+  private handleEditorBodyChange(nextPlain: string, nextHtml: string | null): void {
+    if (!this.draft) return;
+    this.draft = {
+      ...this.draft,
+      BodyPlainText: nextPlain,
+      BodyHTML: nextHtml,
+    };
+    if (this.draft.Mode !== 'forward' && this.lastThreadId) {
+      const mem = this.modeMemoryByThread.get(this.lastThreadId.toLowerCase());
+      if (mem) {
+        mem.ReplyBody = nextPlain;
+        mem.ReplyBodyHtml = nextHtml;
+      }
+    }
+    this.saveActiveDraft();
+    this.updateSendButtonState();
+  }
+
+  private renderCompactChatComposer(
+    doc: Document,
+    card: HTMLElement,
+    thread: InboxThreadModel,
+    draft: InboxComposerDraftState,
+    validation: ReturnType<typeof ValidateComposerDraft>,
+  ): void {
+    const isExpanded = Boolean(this.options.IsExpanded);
+    const showToolbar = isExpanded || this.chatToolbarOpen;
+    card.dataset['channelMode'] = 'chat';
+    card.dataset['chatCompact'] = isExpanded ? 'false' : 'true';
+    card.dataset['toolbarOpen'] = String(showToolbar);
+
+    card.appendChild(this.buildChatComposerHeader(doc, thread));
+
+    if (validation.RequiresExternalAck) {
+      card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
+    }
+
+    const row = CreateEl(doc, 'div', 'mj-inbox-chat-composer-row');
+    row.dataset['testid'] = 'inbox-chat-composer-row';
+
+    const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot mj-inbox-chat-editor-slot');
+    const ariaLabel = `Message ${thread.Subject || 'chat'}`;
+    const placeholder = `Message ${thread.Subject || 'chat'}... (Enter to send, Shift+Enter for new line)`;
+
+    this.editorHandle = CreateInboxRichEditor({
+      Document: doc,
+      Host: editorHost,
+      Listeners: this.listeners,
+      TestId: 'inbox-composer-textarea',
+      Placeholder: placeholder,
+      AriaLabel: ariaLabel,
+      InitialPlainText: draft.BodyPlainText,
+      InitialHtml: draft.BodyHTML ?? null,
+      MinHeight: isExpanded ? '12rem' : '1.45rem',
+      MaxHeight: isExpanded ? null : '10rem',
+      Disabled: this.isActiveThreadSending(),
+      InitialShowToolbar: showToolbar,
+      EnterToSubmit: true,
+      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
+      OnSendShortcut: () => {
+        void this.handleSend();
+      },
+    });
+    row.appendChild(editorHost);
+    row.appendChild(this.buildCompactChatActions(doc, card, validation));
+    card.appendChild(row);
+
+    if (draft.Attachments.length > 0) {
+      card.appendChild(this.buildAttachmentsBar(doc, draft));
+    }
+
+    if (this.statusNotice) {
+      const notice = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-chat-status-bar', this.statusNotice);
+      notice.dataset['testid'] = 'inbox-composer-status';
+      card.appendChild(notice);
+    }
+  }
+
+  private buildCompactChatActions(
+    doc: Document,
+    card: HTMLElement,
+    validation: ReturnType<typeof ValidateComposerDraft>,
+  ): HTMLElement {
+    const actions = CreateEl(doc, 'div', 'mj-inbox-chat-composer-actions');
+    const sending = this.isActiveThreadSending();
+    const undoSec = this.getEffectiveUndoSeconds();
+
+    const formatBtn = CreateBtn(
+      doc,
+      'mj-inbox-icon-btn mj-inbox-chat-format-btn',
+      '',
+      'inbox-chat-format-toggle',
+    );
+    formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
+    formatBtn.setAttribute('aria-label', formatBtn.title);
+    formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
+    const fmtIcon = CreateEl(doc, 'i', 'fa-solid fa-font');
+    fmtIcon.setAttribute('aria-hidden', 'true');
+    formatBtn.appendChild(fmtIcon);
+    this.listeners.Add(formatBtn, 'click', () => {
+      this.chatToolbarOpen = !this.chatToolbarOpen;
+      const open = Boolean(this.options.IsExpanded) || this.chatToolbarOpen;
+      card.dataset['toolbarOpen'] = String(open);
+      this.editorHandle?.SetToolbarVisible(open);
+      formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
+      formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
+      formatBtn.setAttribute('aria-label', formatBtn.title);
+      this.editorHandle?.Focus();
+    });
+
+    const draftBtn = CreateBtn(
+      doc,
+      'mj-inbox-icon-btn mj-inbox-chat-draft-btn',
+      '',
+      'inbox-composer-draft-btn',
+    );
+    draftBtn.title =
+      validation.AIDraftDisabledReason ??
+      (this.draft?.IsDraftingAI ? 'Drafting with AI...' : 'Draft with AI');
+    draftBtn.setAttribute('aria-label', draftBtn.title);
+    const sparkIcon = CreateEl(
+      doc,
+      'i',
+      this.draft?.IsDraftingAI ? 'fa-solid fa-circle-notch fa-spin' : 'fa-solid fa-wand-magic-sparkles',
+    );
+    sparkIcon.setAttribute('aria-hidden', 'true');
+    draftBtn.appendChild(sparkIcon);
+    draftBtn.disabled = sending || !validation.CanRequestAIDraft || Boolean(this.draft?.IsDraftingAI);
+    this.listeners.Add(draftBtn, 'click', () => {
+      void this.handleDraftReply();
+    });
+
+    const sendBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary mj-inbox-chat-send-btn',
+      '',
+      'inbox-composer-send-btn',
+    );
+    const sendIcon = CreateEl(doc, 'i', 'fa-solid fa-paper-plane');
+    sendIcon.setAttribute('aria-hidden', 'true');
+    const sendLabel = sending
+      ? undoSec > 0
+        ? 'Queueing...'
+        : 'Sending...'
+      : undoSec > 0
+        ? `Send (${undoSec}s)`
+        : 'Send';
+    sendBtn.append(sendIcon, CreateEl(doc, 'span', undefined, sendLabel));
+    sendBtn.title = 'Send message (Enter)';
+    sendBtn.disabled = sending || !validation.CanSend;
+    this.listeners.Add(sendBtn, 'click', () => {
+      void this.handleSend();
+    });
+
+    actions.append(formatBtn, draftBtn, sendBtn);
+    return actions;
   }
 
   public Destroy(): void {

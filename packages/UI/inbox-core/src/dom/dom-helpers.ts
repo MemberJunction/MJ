@@ -118,35 +118,46 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const MIN_SANDBOX_FRAME_HEIGHT_PX = 220; // ensures short emails and signatures remain visible without inner clipping
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor so 1-line HTML emails render without dead empty box space
 const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 23; // matches 14px * 1.6 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 52; // accounts for body margins and padding inside iframe
+const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 24; // matches 10px top/bottom body padding + border inside iframe
 const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
 const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
 const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
-const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between HTML paragraphs/blocks
+const SANDBOX_PARAGRAPH_MARGIN_PX = 8; // accounts for vertical margins between adjacent HTML paragraphs/blocks
 
-function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  const imgCount = (rawHtml.match(/<\s*img\b/gi) ?? []).length;
-  const trCount = (rawHtml.match(/<\s*tr\b/gi) ?? []).length;
-  const blockCount = (rawHtml.match(/<\/\s*(?:p|div|li|h[1-6]|blockquote)\s*>/gi) ?? []).length;
-  const withBreaks = rawHtml
+/**
+ * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
+ * Strips `<head>`, `<style>`, `<script>`, HTML comments, and empty `&nbsp;` spacer lines
+ * so short 1-2 line HTML emails render tightly (`~44-76px`) instead of leaving large empty boxes.
+ */
+export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
+  const withoutMetadata = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
+  const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
+  const withBreaks = withoutMetadata
     .replace(/<\s*br\s*\/?>/gi, '\n')
     .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article|hr)\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ');
   const lines = withBreaks.split(/\r?\n/);
   let visualLines = 0;
+  let nonEmptyBlocks = 0;
   for (const line of lines) {
     const trimmed = line.replace(/\s+/g, ' ').trim();
     if (trimmed.length > 0) {
+      nonEmptyBlocks++;
       visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
     }
   }
+  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 40));
   const textHeight =
-    visualLines * SANDBOX_LINE_HEIGHT_PX + Math.min(blockCount, 40) * SANDBOX_PARAGRAPH_MARGIN_PX;
+    visualLines * SANDBOX_LINE_HEIGHT_PX + blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX;
   const layoutHeight =
     Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
     Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
@@ -271,7 +282,7 @@ export function CreateSandboxedHtmlFrame(
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
   const sanitized = SanitizeEmailHtml(rawHtml);
-  frame.style.height = `${estimateSandboxedHtmlHeightPx(sanitized)}px`;
+  frame.style.height = `${EstimateSandboxedHtmlHeightPx(sanitized)}px`;
 
   const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
@@ -288,31 +299,39 @@ export function CreateSandboxedHtmlFrame(
     const link = readHostThemeToken(doc, '--mj-text-link', '#60a5fa');
     const border = readHostThemeToken(doc, '--mj-border-default', '#334155');
     const darkStyle = `<style>
-    html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
-    body{padding:14px 18px;overflow-wrap:anywhere;word-break:break-word;}
-    a,a:visited,a *{color:#7cb3ff !important;text-decoration:underline;text-underline-offset:2px;}
+    html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
+    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body>:first-child{margin-top:0;}
+    body>:last-child{margin-bottom:0;}
+    p{margin:0 0 8px;}
+    p:last-child{margin-bottom:0;}
+    a,a:visited,a *{color:${link} !important;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
-    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
-    hr{border:none;border-top:1px solid ${border};margin:14px 0;}
+    blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
+    hr{border:none;border-top:1px solid ${border};margin:12px 0;}
     [style*="background:#fff" i],[style*="background: #fff" i],[style*="background:#ffffff" i],[style*="background: #ffffff" i],[style*="background:white" i],[style*="background: white" i],[style*="background-color:#fff" i],[style*="background-color: #fff" i],[style*="background-color:#ffffff" i],[style*="background-color: #ffffff" i],[style*="background-color:white" i],[style*="background-color: white" i],[bgcolor="#ffffff" i],[bgcolor="#fff" i],[bgcolor="white" i]{background:${bg} !important;background-color:${bg} !important;}
     [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i],[style*="color:#0f172a" i],[style*="color: #0f172a" i],[style*="color:#1e293b" i],[style*="color: #1e293b" i],[style*="color:#1f2937" i],[style*="color: #1f2937" i],[style*="color:#2d3748" i],[style*="color: #2d3748" i],[style*="color:#374151" i],[style*="color: #374151" i],[style*="color:#444" i],[style*="color: #444" i],[style*="color:#555" i],[style*="color: #555" i],[style*="color:#666" i],[style*="color: #666" i],[style*="color:#4b5563" i],[style*="color: #4b5563" i],[style*="color:#595959" i],[style*="color: #595959" i],[style*="color:#404040" i],[style*="color: #404040" i],[style*="color:rgb(31," i],[style*="color: rgb(31," i],[style*="color:rgb(34," i],[style*="color: rgb(34," i],[style*="color:rgb(51," i],[style*="color: rgb(51," i],[style*="color:rgb(64," i],[style*="color: rgb(64," i],[style*="color:rgb(68," i],[style*="color: rgb(68," i],[style*="color:rgb(85," i],[style*="color: rgb(85," i],[style*="color:rgb(89," i],[style*="color: rgb(89," i],[style*="color:rgb(102," i],[style*="color: rgb(102," i]{color:${text} !important;}
-    [style*="color:#0000ff" i],[style*="color: #0000ff" i],[style*="color:blue" i],[style*="color: blue" i],[style*="color:#0563c1" i],[style*="color: #0563c1" i],[style*="color:#1155cc" i],[style*="color: #1155cc" i]{color:#7cb3ff !important;}
+    [style*="color:#0000ff" i],[style*="color: #0000ff" i],[style*="color:blue" i],[style*="color: blue" i],[style*="color:#0563c1" i],[style*="color: #0563c1" i],[style*="color:#1155cc" i],[style*="color: #1155cc" i]{color:${link} !important;}
   </style>`;
     frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${sanitized}</body></html>`;
     return frame;
   }
 
   const resetStyle = `<style>
-    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
-    body{padding:16px 20px;overflow-wrap:anywhere;word-break:break-word;}
+    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
+    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body>:first-child{margin-top:0;}
+    body>:last-child{margin-bottom:0;}
+    p{margin:0 0 8px;}
+    p:last-child{margin-bottom:0;}
     a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
-    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
-    hr{border:none;border-top:1px solid #e2e8f0;margin:14px 0;}
+    blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
+    hr{border:none;border-top:1px solid #e2e8f0;margin:12px 0;}
   </style>`;
   frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${baseTag}${cspMeta}${resetStyle}</head><body>${sanitized}</body></html>`;
   return frame;
