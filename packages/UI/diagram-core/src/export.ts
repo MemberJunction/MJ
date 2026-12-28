@@ -2,70 +2,17 @@
  * Pure L0 validation, versioned JSON import/export, standalone SVG vector export,
  * and Mermaid flowchart export for `@memberjunction/diagram-core`.
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import { EstimateDiagramEdgeLabelSize } from './layout.js';
-import { ComputeDiagramRoutes, GetEffectiveNodePorts, type DiagramRouteResult } from './routing.js';
-import {
-    DIAGRAM_SCHEMA_VERSION,
-    type DiagramBadge,
-    type DiagramBadgeTone,
-    type DiagramDocument,
-    type DiagramEdge,
-    type DiagramEdgeLineStyle,
-    type DiagramEdgeRouting,
-    type DiagramGroup,
-    type DiagramLayoutDirection,
-    type DiagramMarkerKind,
-    type DiagramNode,
-    type DiagramNodeStatus,
-    type DiagramPoint,
-    type DiagramPort,
-    type DiagramShapeKind,
-    type DiagramSide,
-    type DiagramValidationIssue,
-} from './types.js';
-import { ComputeDocumentBounds } from './viewport.js';
+import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
+import { DIAGRAM_SCHEMA_VERSION } from './types.js';
+import type { DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup, DiagramLayoutDirection, DiagramNode, DiagramShapeKind } from './types.js';
+import { CheckDiagramColor, CompareDiagramOrder, NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from './model-validation.js';
+export { ValidateDiagramDocument } from './model-validation.js';
+import { ComputeDocumentBounds, ComputeFitViewport, type DiagramFitViewportOptions } from './viewport.js';
 
 /** Default outer padding (px) around exported SVG vector diagrams. */
 const DEFAULT_SVG_EXPORT_PADDING_PX = 36;
-/** Maximum allowed group nesting chain when checking for cyclic parent references. */
-const MAX_GROUP_CYCLE_DEPTH = 64;
-
-const VALID_SHAPE_KINDS: ReadonlySet<string> = new Set<DiagramShapeKind>([
-    'process',
-    'decision',
-    'start-end',
-    'database',
-    'note',
-    'swimlane',
-    'group',
-    'custom',
-]);
-
-const VALID_PORT_DIRECTIONS: ReadonlySet<string> = new Set<DiagramPort['Direction']>(['input', 'output', 'both']);
-const VALID_SIDES: ReadonlySet<string> = new Set<DiagramSide>(['left', 'right', 'top', 'bottom', 'auto']);
-const VALID_ROUTINGS: ReadonlySet<string> = new Set<DiagramEdgeRouting>(['orthogonal', 'curved', 'straight']);
-const VALID_LINE_STYLES: ReadonlySet<string> = new Set<DiagramEdgeLineStyle>(['solid', 'dashed', 'dotted']);
-const VALID_MARKERS: ReadonlySet<string> = new Set<DiagramMarkerKind>(['none', 'arrow', 'open-arrow', 'diamond', 'circle']);
-const VALID_NODE_STATUSES: ReadonlySet<string> = new Set<DiagramNodeStatus>([
-    'default',
-    'success',
-    'error',
-    'warning',
-    'running',
-    'disabled',
-    'pending',
-    'skipped',
-]);
-const VALID_BADGE_TONES: ReadonlySet<string> = new Set<DiagramBadgeTone>([
-    'neutral',
-    'brand',
-    'success',
-    'warning',
-    'error',
-    'info',
-]);
-
 /** Visual palette for standalone SVG export (can use CSS custom properties or concrete theme values). */
 export interface DiagramSvgExportTheme {
     Background: string;
@@ -81,6 +28,7 @@ export interface DiagramSvgExportTheme {
 
 /** Optional settings for `ExportDiagramToSvg`. */
 export interface DiagramSvgExportOptions {
+    PageID?: string;
     Padding?: number;
     Theme?: Partial<DiagramSvgExportTheme>;
     /** When true (default), references MJ semantic CSS variables with clean light-mode fallbacks. */
@@ -115,505 +63,13 @@ const DEFAULT_SVG_STATIC_THEME: DiagramSvgExportTheme = {
     EdgeStroke: '#64748b',
 };
 
-/**
- * Validates structural invariants of a `DiagramDocument`: schema version,
- * canonical ID uniqueness, valid geometry, non-dangling edge/group references,
- * and acyclic group nesting.
- */
-export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidationIssue[] {
-    const issues: DiagramValidationIssue[] = [];
-    if (doc.SchemaVersion !== undefined && doc.SchemaVersion !== DIAGRAM_SCHEMA_VERSION) {
-        issues.push({
-            Code: 'invalid-schema-version',
-            Severity: 'error',
-            Message: `Unsupported diagram schema version ${String(doc.SchemaVersion)}; expected ${DIAGRAM_SCHEMA_VERSION}.`,
-        });
-    }
-
-    const nodeIDs = new DiagramIdSet();
-    const groupIDs = new DiagramIdSet();
-    const edgeIDs = new DiagramIdSet();
-    const groupByID = new DiagramIdMap<DiagramGroup>();
-
-    for (const group of doc.Groups) {
-        if (groupIDs.Has(group.ID)) {
-            issues.push({ Code: 'duplicate-id', Severity: 'error', ElementID: group.ID, Message: `Duplicate group ID "${group.ID}".` });
-        }
-        groupIDs.Add(group.ID);
-        groupByID.Set(group.ID, group);
-        if (!isFiniteSize(group.Position.X, group.Position.Y, group.Size.Width, group.Size.Height)) {
-            issues.push({ Code: 'invalid-geometry', Severity: 'error', ElementID: group.ID, Message: `Group "${group.ID}" has non-finite or non-positive geometry.` });
-        }
-    }
-
-    const nodeByID = new DiagramIdMap<DiagramNode>();
-    for (const node of doc.Nodes) {
-        if (nodeIDs.Has(node.ID)) {
-            issues.push({ Code: 'duplicate-id', Severity: 'error', ElementID: node.ID, Message: `Duplicate node ID "${node.ID}".` });
-        }
-        nodeIDs.Add(node.ID);
-        nodeByID.Set(node.ID, node);
-        const portIDs = new DiagramIdSet();
-        for (const port of node.Ports) {
-            if (portIDs.Has(port.ID)) {
-                issues.push({
-                    Code: 'duplicate-id',
-                    Severity: 'error',
-                    ElementID: port.ID,
-                    Message: `Duplicate port ID "${port.ID}" on node "${node.ID}".`,
-                });
-            }
-            portIDs.Add(port.ID);
-        }
-        if (!isFiniteSize(node.Position.X, node.Position.Y, node.Size.Width, node.Size.Height)) {
-            issues.push({ Code: 'invalid-geometry', Severity: 'error', ElementID: node.ID, Message: `Node "${node.ID}" has non-finite or non-positive geometry.` });
-        }
-        if (node.GroupID && !groupIDs.Has(node.GroupID)) {
-            issues.push({
-                Code: 'dangling-group-reference',
-                Severity: 'error',
-                ElementID: node.ID,
-                Message: `Node "${node.ID}" references unknown group "${node.GroupID}".`,
-            });
-        }
-    }
-
-    for (const group of doc.Groups) {
-        if (group.ParentGroupID && !groupIDs.Has(group.ParentGroupID)) {
-            issues.push({
-                Code: 'dangling-group-reference',
-                Severity: 'error',
-                ElementID: group.ID,
-                Message: `Group "${group.ID}" references unknown parent group "${group.ParentGroupID}".`,
-            });
-        } else if (hasGroupCycle(groupByID, group.ID)) {
-            issues.push({
-                Code: 'cyclic-group-hierarchy',
-                Severity: 'error',
-                ElementID: group.ID,
-                Message: `Group "${group.ID}" is part of a cyclic parent group hierarchy.`,
-            });
-        }
-    }
-
-    for (const edge of doc.Edges) {
-        if (edgeIDs.Has(edge.ID)) {
-            issues.push({ Code: 'duplicate-id', Severity: 'error', ElementID: edge.ID, Message: `Duplicate edge ID "${edge.ID}".` });
-        }
-        edgeIDs.Add(edge.ID);
-        const srcNode = nodeByID.Get(edge.SourceNodeID);
-        const tgtNode = nodeByID.Get(edge.TargetNodeID);
-        if (!srcNode || !tgtNode) {
-            issues.push({
-                Code: 'dangling-edge-endpoint',
-                Severity: 'error',
-                ElementID: edge.ID,
-                Message: `Edge "${edge.ID}" references missing source ("${edge.SourceNodeID}") or target ("${edge.TargetNodeID}").`,
-            });
-            continue;
-        }
-        if (edge.SourcePortID && !GetEffectiveNodePorts(srcNode).some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.SourcePortID!))) {
-            issues.push({
-                Code: 'dangling-edge-endpoint',
-                Severity: 'error',
-                ElementID: edge.ID,
-                Message: `Edge "${edge.ID}" references missing source port "${edge.SourcePortID}" on node "${srcNode.ID}".`,
-            });
-        }
-        if (edge.TargetPortID && !GetEffectiveNodePorts(tgtNode).some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.TargetPortID!))) {
-            issues.push({
-                Code: 'dangling-edge-endpoint',
-                Severity: 'error',
-                ElementID: edge.ID,
-                Message: `Edge "${edge.ID}" references missing target port "${edge.TargetPortID}" on node "${tgtNode.ID}".`,
-            });
-        }
-    }
-
-    return issues;
+export function ExportDiagramToJson(doc: DiagramDocument, pretty = true, targetVersion: number = DIAGRAM_SCHEMA_VERSION): string {
+    if (targetVersion !== DIAGRAM_SCHEMA_VERSION) throw new Error('Unsupported diagram version or downgrade');
+    return SerializeDiagramJson(doc, pretty);
 }
 
-function isFiniteSize(x: number, y: number, w: number, h: number): boolean {
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0;
-}
-
-function hasGroupCycle(groupByID: DiagramIdMap<DiagramGroup>, startID: string): boolean {
-    const startKey = CanonicalDiagramKey(startID);
-    const seen = new Set<string>([startKey]);
-    let cur = groupByID.Get(startID)?.ParentGroupID;
-    let steps = 0;
-    while (cur && steps < MAX_GROUP_CYCLE_DEPTH) {
-        const key = CanonicalDiagramKey(cur);
-        if (seen.has(key)) return true;
-        seen.add(key);
-        cur = groupByID.Get(cur)?.ParentGroupID;
-        steps++;
-    }
-    return steps >= MAX_GROUP_CYCLE_DEPTH;
-}
-
-/**
- * Serializes a `DiagramDocument` into formatted, versioned JSON (`SchemaVersion: 1`).
- */
-export function ExportDiagramToJson(doc: DiagramDocument, pretty: boolean = true): string {
-    const payload: DiagramDocument = {
-        ...doc,
-        SchemaVersion: DIAGRAM_SCHEMA_VERSION,
-    };
-    return JSON.stringify(payload, null, pretty ? 2 : undefined);
-}
-
-/**
- * Parses and strictly validates a JSON-serialized `DiagramDocument`.
- * Throws a descriptive Error if syntax, shape, or structural invariants fail.
- */
 export function ImportDiagramFromJson(raw: string): DiagramDocument {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        throw new Error(`Invalid diagram JSON: ${detail}`);
-    }
-    if (!isRecord(parsed) || typeof parsed['ID'] !== 'string' || !parsed['ID'].trim()) {
-        throw new Error('Diagram JSON must be an object with a non-empty string "ID".');
-    }
-    if (!Array.isArray(parsed['Nodes']) || !Array.isArray(parsed['Edges'])) {
-        throw new Error('Diagram JSON must contain "Nodes" and "Edges" arrays.');
-    }
-    const groupsRaw = parsed['Groups'] ?? [];
-    if (!Array.isArray(groupsRaw)) {
-        throw new Error('Diagram JSON "Groups" must be an array when provided.');
-    }
-
-    const rawSchema = parsed['SchemaVersion'];
-    if (rawSchema !== undefined && (typeof rawSchema !== 'number' || !Number.isInteger(rawSchema))) {
-        throw new Error('Diagram JSON "SchemaVersion" must be an integer when provided.');
-    }
-    const rawDirection = parsed['Direction'];
-    if (rawDirection !== undefined && rawDirection !== 'horizontal' && rawDirection !== 'vertical') {
-        throw new Error(`Invalid diagram Direction "${String(rawDirection)}".`);
-    }
-    const rawDefaultRouting = parsed['DefaultRouting'];
-    if (rawDefaultRouting !== undefined && (typeof rawDefaultRouting !== 'string' || !VALID_ROUTINGS.has(rawDefaultRouting))) {
-        throw new Error(`Invalid diagram DefaultRouting "${String(rawDefaultRouting)}".`);
-    }
-    const rawTitle = parsed['Title'];
-    if (rawTitle !== undefined && typeof rawTitle !== 'string') {
-        throw new Error('Diagram JSON "Title" must be a string when provided.');
-    }
-    const rawGridSize = parsed['GridSize'];
-    if (rawGridSize !== undefined && (typeof rawGridSize !== 'number' || !Number.isFinite(rawGridSize) || rawGridSize <= 0)) {
-        throw new Error('Diagram JSON "GridSize" must be a positive finite number when provided.');
-    }
-    const rawMetadata = parsed['Metadata'];
-    if (rawMetadata !== undefined && !isRecord(rawMetadata)) {
-        throw new Error('Diagram JSON "Metadata" must be an object when provided.');
-    }
-
-    const doc: DiagramDocument = {
-        SchemaVersion: rawSchema ?? DIAGRAM_SCHEMA_VERSION,
-        ID: parsed['ID'].trim(),
-        Title: rawTitle,
-        Direction: rawDirection ?? 'horizontal',
-        DefaultRouting: (rawDefaultRouting as DiagramEdgeRouting | undefined) ?? 'orthogonal',
-        GridSize: rawGridSize,
-        Nodes: parsed['Nodes'].map(parseNode),
-        Edges: parsed['Edges'].map(parseEdge),
-        Groups: groupsRaw.map(parseGroup),
-        Metadata: rawMetadata,
-    };
-
-    const issues = ValidateDiagramDocument(doc).filter((i) => i.Severity === 'error');
-    if (issues.length > 0) {
-        throw new Error(`Invalid diagram document: ${issues.map((i) => i.Message).join('; ')}`);
-    }
-    return doc;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function requireNonEmptyString(value: unknown, field: string, owner: string): string {
-    if (typeof value !== 'string' || !value.trim()) {
-        throw new Error(`${owner} must have a non-empty string "${field}".`);
-    }
-    return value;
-}
-
-function optionalString(value: unknown, field: string, owner: string): string | undefined {
-    if (value === undefined) return undefined;
-    if (typeof value !== 'string') {
-        throw new Error(`${owner} field "${field}" must be a string.`);
-    }
-    return value;
-}
-
-function optionalNullableString(value: unknown, field: string, owner: string): string | null | undefined {
-    if (value === undefined || value === null) return value;
-    if (typeof value !== 'string') {
-        throw new Error(`${owner} field "${field}" must be a string or null.`);
-    }
-    return value;
-}
-
-function optionalBoolean(value: unknown, field: string, owner: string): boolean | undefined {
-    if (value === undefined) return undefined;
-    if (typeof value !== 'boolean') {
-        throw new Error(`${owner} field "${field}" must be a boolean.`);
-    }
-    return value;
-}
-
-function optionalFiniteNumber(value: unknown, field: string, owner: string): number | undefined {
-    if (value === undefined) return undefined;
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new Error(`${owner} field "${field}" must be a finite number.`);
-    }
-    return value;
-}
-
-function parsePoint(raw: unknown, owner: string): DiagramPoint {
-    if (!isRecord(raw) || typeof raw['X'] !== 'number' || typeof raw['Y'] !== 'number' || !Number.isFinite(raw['X']) || !Number.isFinite(raw['Y'])) {
-        throw new Error(`${owner} must have finite numeric { X, Y } coordinates.`);
-    }
-    return { X: raw['X'], Y: raw['Y'] };
-}
-
-function parsePort(raw: unknown, nodeID: string, index: number): DiagramPort {
-    const owner = `Node "${nodeID}" Port[${index}]`;
-    if (!isRecord(raw)) {
-        throw new Error(`${owner} must be an object.`);
-    }
-    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
-    const dir = raw['Direction'];
-    if (typeof dir !== 'string' || !VALID_PORT_DIRECTIONS.has(dir)) {
-        throw new Error(`${owner} has invalid Direction "${String(dir)}".`);
-    }
-    const side = raw['Side'];
-    if (typeof side !== 'string' || !VALID_SIDES.has(side)) {
-        throw new Error(`${owner} has invalid Side "${String(side)}".`);
-    }
-    const offsetRatio = optionalFiniteNumber(raw['OffsetRatio'], 'OffsetRatio', owner);
-    if (offsetRatio !== undefined && (offsetRatio < 0 || offsetRatio > 1)) {
-        throw new Error(`${owner} OffsetRatio must be between 0 and 1.`);
-    }
-    return {
-        ID: id,
-        Direction: dir as DiagramPort['Direction'],
-        Side: side as DiagramSide,
-        Label: optionalString(raw['Label'], 'Label', owner),
-        Category: optionalString(raw['Category'], 'Category', owner),
-        OffsetRatio: offsetRatio,
-        Multiple: optionalBoolean(raw['Multiple'], 'Multiple', owner),
-        Disabled: optionalBoolean(raw['Disabled'], 'Disabled', owner),
-    };
-}
-
-function parseBadge(raw: unknown, nodeID: string, index: number): DiagramBadge {
-    const owner = `Node "${nodeID}" Badge[${index}]`;
-    if (!isRecord(raw)) {
-        throw new Error(`${owner} must be an object.`);
-    }
-    const label = requireNonEmptyString(raw['Label'], 'Label', owner);
-    const val = raw['Value'];
-    if (typeof val !== 'string') {
-        throw new Error(`${owner} must have a string "Value".`);
-    }
-    const tone = raw['Tone'];
-    if (tone !== undefined && (typeof tone !== 'string' || !VALID_BADGE_TONES.has(tone))) {
-        throw new Error(`${owner} has invalid Tone "${String(tone)}".`);
-    }
-    return {
-        Label: label,
-        Value: val,
-        Tone: tone as DiagramBadgeTone | undefined,
-        Icon: optionalString(raw['Icon'], 'Icon', owner),
-        Color: optionalString(raw['Color'], 'Color', owner),
-    };
-}
-
-function parseNode(raw: unknown, index: number): DiagramNode {
-    const owner = `Node[${index}]`;
-    if (!isRecord(raw)) {
-        throw new Error(`${owner} must be an object.`);
-    }
-    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
-    const label = raw['Label'];
-    if (typeof label !== 'string') {
-        throw new Error(`Node "${id}" must have a string "Label".`);
-    }
-    const position = parsePoint(raw['Position'], `Node "${id}" Position`);
-    const size = raw['Size'];
-    if (
-        !isRecord(size) ||
-        typeof size['Width'] !== 'number' ||
-        typeof size['Height'] !== 'number' ||
-        !Number.isFinite(size['Width']) ||
-        !Number.isFinite(size['Height']) ||
-        size['Width'] <= 0 ||
-        size['Height'] <= 0
-    ) {
-        throw new Error(`Node "${id}" must have positive finite Size { Width, Height }.`);
-    }
-    const kindRaw = raw['Kind'];
-    if (kindRaw !== undefined && (typeof kindRaw !== 'string' || !VALID_SHAPE_KINDS.has(kindRaw))) {
-        throw new Error(`Node "${id}" has invalid Kind "${String(kindRaw)}".`);
-    }
-    const statusRaw = raw['Status'];
-    if (statusRaw !== undefined && (typeof statusRaw !== 'string' || !VALID_NODE_STATUSES.has(statusRaw))) {
-        throw new Error(`Node "${id}" has invalid Status "${String(statusRaw)}".`);
-    }
-    const portsRaw = raw['Ports'] ?? [];
-    if (!Array.isArray(portsRaw)) {
-        throw new Error(`Node "${id}" "Ports" must be an array.`);
-    }
-    const badgesRaw = raw['Badges'];
-    if (badgesRaw !== undefined && !Array.isArray(badgesRaw)) {
-        throw new Error(`Node "${id}" "Badges" must be an array when provided.`);
-    }
-    const dataRaw = raw['Data'];
-    if (dataRaw !== undefined && !isRecord(dataRaw)) {
-        throw new Error(`Node "${id}" "Data" must be an object when provided.`);
-    }
-    return {
-        ID: id,
-        Kind: (kindRaw as DiagramShapeKind | undefined) ?? 'process',
-        Type: optionalString(raw['Type'], 'Type', `Node "${id}"`),
-        Label: label,
-        Subtitle: optionalString(raw['Subtitle'], 'Subtitle', `Node "${id}"`),
-        Description: optionalString(raw['Description'], 'Description', `Node "${id}"`),
-        Icon: optionalString(raw['Icon'], 'Icon', `Node "${id}"`),
-        AccentColor: optionalString(raw['AccentColor'], 'AccentColor', `Node "${id}"`),
-        Status: statusRaw as DiagramNodeStatus | undefined,
-        StatusMessage: optionalString(raw['StatusMessage'], 'StatusMessage', `Node "${id}"`),
-        Position: position,
-        Size: { Width: size['Width'], Height: size['Height'] },
-        Ports: portsRaw.map((p, pi) => parsePort(p, id, pi)),
-        GroupID: optionalNullableString(raw['GroupID'], 'GroupID', `Node "${id}"`),
-        Locked: optionalBoolean(raw['Locked'], 'Locked', `Node "${id}"`),
-        Collapsed: optionalBoolean(raw['Collapsed'], 'Collapsed', `Node "${id}"`),
-        ZIndex: optionalFiniteNumber(raw['ZIndex'], 'ZIndex', `Node "${id}"`),
-        Badges: badgesRaw ? badgesRaw.map((b, bi) => parseBadge(b, id, bi)) : undefined,
-        Data: dataRaw,
-    };
-}
-
-function parseEdge(raw: unknown, index: number): DiagramEdge {
-    const owner = `Edge[${index}]`;
-    if (!isRecord(raw)) {
-        throw new Error(`${owner} must be an object.`);
-    }
-    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
-    const sourceNodeID = requireNonEmptyString(raw['SourceNodeID'], 'SourceNodeID', `Edge "${id}"`);
-    const targetNodeID = requireNonEmptyString(raw['TargetNodeID'], 'TargetNodeID', `Edge "${id}"`);
-
-    const sourceSide = raw['SourceSide'];
-    if (sourceSide !== undefined && (typeof sourceSide !== 'string' || !VALID_SIDES.has(sourceSide))) {
-        throw new Error(`Edge "${id}" has invalid SourceSide "${String(sourceSide)}".`);
-    }
-    const targetSide = raw['TargetSide'];
-    if (targetSide !== undefined && (typeof targetSide !== 'string' || !VALID_SIDES.has(targetSide))) {
-        throw new Error(`Edge "${id}" has invalid TargetSide "${String(targetSide)}".`);
-    }
-    const routing = raw['Routing'];
-    if (routing !== undefined && (typeof routing !== 'string' || !VALID_ROUTINGS.has(routing))) {
-        throw new Error(`Edge "${id}" has invalid Routing "${String(routing)}".`);
-    }
-    const lineStyle = raw['LineStyle'];
-    if (lineStyle !== undefined && (typeof lineStyle !== 'string' || !VALID_LINE_STYLES.has(lineStyle))) {
-        throw new Error(`Edge "${id}" has invalid LineStyle "${String(lineStyle)}".`);
-    }
-    const startMarker = raw['StartMarker'];
-    if (startMarker !== undefined && (typeof startMarker !== 'string' || !VALID_MARKERS.has(startMarker))) {
-        throw new Error(`Edge "${id}" has invalid StartMarker "${String(startMarker)}".`);
-    }
-    const endMarker = raw['EndMarker'];
-    if (endMarker !== undefined && (typeof endMarker !== 'string' || !VALID_MARKERS.has(endMarker))) {
-        throw new Error(`Edge "${id}" has invalid EndMarker "${String(endMarker)}".`);
-    }
-    const waypointsRaw = raw['Waypoints'];
-    if (waypointsRaw !== undefined && !Array.isArray(waypointsRaw)) {
-        throw new Error(`Edge "${id}" "Waypoints" must be an array when provided.`);
-    }
-    const dataRaw = raw['Data'];
-    if (dataRaw !== undefined && !isRecord(dataRaw)) {
-        throw new Error(`Edge "${id}" "Data" must be an object when provided.`);
-    }
-    return {
-        ID: id,
-        SourceNodeID: sourceNodeID,
-        SourcePortID: optionalString(raw['SourcePortID'], 'SourcePortID', `Edge "${id}"`),
-        SourceSide: sourceSide as DiagramSide | undefined,
-        TargetNodeID: targetNodeID,
-        TargetPortID: optionalString(raw['TargetPortID'], 'TargetPortID', `Edge "${id}"`),
-        TargetSide: targetSide as DiagramSide | undefined,
-        Label: optionalString(raw['Label'], 'Label', `Edge "${id}"`),
-        LabelDetail: optionalString(raw['LabelDetail'], 'LabelDetail', `Edge "${id}"`),
-        Routing: routing as DiagramEdgeRouting | undefined,
-        LineStyle: lineStyle as DiagramEdgeLineStyle | undefined,
-        StartMarker: startMarker as DiagramMarkerKind | undefined,
-        EndMarker: endMarker as DiagramMarkerKind | undefined,
-        Animated: optionalBoolean(raw['Animated'], 'Animated', `Edge "${id}"`),
-        Color: optionalString(raw['Color'], 'Color', `Edge "${id}"`),
-        StrokeWidth: optionalFiniteNumber(raw['StrokeWidth'], 'StrokeWidth', `Edge "${id}"`),
-        Waypoints: waypointsRaw ? waypointsRaw.map((wp, wi) => parsePoint(wp, `Edge "${id}" Waypoints[${wi}]`)) : undefined,
-        Data: dataRaw,
-    };
-}
-
-function parseGroup(raw: unknown, index: number): DiagramGroup {
-    const owner = `Group[${index}]`;
-    if (!isRecord(raw)) {
-        throw new Error(`${owner} must be an object.`);
-    }
-    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
-    const label = raw['Label'];
-    if (typeof label !== 'string') {
-        throw new Error(`Group "${id}" must have a string "Label".`);
-    }
-    const position = parsePoint(raw['Position'], `Group "${id}" Position`);
-    const size = raw['Size'];
-    if (
-        !isRecord(size) ||
-        typeof size['Width'] !== 'number' ||
-        typeof size['Height'] !== 'number' ||
-        !Number.isFinite(size['Width']) ||
-        !Number.isFinite(size['Height']) ||
-        size['Width'] <= 0 ||
-        size['Height'] <= 0
-    ) {
-        throw new Error(`Group "${id}" must have positive finite Size { Width, Height }.`);
-    }
-    const kindRaw = raw['Kind'];
-    if (kindRaw !== undefined && kindRaw !== 'swimlane' && kindRaw !== 'group') {
-        throw new Error(`Group "${id}" has invalid Kind "${String(kindRaw)}".`);
-    }
-    const dataRaw = raw['Data'];
-    if (dataRaw !== undefined && !isRecord(dataRaw)) {
-        throw new Error(`Group "${id}" "Data" must be an object when provided.`);
-    }
-    const orientationRaw = raw['Orientation'];
-    if (orientationRaw !== undefined && orientationRaw !== 'horizontal' && orientationRaw !== 'vertical') {
-        throw new Error(`Group "${id}" has invalid Orientation "${String(orientationRaw)}".`);
-    }
-    return {
-        ID: id,
-        Kind: kindRaw === 'swimlane' ? 'swimlane' : 'group',
-        Label: label,
-        Subtitle: optionalString(raw['Subtitle'], 'Subtitle', `Group "${id}"`),
-        AccentColor: optionalString(raw['AccentColor'], 'AccentColor', `Group "${id}"`),
-        Position: position,
-        Size: { Width: size['Width'], Height: size['Height'] },
-        ParentGroupID: optionalNullableString(raw['ParentGroupID'], 'ParentGroupID', `Group "${id}"`),
-        Padding: optionalFiniteNumber(raw['Padding'], 'Padding', `Group "${id}"`),
-        HeaderHeight: optionalFiniteNumber(raw['HeaderHeight'], 'HeaderHeight', `Group "${id}"`),
-        Orientation: orientationRaw as 'horizontal' | 'vertical' | undefined,
-        Collapsed: optionalBoolean(raw['Collapsed'], 'Collapsed', `Group "${id}"`),
-        Locked: optionalBoolean(raw['Locked'], 'Locked', `Group "${id}"`),
-        Data: dataRaw,
-    };
+    return ParseDiagramJson(raw);
 }
 
 function escapeXml(value: string): string {
@@ -627,7 +83,9 @@ function escapeXml(value: string): string {
 
 function resolveSvgTheme(options?: DiagramSvgExportOptions): DiagramSvgExportTheme {
     const base = options?.UseSemanticTokens === false ? DEFAULT_SVG_STATIC_THEME : DEFAULT_SVG_TOKEN_THEME;
-    return { ...base, ...(options?.Theme ?? {}) };
+    const theme = { ...base, ...options?.Theme };
+    for (const [role, value] of Object.entries(theme)) CheckDiagramColor(value, 'Theme.' + role);
+    return theme;
 }
 
 /**
@@ -636,7 +94,9 @@ function resolveSvgTheme(options?: DiagramSvgExportOptions): DiagramSvgExportThe
  * and unobstructed edge label pills.
  */
 export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExportOptions): string {
-    const theme = resolveSvgTheme(options);
+    doc = visiblePage(NormalizeDiagramDocument(doc, true), options?.PageID);
+    const theme = resolveSvgTheme({ ...options, Theme: { ...doc.Theme?.Tokens, ...options?.Theme } });
+    if (options?.Padding !== undefined && (!Number.isFinite(options.Padding) || options.Padding < 0)) throw new Error('Invalid padding');
     const pad = options?.Padding ?? DEFAULT_SVG_EXPORT_PADDING_PX;
     const routes = ComputeDiagramRoutes(doc, {
         EstimateLabelSize: EstimateDiagramEdgeLabelSize,
@@ -645,7 +105,10 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
     });
 
     const routeBounds = [...routes.Values()].map((r) => r.Bounds);
-    const bounds = ComputeDocumentBounds(doc, { ExtraBounds: routeBounds }) ?? {
+    const notes = (doc.Annotations ?? []).map((a): DiagramNode => ({
+        ID: a.ID, LayerID: a.LayerID, ZIndex: a.ZIndex, Kind: a.Kind === 'label' ? 'custom' : a.Kind, Label: a.Text, Position: a.Position, Size: a.Size, Ports: [],
+    }));
+    const bounds = ComputeDocumentBounds(doc, { ExtraBounds: routeBounds, ExtraRects: notes.map(n => ({ ...n.Position, ...n.Size })) }) ?? {
         MinX: 0,
         MinY: 0,
         MaxX: 640,
@@ -666,16 +129,19 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
         `<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(theme.Background)}" />`,
     ];
 
-    for (const group of doc.Groups) {
-        parts.push(renderSvgGroup(group, theme));
-    }
-    for (const edge of doc.Edges) {
-        const route = routes.Get(edge.ID);
-        if (route) parts.push(renderSvgEdge(edge, route, theme));
-    }
-    for (const node of doc.Nodes) {
-        parts.push(renderSvgNode(node, theme));
-    }
+    const layers = new DiagramIdMap<number>();
+    doc.Layers!.forEach((layer, rank) => layers.Set(layer.ID, rank));
+    const items = [
+        ...doc.Groups.map(item => ({ item, render: () => renderSvgGroup(item, theme) })),
+        ...doc.Edges.map(item => ({ item, render: () => {
+            const route = routes.Get(item.ID);
+            return route ? renderSvgEdge(item, route, theme) : '';
+        } })),
+        ...doc.Nodes.map(item => ({ item, render: () => renderSvgNode(item, theme) })),
+        ...notes.map(item => ({ item, render: () => renderSvgNode(item, theme, true) })),
+    ];
+    items.sort(({ item: a }, { item: b }) => layers.Get(a.LayerID)! - layers.Get(b.LayerID)! || CompareDiagramOrder(a, b));
+    for (const entry of items) parts.push(entry.render());
 
     parts.push('</svg>');
     return parts.join('\n');
@@ -689,6 +155,8 @@ function buildSvgDefs(theme: DiagramSvgExportTheme): string {
         `<marker id="mj-exp-open" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round"/></marker>`,
         `<marker id="mj-exp-diamond" viewBox="0 0 12 10" refX="10" refY="5" markerWidth="9" markerHeight="8" orient="auto-start-reverse"><path d="M 1 5 L 6 1 L 11 5 L 6 9 z" fill="${stroke}"/></marker>`,
         `<marker id="mj-exp-circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><circle cx="5" cy="5" r="3.5" fill="${stroke}"/></marker>`,
+        ...Object.entries(markerPaths).map(([kind, path]) =>
+            `<marker id="mj-exp-${kind}" viewBox="0 0 16 10" refX="16" refY="5" markerWidth="12" markerHeight="8" orient="auto-start-reverse"><path d="${path}" stroke="${stroke}" fill="${kind === 'triangle' ? stroke : 'none'}"/></marker>`),
         '</defs>',
     ].join('');
 }
@@ -700,7 +168,7 @@ function markerUrl(kind: DiagramEdge['EndMarker'], isEnd: boolean): string {
         case 'open-arrow': return 'url(#mj-exp-open)';
         case 'diamond': return 'url(#mj-exp-diamond)';
         case 'circle': return 'url(#mj-exp-circle)';
-        default: return '';
+        default: return Object.hasOwn(markerPaths, resolved) ? `url(#mj-exp-${resolved})` : '';
     }
 }
 
@@ -723,8 +191,8 @@ function renderSvgEdge(edge: DiagramEdge, route: DiagramRouteResult, theme: Diag
     const stroke = escapeXml(edge.Color ?? theme.EdgeStroke);
     const width = edge.StrokeWidth ?? 2;
     const dash = edge.LineStyle === 'dashed' ? ' stroke-dasharray="7 4"' : edge.LineStyle === 'dotted' ? ' stroke-dasharray="2.5 3.5"' : '';
-    const startAttr = markerUrl(edge.StartMarker, false);
-    const endAttr = markerUrl(edge.EndMarker, true);
+    const startAttr = markerUrl(edge.StartMarker ?? edge.SourceCardinality, false);
+    const endAttr = markerUrl(edge.EndMarker ?? edge.TargetCardinality, true);
     const markers = `${startAttr ? ` marker-start="${startAttr}"` : ''}${endAttr ? ` marker-end="${endAttr}"` : ''}`;
 
     const elements: string[] = [
@@ -742,15 +210,15 @@ function renderSvgEdge(edge: DiagramEdge, route: DiagramRouteResult, theme: Diag
     return elements.join('');
 }
 
-function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme): string {
+function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme, annotation = false): string {
     const { X, Y } = node.Position;
     const { Width, Height } = node.Size;
     const cx = X + Width / 2;
-    const cy = Y + Height / 2;
+    const cy = Y + Height * labelY(node.Kind);
     const accent = escapeXml(node.AccentColor ?? theme.Accent);
     const fill = escapeXml(theme.Surface);
     const border = escapeXml(theme.BorderStrong);
-    const shapeMarkup = buildSvgStencilShape(node.Kind, X, Y, Width, Height, fill, border, accent);
+    const shapeMarkup = annotation && node.Kind === 'custom' ? '' : buildSvgStencilShape(node.Kind, X, Y, Width, Height, fill, border, accent);
 
     const subtitleY = node.Subtitle ? cy - 4 : cy + 4;
     const textParts: string[] = [
@@ -761,7 +229,7 @@ function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme): string 
             `<text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="${escapeXml(theme.TextSecondary)}">${escapeXml(node.Subtitle)}</text>`,
         );
     }
-    return `<g data-node-id="${escapeXml(node.ID)}">${shapeMarkup}${textParts.join('')}</g>`;
+    return `<g data-${annotation ? 'annotation' : 'node'}-id="${escapeXml(node.ID)}">${shapeMarkup}${textParts.join('')}</g>`;
 }
 
 function buildSvgStencilShape(
@@ -774,6 +242,10 @@ function buildSvgStencilShape(
     border: string,
     accent: string,
 ): string {
+    const path = stencilPath(kind);
+    if (path) {
+        return `<path d="${path}" transform="translate(${x} ${y}) scale(${w / 100} ${h / 100})" vector-effect="non-scaling-stroke" fill="${kind === 'actor' ? 'none' : fill}" stroke="${accent}" stroke-width="2"/>`;
+    }
     switch (kind) {
         case 'decision': {
             const pts = `${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`;
@@ -850,7 +322,7 @@ function allocateMermaidId(raw: string, fallbackPrefix: string, fallbackIdx: num
 }
 
 function escapeMermaidText(text: string): string {
-    return text.replace(/"/g, '&quot;').replace(/\r?\n/g, '<br/>').replace(/\|/g, '/');
+    return text.replace(/<(?=[!/?a-z])/gi, '&lt;').replace(/"/g, '&quot;').replace(/\r\n?|\n/g, '<br/>').replace(/\|/g, '/');
 }
 
 function formatMermaidNode(id: string, node: DiagramNode): string {
@@ -870,6 +342,7 @@ function formatMermaidNode(id: string, node: DiagramNode): string {
  * for groups/swimlanes, and labeled edges.
  */
 export function ExportDiagramToMermaid(doc: DiagramDocument): string {
+    doc = NormalizeDiagramDocument(doc);
     const dir = doc.Direction === 'vertical' ? 'TD' : 'LR';
     const lines: string[] = [`flowchart ${dir}`];
     const usedIds = new Set<string>();
@@ -915,4 +388,98 @@ export function ExportDiagramToMermaid(doc: DiagramDocument): string {
     }
 
     return lines.join('\n');
+}
+
+/** 100 × 100 stencil geometry shared by detached SVG and injected SVG elements.
+ * All coordinates are local to the node, scaled to its authored CSS pixel size. */
+function stencilPath(kind: DiagramShapeKind): string | undefined {
+    switch (kind) {
+        case 'subprocess': return 'M0 0H100V100H0Z M10 0V100 M90 0V100';
+        case 'data': return 'M15 0H100L85 100H0Z';
+        case 'document': return 'M0 0H100V88C65 55 35 120 0 88Z';
+        case 'actor': return 'M50 0A12 12 0 1 1 50 24A12 12 0 1 1 50 0 M50 24V60L20 100 M50 60L80 100 M12 38H88';
+        case 'manual-operation': return 'M0 0H100L85 100H15Z';
+        case 'sticky': return 'M0 0H100V75L80 100H0Z M80 100V75H100';
+        case 'callout': return 'M0 0H100V80H40L20 100V80H0Z';
+        case 'page-reference': return 'M0 0H100V70L50 100L0 70Z';
+        case 'lifeline': return 'M0 0H100V30H0Z M50 30V38 M50 44V52 M50 58V66 M50 72V80 M50 86V94';
+        case 'table': return 'M0 0H100V100H0Z M0 30H100 M0 65H100 M30 30V100';
+        case 'card': return 'M0 0H100V100H0Z M0 16H100 M6 8H12 M16 8H22';
+    }
+}
+
+function labelY(kind: DiagramShapeKind): number {
+    switch (kind) {
+        case 'actor': return 0.48;
+        case 'table': case 'lifeline': return 0.15;
+        case 'callout': case 'page-reference': return 0.4;
+        default: return 0.5;
+    }
+}
+
+interface SvgPart {
+    setAttribute(name: string, value: string): void;
+    textContent: string | null;
+}
+
+/** L1 hosts inject createElementNS via a factory. No HTML parsing, global document,
+ * card parameters or opaque host data enter the rendered subtree. */
+export function RenderDiagramStencil<T extends SvgPart>(
+    node: DiagramNode, create: (tag: 'path' | 'text') => T, tokens: Partial<DiagramSvgExportTheme> = {},
+): T[] {
+    const path = stencilPath(node.Kind);
+    if (!path) return []; // Existing canvas primitives own the original stencil set.
+    const theme = resolveSvgTheme({ Theme: tokens, UseSemanticTokens: false });
+    const { Width, Height } = node.Size;
+    const outline = create('path');
+    outline.setAttribute('d', path);
+    outline.setAttribute('transform', `scale(${Width / 100} ${Height / 100})`);
+    outline.setAttribute('fill', node.Kind === 'actor' ? 'none' : theme.Surface);
+    outline.setAttribute('stroke', theme.Accent);
+    outline.setAttribute('vector-effect', 'non-scaling-stroke');
+    const label = create('text');
+    label.setAttribute('x', String(Width / 2));
+    label.setAttribute('y', String(Height * labelY(node.Kind)));
+    label.setAttribute('text-anchor', 'middle');
+    label.setAttribute('dominant-baseline', 'middle');
+    label.setAttribute('fill', theme.TextPrimary);
+    label.textContent = node.Label;
+    return [outline, label];
+}
+
+const markerPaths = {
+    'open-diamond': 'M0 5L8 1L16 5L8 9Z',
+    'triangle': 'M4 1L16 5L4 9Z',
+    'open-triangle': 'M4 1L16 5L4 9Z',
+    'crow-foot': 'M8 5L16 0 M8 5L16 10',
+    'one': 'M6 0V10 M11 0V10',
+    'zero-or-one': 'M1 5a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M11 0V10',
+    'one-or-many': 'M5 0V10 M8 5L16 0 M8 5L16 10',
+    'zero-or-many': 'M1 5a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M8 5L16 0 M8 5L16 10',
+};
+
+function visiblePage(doc: DiagramDocument, pageID?: string): DiagramDocument {
+    const page = pageID ?? doc.Pages![0]!.ID;
+    if (!doc.Pages!.some(p => DiagramIdsEqual(p.ID, page))) throw new Error('Unknown diagram page');
+    const layers = new DiagramIdSet(doc.Layers!.filter(l => l.Visible && DiagramIdsEqual(l.PageID, page)).map(l => l.ID));
+    const visible = (item: { LayerID?: string }) => layers.Has(item.LayerID);
+    const nodes = doc.Nodes.filter(visible);
+    const ids = new DiagramIdSet(nodes.map(n => n.ID));
+    return {
+        ...doc, Nodes: nodes, Groups: doc.Groups.filter(visible), Annotations: doc.Annotations?.filter(visible),
+        Edges: doc.Edges.filter(e => visible(e) && ids.Has(e.SourceNodeID) && ids.Has(e.TargetNodeID)),
+    };
+}
+
+/** Fit only the visible contents of the requested page, including notes and routed edges. */
+export function ComputeDiagramPageFit(
+    doc: DiagramDocument, pageID: string, width: number, height: number, options?: DiagramFitViewportOptions,
+) {
+    const page = visiblePage(NormalizeDiagramDocument(doc), pageID);
+    const rects = [...page.Groups, ...page.Nodes, ...(page.Annotations ?? [])].map(item => ({ ...item.Position, ...item.Size }));
+    for (const route of ComputeDiagramRoutes(page).Values()) {
+        const { MinX, MinY, Width, Height } = route.Bounds;
+        rects.push({ X: MinX, Y: MinY, Width, Height });
+    }
+    return ComputeFitViewport(rects, width, height, options);
 }

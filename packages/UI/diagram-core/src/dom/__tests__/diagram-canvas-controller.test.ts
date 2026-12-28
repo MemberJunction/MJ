@@ -153,7 +153,7 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
         expect(ctrl.Document.Direction).toBe('vertical');
         expect(ctrl.ExportSvg()).toContain('<svg ');
         expect(ctrl.ExportMermaid()).toContain('flowchart TD');
-        expect(JSON.parse(ctrl.ExportJson())).toHaveProperty('SchemaVersion', 1);
+        expect(JSON.parse(ctrl.ExportJson())).toHaveProperty('SchemaVersion', 2);
 
         ctrl.Destroy();
     });
@@ -887,7 +887,7 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             expect(items).toHaveLength(2);
             const secondKey = items[1]!.dataset['stencilKey']!;
             const stage = host.querySelector<HTMLElement>('.mj-diagram-stage')!;
-            const dropEv = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+            const dropEv = new MouseEvent('drop', { bubbles: true, cancelable: true }) as DragEvent;
             Object.defineProperty(dropEv, 'dataTransfer', {
                 value: { types: ['application/x-mj-diagram-stencil'], getData: () => secondKey },
             });
@@ -1009,6 +1009,13 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
                 ...baseNoDefaults,
                 Metadata: JSON.parse('{"__proto__":{"rev":2}}') as Record<string, unknown>,
             };
+            // Schema 2 rejects prototype keys before changing the current document or history.
+            expect(() => c4.SetDocument(protoDoc1, { PreserveHistory: false })).toThrow(/unsafe/);
+            expect(() => c4.SetDocument(protoDoc2, { PreserveHistory: true })).toThrow(/unsafe/);
+            expect(c4.CanRedo).toBe(true);
+            // Continue exercising changes to own properties shadowing Object.prototype.
+            protoDoc1.Metadata = { toString: { rev: 1 } };
+            protoDoc2.Metadata = { toString: { rev: 2 } };
             c4.SetDocument(protoDoc1, { PreserveHistory: false });
             expect(c4.CanUndo).toBe(false);
             c4.SetDocument(protoDoc2, { PreserveHistory: true });

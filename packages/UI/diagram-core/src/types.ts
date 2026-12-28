@@ -9,7 +9,7 @@
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/ui-primitives-core/core';
 
 /** Current serialized schema version for `DiagramDocument` JSON payloads. */
-export const DIAGRAM_SCHEMA_VERSION = 1;
+export const DIAGRAM_SCHEMA_VERSION = 2;
 
 /** 2D Cartesian coordinate in canvas units. */
 export interface DiagramPoint {
@@ -53,18 +53,21 @@ export type DiagramShapeKind =
     | 'note'
     | 'swimlane'
     | 'group'
+    | 'subprocess'
+    | 'data'
+    | 'document'
+    | 'actor'
+    | 'manual-operation'
+    | 'sticky'
+    | 'callout'
+    | 'page-reference'
+    | 'lifeline'
+    | 'table'
+    | 'card'
     | 'custom';
 
 /** Visual status tone rendered on a diagram node. */
-export type DiagramNodeStatus =
-    | 'default'
-    | 'success'
-    | 'error'
-    | 'warning'
-    | 'running'
-    | 'disabled'
-    | 'pending'
-    | 'skipped';
+export type DiagramNodeStatus = 'default' | 'success' | 'error' | 'warning' | 'running' | 'disabled' | 'pending' | 'skipped';
 
 /** Semantic badge tone aligned with MJ design tokens. */
 export type DiagramBadgeTone = 'neutral' | 'brand' | 'success' | 'warning' | 'error' | 'info';
@@ -91,8 +94,103 @@ export interface DiagramPort {
     Category?: string;
 }
 
+export interface DiagramPage {
+    ID: string;
+    Name: string;
+    Order: number;
+    Size?: DiagramSize;
+    BackgroundToken?: string;
+}
+export interface DiagramLayer {
+    ID: string;
+    PageID: string;
+    Name: string;
+    Order: number;
+    Visible: boolean;
+    Locked: boolean;
+}
+export interface DiagramPlacement {
+    PageID: string;
+    LayerID: string;
+    ZIndex?: number;
+}
+export type DiagramAnchor =
+    | { Kind: 'node' | 'edge' | 'group' | 'annotation'; PageID: string; ElementID: string }
+    | { Kind: 'canvas'; PageID: string; Point: DiagramPoint };
+export interface DiagramAnnotation extends DiagramPlacement {
+    ID: string;
+    Kind: 'sticky' | 'callout' | 'label';
+    Text: string;
+    Position: DiagramPoint;
+    Size: DiagramSize;
+    Anchor?: DiagramAnchor;
+    Tone?: DiagramBadgeTone;
+    Locked?: boolean;
+    Card?: DiagramCard;
+}
+export interface DiagramThemeBinding {
+    BrandKitID?: string;
+    BrandKitVersionID?: string;
+    PresetID?: string;
+    Appearance: 'system' | 'light' | 'dark';
+    Tokens?: DiagramThemeTokens;
+}
+export interface DiagramDocumentExtensions {
+    Description?: string;
+    Pages?: DiagramPage[];
+    Layers?: DiagramLayer[];
+    Annotations?: DiagramAnnotation[];
+    Theme?: DiagramThemeBinding;
+    Preset?: 'workflow' | 'lifecycle' | 'sequence' | 'dataflow';
+    SemanticModel?: DiagramSemanticModel;
+}
+export type DiagramCard =
+    | { Kind: 'EntityView'; ViewID: string; EntityName: string; ValueField?: string; Display: 'kpi' | 'summary' | 'table' }
+    | {
+          Kind: 'SavedQuery';
+          QueryID: string;
+          Parameters?: Record<string, string | number | boolean>;
+          ValueField?: string;
+          Display: 'kpi' | 'summary' | 'table';
+      }
+    | { Kind: 'Artifact'; ArtifactID: string; VersionID?: string; Display: 'link' | 'preview' };
+
+export type DiagramThemeTokens = Partial<
+    Record<
+        'Background' | 'Surface' | 'SurfaceCard' | 'Border' | 'BorderStrong' | 'TextPrimary' | 'TextSecondary' | 'Accent' | 'EdgeStroke',
+        string
+    >
+>;
+export type DiagramCardinality = 'zero-or-one' | 'one' | 'zero-or-many' | 'one-or-many';
+export type DiagramSequenceEvent =
+    | { Kind: 'call' | 'return'; EdgeID: string }
+    | { Kind: 'note'; AnnotationID: string }
+    | { Kind: 'phase' | 'loop' | 'alt' | 'else' | 'opt' | 'par' | 'end'; Label?: string };
+export interface DiagramClassMember {
+    Name: string;
+    Type?: string;
+    Method?: boolean;
+    Visibility?: '+' | '-' | '#' | '~';
+}
+
+/** Map keys are canonical native element IDs. Event and member order is authored. */
+export type DiagramSemanticModel =
+    | { Kind: 'flowchart'; Directions: Record<string, 'TB' | 'TD' | 'LR'> }
+    | { Kind: 'sequence'; Participants: string[]; Events: DiagramSequenceEvent[] }
+    | { Kind: 'er'; Entities: Record<string, { Name: string; Type: string; PK?: boolean; FK?: boolean }[]> }
+    | {
+          Kind: 'class';
+          Classes: Record<string, DiagramClassMember[]>;
+          Relationships: Record<string, 'association' | 'inheritance' | 'composition'>;
+      }
+    | {
+          Kind: 'state';
+          States: Record<string, { Kind: 'state' | 'start' | 'end' | 'choice' | 'composite'; ParentID?: string }>;
+          Transitions: string[];
+      };
+
 /** Node element inside a `DiagramDocument`. */
-export interface DiagramNode {
+export interface DiagramNode extends Partial<DiagramPlacement> {
     ID: string;
     Kind: DiagramShapeKind;
     /** Optional domain-specific type identifier (e.g., `'Action'`, `'Entity'`, `'Service'`). */
@@ -113,7 +211,8 @@ export interface DiagramNode {
     GroupID?: string | null;
     Locked?: boolean;
     Collapsed?: boolean;
-    ZIndex?: number;
+    TargetPageID?: string;
+    Card?: DiagramCard;
     /** Opaque serializable domain data payload. */
     Data?: Record<string, unknown>;
 }
@@ -125,10 +224,20 @@ export type DiagramEdgeRouting = 'orthogonal' | 'curved' | 'straight';
 export type DiagramEdgeLineStyle = 'solid' | 'dashed' | 'dotted';
 
 /** Start/end arrowhead marker style for a diagram edge. */
-export type DiagramMarkerKind = 'none' | 'arrow' | 'open-arrow' | 'diamond' | 'circle';
+export type DiagramMarkerKind =
+    | 'none'
+    | 'arrow'
+    | 'open-arrow'
+    | 'diamond'
+    | 'circle'
+    | 'open-diamond'
+    | 'triangle'
+    | 'open-triangle'
+    | 'crow-foot'
+    | DiagramCardinality;
 
 /** Directed or undirected connector edge between two diagram nodes. */
-export interface DiagramEdge {
+export interface DiagramEdge extends Partial<DiagramPlacement> {
     ID: string;
     SourceNodeID: string;
     SourcePortID?: string;
@@ -145,6 +254,8 @@ export interface DiagramEdge {
     Animated?: boolean;
     StartMarker?: DiagramMarkerKind;
     EndMarker?: DiagramMarkerKind;
+    SourceCardinality?: DiagramCardinality;
+    TargetCardinality?: DiagramCardinality;
     Waypoints?: DiagramPoint[];
     Data?: Record<string, unknown>;
 }
@@ -153,7 +264,7 @@ export interface DiagramEdge {
 export type DiagramGroupKind = 'group' | 'swimlane';
 
 /** Swimlane or group container framing member nodes. */
-export interface DiagramGroup {
+export interface DiagramGroup extends Partial<DiagramPlacement> {
     ID: string;
     Kind: DiagramGroupKind;
     Label: string;
@@ -182,6 +293,7 @@ export interface DiagramSelection {
     NodeIDs: string[];
     EdgeIDs: string[];
     GroupIDs: string[];
+    AnnotationIDs?: string[];
 }
 
 /** Primary flow direction for hierarchical auto-layout. */
@@ -202,7 +314,7 @@ export interface DiagramSnapGuide {
 }
 
 /** Complete serializable diagram document model. */
-export interface DiagramDocument {
+export interface DiagramDocument extends DiagramDocumentExtensions {
     SchemaVersion?: number;
     ID: string;
     Title?: string;
@@ -218,12 +330,16 @@ export interface DiagramDocument {
 /** Structural validation finding produced by `ValidateDiagramDocument`. */
 export interface DiagramValidationIssue {
     Code:
+        | 'invalid-property'
+        | 'invalid-placement'
+        | 'invalid-reference'
         | 'invalid-schema-version'
         | 'duplicate-id'
         | 'dangling-edge-endpoint'
         | 'dangling-group-reference'
         | 'cyclic-group-hierarchy'
         | 'invalid-geometry';
+    Path?: string;
     Severity: 'error' | 'warning';
     ElementID?: string;
     Message: string;

@@ -1,3 +1,5 @@
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramValidationIssue } from './types.js';
+
 /**
  * Canonical identifier helpers for `@memberjunction/diagram-core`.
  *
@@ -137,6 +139,100 @@ export class DiagramIdSet {
     }
 }
 
+// Same structural budget as the wire reader, including opaque data.
+export const DIAGRAM_JSON_DEPTH = 128;
+export const DIAGRAM_JSON_TOKENS = 200_000;
+const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+type Fields = Record<string, unknown>;
+function record(value: unknown): value is Fields {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export class DiagramModelError extends Error {
+    constructor(
+        readonly Path: string,
+        message: string,
+        readonly Code: DiagramValidationIssue['Code'] = 'invalid-property',
+    ) {
+        super(`${Path}: ${message}`);
+    }
+}
+
+export function FailDiagramValidation(path: string, message = 'invalid value', code?: DiagramValidationIssue['Code']): never {
+    throw new DiagramModelError(path, message, code);
+}
+
+// Copy only data properties, including Proxy-backed plain records. Never call toJSON.
+export function CopyDiagramData(input: Fields): unknown {
+    const version = Object.getOwnPropertyDescriptor(input, 'SchemaVersion')?.value;
+    if (version !== undefined && version !== 1 && version !== DIAGRAM_SCHEMA_VERSION) {
+        FailDiagramValidation('$.SchemaVersion', 'unsupported diagram schema version', 'invalid-schema-version');
+    }
+
+    let count = 0;
+    function visit(value: unknown, depth: number): unknown {
+        if (++count > DIAGRAM_JSON_TOKENS || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation('$', 'JSON complexity limit exceeded');
+        if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) return value;
+        if (value instanceof Date) {
+            if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation('$', 'invalid date');
+            return Date.prototype.toISOString.call(value);
+        }
+        if (Array.isArray(value)) {
+            if (value.length > DIAGRAM_JSON_TOKENS || Object.keys(value).length !== value.length)
+                FailDiagramValidation('$', 'invalid array');
+            const items: unknown[] = [];
+            for (let i = 0; i < value.length; i++) {
+                const entry = Object.getOwnPropertyDescriptor(value, i);
+                if (!entry || !('value' in entry)) FailDiagramValidation('$', 'invalid array element');
+                items.push(visit(entry.value, depth + 1));
+            }
+            return items;
+        }
+        if (!record(value) || value instanceof Map || value instanceof Set) FailDiagramValidation('$', 'expected JSON data');
+        const copy: Fields = {};
+        for (const key of Object.keys(value)) {
+            const entry = Object.getOwnPropertyDescriptor(value, key);
+            if (unsafe.has(key) || !entry || !('value' in entry)) FailDiagramValidation('$', 'unsafe object key or accessor');
+            if (entry.value !== undefined) copy[key] = visit(entry.value, depth + 1);
+        }
+        return copy;
+    }
+    return visit(input, 0);
+}
+
+/** Materialize implicit legacy placement on a private copy, including for
+ * controlled history comparisons against an unmodified host snapshot. */
+export function UpgradeImplicitPlacement(doc: DiagramDocument): void {
+    if (doc.Pages && doc.Layers) return;
+    const ids = new DiagramIdSet(
+        [
+            ...doc.Nodes,
+            ...doc.Groups,
+            ...doc.Edges,
+            ...(doc.Annotations ?? []),
+            ...doc.Nodes.flatMap((n) => n.Ports ?? []),
+            ...(doc.Pages ?? []),
+            ...(doc.Layers ?? []),
+        ].map((item) => item.ID),
+    );
+    function fresh(prefix: string): string {
+        let candidate = prefix;
+        let suffix = 0;
+        while (ids.Has(candidate) || DiagramIdsEqual(candidate, doc.ID)) candidate = prefix + '-' + ++suffix;
+        return candidate;
+    }
+    doc.Pages ??= [{ ID: fresh('page'), Name: 'Page 1', Order: 0 }];
+    if (!doc.Layers && doc.Pages.length === 1) {
+        doc.Layers = [{ ID: fresh('layer'), PageID: doc.Pages[0]!.ID, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }];
+    }
+    if (doc.Pages.length === 1 && doc.Layers?.length === 1) {
+        for (const item of [...doc.Nodes, ...doc.Edges, ...doc.Groups]) {
+            item.PageID ??= doc.Pages[0]!.ID;
+            item.LayerID ??= doc.Layers[0]!.ID;
+        }
+    }
+}
+
 interface GlobalWithCrypto {
     crypto?: { randomUUID?: () => string };
 }
@@ -146,11 +242,24 @@ interface GlobalWithStructuredClone {
 }
 
 /**
- * Deeply clones a plain serializable diagram value using native `structuredClone`
+ * Upgrade complete document snapshots before history comparison. For other
+ * serializable diagram values, deep-clone using native `structuredClone`
  * when available, falling back cleanly to JSON round-trip when encountering
  * Proxy-backed or non-structured-cloneable host metadata.
  */
 export function CloneDiagramValue<T>(value: T): T {
+    if (
+        record(value) &&
+        Object.hasOwn(value, 'ID') &&
+        Object.hasOwn(value, 'Nodes') &&
+        Object.hasOwn(value, 'Edges') &&
+        Object.hasOwn(value, 'Groups')
+    ) {
+        const doc = CopyDiagramData(value) as DiagramDocument;
+        UpgradeImplicitPlacement(doc);
+        doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
+        return doc as T;
+    }
     const cloneFn = (globalThis as GlobalWithStructuredClone).structuredClone;
     if (typeof cloneFn === 'function') {
         try {

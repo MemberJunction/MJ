@@ -14,9 +14,12 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
+import { NormalizeDiagramDocument } from './model-validation.js';
 import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
+    DiagramAnnotation,
+    DiagramSemanticModel,
     DiagramDistributionAxis,
     DiagramDocument,
     DiagramEdge,
@@ -103,6 +106,7 @@ export interface DiagramClipboardPayload {
     Nodes: DiagramNode[];
     Edges: DiagramEdge[];
     Groups: DiagramGroup[];
+    Annotations?: DiagramAnnotation[];
     PasteCount: number;
 }
 
@@ -111,15 +115,6 @@ export type DiagramStoreListener = (state: { Document: DiagramDocument; Selectio
 
 function emptySelection(): DiagramSelection {
     return { NodeIDs: [], EdgeIDs: [], GroupIDs: [] };
-}
-
-function normalizeDocument(doc: DiagramDocument): DiagramDocument {
-    return CloneDiagramValue({
-        ...doc,
-        Nodes: doc.Nodes ?? [],
-        Edges: doc.Edges ?? [],
-        Groups: doc.Groups ?? [],
-    });
 }
 
 function wouldCreateGroupCycle(groups: readonly DiagramGroup[], groupID: string, nextParentID: string | null | undefined): boolean {
@@ -153,7 +148,7 @@ export class DiagramDocumentStore {
     private transactionDirty = false;
 
     public constructor(initialDocument: DiagramDocument, historyLimit: number = DEFAULT_HISTORY_STACK_LIMIT) {
-        this.document = normalizeDocument(initialDocument);
+        this.document = NormalizeDiagramDocument(initialDocument);
         this.history = new DiagramHistoryStack<DiagramDocument>(historyLimit);
     }
 
@@ -174,7 +169,7 @@ export class DiagramDocumentStore {
     }
 
     public get HasClipboard(): boolean {
-        return this.clipboard !== null && (this.clipboard.Nodes.length > 0 || this.clipboard.Groups.length > 0);
+        return this.clipboard !== null && (this.clipboard.Nodes.length > 0 || this.clipboard.Groups.length > 0 || !!this.clipboard.Annotations?.length);
     }
 
     public Subscribe(listener: DiagramStoreListener): () => void {
@@ -189,6 +184,7 @@ export class DiagramDocumentStore {
         nextDocument: DiagramDocument,
         options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
     ): void {
+        const normalized = NormalizeDiagramDocument(nextDocument);
         const sameDocument = CanonicalDiagramKey(this.document.ID) === CanonicalDiagramKey(nextDocument.ID);
         const preEditSnapshot = this.transactionBase ?? this.document;
         this.transactionBase = null;
@@ -198,7 +194,7 @@ export class DiagramDocumentStore {
         } else if (options.RecordInHistory) {
             this.history.Push(preEditSnapshot);
         }
-        this.document = normalizeDocument(nextDocument);
+        this.document = normalized;
         if (!sameDocument) {
             this.selection = emptySelection();
         } else {
@@ -209,6 +205,7 @@ export class DiagramDocumentStore {
 
     /** Applies an accepted controlled undo/redo transition while advancing the internal history stacks cleanly. */
     public ApplyControlledHistoryTransition(kind: 'undo' | 'redo', acceptedDocument: DiagramDocument): void {
+        const normalized = NormalizeDiagramDocument(acceptedDocument);
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
@@ -218,7 +215,7 @@ export class DiagramDocumentStore {
         } else {
             this.history.Redo(this.document);
         }
-        this.document = normalizeDocument(acceptedDocument);
+        this.document = normalized;
         if (!sameDocument) {
             this.selection = emptySelection();
         } else {
@@ -229,7 +226,7 @@ export class DiagramDocumentStore {
 
     /** Commits a pre-computed next document snapshot (such as an already-proposed paste) into history. */
     public ApplyPreparedDocument(nextDocument: DiagramDocument, reason: string): void {
-        this.mutate(() => normalizeDocument(nextDocument), reason);
+        this.mutate(() => nextDocument, reason);
     }
 
     /** Increments the clipboard paste cascade counter (used by both controlled and uncontrolled paste flows). */
@@ -285,6 +282,7 @@ export class DiagramDocumentStore {
             NodeIDs: [...(selection.NodeIDs ?? [])],
             EdgeIDs: [...(selection.EdgeIDs ?? [])],
             GroupIDs: [...(selection.GroupIDs ?? [])],
+            AnnotationIDs: selection.AnnotationIDs?.slice(),
         };
         this.pruneSelection();
         this.notify('select');
@@ -300,6 +298,7 @@ export class DiagramDocumentStore {
             NodeIDs: this.document.Nodes.map((n) => n.ID),
             EdgeIDs: this.document.Edges.map((e) => e.ID),
             GroupIDs: this.document.Groups.map((g) => g.ID),
+            AnnotationIDs: this.document.Annotations?.map(a => a.ID),
         };
         this.notify('select-all');
     }
@@ -327,7 +326,7 @@ export class DiagramDocumentStore {
 
     public MoveNodes(positions: ReadonlyMap<string, DiagramPoint>, recordHistory: boolean = true): void {
         const byKey = new DiagramIdMap<DiagramPoint>();
-        for (const [id, pt] of positions.entries()) byKey.Set(id, pt);
+        for (const [id, pt] of positions.entries()) byKey.Set(id, checkedPoint(pt));
         const updater = (doc: DiagramDocument): DiagramDocument => ({
             ...doc,
             Nodes: doc.Nodes.map((n) => {
@@ -340,6 +339,7 @@ export class DiagramDocumentStore {
             this.mutate(updater, 'move-nodes');
         } else {
             const next = updater(this.document);
+            checkLockedLayers(this.document, next);
             const changed = next.Nodes.some((n, idx) => {
                 const prev = this.document.Nodes[idx];
                 return !prev || prev.Position.X !== n.Position.X || prev.Position.Y !== n.Position.Y;
@@ -359,10 +359,10 @@ export class DiagramDocumentStore {
         recordHistory: boolean = true,
     ): void {
         const gByKey = new DiagramIdMap<DiagramPoint>();
-        for (const [id, pt] of groupPositions.entries()) gByKey.Set(id, pt);
+        for (const [id, pt] of groupPositions.entries()) gByKey.Set(id, checkedPoint(pt));
         const nByKey = new DiagramIdMap<DiagramPoint>();
         if (memberPositions) {
-            for (const [id, pt] of memberPositions.entries()) nByKey.Set(id, pt);
+            for (const [id, pt] of memberPositions.entries()) nByKey.Set(id, checkedPoint(pt));
         }
         const updater = (doc: DiagramDocument): DiagramDocument => ({
             ...doc,
@@ -383,6 +383,7 @@ export class DiagramDocumentStore {
             this.mutate(updater, 'move-group');
         } else {
             const next = updater(this.document);
+            checkLockedLayers(this.document, next);
             const groupChanged = next.Groups.some((g, idx) => {
                 const prev = this.document.Groups[idx];
                 return !prev || prev.Position.X !== g.Position.X || prev.Position.Y !== g.Position.Y;
@@ -456,11 +457,19 @@ export class DiagramDocumentStore {
         const removedNodes = new DiagramIdSet(target.NodeIDs ?? []);
         const removedEdges = new DiagramIdSet(target.EdgeIDs ?? []);
         const removedGroups = new DiagramIdSet(target.GroupIDs ?? []);
-        if (removedNodes.Size === 0 && removedEdges.Size === 0 && removedGroups.Size === 0) return;
-
+        const removedNotes = new DiagramIdSet(target.AnnotationIDs);
+        if (!(removedNodes.Size || removedEdges.Size || removedGroups.Size || removedNotes.Size)) return;
+        for (const e of this.document.Edges) {
+            if (removedNodes.Has(e.SourceNodeID) || removedNodes.Has(e.TargetNodeID)) removedEdges.Add(e.ID);
+        }
+        const removed = new DiagramIdSet([...removedNodes.ToArray(), ...removedEdges.ToArray(),
+            ...removedGroups.ToArray(), ...removedNotes.ToArray()]);
         this.mutate(
             (doc) => ({
                 ...doc,
+                SemanticModel: pruneModel(doc.SemanticModel, removed),
+                Annotations: doc.Annotations?.filter(a => !removedNotes.Has(a.ID)).map(a =>
+                    a.Anchor && a.Anchor.Kind !== 'canvas' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
                 Nodes: doc.Nodes
                     .filter((n) => !removedNodes.Has(n.ID))
                     .map((n) => (n.GroupID && removedGroups.Has(n.GroupID) ? { ...n, GroupID: null } : n)),
@@ -476,7 +485,7 @@ export class DiagramDocumentStore {
     }
 
     public ApplyAutoLayout(options?: DiagramHierarchicalLayoutOptions): void {
-        this.mutate((doc) => AutoLayoutDiagramDocument(doc, options), 'auto-layout');
+        this.mutate((doc) => layoutPages(doc, options), 'auto-layout');
     }
 
     public AlignSelected(alignment: DiagramAlignment): void {
@@ -501,13 +510,16 @@ export class DiagramDocumentStore {
         const groupSet = new DiagramIdSet(this.selection.GroupIDs);
         const nodes = this.document.Nodes.filter((n) => nodeSet.Has(n.ID));
         const groups = this.document.Groups.filter((g) => groupSet.Has(g.ID));
-        if (nodes.length === 0 && groups.length === 0) return null;
+        const noteSet = new DiagramIdSet(this.selection.AnnotationIDs);
+        const notes = this.document.Annotations?.filter(a => noteSet.Has(a.ID));
+        if (!nodes.length && !groups.length && !notes?.length) return null;
 
         const edges = this.document.Edges.filter((e) => nodeSet.Has(e.SourceNodeID) && nodeSet.Has(e.TargetNodeID));
         this.clipboard = {
             Nodes: CloneDiagramValue(nodes),
             Edges: CloneDiagramValue(edges),
             Groups: CloneDiagramValue(groups),
+            Annotations: notes && CloneDiagramValue(notes),
             PasteCount: 0,
         };
         return CloneDiagramValue(this.clipboard);
@@ -595,16 +607,34 @@ export class DiagramDocumentStore {
             };
         });
 
-        const proposedDoc: DiagramDocument = {
-            ...CloneDiagramValue(this.document),
-            Groups: [...CloneDiagramValue(this.document.Groups), ...newGroups],
-            Nodes: [...CloneDiagramValue(this.document.Nodes), ...newNodes],
-            Edges: [...CloneDiagramValue(this.document.Edges), ...newEdges],
-        };
+        const remap = new DiagramIdMap<string>();
+        for (const [from, to] of [...groupIdMap.Entries(), ...nodeIdMap.Entries()]) remap.Set(from, to);
+        this.clipboard.Edges.forEach((e, i) => remap.Set(e.ID, newEdges[i]!.ID));
+        const notes = CloneDiagramValue(this.clipboard.Annotations ?? []);
+        for (const a of notes) remap.Set(a.ID, CreateDiagramId('annotation'));
+        for (const a of notes) {
+            a.ID = remap.Get(a.ID)!;
+            a.Position.X += offset;
+            a.Position.Y += offset;
+            if (a.Anchor?.Kind === 'canvas') {
+                a.Anchor.Point.X += offset;
+                a.Anchor.Point.Y += offset;
+            } else if (a.Anchor) {
+                const mapped = remap.Get(a.Anchor.ElementID);
+                if (mapped) a.Anchor.ElementID = mapped;
+                else delete a.Anchor;
+            }
+        }
+        const proposedDoc = CloneDiagramValue(this.document);
+        proposedDoc.Groups.push(...newGroups);
+        proposedDoc.Nodes.push(...newNodes);
+        proposedDoc.Edges.push(...newEdges);
+        if (notes.length) (proposedDoc.Annotations ??= []).push(...notes);
         const proposedSelection: DiagramSelection = {
             NodeIDs: newNodes.map((n) => n.ID),
             EdgeIDs: newEdges.map((e) => e.ID),
             GroupIDs: newGroups.map((g) => g.ID),
+            AnnotationIDs: notes.map(a => a.ID),
         };
         return { Document: proposedDoc, Selection: proposedSelection };
     }
@@ -613,9 +643,9 @@ export class DiagramDocumentStore {
     public PasteClipboard(): DiagramSelection {
         const preview = this.PreviewPaste();
         if (!preview || !this.clipboard) return emptySelection();
-        this.clipboard.PasteCount++;
-
+        const clipboard = this.clipboard;
         this.mutate(() => preview.Document, 'paste');
+        clipboard.PasteCount++;
         this.selection = preview.Selection;
         this.notify('select');
         return preview.Selection;
@@ -666,7 +696,8 @@ export class DiagramDocumentStore {
     }
 
     private mutate(updater: (doc: DiagramDocument) => DiagramDocument, reason: string): void {
-        const next = updater(this.document);
+        const next = NormalizeDiagramDocument(updater(this.document));
+        checkLockedLayers(this.document, next);
         if (this.transactionBase === null) {
             this.history.Push(this.document);
         } else {
@@ -686,10 +717,12 @@ export class DiagramDocumentStore {
         const nodeSet = new DiagramIdSet(this.document.Nodes.map((n) => n.ID));
         const edgeSet = new DiagramIdSet(this.document.Edges.map((e) => e.ID));
         const groupSet = new DiagramIdSet(this.document.Groups.map((g) => g.ID));
+        const notes = new DiagramIdSet(this.document.Annotations?.map(a => a.ID));
         this.selection = {
             NodeIDs: this.selection.NodeIDs.filter((id) => nodeSet.Has(id)),
             EdgeIDs: this.selection.EdgeIDs.filter((id) => edgeSet.Has(id)),
             GroupIDs: this.selection.GroupIDs.filter((id) => groupSet.Has(id)),
+            AnnotationIDs: this.selection.AnnotationIDs?.filter(id => notes.Has(id)),
         };
     }
 
@@ -699,4 +732,115 @@ export class DiagramDocumentStore {
             listener(snapshot);
         }
     }
+}
+
+function checkedPoint(point: DiagramPoint): DiagramPoint {
+    if (!Number.isFinite(point.X) || !Number.isFinite(point.Y)) throw new Error('Invalid diagram position');
+    return point;
+}
+
+function pruneModel(source: DiagramSemanticModel | undefined, removed: DiagramIdSet): DiagramSemanticModel | undefined {
+    if (!source) return;
+    const model = CloneDiagramValue(source);
+    const retained = (id: string) => !removed.Has(id);
+    function prune(map: Record<string, object | string>): void {
+        for (const key of Object.keys(map)) if (removed.Has(key)) delete map[key];
+    }
+    switch (model.Kind) {
+        case 'class':
+            prune(model.Classes);
+            prune(model.Relationships);
+            break;
+        case 'er': prune(model.Entities); break;
+        case 'flowchart': prune(model.Directions); break;
+        case 'sequence':
+            model.Participants = model.Participants.filter(retained);
+            model.Events = model.Events.filter(event => !('EdgeID' in event && removed.Has(event.EdgeID)) &&
+                !('AnnotationID' in event && removed.Has(event.AnnotationID)));
+            break;
+        case 'state':
+            prune(model.States);
+            for (const state of Object.values(model.States)) if (removed.Has(state.ParentID)) delete state.ParentID;
+            model.Transitions = model.Transitions.filter(retained);
+    }
+    return model;
+}
+
+function elements(doc: DiagramDocument) {
+    return [...doc.Groups, ...doc.Nodes, ...doc.Edges, ...(doc.Annotations ?? [])];
+}
+
+function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): void {
+    const locked = new DiagramIdSet([...(previous.Layers ?? []), ...(next.Layers ?? [])].filter(l => l.Locked).map(l => l.ID));
+    if (!locked.Size) return;
+    function lockedItems(doc: DiagramDocument) {
+        return new Map(elements(doc).filter(item => locked.Has(item.LayerID))
+            .map(item => [CanonicalDiagramKey(item.ID), item]));
+    }
+    const before = lockedItems(previous);
+    const after = lockedItems(next);
+    if (before.size !== after.size || [...before].some(([key, value]) => !sameData(value, after.get(key)))) {
+        throw new Error('Cannot edit a locked diagram layer');
+    }
+}
+
+function layoutPages(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
+    const pages = new DiagramIdMap<DiagramDocument>();
+    const editable = new DiagramIdSet(doc.Layers?.filter(l => !l.Locked && l.Visible).map(l => l.ID));
+    for (const p of doc.Pages ?? []) pages.Set(p.ID, { ...doc, Nodes: [], Edges: [], Groups: [] });
+    for (const n of doc.Nodes) if (editable.Has(n.LayerID)) pages.Get(n.PageID)!.Nodes.push(n);
+    for (const g of doc.Groups) if (editable.Has(g.LayerID)) pages.Get(g.PageID)!.Groups.push(g);
+    for (const e of doc.Edges) if (editable.Has(e.LayerID)) pages.Get(e.PageID)!.Edges.push(e);
+    const nodes = new DiagramIdMap<DiagramNode>();
+    const edges = new DiagramIdMap<DiagramEdge>();
+    const groups = new DiagramIdMap<DiagramGroup>();
+    for (const page of pages.Values()) {
+        const layout = AutoLayoutDiagramDocument(page, options);
+        for (const n of layout.Nodes) nodes.Set(n.ID, n);
+        for (const e of layout.Edges) edges.Set(e.ID, e);
+        for (const g of layout.Groups) groups.Set(g.ID, g);
+    }
+    return {
+        ...doc, Direction: options?.Direction ?? doc.Direction ?? 'horizontal',
+        Nodes: doc.Nodes.map(n => nodes.Get(n.ID) ?? n), Edges: doc.Edges.map(e => edges.Get(e.ID) ?? e),
+        Groups: doc.Groups.map(g => groups.Get(g.ID) ?? g),
+    };
+}
+
+/** Structural changes for history consumers. Return IDs only, never opaque payloads. */
+export interface DiagramDocumentDiff {
+    Added: string[];
+    Removed: string[];
+    Changed: string[];
+    DocumentChanged: boolean;
+}
+
+function sameData(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    if (Array.isArray(left) && Array.isArray(right)) {
+        return left.length === right.length && left.every((value, i) => sameData(value, right[i]));
+    }
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+        Array.isArray(left) || Array.isArray(right)) return false;
+    return Object.keys(left).length === Object.keys(right).length &&
+        Object.entries(left).every(([key, value]) => Object.hasOwn(right, key) && sameData(value, Reflect.get(right, key)));
+}
+
+export function DiffDiagramDocuments(previous: DiagramDocument, current: DiagramDocument): DiagramDocumentDiff {
+    function snapshot(doc: DiagramDocument) {
+        const { Pages, Layers, Nodes, Edges, Groups, Annotations, ...header } = NormalizeDiagramDocument(doc, true);
+        const items = new DiagramIdMap<{ ID: string }>();
+        for (const item of [...Pages!, ...Layers!, ...Nodes, ...Edges, ...Groups, ...(Annotations ?? [])]) items.Set(item.ID, item);
+        return { header, items };
+    }
+    const from = snapshot(previous);
+    const to = snapshot(current);
+    const diff: DiagramDocumentDiff = { Added: [], Removed: [], Changed: [], DocumentChanged: !sameData(from.header, to.header) };
+    for (const item of from.items.Values()) if (!to.items.Has(item.ID)) diff.Removed.push(item.ID);
+    for (const item of to.items.Values()) {
+        const before = from.items.Get(item.ID);
+        if (!before) diff.Added.push(item.ID);
+        else if (!sameData({ ...before, ID: item.ID }, item)) diff.Changed.push(item.ID);
+    }
+    return diff;
 }
