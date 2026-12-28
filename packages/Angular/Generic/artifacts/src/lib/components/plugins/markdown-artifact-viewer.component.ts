@@ -6037,6 +6037,10 @@ interface DocsInlineToken {
         .mj-docs-status-footer { white-space: nowrap; overflow-x: auto; }
       }
 
+      @container mj-docs (max-width: 780px) {
+        .mj-docs-toolbar .mj-docs-presence-pill { display: none; }
+      }
+
       @container mj-docs (max-width: 580px) {
         .mj-docs-canvas { padding: 6px; }
         .mj-docs-canvas .mj-docs-page { padding: 14px; }

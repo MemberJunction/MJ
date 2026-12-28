@@ -3389,6 +3389,9 @@ export interface ResolvedSheetsToolbarItem {
         text-overflow: ellipsis;
         transition: border-color 120ms ease, background-color 120ms ease;
       }
+      .mj-sheets-title-input[readonly] {
+        display: none;
+      }
       .mj-sheets-title-input:hover:not([readonly]),
       .mj-sheets-title-input:focus:not([readonly]) {
         background: var(--mj-bg-surface);
@@ -4500,7 +4503,7 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-chart-stage {
-        height: 264px;
+        height: 320px;
         min-height: 150px;
         overflow-y: auto;
         min-width: 0;
@@ -4565,16 +4568,22 @@ export interface ResolvedSheetsToolbarItem {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 12px;
         padding: 6px 12px;
         background: var(--mj-bg-surface-card);
         border-top: 1px solid var(--mj-border-default);
+        min-width: 0;
+        overflow: hidden;
       }
 
       .mj-sheets-tabs-list {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex: 1 1 auto;
+        min-width: 0;
         overflow-x: auto;
+        scrollbar-width: none;
       }
 
       .mj-sheets-tab-pill {
@@ -4628,6 +4637,7 @@ export interface ResolvedSheetsToolbarItem {
         padding: 4px 10px;
         border-radius: 6px;
         cursor: pointer;
+        flex-shrink: 0;
       }
 
       .mj-sheets-tab-stats {
@@ -4636,6 +4646,7 @@ export interface ResolvedSheetsToolbarItem {
         gap: 12px;
         font-size: 11px;
         color: var(--mj-text-muted);
+        flex-shrink: 0;
       }
 
       .mj-sheets-comments-drawer {

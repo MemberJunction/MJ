@@ -135,7 +135,7 @@
 
   <div
     class="mj-embed-frame__body"
-    [style.min-height.px]="IsSlideSlot ? 0 : EffectiveDisplayMode === 'card' ? 88 : EffectiveHeightPx"
+    [style.min-height.px]="IsSlideSlot ? 0 : EffectiveDisplayMode === 'card' || (EffectiveDisplayMode === 'snapshot' && (SnapshotProjectionError || FrozenAnalyticsWarning)) ? 88 : EffectiveHeightPx"
     [style.height.px]="IsSlideSlot ? EffectiveHeightPx : null"
   >
     @if (CycleBlocked || DepthBlocked) {
