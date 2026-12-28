@@ -1333,4 +1333,79 @@ describe('semantic clipboard', () => {
                 { Kind: 'call', EdgeID: EdgeIDs[0] }, { Kind: 'note', AnnotationID: AnnotationIDs![0] }],
         });
     });
+
+    it('creates a matching semantic model when pasting semantic elements into a blank document', () => {
+        const blank: DiagramDocument = { ID: 'blank-target', Direction: 'vertical', Nodes: [], Edges: [], Groups: [] };
+        const columns = [{ Name: 'ID', Type: 'int', PK: true }];
+        const erStore = new DiagramDocumentStore({
+            ...base,
+            Nodes: [node, { ...node, ID: 'plain' }],
+            SemanticModel: { Kind: 'er', Entities: { page: columns } },
+        });
+        // Pasting a node with no semantic entries leaves a blank document untyped.
+        erStore.Select({ NodeIDs: ['plain'] });
+        erStore.CopySelection();
+        erStore.ReplaceDocument(blank);
+        erStore.PasteClipboard();
+        expect(roundTrip(erStore)).toBeUndefined();
+
+        // Pasting a semantic ER node into a blank document creates an ER model with only the remapped entry.
+        erStore.ReplaceDocument({
+            ...base,
+            Nodes: [node, { ...node, ID: 'plain' }],
+            SemanticModel: { Kind: 'er', Entities: { page: columns } },
+        });
+        erStore.Select({ NodeIDs: ['page'] });
+        erStore.CopySelection();
+        erStore.ReplaceDocument(blank);
+        const preview = erStore.PreviewPaste()!;
+        expect(preview.Document.SemanticModel).toEqual({
+            Kind: 'er',
+            Entities: { [preview.Selection.NodeIDs[0]!]: columns },
+        });
+        expect(roundTrip(erStore)).toBeUndefined();
+        const pastedEr = erStore.PasteClipboard();
+        expect(roundTrip(erStore)).toEqual({ Kind: 'er', Entities: { [pastedEr.NodeIDs[0]!]: columns } });
+        expect(erStore.Undo()).toBe(true);
+        expect(roundTrip(erStore)).toBeUndefined();
+        expect(erStore.Redo()).toBe(true);
+        expect(roundTrip(erStore)).toEqual({ Kind: 'er', Entities: { [pastedEr.NodeIDs[0]!]: columns } });
+
+        // Class and state models also materialize with remapped IDs when pasted into a blank document.
+        const members = [{ Name: 'run', Method: true, Visibility: '+' as const }];
+        const classStore = new DiagramDocumentStore({
+            ...extended,
+            SemanticModel: { Kind: 'class', Classes: { A: members, page: [] }, Relationships: { e: 'inheritance' } },
+        });
+        classStore.SelectAll();
+        classStore.CopySelection();
+        classStore.ReplaceDocument(blank);
+        const pastedClass = classStore.PasteClipboard();
+        expect(roundTrip(classStore)).toEqual({
+            Kind: 'class',
+            Classes: { [pastedClass.NodeIDs[0]!]: members, [pastedClass.NodeIDs[1]!]: [] },
+            Relationships: { [pastedClass.EdgeIDs[0]!]: 'inheritance' },
+        });
+
+        const stateStore = new DiagramDocumentStore({
+            ...extended,
+            SemanticModel: {
+                Kind: 'state',
+                States: { A: { Kind: 'composite' }, page: { Kind: 'choice', ParentID: 'A' } },
+                Transitions: ['e'],
+            },
+        });
+        stateStore.SelectAll();
+        stateStore.CopySelection();
+        stateStore.ReplaceDocument(blank);
+        const pastedState = stateStore.PasteClipboard();
+        expect(roundTrip(stateStore)).toEqual({
+            Kind: 'state',
+            States: {
+                [pastedState.NodeIDs[0]!]: { Kind: 'composite' },
+                [pastedState.NodeIDs[1]!]: { Kind: 'choice', ParentID: pastedState.NodeIDs[0] },
+            },
+            Transitions: [pastedState.EdgeIDs[0]],
+        });
+    });
 });

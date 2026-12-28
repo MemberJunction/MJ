@@ -500,7 +500,8 @@ export class DiagramDocumentStore {
         proposedDoc.Nodes.push(...newNodes);
         proposedDoc.Edges.push(...newEdges);
         if (notes.length) (proposedDoc.Annotations ??= []).push(...notes);
-        pasteModel(SemanticModel, proposedDoc.SemanticModel, remap);
+        const pastedModel = pasteModel(SemanticModel, proposedDoc.SemanticModel, remap);
+        if (pastedModel) proposedDoc.SemanticModel = pastedModel;
         const proposedSelection: DiagramSelection = {
             NodeIDs: newNodes.map((n) => n.ID),
             EdgeIDs: newEdges.map((e) => e.ID),
@@ -662,9 +663,37 @@ function eventReference(event: DiagramSequenceEvent): string | undefined {
     if ('AnnotationID' in event) return event.AnnotationID;
 }
 
+function emptySemanticModel(kind: DiagramSemanticModel['Kind']): DiagramSemanticModel {
+    switch (kind) {
+        case 'er': return { Kind: 'er', Entities: {} };
+        case 'class': return { Kind: 'class', Classes: {}, Relationships: {} };
+        case 'flowchart': return { Kind: 'flowchart', Directions: {} };
+        case 'state': return { Kind: 'state', States: {}, Transitions: [] };
+        case 'sequence': return { Kind: 'sequence', Participants: [], Events: [] };
+    }
+}
+
+function hasSemanticEntries(model: DiagramSemanticModel): boolean {
+    switch (model.Kind) {
+        case 'er': return Object.keys(model.Entities).length > 0;
+        case 'class': return Object.keys(model.Classes).length > 0 || Object.keys(model.Relationships).length > 0;
+        case 'flowchart': return Object.keys(model.Directions).length > 0;
+        case 'state': return Object.keys(model.States).length > 0 || model.Transitions.length > 0;
+        case 'sequence': return model.Participants.length > 0 || model.Events.length > 0;
+    }
+}
+
 /** Merge the clipboard's closed subset into the private preview, preserving authored list order. */
-function pasteModel(source: DiagramSemanticModel | undefined, target: DiagramSemanticModel | undefined, remap: DiagramIdMap<string>): void {
-    if (!source || !target) return;
+function pasteModel(
+    source: DiagramSemanticModel | undefined,
+    target: DiagramSemanticModel | undefined,
+    remap: DiagramIdMap<string>,
+): DiagramSemanticModel | undefined {
+    if (!source) return target;
+    if (!target) {
+        if (!hasSemanticEntries(source)) return undefined;
+        target = emptySemanticModel(source.Kind);
+    }
     const mapped = (id: string) => remap.Get(id)!;
     function merge<T>(from: Record<string, T>, to: Record<string, T>): void {
         for (const [id, value] of Object.entries(from)) to[CanonicalDiagramKey(mapped(id))] = value;
@@ -689,6 +718,7 @@ function pasteModel(source: DiagramSemanticModel | undefined, target: DiagramSem
             else target.Events.push(event);
         }
     }
+    return target;
 }
 
 function translate(point: DiagramPoint, offset: number): DiagramPoint {
