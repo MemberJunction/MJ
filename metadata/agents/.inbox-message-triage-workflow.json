@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Inbox: Message Triage Workflow",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
-      "Description": "First-class MJ Flow workflow orchestrating Unified Inbox message triage across ingestion and manual re-triage: loads principal-scoped context into server memory, evaluates $0 deterministic rules (short-circuiting LLM calls whenever rules decide or AI triage is disabled), optionally invokes prompt-injection-hardened AI classification, persists outcomes & source label sync, and conditionally fires an extensible Urgent / VIP escalation hook.",
+      "Description": "First-class MJ Flow workflow orchestrating Unified Inbox message triage through MJ's 3-tier intelligence stack: (1) principal-scoped context load into server memory, (2) Tier 1 explicit hard user/org policies in MJ: Inbox Rules (short-circuiting AI only when a rule explicitly sets SkipAITriage=true or governance policy disables AI triage), (3) Tier 2 fast smart Decision model via AIDecisionRunner (Default Decision -> Gemini Decision 2 / Jev / LLM Decision) resolving clear routine threads in milliseconds, (4) Tier 3 automatic escalation to the prompt-injection-hardened Smart General LLM on low confidence, Urgent/High priority, VIP, complex/ambiguous content, personal steering, manual re-triage, or Decision failover, (5) outcome persistence & source label sync, and (6) extensible Urgent / VIP escalation hook.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",
       "InvocationMode": "Sub-Agent",
@@ -50,7 +50,7 @@
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Evaluate Rules&AgentID=@parent:AgentID",
                   "Condition": "payload.ContextLoaded === true",
                   "Priority": 100,
-                  "Description": "Proceed to $0 deterministic rule evaluation only after principal-scoped thread context loads cleanly."
+                  "Description": "Proceed to Tier 1 explicit hard user/org policy evaluation once principal-scoped thread context loads cleanly."
                 },
                 "primaryKey": {
                   "ID": "821622C9-1529-46F3-B748-F17597F7E3A1"
@@ -63,7 +63,7 @@
           "fields": {
             "AgentID": "@parent:ID",
             "Name": "Evaluate Rules",
-            "Description": "Runs the $0 compiled deterministic rule engine in governance order (Org Lock -> Org Default -> User) and decides whether AI classification is required.",
+            "Description": "Tier 1 — Evaluates explicit hard user/org policies in MJ: Inbox Rules in governance order (Org Lock -> Org Default -> User) and decides whether AI intelligence is explicitly bypassed by a hard policy rule or governance opt-out.",
             "StartingStep": false,
             "StepType": "Action",
             "ActionID": "@lookup:MJ: Actions.Name=Inbox: Evaluate Deterministic Triage Rules",
@@ -95,7 +95,7 @@
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
                   "Condition": "payload.RulesEvaluated === true && (payload.RequiresLLM === false || (payload.MatchedDeterministic === true && !payload.RequiresLLM))",
                   "Priority": 200,
-                  "Description": "Path A ($0 deterministic fast path): skip AI Classify and Triage completely and jump directly to Apply Outcomes and Sync."
+                  "Description": "Tier 1 hard policy opt-out: skip AI intelligence only when a matched hard policy rule explicitly sets SkipAITriage=true or org governance disables AI triage on ingestion."
                 },
                 "primaryKey": {
                   "ID": "41988C25-420F-4E36-BDBF-39B35E96AB00"
@@ -104,10 +104,10 @@
               {
                 "fields": {
                   "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=AI Classify and Triage&AgentID=@parent:AgentID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Fast Decision Triage&AgentID=@parent:AgentID",
                   "Condition": "payload.RulesEvaluated === true",
                   "Priority": 100,
-                  "Description": "Path B (default / needs AI): run AI Classify and Triage for threads not short-circuited by deterministic rules."
+                  "Description": "Default path for AI-enabled threads: evaluate with Tier 2 Fast Smart Decision Model (AIDecisionRunner -> Default Decision)."
                 },
                 "primaryKey": {
                   "ID": "DB0011E0-6781-4FCF-8FF0-D34B12AF9C73"
@@ -119,8 +119,67 @@
         {
           "fields": {
             "AgentID": "@parent:ID",
+            "Name": "Fast Decision Triage",
+            "Description": "Tier 2 — Fast Smart Decision Model step backed by MJ's native AIDecisionRunner (Default Decision -> Gemini Decision 2 / Jev / LLM Decision): runs typed priority, category, needsReply, disposition, and complexity/ambiguity decisions in milliseconds from server-scoped memory and escalates to Tier 3 Smart General LLM whenever deeper reasoning is warranted.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Fast Decision Triage",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "DecisionEvaluated": "DecisionEvaluated",
+              "DecisionSucceeded": "DecisionSucceeded",
+              "DecisionConfidence": "DecisionConfidence",
+              "NeedsDeepLLM": "NeedsDeepLLM",
+              "EscalationReasons": "EscalationReasons",
+              "DecisionPromptRunID": "DecisionPromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 640,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "8E5C814E-10BE-45E8-9116-D352D4FDAB3F"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.DecisionEvaluated === true && payload.DecisionSucceeded === true && payload.NeedsDeepLLM === false",
+                  "Priority": 200,
+                  "Description": "Tier 2 fast path: high-confidence, clear, routine thread resolved cleanly by the fast smart Decision model without requiring Tier 3 General LLM escalation."
+                },
+                "primaryKey": {
+                  "ID": "C41B4D47-5FD9-4C5C-8D8E-F156D29C26CE"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=AI Classify and Triage&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Tier 3 escalation & failover path: escalate to Smart General LLM on low confidence, Urgent/High priority, VIP, complex/ambiguous thread, personal user steering, rule smart override, manual re-triage, or Decision model unavailability."
+                },
+                "primaryKey": {
+                  "ID": "965553C3-4A96-4E57-8588-E772373EA486"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
             "Name": "AI Classify and Triage",
-            "Description": "Invokes the prompt-injection-hardened Inbox triage LLM prompt, honoring personal user steering, resolved T0 entity context, and optional smart-model override.",
+            "Description": "Tier 3 — Smart General LLM step: invokes the prompt-injection-hardened Inbox triage LLM prompt with personal user steering, resolved T0 entity context, rich summarization, suggested tags, draft proposals, and optional smart-model override.",
             "StartingStep": false,
             "StepType": "Action",
             "ActionID": "@lookup:MJ: Actions.Name=Inbox: AI Classify Thread",
@@ -135,7 +194,7 @@
               "PromptRunID": "PromptRunID"
             },
             "Status": "Active",
-            "PositionX": 640,
+            "PositionX": 920,
             "PositionY": 220,
             "Width": 220,
             "Height": 80
@@ -151,7 +210,7 @@
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
                   "Condition": "payload.AIClassified === true || payload.AISkipped === true",
                   "Priority": 200,
-                  "Description": "Persist AI classification alongside deterministic rule locks and metadata."
+                  "Description": "Persist Smart General LLM classification alongside hard policy locks and provenance."
                 },
                 "primaryKey": {
                   "ID": "D3D3F445-0FB1-48BF-9212-F4D87A969881"
@@ -163,7 +222,7 @@
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
                   "Condition": "payload.RulesEvaluated === true",
                   "Priority": 100,
-                  "Description": "Recovery path: even if AI classification times out or fails in a custom override, still proceed to Apply Outcomes and Sync so deterministic rule outcomes persist."
+                  "Description": "Recovery path: even if Tier 3 General LLM times out or fails in a custom override, still proceed to Apply Outcomes and Sync so hard policy rules and any Tier 2 Fast Decision baseline persist."
                 },
                 "primaryKey": {
                   "ID": "1825632C-049D-4C87-99A4-77253A5C49A1"
@@ -195,7 +254,7 @@
               "PromptRunID": "PromptRunID"
             },
             "Status": "Active",
-            "PositionX": 940,
+            "PositionX": 1220,
             "PositionY": 120,
             "Width": 220,
             "Height": 80
@@ -240,7 +299,7 @@
               "EscalationSummary": "EscalationSummary"
             },
             "Status": "Active",
-            "PositionX": 1240,
+            "PositionX": 1520,
             "PositionY": 120,
             "Width": 220,
             "Height": 80

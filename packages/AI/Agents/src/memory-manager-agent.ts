@@ -62,7 +62,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import type { DecisionAnswer } from '@memberjunction/ai';
 import { AgentDecisionService } from './AgentDecisionService';
-import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { IsAgentMemoryEligible, SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
     BuildMemoryNoteQuestions,
     BuildMemoryNoteState,
@@ -765,11 +765,11 @@ export class MemoryManagerAgent extends BaseAgent {
         return runCache.get(normalizedId) || null;
     }
 
-    /** Load agents with effective InjectNotes or InjectExamples enabled. */
+    /** Load agents with effective InjectNotes or InjectExamples enabled (shared with C2 workflow via IsAgentMemoryEligible). */
     private async loadAgentsUsingMemory(contextUser: UserInfo): Promise<MJAIAgentEntityExtended[]> {
         const allAgents = AIEngine.Instance.Agents;
         const mem = (a: MJAIAgentEntityExtended) => { const e = SafeResolveEffectiveAgentProperties(a); return { notes: e?.InjectNotes ?? Boolean(a.InjectNotes), examples: e?.InjectExamples ?? Boolean(a.InjectExamples) }; };
-        const filteredAgents = allAgents.filter(a => a.Status === 'Active' && (mem(a).notes || mem(a).examples));
+        const filteredAgents = allAgents.filter(a => IsAgentMemoryEligible(a));
 
         let defaultAgent: MJAIAgentEntityExtended | undefined;
         try {

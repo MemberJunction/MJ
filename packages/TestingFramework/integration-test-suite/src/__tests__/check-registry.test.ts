@@ -190,6 +190,7 @@ import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.c
 import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
+import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfood.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -443,6 +444,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['mj-core-workflows-dogfood', MJCoreWorkflowsDogfoodChecks, 5], // WF1-WF5 MJ Core Workflows Dogfood (C1 Inbox Triage + C2 Agent Learning Canon Cycle, Memory Manager coordination, Smart-ON $0 no-op guards, security & LogValue:false redaction) (IT250)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -658,6 +660,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'metadata-sync': 9,
         'metadata-sync-push': 12,
         'metadata-sync-queries': 11,
+        'mj-core-workflows-dogfood': 5,
         'native-rls-proof-slice': 11,
         'native-tool-calling-live': 4,
         'native-tool-loop': 14,
@@ -885,7 +888,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(364);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(365);
     });
 });
 

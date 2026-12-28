@@ -3977,4 +3977,179 @@ describe('LearningCycleProposalMaterializer', () => {
             logSpy.mockRestore();
         }
     });
+
+    it('Round 2 hardening (Opus H4, Astra M1/M2): settles Create Note & Supersede Notes on Approve and archives Pending notes on Reject; scopes non-graph ClaimHash & stamps InitialFalsifierVerification atomically', async () => {
+        const env = makeInMemoryProvider();
+        const agentA = 'a1000000-0000-4000-8000-000000000001';
+        const agentB = 'a1000000-0000-4000-8000-000000000002';
+
+        // 1. Astra M1: Non-graph ClaimHash differs across TargetAgentID / CompanyID scopes!
+        const hashA = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentA,
+        });
+        const hashB = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentB,
+        });
+        const hashComp = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentA,
+            CompanyID: 'c1000000-0000-4000-8000-000000000001',
+        });
+        expect(hashA).not.toBe(hashB);
+        expect(hashA).not.toBe(hashComp);
+
+        // 2. Opus H4 + Astra M1/M2: Create Note proposal backed by Pending note activates on Approve,
+        //    stamps InitialFalsifierVerification atomically, and rejects open duplicate when RejectOpenDuplicate=true!
+        const pendingNoteId = 'n1000000-0000-4000-8000-000000000001';
+        env.notes.set(
+            pendingNoteId,
+            createInMemoryRecord(env.state, env.notes, 'note', {
+                ID: pendingNoteId,
+                AgentID: agentA,
+                Type: 'Context',
+                Status: 'Pending',
+                Note: 'ICF Comté requires 12 months minimum aging.',
+            }),
+        );
+
+        const recCreate = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: pendingNoteId,
+                Title: 'Comté aging standard',
+                Claim: 'Comté requires 12 months minimum aging.',
+                Rationale: 'Backed by two verified notes',
+                ProblemKey: 'dream:comte-aging',
+                ClaimHash: hashA,
+                RejectOpenDuplicate: true,
+                InitialStatus: 'Awaiting Approval',
+                InitialFalsifierVerification: {
+                    Verdict: 'Pass',
+                    Critique: 'Independent falsifier supported the Comté aging standard.',
+                    GateProbability: 0.91,
+                },
+                ProposedPayload: { note: 'ICF Comté requires 12 months minimum aging.', noteType: 'Context' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(recCreate.Proposal.FalsifierVerdict).toBe('Pass');
+        expect(recCreate.Proposal.GateProbability).toBe(0.91);
+
+        // Open duplicate rejected when RejectOpenDuplicate=true!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Note',
+                    SamplerStrategy: 'Distant Note Pair',
+                    TargetAgentID: agentA,
+                    Title: 'Duplicate Comté aging standard',
+                    Claim: 'Comté requires 12 months minimum aging.',
+                    Rationale: 'Dup',
+                    ProblemKey: 'dream:comte-aging',
+                    ClaimHash: hashA,
+                    RejectOpenDuplicate: true,
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { note: 'Dup' },
+                    Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/already exists/i);
+
+        // Approve activates the Pending note!
+        const approvedCreate = await asHuman(() =>
+            SettleCanonProposal(recCreate.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedCreate.Settled).toBe(true);
+        expect(approvedCreate.TargetEntityName).toBe('MJ: AI Agent Notes');
+        expect(approvedCreate.TargetRecordID).toBe(pendingNoteId);
+        expect(env.notes.get(pendingNoteId)?.Status).toBe('Active');
+
+        // 3. Opus H4: Rejecting a Create Note proposal archives its Pending note so no orphan stays Pending!
+        const rejectNoteId = 'n1000000-0000-4000-8000-000000000002';
+        env.notes.set(
+            rejectNoteId,
+            createInMemoryRecord(env.state, env.notes, 'note', {
+                ID: rejectNoteId,
+                AgentID: agentA,
+                Type: 'Context',
+                Status: 'Pending',
+                Note: 'Unverified experimental cave rule.',
+            }),
+        );
+        const recReject = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: rejectNoteId,
+                Title: 'Reject me',
+                Claim: 'Unverified experimental cave rule.',
+                Rationale: 'Test reject cleanup',
+                ProblemKey: 'dream:reject-cleanup',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Unverified experimental cave rule.' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const rejectedCreate = await asHuman(() =>
+            SettleCanonProposal(recReject.Proposal, 'Rejected', OWNER_STEWARD, env.provider),
+        );
+        expect(rejectedCreate.Settled).toBe(true);
+        expect(env.notes.get(rejectNoteId)?.Status).toBe('Archived');
+
+        // 4. Astra R3-H8 / Opus R3-M3 & L4: Non-graph claim hash isolates PrimaryScopeRecordID
+        //    (including case-sensitive non-UUID keys) and UserID while keeping legacy unscoped D68 continuity!
+        const hashRec = (primaryScopeRecordId: string, userId?: string | null) =>
+            ComputeCanonProposalClaimHash('Create Note', null, 'p|claim', {
+                TargetAgentID: agentA,
+                UserID: userId ?? null,
+                PrimaryScopeEntityID: 'B1000000-0000-4000-8000-000000000001',
+                PrimaryScopeRecordID: primaryScopeRecordId,
+            });
+        expect(await hashRec('1')).not.toBe(await hashRec('2'));
+        expect(await hashRec('CaseKey')).not.toBe(await hashRec('casekey'));
+        expect(await hashRec('1', '32000000-0000-4000-8000-00000000c001')).not.toBe(
+            await hashRec('1', '32000000-0000-4000-8000-00000000c002'),
+        );
+
+        // 5. Opus R3-H3: Withdrawing a Create Note proposal archives its linked Pending note inside the tx!
+        const withdrawNoteId = 'n1000000-0000-4000-8000-000000000003';
+        env.notes.set(
+            withdrawNoteId,
+            createInMemoryRecord(env.state, env.notes, 'note', {
+                ID: withdrawNoteId,
+                AgentID: agentA,
+                Type: 'Context',
+                Status: 'Pending',
+                Note: 'Pending note slated for withdrawal archival.',
+            }),
+        );
+        const recWithdraw = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: withdrawNoteId,
+                Title: 'Withdraw me',
+                Claim: 'Pending note slated for withdrawal archival.',
+                Rationale: 'Test withdrawal cleanup',
+                ProblemKey: 'dream:withdraw-cleanup',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Pending note slated for withdrawal archival.' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const withdrawn = await WithdrawCanonProposal(recWithdraw.Proposal.ID, PROPOSER_USER, env.provider);
+        expect(withdrawn).toBe(true);
+        expect(env.notes.get(withdrawNoteId)?.Status).toBe('Archived');
+    });
 });

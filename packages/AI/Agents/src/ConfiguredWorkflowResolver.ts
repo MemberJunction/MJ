@@ -38,6 +38,7 @@ export type ConfiguredWorkflowResolutionErrorCode =
     | 'WORKFLOW_LOOKUP_FAILED'
     | 'SETTING_WORKFLOW_NOT_FOUND'
     | 'SETTING_WORKFLOW_INACTIVE'
+    | 'CONFIGURED_WORKFLOW_WRONG_TYPE'
     | 'CANONICAL_WORKFLOW_NOT_FOUND'
     | 'CANONICAL_WORKFLOW_INACTIVE'
     | 'WORKFLOW_DISABLED_BY_SETTING';
@@ -67,6 +68,12 @@ export interface ResolveConfiguredWorkflowOptions {
      * non-undefined; primarily useful for callers that already read the setting or deterministic tests).
      */
     ExplicitSettingValue?: string | null;
+    /**
+     * Optional required `MJ: AI Agent Types.Name` (for example `'Flow'`). When supplied, refuses
+     * any resolved agent whose effective agent type does not match (returning `IsMisconfigured: true`
+     * with `ErrorCode: 'CONFIGURED_WORKFLOW_WRONG_TYPE'` before execution).
+     */
+    RequiredAgentTypeName?: string | null;
 }
 
 /** Structured outcome returned by {@link ResolveConfiguredWorkflow}. */
@@ -103,6 +110,48 @@ function isWorkflowExplicitlyDisabled(trimmedValue: string): boolean {
 
 function isAgentStatusActive(agent: MJAIAgentEntityExtended): boolean {
     return (agent.Status ?? '').trim().toLowerCase() === 'active';
+}
+
+function resolveAgentTypeName(agent: MJAIAgentEntityExtended): string | null {
+    const directType = (agent as { Type?: string | null }).Type?.trim();
+    if (directType) {
+        return directType;
+    }
+    const typeId = agent.TypeID?.trim();
+    if (!typeId) {
+        return null;
+    }
+    const agentTypes = AIEngineBase.Instance?.AgentTypes ?? [];
+    const matchedType = agentTypes.find((t) => UUIDsEqual(t.ID, typeId));
+    return matchedType?.Name?.trim() ?? null;
+}
+
+function checkRequiredAgentType(
+    agent: MJAIAgentEntityExtended,
+    requiredTypeName: string | null | undefined,
+    settingName: string,
+    configuredValue: string | null,
+): ResolveConfiguredWorkflowResult | null {
+    const required = requiredTypeName?.trim();
+    if (!required) {
+        return null;
+    }
+    const actual = resolveAgentTypeName(agent);
+    if (actual && actual.toLowerCase() === required.toLowerCase()) {
+        return null;
+    }
+    const msg =
+        `Workflow agent '${agent.Name}' (${agent.ID}) resolved for '${settingName}' has Agent Type ` +
+        `'${actual ?? 'Unknown'}' (expected '${required}'). Configure a '${required}' workflow agent.`;
+    LogError(`ResolveConfiguredWorkflow: ${msg}`);
+    return {
+        Found: false,
+        ConfiguredSettingValue: configuredValue,
+        DisabledBySetting: false,
+        IsMisconfigured: true,
+        ErrorCode: 'CONFIGURED_WORKFLOW_WRONG_TYPE',
+        ErrorMessage: msg,
+    };
 }
 
 function getApplicationSettingEngine(provider?: IMetadataProvider): ApplicationSettingEngine | null {
@@ -431,6 +480,16 @@ export async function ResolveConfiguredWorkflow(
             };
         }
 
+        const wrongTypeResult = checkRequiredAgentType(
+            agent,
+            options.RequiredAgentTypeName,
+            settingName,
+            configuredValue,
+        );
+        if (wrongTypeResult) {
+            return wrongTypeResult;
+        }
+
         return {
             Found: true,
             Agent: agent,
@@ -488,6 +547,16 @@ export async function ResolveConfiguredWorkflow(
             ErrorCode: 'CANONICAL_WORKFLOW_INACTIVE',
             ErrorMessage: msg,
         };
+    }
+
+    const fallbackWrongType = checkRequiredAgentType(
+        fallbackAgent,
+        options.RequiredAgentTypeName,
+        settingName,
+        null,
+    );
+    if (fallbackWrongType) {
+        return fallbackWrongType;
     }
 
     return {

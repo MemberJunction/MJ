@@ -29,6 +29,8 @@ import {
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
+import { AssertCanonOperationNotAborted } from './CanonGovernanceError';
+import { LearningPromptExecutionError } from '../learning/CanonLearningPromptUtils';
 
 /** Managed prompt name used by {@link ManagedPromptCanonReplayResponder} (D34 / Finding 606). */
 export const CANON_REPLAY_RESPONDER_PROMPT_NAME = 'Canon Replay Responder';
@@ -78,6 +80,7 @@ export interface CanonReplayResponderInput {
      */
     readonly PinnedModelID?: string;
     readonly ContextUser: UserInfo;
+    readonly AbortSignal?: AbortSignal;
 }
 
 /** Output returned by {@link ICanonReplayResponder.ProduceAnswer}. */
@@ -86,6 +89,8 @@ export interface CanonReplayResponderOutput {
     readonly ModelID: string;
     readonly Vendor: string;
     readonly PromptRunID?: string | null;
+    /** Exact USD spend reported by the prompt run, `null` if unknown (A2), or `undefined` if untracked. */
+    readonly CostUSD?: number | null;
 }
 
 /** Injectable responder producing counterfactual paired answers WITH and WITHOUT a candidate concept. */
@@ -102,6 +107,7 @@ export interface CanonReplayJudgeInput {
     /** Vendors that MUST be excluded when choosing the judge model (responder + proposer, Finding 1181). */
     readonly ExcludedVendors?: readonly string[];
     readonly ContextUser: UserInfo;
+    readonly AbortSignal?: AbortSignal;
 }
 
 /** Output returned by {@link ICanonReplayJudge.JudgePair}. */
@@ -111,6 +117,8 @@ export interface CanonReplayJudgeOutput {
     readonly JudgeModelID: string;
     readonly JudgeVendor: string;
     readonly PromptRunID?: string | null;
+    /** Exact USD spend reported by the prompt run, `null` if unknown (A2), or `undefined` if untracked. */
+    readonly CostUSD?: number | null;
 }
 
 /** Injectable cross-vendor judge comparing two candidate answers in a given presentation order. */
@@ -171,6 +179,8 @@ export interface VerifyProposalByReplayParams {
     readonly ProposingModelVendor?: string | null;
     /** Optional trial cap (default `50`). */
     readonly MaxTrials?: number;
+    /** Optional USD budget cap enforced across responder + judge calls (Opus R3-M5 / Canon A2). */
+    readonly MaxCostUSD?: number;
     /** Optional execution timestamp override (default `new Date()`). */
     readonly ExecutedAt?: Date;
     /** When `false`, updates proposal properties without calling `Proposal.Save()` (default `true`). */
@@ -184,6 +194,7 @@ export interface VerifyProposalByReplayParams {
         proposal: MJAIAgentLearningCycleProposalEntity,
     ) => Promise<MJAIAgentLearningCycleProposalEntity>;
     readonly ContextUser: UserInfo;
+    readonly AbortSignal?: AbortSignal;
 }
 
 /** Result returned by {@link VerifyProposalByReplay}. */
@@ -195,6 +206,12 @@ export interface VerifyProposalByReplayResult {
     readonly ReplayTiesCount: number;
     readonly ReplayWinDelta: number;
     readonly Evidence: CanonReplayVerificationEvidence;
+    /** Cumulative USD spend observed across responder and judge calls. */
+    readonly TotalCostUSD?: number;
+    /** True when execution stopped because `MaxCostUSD` was reached (or `<= 0`). */
+    readonly StoppedAtCostCap?: boolean;
+    /** True when execution stopped fail-closed due to unknown model cost (Canon A2). */
+    readonly StoppedForUnknownCost?: boolean;
 }
 
 function normalizeVendor(vendor: string | null | undefined): string {
@@ -295,60 +312,144 @@ export async function VerifyProposalByReplay(
     let lossesCount = 0;
     let tiesCount = 0;
     let positionBiasCount = 0;
+    let totalCostUSD = 0;
+    let stoppedAtCostCap = false;
+    let stoppedForUnknownCost = false;
+    const budgetCap = params.MaxCostUSD;
 
-    for (const trial of trialsToRun) {
+    const addCostAndCheckStop = (cost: number | null | undefined): boolean => {
+        if (cost === null) {
+            if (budgetCap !== undefined) {
+                stoppedForUnknownCost = true;
+                return true;
+            }
+            return false;
+        }
+        if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+            totalCostUSD = Math.round((totalCostUSD + cost) * 1_000_000) / 1_000_000;
+        }
+        if (budgetCap !== undefined && totalCostUSD >= budgetCap) {
+            stoppedAtCostCap = true;
+            return true;
+        }
+        return false;
+    };
+
+    const rethrowWithAccumulatedCost = (err: unknown): never => {
+        if (err instanceof LearningPromptExecutionError) {
+            const unknownCost = err.CostUSD === null;
+            const combinedCost = unknownCost
+                ? null
+                : Math.round((totalCostUSD + (typeof err.CostUSD === 'number' && Number.isFinite(err.CostUSD) && err.CostUSD >= 0 ? err.CostUSD : 0)) * 1_000_000) / 1_000_000;
+            throw new LearningPromptExecutionError(err.message, {
+                PromptRun: err.PromptRun,
+                PromptRunID: err.PromptRunID,
+                CostUSD: combinedCost,
+                ModelID: err.ModelID,
+            });
+        }
+        throw err;
+    };
+
+    if (budgetCap !== undefined && budgetCap <= 0) {
+        stoppedAtCostCap = true;
+    }
+
+    for (const trial of stoppedAtCostCap ? [] : trialsToRun) {
+        if (budgetCap !== undefined && totalCostUSD >= budgetCap) {
+            stoppedAtCostCap = true;
+            break;
+        }
+        AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
         // Finding 1188 (D34): run the first arm to establish the executed model, then pin the
         // control arm to that exact same ModelID so a transient failover never compares two models.
-        const withAns = await params.Responder.ProduceAnswer({
-            Trial: trial,
-            CandidateConceptText: candidateText,
-            IncludeCandidate: true,
-            ContextUser: params.ContextUser,
-        });
-        const withoutAns = await params.Responder.ProduceAnswer({
-            Trial: trial,
-            CandidateConceptText: null,
-            IncludeCandidate: false,
-            PinnedModelID: withAns.ModelID,
-            ContextUser: params.ContextUser,
-        });
-        if (!UUIDsEqual(withAns.ModelID, withoutAns.ModelID)) {
+        let withAns: CanonReplayResponderOutput;
+        try {
+            withAns = await params.Responder.ProduceAnswer({
+                Trial: trial,
+                CandidateConceptText: candidateText,
+                IncludeCandidate: true,
+                ContextUser: params.ContextUser,
+                AbortSignal: params.AbortSignal,
+            });
+        } catch (err: unknown) {
+            rethrowWithAccumulatedCost(err);
+        }
+        if (addCostAndCheckStop(withAns!.CostUSD)) {
+            break;
+        }
+        AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
+        let withoutAns: CanonReplayResponderOutput;
+        try {
+            withoutAns = await params.Responder.ProduceAnswer({
+                Trial: trial,
+                CandidateConceptText: null,
+                IncludeCandidate: false,
+                PinnedModelID: withAns!.ModelID,
+                ContextUser: params.ContextUser,
+                AbortSignal: params.AbortSignal,
+            });
+        } catch (err: unknown) {
+            rethrowWithAccumulatedCost(err);
+        }
+        if (addCostAndCheckStop(withoutAns!.CostUSD)) {
+            break;
+        }
+        if (!UUIDsEqual(withAns!.ModelID, withoutAns!.ModelID)) {
             throw new Error(
-                `CanonReplayVerifier: paired counterfactual arms executed on different models ('${withAns.ModelID}' vs '${withoutAns.ModelID}') for trial '${trial.TrialID}'; refusing invalid comparison (Finding 1188).`,
+                `CanonReplayVerifier: paired counterfactual arms executed on different models ('${withAns!.ModelID}' vs '${withoutAns!.ModelID}') for trial '${trial.TrialID}'; refusing invalid comparison (Finding 1188).`,
             );
         }
 
         const excludedJudgeVendors = Array.from(
             new Set(
-                [withAns.Vendor, withoutAns.Vendor, params.ProposingModelVendor ?? '']
+                [withAns!.Vendor, withoutAns!.Vendor, params.ProposingModelVendor ?? '']
                     .map((v) => v.trim())
                     .filter((v) => v.length > 0),
             ),
         );
 
-        const abJudge = await params.Judge.JudgePair({
-            Trial: trial,
-            AnswerA: withAns.Answer,
-            AnswerB: withoutAns.Answer,
-            Order: 'AB',
-            ExcludedVendors: excludedJudgeVendors,
-            ContextUser: params.ContextUser,
-        });
-        AssertCrossVendorJudgeSeparation(abJudge.JudgeVendor, withAns.Vendor, params.ProposingModelVendor);
-        AssertCrossVendorJudgeSeparation(abJudge.JudgeVendor, withoutAns.Vendor, params.ProposingModelVendor);
+        AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
+        let abJudge: CanonReplayJudgeOutput;
+        try {
+            abJudge = await params.Judge.JudgePair({
+                Trial: trial,
+                AnswerA: withAns!.Answer,
+                AnswerB: withoutAns!.Answer,
+                Order: 'AB',
+                ExcludedVendors: excludedJudgeVendors,
+                ContextUser: params.ContextUser,
+                AbortSignal: params.AbortSignal,
+            });
+        } catch (err: unknown) {
+            rethrowWithAccumulatedCost(err);
+        }
+        if (addCostAndCheckStop(abJudge!.CostUSD)) {
+            break;
+        }
+        AssertCrossVendorJudgeSeparation(abJudge!.JudgeVendor, withAns!.Vendor, params.ProposingModelVendor);
+        AssertCrossVendorJudgeSeparation(abJudge!.JudgeVendor, withoutAns!.Vendor, params.ProposingModelVendor);
 
-        const baJudge = await params.Judge.JudgePair({
-            Trial: trial,
-            AnswerA: withoutAns.Answer,
-            AnswerB: withAns.Answer,
-            Order: 'BA',
-            ExcludedVendors: excludedJudgeVendors,
-            ContextUser: params.ContextUser,
-        });
-        AssertCrossVendorJudgeSeparation(baJudge.JudgeVendor, withAns.Vendor, params.ProposingModelVendor);
-        AssertCrossVendorJudgeSeparation(baJudge.JudgeVendor, withoutAns.Vendor, params.ProposingModelVendor);
+        AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
+        let baJudge: CanonReplayJudgeOutput;
+        try {
+            baJudge = await params.Judge.JudgePair({
+                Trial: trial,
+                AnswerA: withoutAns!.Answer,
+                AnswerB: withAns!.Answer,
+                Order: 'BA',
+                ExcludedVendors: excludedJudgeVendors,
+                ContextUser: params.ContextUser,
+                AbortSignal: params.AbortSignal,
+            });
+        } catch (err: unknown) {
+            rethrowWithAccumulatedCost(err);
+        }
+        const stoppedAfterTrial = addCostAndCheckStop(baJudge!.CostUSD);
+        AssertCrossVendorJudgeSeparation(baJudge!.JudgeVendor, withAns!.Vendor, params.ProposingModelVendor);
+        AssertCrossVendorJudgeSeparation(baJudge!.JudgeVendor, withoutAns!.Vendor, params.ProposingModelVendor);
 
-        const reconciled = ReconcilePairedJudgeVerdicts(abJudge.Winner, baJudge.Winner);
+        const reconciled = ReconcilePairedJudgeVerdicts(abJudge!.Winner, baJudge!.Winner);
         if (reconciled.Outcome === 'win') {
             winsCount++;
         } else if (reconciled.Outcome === 'loss') {
@@ -363,25 +464,28 @@ export async function VerifyProposalByReplay(
         trialEvidences.push({
             TrialID: trial.TrialID,
             SourceAgentRunID: trial.SourceAgentRunID ?? null,
-            ResponderModelID: withAns.ModelID,
-            WithConceptModelID: withAns.ModelID,
-            WithoutConceptModelID: withoutAns.ModelID,
-            ResponderVendor: withAns.Vendor,
-            JudgeModelID: abJudge.JudgeModelID,
-            JudgeVendor: abJudge.JudgeVendor,
-            ABVerdict: abJudge.Winner,
-            BAVerdict: baJudge.Winner,
+            ResponderModelID: withAns!.ModelID,
+            WithConceptModelID: withAns!.ModelID,
+            WithoutConceptModelID: withoutAns!.ModelID,
+            ResponderVendor: withAns!.Vendor,
+            JudgeModelID: abJudge!.JudgeModelID,
+            JudgeVendor: abJudge!.JudgeVendor,
+            ABVerdict: abJudge!.Winner,
+            BAVerdict: baJudge!.Winner,
             Outcome: reconciled.Outcome,
             PositionBiasDetected: reconciled.PositionBiasDetected,
-            WithConceptPromptRunID: withAns.PromptRunID ?? null,
-            WithoutConceptPromptRunID: withoutAns.PromptRunID ?? null,
-            ABJudgePromptRunID: abJudge.PromptRunID ?? null,
-            BAJudgePromptRunID: baJudge.PromptRunID ?? null,
+            WithConceptPromptRunID: withAns!.PromptRunID ?? null,
+            WithoutConceptPromptRunID: withoutAns!.PromptRunID ?? null,
+            ABJudgePromptRunID: abJudge!.PromptRunID ?? null,
+            BAJudgePromptRunID: baJudge!.PromptRunID ?? null,
         });
+        if (stoppedAfterTrial) {
+            break;
+        }
     }
 
     const trialsCount = trialEvidences.length;
-    const winDelta = roundDecimal64((winsCount - lossesCount) / trialsCount);
+    const winDelta = trialsCount > 0 ? roundDecimal64((winsCount - lossesCount) / trialsCount) : 0;
     const executedAt = params.ExecutedAt ?? new Date();
 
     const evidence: CanonReplayVerificationEvidence = {
@@ -390,7 +494,7 @@ export async function VerifyProposalByReplay(
         ProposalID: params.Proposal.ID,
         ProposingModelVendor: params.ProposingModelVendor?.trim() || null,
         RequestedTrialsCount: requestedTrialsCount,
-        TrialsTruncated: trialsTruncated,
+        TrialsTruncated: trialsTruncated || trialsCount < trialsToRun.length,
         TrialsCount: trialsCount,
         WinsCount: winsCount,
         LossesCount: lossesCount,
@@ -401,6 +505,21 @@ export async function VerifyProposalByReplay(
         Trials: trialEvidences,
     };
 
+    if (trialsCount === 0) {
+        return {
+            Proposal: params.Proposal,
+            ReplayTrialsCount: 0,
+            ReplayWinsCount: 0,
+            ReplayLossesCount: 0,
+            ReplayTiesCount: 0,
+            ReplayWinDelta: 0,
+            Evidence: evidence,
+            TotalCostUSD: totalCostUSD,
+            StoppedAtCostCap: stoppedAtCostCap,
+            StoppedForUnknownCost: stoppedForUnknownCost,
+        };
+    }
+
     const applyReplayFields = (target: MJAIAgentLearningCycleProposalEntity): void => {
         target.VerificationMethod = COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD;
         target.ReplayTrialsCount = trialsCount;
@@ -410,11 +529,13 @@ export async function VerifyProposalByReplay(
         target.VerificationEvidence = JSON.stringify(evidence);
     };
 
+    AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
     let targetProposal = params.Proposal;
     if (params.SaveProposal !== false) {
         if (params.ReloadAndVerifyBeforeSave) {
             targetProposal = await params.ReloadAndVerifyBeforeSave(params.Proposal);
         }
+        AssertCanonOperationNotAborted(params.AbortSignal, 'VerifyProposalByReplay');
         applyReplayFields(targetProposal);
         const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
@@ -443,5 +564,8 @@ export async function VerifyProposalByReplay(
         ReplayTiesCount: tiesCount,
         ReplayWinDelta: winDelta,
         Evidence: evidence,
+        TotalCostUSD: totalCostUSD,
+        StoppedAtCostCap: stoppedAtCostCap,
+        StoppedForUnknownCost: stoppedForUnknownCost,
     };
 }

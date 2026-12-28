@@ -28,6 +28,9 @@ import {
 } from '../actions/triage-workflow-actions.js';
 import { RunInInboxTriageWorkflowScope } from '../entities/inbox-server-scope.js';
 import type {
+  InboxDecisionEscalationReason,
+} from '../ai/inbox-decision-service.js';
+import type {
   InboxTriageContextSummary,
   InboxTriageWorkflowPayload,
   InboxTriageWorkflowRunInput,
@@ -44,6 +47,8 @@ export const INBOX_TRIAGE_WORKFLOW_SETTING_NAME = 'Inbox.TriageWorkflow';
 export const DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME = 'Inbox: Message Triage Workflow';
 
 const GENERIC_AI_TRIAGE_COULD_NOT_RUN = 'AI triage could not run.';
+const FALLBACK_FAST_DECISION_TIMEOUT_MS = 45_000; // matches MaxExecutionTimeMS on Inbox: Fast Decision Triage metadata
+const FALLBACK_AI_CLASSIFY_TIMEOUT_MS = 180_000; // matches MaxExecutionTimeMS on Inbox: AI Classify Thread metadata
 
 /** Optional overrides accepted by {@link ResolveInboxTriageWorkflow}. */
 export interface ResolveInboxTriageWorkflowOptions {
@@ -68,6 +73,7 @@ export async function ResolveInboxTriageWorkflow(
     SettingName: INBOX_TRIAGE_WORKFLOW_SETTING_NAME,
     ApplicationID: options?.ApplicationID ?? null,
     DefaultWorkflowName: DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME,
+    RequiredAgentTypeName: 'Flow',
     AllowExplicitDisable: true,
     ExplicitSettingValue: options?.ExplicitSettingValue,
   });
@@ -110,7 +116,15 @@ async function runRegisteredStepAction(
   provider: IMetadataProvider,
   user: UserInfo,
   inputParams: Record<string, unknown>,
+  options?: { readonly AbortSignal?: AbortSignal; readonly TimeoutMs?: number },
 ): Promise<{ Success: boolean; Message?: string; Params: ActionParam[] }> {
+  if (options?.AbortSignal?.aborted) {
+    return {
+      Success: false,
+      Message: `Action '${actionDriverClass}' cancelled by AbortSignal.`,
+      Params: [],
+    };
+  }
   const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
     BaseAction,
     actionDriverClass,
@@ -122,6 +136,11 @@ async function runRegisteredStepAction(
       Params: [],
     };
   }
+  const timeoutController = options?.TimeoutMs ? new AbortController() : null;
+  const effectiveSignal =
+    options?.AbortSignal && timeoutController
+      ? AbortSignal.any([options.AbortSignal, timeoutController.signal])
+      : (options?.AbortSignal ?? timeoutController?.signal);
   const actionParams: ActionParam[] = Object.entries(inputParams).map(([Name, Value]) => ({
     Name,
     Value,
@@ -137,13 +156,59 @@ async function runRegisteredStepAction(
     Filters: [],
     Params: actionParams,
     Provider: provider,
+    ...(effectiveSignal ? { AbortSignal: effectiveSignal } : {}),
   };
-  const result = await instance.Run(runParams);
-  return {
-    Success: Boolean(result.Success),
-    Message: result.Message,
-    Params: runParams.Params,
-  };
+  let timerHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const runPromise = instance.Run(runParams);
+    if (!effectiveSignal) {
+      const result = await runPromise;
+      return {
+        Success: Boolean(result.Success),
+        Message: result.Message,
+        Params: runParams.Params,
+      };
+    }
+    const abortPromise = new Promise<{ Success: boolean; Message: string }>((resolve) => {
+      if (effectiveSignal.aborted) {
+        resolve({
+          Success: false,
+          Message: timeoutController?.signal.aborted
+            ? `Action '${actionDriverClass}' exceeded ${options?.TimeoutMs}ms execution timeout.`
+            : `Action '${actionDriverClass}' cancelled by AbortSignal.`,
+        });
+        return;
+      }
+      effectiveSignal.addEventListener(
+        'abort',
+        () => {
+          resolve({
+            Success: false,
+            Message: timeoutController?.signal.aborted
+              ? `Action '${actionDriverClass}' exceeded ${options?.TimeoutMs}ms execution timeout.`
+              : `Action '${actionDriverClass}' cancelled by AbortSignal.`,
+          });
+        },
+        { once: true },
+      );
+    });
+    if (timeoutController && options?.TimeoutMs) {
+      timerHandle = setTimeout(() => {
+        timeoutController.abort();
+      }, options.TimeoutMs);
+    }
+    runPromise.catch(() => undefined);
+    const result = await Promise.race([runPromise, abortPromise]);
+    return {
+      Success: Boolean(result.Success),
+      Message: result.Message,
+      Params: runParams.Params,
+    };
+  } finally {
+    if (timerHandle !== undefined) {
+      clearTimeout(timerHandle);
+    }
+  }
 }
 
 /**
@@ -209,7 +274,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
 
     LogStatus(
       `InboxTriageWorkflowRunner: '${DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME}' not seeded in MJ: AI Agents; ` +
-        'executing registered 5-step triage actions directly in-process as fallback.',
+        'executing registered 6-step 3-tier triage actions directly in-process as fallback.',
     );
     return this.executeUnseededRegisteredSteps(input);
   }
@@ -254,6 +319,18 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
           payload: initialPayload,
           disableDataPreloading: true,
           agentTypeParams: flowParams,
+          ...(input.AbortSignal ? { cancellationToken: input.AbortSignal } : {}),
+          // Deterministic Flow graph — never invoke AgentDecisionService LLM convergence judge on $0 short-circuits.
+          fastConvergenceJudgeEvaluator: async () => ({
+            Converging: true,
+            Reason: 'Deterministic Flow workflow (LLM convergence judge disabled).',
+            LatencyMs: 0,
+            TimedOut: false,
+            UsedFallback: false,
+            Source: 'Fallback',
+            TokensUsed: 0,
+            CostUsd: 0,
+          }),
         };
         return runner.RunAgent<Record<string, unknown>, InboxTriageWorkflowPayload>(executeParams);
       },
@@ -288,7 +365,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       const errMsg =
         failedActionSteps[0]?.ErrorMessage ||
         agentResult.errorMessage ||
-        `Workflow '${agent.Name}' completed without producing an AppliedOutcome (ensure Step 4 'Inbox: Apply Triage Outcomes' runs and populates AppliedOutcome).`;
+        `Workflow '${agent.Name}' completed without producing an AppliedOutcome (ensure '${INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes}' runs and populates AppliedOutcome).`;
       pushUniqueError(errors, errMsg);
       return {
         Success: false,
@@ -330,8 +407,9 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       };
     }
 
-    // M4: Outcomes were durably applied in Step 4. Surface any non-fatal recovered Step 3 or
-    // failing Step 5 escalation errors in `Errors` while preserving `Success: true`.
+    // M4: Outcomes were durably applied in 'Inbox: Apply Triage Outcomes' (Step 5). Surface any
+    // non-fatal recovered Tier 3 ('Inbox: AI Classify Thread') or failing Step 6 escalation errors
+    // in `Errors` while preserving `Success: true`.
     if (!agentResult.success) {
       pushUniqueError(errors, agentResult.errorMessage);
     }
@@ -350,8 +428,9 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
   }
 
   /**
-   * Executes the exact same 5 registered `@RegisterClass(BaseAction, ...)` step actions
-   * with the exact same conditional paths (`$0` short-circuit, Step 3 recovery, and non-fatal
+   * Executes the exact same 6 registered `@RegisterClass(BaseAction, ...)` step actions
+   * with the exact same 3-tier conditional paths (Tier 1 Hard Policies -> Tier 2 Fast Decision
+   * Model -> Tier 3 Smart General LLM escalation/failover -> Apply Outcomes -> non-fatal
    * Urgent/VIP hook) when `MJ: AI Agents` workflow metadata is not seeded yet.
    */
   private async executeUnseededRegisteredSteps(
@@ -373,11 +452,11 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         InitiatingAgentFrame: initiatingAgentFrame,
         State: state,
       },
-      () => this.runUnseededFiveStepGraph(input, payload, state),
+      () => this.runUnseededSixStepGraph(input, payload, state),
     );
   }
 
-  private async runUnseededFiveStepGraph(
+  private async runUnseededSixStepGraph(
     input: InboxTriageWorkflowRunInput,
     payload: InboxTriageWorkflowPayload,
     state: InboxTriageWorkflowRuntimeState,
@@ -392,26 +471,38 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       payload.RequiresLLM === false ||
       (payload.MatchedDeterministic === true && !payload.RequiresLLM);
     if (!skipAI) {
-      const step3Err = await this.runFallbackAIClassify(input, payload);
-      if (step3Err) {
-        // M3 parity: record Step 3 failure and still proceed to Step 4 so deterministic rules persist.
-        state.Step3ErrorMessage = step3Err;
+      const fastDecisionErr = await this.runFallbackFastDecision(input, payload);
+      if (fastDecisionErr) {
+        state.FastDecisionErrorMessage = fastDecisionErr;
+      }
+
+      const resolvedByFastDecision =
+        !fastDecisionErr &&
+        payload.DecisionEvaluated === true &&
+        payload.DecisionSucceeded === true &&
+        payload.NeedsDeepLLM === false;
+      if (!resolvedByFastDecision) {
+        const step4Err = await this.runFallbackAIClassify(input, payload);
+        if (step4Err) {
+          // M3 parity: record Step 4 failure and still proceed to Step 5 so hard policies / Tier 2 outcomes persist.
+          state.Step3ErrorMessage = step4Err;
+        }
       }
     }
 
-    const step4Err = await this.runFallbackApplyOutcomes(input, payload, state);
-    if (step4Err || !state.AppliedOutcome) {
+    const step5Err = await this.runFallbackApplyOutcomes(input, payload, state);
+    if (step5Err || !state.AppliedOutcome) {
       const missingMsg =
-        step4Err ??
-        "Unseeded triage workflow completed without producing an AppliedOutcome in Step 4 ('Inbox: Apply Triage Outcomes').";
+        step5Err ??
+        "Unseeded triage workflow completed without producing an AppliedOutcome in Step 5 ('Inbox: Apply Triage Outcomes').";
       return this.failFallback(missingMsg, payload, state);
     }
 
     if (payload.AlreadyEscalated !== true && (payload.Priority === 'Urgent' || payload.IsVIP === true)) {
-      const step5Err = await this.runFallbackUrgentEscalation(input, payload);
-      if (step5Err) {
-        // M4 parity: record Step 5 failure as non-fatal while keeping triage Success: true.
-        state.Step5ErrorMessage = step5Err;
+      const step6Err = await this.runFallbackUrgentEscalation(input, payload);
+      if (step6Err) {
+        // M4 parity: record Step 6 failure as non-fatal while keeping triage Success: true.
+        state.Step5ErrorMessage = step6Err;
       }
     }
 
@@ -442,6 +533,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         MessageID: payload.MessageID,
         TriggerSource: payload.TriggerSource,
       },
+      { AbortSignal: input.AbortSignal },
     );
     if (!step1.Success) return step1.Message ?? 'Failed to load triage context.';
     payload.ContextLoaded = findOutputValue<boolean>(step1.Params, 'ContextLoaded') ?? true;
@@ -463,6 +555,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         MessageID: payload.MessageID,
         TriggerSource: payload.TriggerSource,
       },
+      { AbortSignal: input.AbortSignal },
     );
     if (!step2.Success) return step2.Message ?? 'Failed to evaluate deterministic rules.';
     payload.RulesEvaluated = findOutputValue<boolean>(step2.Params, 'RulesEvaluated') ?? true;
@@ -472,11 +565,42 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     return null;
   }
 
-  private async runFallbackAIClassify(
+  private async runFallbackFastDecision(
     input: InboxTriageWorkflowRunInput,
     payload: InboxTriageWorkflowPayload,
   ): Promise<string | null> {
     const step3 = await runRegisteredStepAction(
+      INBOX_TRIAGE_ACTION_NAMES.FastDecision,
+      input.Provider,
+      input.User,
+      {
+        ThreadID: payload.ThreadID,
+        MessageID: payload.MessageID,
+        TriggerSource: payload.TriggerSource,
+      },
+      { AbortSignal: input.AbortSignal, TimeoutMs: FALLBACK_FAST_DECISION_TIMEOUT_MS },
+    );
+    if (!step3.Success) {
+      payload.DecisionEvaluated = true;
+      payload.DecisionSucceeded = false;
+      payload.NeedsDeepLLM = true;
+      return step3.Message ?? 'Fast decision triage step failed.';
+    }
+    payload.DecisionEvaluated = findOutputValue<boolean>(step3.Params, 'DecisionEvaluated') ?? true;
+    payload.DecisionSucceeded = findOutputValue<boolean>(step3.Params, 'DecisionSucceeded') ?? false;
+    payload.DecisionConfidence = findOutputValue<number | null>(step3.Params, 'DecisionConfidence') ?? null;
+    payload.NeedsDeepLLM = findOutputValue<boolean>(step3.Params, 'NeedsDeepLLM') ?? true;
+    payload.EscalationReasons = findOutputValue<InboxDecisionEscalationReason[]>(step3.Params, 'EscalationReasons');
+    payload.DecisionPromptRunID =
+      findOutputValue<string | null>(step3.Params, 'DecisionPromptRunID') ?? payload.DecisionPromptRunID;
+    return null;
+  }
+
+  private async runFallbackAIClassify(
+    input: InboxTriageWorkflowRunInput,
+    payload: InboxTriageWorkflowPayload,
+  ): Promise<string | null> {
+    const step4 = await runRegisteredStepAction(
       INBOX_TRIAGE_ACTION_NAMES.AIClassify,
       input.Provider,
       input.User,
@@ -485,11 +609,12 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         MessageID: payload.MessageID,
         TriggerSource: payload.TriggerSource,
       },
+      { AbortSignal: input.AbortSignal, TimeoutMs: FALLBACK_AI_CLASSIFY_TIMEOUT_MS },
     );
-    if (!step3.Success) return step3.Message ?? 'AI classification step failed.';
-    payload.AIClassified = findOutputValue<boolean>(step3.Params, 'AIClassified');
-    payload.AISkipped = findOutputValue<boolean>(step3.Params, 'AISkipped');
-    payload.PromptRunID = findOutputValue<string | null>(step3.Params, 'PromptRunID') ?? payload.PromptRunID;
+    if (!step4.Success) return step4.Message ?? 'AI classification step failed.';
+    payload.AIClassified = findOutputValue<boolean>(step4.Params, 'AIClassified');
+    payload.AISkipped = findOutputValue<boolean>(step4.Params, 'AISkipped');
+    payload.PromptRunID = findOutputValue<string | null>(step4.Params, 'PromptRunID') ?? payload.PromptRunID;
     return null;
   }
 
@@ -498,7 +623,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     payload: InboxTriageWorkflowPayload,
     state: InboxTriageWorkflowRuntimeState,
   ): Promise<string | null> {
-    const step4 = await runRegisteredStepAction(
+    const step5 = await runRegisteredStepAction(
       INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes,
       input.Provider,
       input.User,
@@ -507,20 +632,21 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         MessageID: payload.MessageID,
         TriggerSource: payload.TriggerSource,
       },
+      { AbortSignal: input.AbortSignal },
     );
-    payload.OutcomesApplied = findOutputValue<boolean>(step4.Params, 'OutcomesApplied');
-    payload.Priority = findOutputValue<InboxTriageWorkflowPayload['Priority']>(step4.Params, 'Priority');
-    payload.IsVIP = findOutputValue<boolean>(step4.Params, 'IsVIP');
-    payload.AlreadyEscalated = findOutputValue<boolean>(step4.Params, 'AlreadyEscalated');
-    payload.CategoryID = findOutputValue<string | null>(step4.Params, 'CategoryID');
-    payload.NeedsReply = findOutputValue<boolean>(step4.Params, 'NeedsReply');
-    payload.PromptRunID = findOutputValue<string | null>(step4.Params, 'PromptRunID') ?? payload.PromptRunID;
+    payload.OutcomesApplied = findOutputValue<boolean>(step5.Params, 'OutcomesApplied');
+    payload.Priority = findOutputValue<InboxTriageWorkflowPayload['Priority']>(step5.Params, 'Priority');
+    payload.IsVIP = findOutputValue<boolean>(step5.Params, 'IsVIP');
+    payload.AlreadyEscalated = findOutputValue<boolean>(step5.Params, 'AlreadyEscalated');
+    payload.CategoryID = findOutputValue<string | null>(step5.Params, 'CategoryID');
+    payload.NeedsReply = findOutputValue<boolean>(step5.Params, 'NeedsReply');
+    payload.PromptRunID = findOutputValue<string | null>(step5.Params, 'PromptRunID') ?? payload.PromptRunID;
     const outcome = state.AppliedOutcome;
-    if (!step4.Success || !outcome || !outcome.Success) {
+    if (!step5.Success || !outcome || !outcome.Success) {
       if (outcome?.ErrorMessage === GENERIC_AI_TRIAGE_COULD_NOT_RUN && state.Step3ErrorMessage) {
         return state.Step3ErrorMessage;
       }
-      return outcome?.ErrorMessage ?? step4.Message ?? 'Failed to apply triage outcomes.';
+      return outcome?.ErrorMessage ?? step5.Message ?? 'Failed to apply triage outcomes.';
     }
     return null;
   }
@@ -529,7 +655,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     input: InboxTriageWorkflowRunInput,
     payload: InboxTriageWorkflowPayload,
   ): Promise<string | null> {
-    const step5 = await runRegisteredStepAction(
+    const step6 = await runRegisteredStepAction(
       INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation,
       input.Provider,
       input.User,
@@ -541,12 +667,13 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         IsVIP: payload.IsVIP,
         NeedsReply: payload.NeedsReply,
       },
+      { AbortSignal: input.AbortSignal },
     );
-    if (!step5.Success) {
-      return step5.Message ?? 'Urgent escalation hook failed.';
+    if (!step6.Success) {
+      return step6.Message ?? 'Urgent escalation hook failed.';
     }
     payload.EscalationSummary = findOutputValue<InboxUrgentEscalationSummary>(
-      step5.Params,
+      step6.Params,
       'EscalationSummary',
     );
     return null;

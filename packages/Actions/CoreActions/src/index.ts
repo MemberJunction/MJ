@@ -84,6 +84,8 @@ export * from './custom/data/run-canon-workflow-health.action';
 export * from './custom/data/propose-canon-retrospectives.action';
 export * from './custom/data/run-canon-dreaming-cycle.action';
 export * from './custom/data/run-canon-harness-refiner.action';
+export * from './custom/data/agent-learning-sync-memory.action';
+export * from './custom/data/agent-learning-cycle-workflow.actions';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';

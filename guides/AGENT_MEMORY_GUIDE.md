@@ -154,7 +154,17 @@ Each note records the *type* of author that created it (not a user reference): `
 
 Timing nuance worth knowing: hardening runs every cycle but contradiction resolution waits for the consolidation trigger — so **contradictory `Active` notes can briefly coexist**. The injected dates + recency policy (section 2) are the read-time mitigation; MM resolves the pair at the next maintenance cycle.
 
-For the full consolidation design (threshold rationale, decay curves, contradiction taxonomy), see [`specs/001-memory-consolidation/`](../specs/001-memory-consolidation/spec.md).
+### Coordination with Canon & the Agent Learning Cycle Workflow
+
+Memory Manager and Canon coordinate cleanly across **both the data layer and the orchestration layer**:
+
+1. **Data-Layer Canonical Protection**: `MemoryManagerAgent` respects Canon-approved notes (`IsCanonicalApprovedNote`, `ExcludeCanonicalApprovedNotes`, `RetireAgentNoteAsync`), routes tainted or unverified writes to `Pending`/`Provisional`, and never overwrites or decays Canon-ratified notes. At prompt time, `AgentContextInjector` orders notes in tier precedence (`Constraints → Approved Canonical → Provisional → Established`).
+2. **Orchestration-Layer Coordination (`Agent Learning: Canon Cycle Workflow`)**: The daily `Agent Learning: Canon Cycle Workflow` (`AgentLearning.CycleWorkflow`, shipped `Active` at `04:07` UTC with `MaxRuntimeMinutes: 60` and `$0` no-op guards) starts with **Step 0 (`Agent Learning: Sync Agent Memory` — `AgentLearningSyncMemoryAction`)**, which coordinates org-wide `MemoryManagerAgent` runs ahead of offline Canon Dreaming.
+   - **Principal, Coalescing & Cooldown**: Org-wide Step 0 sync runs exclusively for Owner/Administrator callers (executing under the System User via `WellKnownUserSource` so Developer/Integration RLS never blinds run detection; non-Owner callers skip Step 0 cleanly at `$0`). Concurrent in-process Step 0 invocations coalesce onto a single `MemoryManagerAgent` run and await completion before Dreaming begins. Against external runs (such as the 15-minute `Agent Memory Manager - Every 15 Minutes` cron), Step 0 runs separate queries for fresh `'Running'` rows (ignoring stale >60-minute rows and waiting up to `MemorySyncWaitMaxMs`, default `30000` ms, before proceeding) and latest `'Completed'` runs within `MemorySyncCooldownMinutes` (default `10` minutes). Staggering the unified job at `04:07` UTC keeps steady-state daily cycles within cooldown of the `04:00` Memory Manager tick with freshly extracted notes.
+   - **Shared Effective Eligibility, Fresh-Install `$0` Guard & `DryRun`**: Both `MemoryManagerAgent` and C2 share `IsAgentMemoryEligible` (`SafeResolveEffectiveAgentProperties`) so inherited memory enablement and opt-outs stay aligned. Step 0 skips cleanly at `$0` when `DryRun = true`, `RunMemoryConsolidation = false`, caller is not Owner/Administrator, `Memory Manager` is inactive/unseeded, or no active agents have effective `InjectNotes`/`InjectExamples` enabled.
+   - **Extensible Hook**: Deployments can subclass `AgentLearningSyncMemoryAction` at `@RegisterClass(BaseAction, 'Agent Learning: Sync Agent Memory', 2)` or visually customize Step 0 in Workflow Studio without touching compiled canonical-note guards.
+
+For the full consolidation design (threshold rationale, decay curves, contradiction taxonomy), see [`specs/001-memory-consolidation/`](../specs/001-memory-consolidation/spec.md), and for the full 6-step learning cycle workflow see the [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md).
 
 ---
 
@@ -215,6 +225,7 @@ Then confirm injection by inspecting the run's persisted payload (`AIPromptRun.M
 ## Related Guides & Package References
 
 - [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Where agent memory fits in overall agent design
+- [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) — Unified Agent Learning Cycle workflow, Memory Manager ↔ Canon coordination, and Smart-ON dreaming
 - [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Governance and operational configuration for agent runs
 - [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams and context injection hooks
 - [Agent End-User Guide](AGENT_END_USER_GUIDE.md) — How end users view and manage what their personal agent remembers

@@ -1101,6 +1101,28 @@ async function settleRejected(
         targetEntityName = CONCEPT_ENTITY;
         targetRecordID = proposal.AppliedGraphConceptID;
         targetStatus = 'Approved';
+    } else if (
+        proposal.AppliedNoteID &&
+        (proposal.ProposalType === 'Create Note' || proposal.ProposalType === 'Supersede Notes')
+    ) {
+        // Opus HIGH-4: rejecting a Create Note or Supersede Notes proposal retires its Pending
+        // proposed replacement note to Archived so rejected drafts never linger in Pending state.
+        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+        if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
+            throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
+        }
+        targetEntityName = NOTE_ENTITY;
+        targetRecordID = note.ID;
+        note.OriginProposalID = proposal.ID;
+        if (note.Status === 'Pending' || note.Status === 'Provisional') {
+            note.Status = 'Archived';
+            if (!(await note.Save())) {
+                throw new Error(
+                    `Failed archiving rejected proposed note '${note.ID}' for proposal '${proposal.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        }
+        targetStatus = note.Status;
     }
 
     const overruleReason = resolveAuthoritativeOverruleReason(
@@ -1250,8 +1272,15 @@ async function dispatchProposalTargetSettlement(
                         }
                     },
                 );
-            } else if (!(await note.Save())) {
-                throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            } else {
+                // Opus HIGH-4: approving a Create Note proposal activates its Pending draft note
+                // (or moves it to Provisional when settled under an Untrusted External ceiling).
+                if (proposal.ProposalType === 'Create Note') {
+                    note.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                }
+                if (!(await note.Save())) {
+                    throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
             }
             return { TargetEntityName: NOTE_ENTITY, TargetRecordID: note.ID, TargetStatus: note.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
         }

@@ -39,6 +39,7 @@ import {
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
@@ -985,6 +986,93 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect((await hashCheck.ValidateAsync()).Success).toBe(true);
         expect(hashCheck.ClaimHash).toHaveLength(64);
         expect(hashCheck.ClaimHash).not.toBe('0'.repeat(64));
+
+        // Opus R3-H4: Create-time SetMany forgery of verification / AI review fields MUST be rejected
+        // even when field.Dirty is false on a brand-new record!
+        const forgedCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        forgedCreate.ContextCurrentUser = proposer;
+        forgedCreate.NewRecord();
+        forgedCreate.SetMany({
+            Status: 'Draft',
+            ProposalType: 'Create Note',
+            GateProbability: 0.99,
+            FalsifierVerdict: 'Passed',
+            VerificationMethod: 'Counterfactual Replay',
+            ReplayWinDelta: 0.85,
+            CrossModelAgreementCount: 3,
+            AIReviewAttemptCount: 5,
+        });
+        const forgedValidation = await forgedCreate.ValidateAsync();
+        expect(forgedValidation.Success).toBe(false);
+        const forgedSources = forgedValidation.Errors.map((e) => e.Source);
+        expect(forgedSources).toContain('GateProbability');
+        expect(forgedSources).toContain('FalsifierVerdict');
+        expect(forgedSources).toContain('VerificationMethod');
+        expect(forgedSources).toContain('ReplayWinDelta');
+        expect(forgedSources).toContain('CrossModelAgreementCount');
+        expect(forgedSources).toContain('AIReviewAttemptCount');
+
+        // Astra R3-C1: Two-step atomic flow used by RecordCanonProposal — create without verification
+        // fields under score-stamp scope passes create guard, then stamping InitialFalsifierVerification
+        // on update under record-specific GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION passes update guard!
+        const cleanDreamCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        cleanDreamCreate.ContextCurrentUser = proposer;
+        cleanDreamCreate.NewRecord();
+        cleanDreamCreate.Status = 'Awaiting Approval';
+        cleanDreamCreate.ProposalType = 'Create Note';
+        cleanDreamCreate.ProblemKey = 'dream:icf-comte-c1';
+        cleanDreamCreate.Claim = 'Age Comté 18 months at 12C';
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                userId: PROPOSER_ID,
+            },
+            async () => {
+                const createRes = await cleanDreamCreate.ValidateAsync();
+                expect(createRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(createRes.Success).toBe(true);
+            },
+        );
+
+        const stampedDream = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        stampedDream.ContextCurrentUser = proposer;
+        await stampedDream.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Note',
+            Title: 'Comté Aging',
+            Claim: 'Age Comté 18 months at 12C',
+            ProblemKey: 'dream:icf-comte-c1',
+            ClaimHash: 'b'.repeat(64),
+            ProposedPayload: '{"note":"Age Comté 18 months at 12C","type":"Context"}',
+            ApprovalRequestID: null,
+            FalsifierVerdict: null,
+            FalsifierCritique: null,
+            GateProbability: null,
+        });
+        stampedDream.FalsifierVerdict = 'Passed';
+        stampedDream.FalsifierCritique = 'Verified across independent caves';
+        stampedDream.GateProbability = 0.87;
+        // Without verification scope -> REFUSED
+        expect((await stampedDream.ValidateAsync()).Success).toBe(false);
+        // Under record-specific GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION -> ALLOWED!
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                userId: PROPOSER_ID,
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const stampRes = await stampedDream.ValidateAsync();
+                expect(stampRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(stampRes.Success).toBe(true);
+            },
+        );
 
         // 449: Updating UserID on a saved proposal -> REFUSED
         const existing = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);

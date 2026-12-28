@@ -5,6 +5,7 @@ import {
     ResolveVisibility,
     RunQuery,
     RunView,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
     type VisibilityDecision,
@@ -20,6 +21,7 @@ import {
 import {
     DEFAULT_CANON_CONTEXT_CONFIG,
     CANON_CONTEXT_SETTING_KEYS,
+    ResolveCanonContextConfig,
 } from '../canon/CanonContextConfig';
 import {
     AgentMiddlewareHookRegistry,
@@ -100,6 +102,7 @@ const entityIds: Record<string, string> = {
     'MJ: Graph Concepts': 'ent-concepts',
     'MJ: Actions': 'ent-actions',
     'MJ: AI Agent Notes': 'ent-notes',
+    'MJ: Application Settings': 'ent-app-settings',
 };
 const provider = {
     Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
@@ -107,6 +110,13 @@ const provider = {
 } as unknown as IMetadataProvider;
 
 function mockSettings(values: Record<string, string | undefined>): void {
+    const fakeEngine = {
+        Loaded: true,
+        Config: vi.fn().mockResolvedValue(undefined),
+        GetSetting: vi.fn((key: string) => values[key]),
+    } as unknown as ApplicationSettingEngine;
+    vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(fakeEngine);
+    vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
     vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
     vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) => values[key]);
 }
@@ -123,9 +133,9 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         AgentMiddlewareHookRegistry.Instance.UnregisterHook('TestCustomHook');
     });
 
-    it('ships all Slice 6.3 / D46 features switched OFF by default', () => {
+    it('ships D46/harnessRefiner OFF by default and dreaming smart-ON with $1.00 cap', () => {
         expect(DEFAULT_CANON_CONTEXT_CONFIG.GoverningPoliciesBeforeActionEnabled).toBe(false);
-        expect(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled).toBe(false);
+        expect(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled).toBe(true);
         expect(DEFAULT_CANON_CONTEXT_CONFIG.HarnessRefinerEnabled).toBe(false);
         expect(DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD).toBeGreaterThan(0);
     });
@@ -299,13 +309,66 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             },
         ];
 
-        // 1. Disabled by default
+        // 1a. Explicit opt-out via canon.learning.dreamingEnabled = 'false' skips cleanly
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'false',
+        });
         const skipped = await dreaming.RunCycle(
             { AgentID: AGENT_ID, Samples: samples, DryRun: true },
             user,
             provider,
         );
         expect(skipped.Executed).toBe(false);
+        expect(skipped.TotalCostUSD).toBe(0);
+
+        // 1b. Smart $0 no-op guard when fewer than 2 distinct usable LLM models are configured (D33)
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true' });
+        const origPromptModels = AIEngine.Instance.PromptModels;
+        vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
+            { PromptID: 'p-dream-synth', ModelID: PROPOSER_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+            { PromptID: 'p-dream-fals', ModelID: PROPOSER_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+        ]);
+        const singleModelSkipped = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, Samples: samples, DryRun: true },
+            user,
+            provider,
+        );
+        vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue(origPromptModels);
+        expect(singleModelSkipped.Executed).toBe(false);
+        expect(singleModelSkipped.TotalCostUSD).toBe(0);
+        expect(singleModelSkipped.SkippedReason).toMatch(/Fewer than 2 distinct usable LLM models/i);
+
+        // 1c. Smart $0 no-op guard when there are zero new/changed agent notes or runs since last completed cycle
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 2,
+                        Results: [
+                            { ID: 'n1', Type: 'Preference', Note: 'Pref A', Status: 'Active', SourceConversationID: 'c1', __mj_UpdatedAt: '2026-04-01T10:00:00Z' },
+                            { ID: 'n2', Type: 'Constraint', Note: 'Const B', Status: 'Active', SourceConversationID: 'c2', __mj_UpdatedAt: '2026-04-01T11:00:00Z' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'prev-cycle-1', EndedAt: '2026-04-02T00:00:00Z', StartedAt: '2026-04-01T23:55:00Z' }],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as RunView);
+        const noNewActivity = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, DryRun: true },
+            user,
+            provider,
+        );
+        expect(noNewActivity.Executed).toBe(false);
+        expect(noNewActivity.TotalCostUSD).toBe(0);
+        expect(noNewActivity.SkippedReason).toMatch(/No new or changed agent runs or notes/i);
 
         // 2. Enabled with $0.10 cost cap -> stops after sample 2 ($0.06 + $0.05 = $0.11 >= $0.10), sample 3 NEVER runs!
         mockSettings({
@@ -451,7 +514,9 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         const capturedMaxRows: number[] = [];
         vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
             RunView: vi.fn().mockImplementation(async (params: { EntityName: string; MaxRows?: number }) => {
-                capturedMaxRows.push(params.MaxRows ?? 0);
+                if (params.EntityName === 'MJ: AI Agent Notes' || params.EntityName === 'MJ: AI Agent Runs') {
+                    capturedMaxRows.push(params.MaxRows ?? 0);
+                }
                 if (params.EntityName === 'MJ: AI Agent Notes') {
                     return {
                         Success: true,
@@ -573,23 +638,46 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(cycleSummaries[1].AgentSummary).toContain('Stopped at MaxDreamCycleCostUSD cap ($0.1000).');
         expect(cycleSummaries[1].AgentSummary).toContain(`Stopped DB sample scan at ${CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows} (3).`);
 
-        // Failed completion Save() logs CompleteMessage instead of silently dropping the cap report
+        // Failed completion Save() logs CompleteMessage and throws fail-closed (H6)
         vi.mocked(LogError).mockClear();
         saveBehavior = 'fail-completion';
-        await dreaming.RunCycle(
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    DryRun: false,
+                    SkipFalsifier: true,
+                    Samples: [samples[0]],
+                    PromptRunnerFactory: emptySynthFactory(0.12),
+                },
+                user,
+                persistProvider,
+            ),
+        ).rejects.toThrow(/simulated completion save failure/i);
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated completion save failure'));
+
+        // Non-governance per-sample error isolates cleanly into PartialFailureCount (R2-H3)
+        saveBehavior = 'succeed';
+        const isolatedSampleRes = await dreaming.RunCycle(
             {
                 AgentID: AGENT_ID,
                 DryRun: false,
                 SkipFalsifier: true,
                 Samples: [samples[0]],
-                PromptRunnerFactory: emptySynthFactory(0.12),
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async () => {
+                            throw new Error('transient sample failure');
+                        }),
+                    }) as unknown as AIPromptRunner,
             },
             user,
             persistProvider,
         );
-        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated completion save failure'));
+        expect(isolatedSampleRes.PartialFailureCount).toBe(1);
 
-        // Failed catch Save() logs CompleteMessage and still rethrows the original synthesizer error
+        // Failed catch Save() on a hard governance error logs CompleteMessage and still rethrows the error
+        const { CanonGovernanceError: GovErr } = await import('../canon/CanonGovernanceError');
         vi.mocked(LogError).mockClear();
         saveBehavior = 'fail-catch';
         await expect(
@@ -602,7 +690,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                     PromptRunnerFactory: () =>
                         ({
                             ExecutePrompt: vi.fn(async () => {
-                                throw new Error('synthesizer exploded');
+                                throw new GovErr('MODEL_SEPARATION_VIOLATION', 'synthesizer exploded');
                             }),
                         }) as unknown as AIPromptRunner,
                 },
@@ -1315,7 +1403,9 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         mockSettings({ [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true' });
         const problemKey = 'citation-coverage';
         const claim = 'Cite Canon tokens explicitly.';
-        const ledgerHash = await ComputeCanonProposalClaimHash('Prompt Revision', null, `${problemKey}|${claim}`);
+        const ledgerHash = await ComputeCanonProposalClaimHash('Prompt Revision', null, `${problemKey}|${claim}`, {
+            TargetAgentID: AGENT_ID,
+        });
 
         vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
             RunView: vi.fn().mockResolvedValue({
@@ -1422,19 +1512,33 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             ),
         ).rejects.toThrow(/cannot specify cross-user UserID/i);
 
-        // 2. Explicit MaxCostUSD <= 0 throws
+        // 2. Explicit MaxCostUSD === 0 performs a clean $0 ZERO_COST_CAP skip; negative MaxCostUSD throws INVALID_CONFIGURATION
+        const zeroCapRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                MaxCostUSD: 0,
+                Samples: [],
+                DryRun: true,
+            },
+            user,
+            provider,
+        );
+        expect(zeroCapRes.Executed).toBe(false);
+        expect(zeroCapRes.SkippedCode).toBe('ZERO_COST_CAP');
+        expect(zeroCapRes.StoppedAtCostCap).toBe(true);
+
         await expect(
             dreaming.RunCycle(
                 {
                     AgentID: AGENT_ID,
-                    MaxCostUSD: 0,
+                    MaxCostUSD: -1,
                     Samples: [],
                     DryRun: true,
                 },
                 user,
                 provider,
             ),
-        ).rejects.toThrow(/MaxCostUSD must be a finite positive number/i);
+        ).rejects.toThrow(/MaxCostUSD must be a finite non-negative number/i);
 
         // 3. D33 fail-closed when Stage 1 finishes with null/empty proposingModelId
         const nullProposerRunner = (): AIPromptRunner =>
@@ -1513,5 +1617,920 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 provider,
             ),
         ).rejects.toThrow(/cannot specify cross-user RequestForUserID/i);
+    });
+
+    it('C2 hardening (M1/R2-M1, H3/R2-L4, R2-H1, R2-H3, R2-H4, H5/H6, H7): config fail-safe, credentialed model readiness, fingerprint dedupe, tenant isolation, and abort', async () => {
+        const { ResolveCanonContextConfig } = await import('../canon/CanonContextConfig');
+        // 1. M1 / R2-M1: Settings load failure fails safe (DreamingEnabled=false, MaxDreamCycleCostUSD=0)
+        //    and non-boolean/off/0 values disable dreaming; MaxDreamCycleCostUSD=0 is honored.
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValueOnce({
+            Loaded: false,
+            Config: async () => {
+                throw new Error('simulated settings outage');
+            },
+            GetSetting: () => undefined,
+        } as unknown as ApplicationSettingEngine);
+        const failedCfg = await ResolveCanonContextConfig(user, {
+            Entities: [],
+            EntityByName: () => ({ ID: 'ent-app-settings', Name: 'MJ: Application Settings' }),
+        } as unknown as IMetadataProvider);
+        expect(failedCfg.DreamingEnabled).toBe(false);
+        expect(failedCfg.MaxDreamCycleCostUSD).toBe(0);
+
+        for (const offValue of ['false', '0', 'off', 'disabled', 'garbage-value']) {
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValueOnce({
+                Loaded: true,
+                Config: async () => undefined,
+                GetSetting: (name: string) =>
+                    name === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled
+                        ? offValue
+                        : name === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD
+                          ? '0'
+                          : undefined,
+            } as unknown as ApplicationSettingEngine);
+            const cfg = await ResolveCanonContextConfig(user, {
+                Entities: [],
+                EntityByName: () => ({ ID: 'ent-app-settings', Name: 'MJ: Application Settings' }),
+            } as unknown as IMetadataProvider);
+            expect(cfg.DreamingEnabled).toBe(false);
+            expect(cfg.MaxDreamCycleCostUSD).toBe(0);
+        }
+
+        // 2. H3 / R2-L4: HasSufficientDistinctLearningModels refuses empty/throwing PreviewModelSelection,
+        //    uncredentialed explicit falsifier, and single-model primary proposer pools.
+        const MODEL_A = 'model-a-h3';
+        const MODEL_B = 'model-b-h3';
+        const synthPromptId = 'p-synth-h3';
+        const falsPromptId = 'p-fals-h3';
+        vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            Config: async () => undefined,
+            Prompts: [
+                { ID: synthPromptId, Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, Status: 'Active' },
+                { ID: falsPromptId, Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME, Status: 'Active' },
+            ],
+            PromptModels: [
+                { PromptID: synthPromptId, ModelID: MODEL_A, Status: 'Active', Priority: 1 },
+                { PromptID: synthPromptId, ModelID: MODEL_B, Status: 'Active', Priority: 2 },
+                { PromptID: falsPromptId, ModelID: MODEL_A, Status: 'Active', Priority: 1 },
+                { PromptID: falsPromptId, ModelID: MODEL_B, Status: 'Active', Priority: 2 },
+            ],
+            ModelTypes: [{ ID: 'mt-llm', Name: 'LLM' }],
+            Models: [
+                { ID: MODEL_A, AIModelTypeID: 'mt-llm', IsActive: true },
+                { ID: MODEL_B, AIModelTypeID: 'mt-llm', IsActive: true },
+            ],
+            ModelVendors: [],
+            Vendors: [],
+            Configurations: [],
+        } as unknown as AIEngine);
+
+        const synthPrompt = {
+            ID: synthPromptId,
+            Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME,
+            Status: 'Active',
+        } as unknown as MJAIPromptEntityExtended;
+        const falsPrompt = {
+            ID: falsPromptId,
+            Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME,
+            Status: 'Active',
+        } as unknown as MJAIPromptEntityExtended;
+
+        const { HasSufficientDistinctLearningModels } = await import('../learning/CanonLearningPromptUtils');
+        // Empty preview => false (must NOT fall back to uncredentialed PromptModels!)
+        const emptyPreview = HasSufficientDistinctLearningModels({
+            SynthesizerPrompt: synthPrompt,
+            FalsifierPrompt: falsPrompt,
+            RequireDistinctPair: true,
+            Runner: { PreviewModelSelection: vi.fn(() => []) } as unknown as AIPromptRunner,
+        });
+        expect(emptyPreview).toBe(false);
+
+        // Throwing preview => false
+        const throwingPreview = HasSufficientDistinctLearningModels({
+            SynthesizerPrompt: synthPrompt,
+            FalsifierPrompt: falsPrompt,
+            RequireDistinctPair: true,
+            Runner: {
+                PreviewModelSelection: vi.fn(() => {
+                    throw new Error('credential store offline');
+                }),
+            } as unknown as AIPromptRunner,
+        });
+        expect(throwingPreview).toBe(false);
+
+        // Explicit uncredentialed falsifier => false
+        const badExplicitFalsifier = HasSufficientDistinctLearningModels({
+            SynthesizerPrompt: synthPrompt,
+            FalsifierPrompt: falsPrompt,
+            RequireDistinctPair: true,
+            ExplicitProposerModelID: MODEL_A,
+            ExplicitFalsifierModelID: MODEL_B,
+            Runner: {
+                PreviewModelSelection: vi.fn(() => [
+                    { ModelID: MODEL_A, HasCredentials: true },
+                    { ModelID: MODEL_B, HasCredentials: false },
+                ]),
+            } as unknown as AIPromptRunner,
+        });
+        expect(badExplicitFalsifier).toBe(false);
+
+        // Primary proposer (MODEL_A) has NO distinct credentialed falsifier (only MODEL_A credentialed on falsifier) => false
+        const noDistinctForPrimary = HasSufficientDistinctLearningModels({
+            SynthesizerPrompt: synthPrompt,
+            FalsifierPrompt: falsPrompt,
+            RequireDistinctPair: true,
+            Runner: {
+                PreviewModelSelection: vi.fn((prompt: { ID: string }) =>
+                    prompt.ID === synthPromptId
+                        ? [
+                              { ModelID: MODEL_A, HasCredentials: true },
+                              { ModelID: MODEL_B, HasCredentials: true },
+                          ]
+                        : [{ ModelID: MODEL_A, HasCredentials: true }],
+                ),
+            } as unknown as AIPromptRunner,
+        });
+        expect(noDistinctForPrimary).toBe(false);
+
+        // 3. R2-H1 + R2-H4 + H6: Content fingerprint skips unchanged notes even after Memory Manager
+        //    bumps __mj_UpdatedAt; tenant scoping filters CompanyID + PrimaryScopeEntityID IS NULL +
+        //    failed-run UserID; failed watermark query throws fail-closed!
+        const { ComputeDreamingSampleFingerprint } = await import('../learning/CanonDreamingCycleService');
+        const notesBefore = [
+            { ID: 'n-1', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months.' },
+            { ID: 'n-2', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days.' },
+        ];
+        const fp = ComputeDreamingSampleFingerprint(notesBefore, []);
+        expect(fp).toHaveLength(16);
+        expect(ComputeDreamingSampleFingerprint([...notesBefore].reverse(), [])).toBe(fp);
+
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: async () => undefined,
+            GetSetting: (name: string) =>
+                name === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled
+                    ? 'true'
+                    : name === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD
+                      ? '1.0'
+                      : undefined,
+        } as unknown as ApplicationSettingEngine);
+
+        const capturedFilters: Array<{ EntityName: string; ExtraFilter?: string }> = [];
+        const fingerprintProvider = {
+            Entities: [],
+            EntityByName: (name: string) =>
+                name === 'MJ: Application Settings' ? { ID: 'ent-app-settings', Name: name } : undefined,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                capturedFilters.push({ EntityName: params.EntityName, ExtraFilter: params.ExtraFilter });
+                if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'cyc-prev',
+                                StartedAt: new Date(Date.now() - 86_400_000),
+                                Status: 'Complete',
+                                AgentSummary: `Processed 1 sample(s). [fp:${fp}|capped:0|partial:0|custom:0]`,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    // Simulate Memory Manager score-decay save bumping __mj_UpdatedAt AFTER previous cycle!
+                    return {
+                        Success: true,
+                        Results: notesBefore.map((n) => ({
+                            ...n,
+                            __mj_UpdatedAt: new Date(),
+                        })),
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const dreaming = new CanonDreamingCycleService();
+        const promptCalls = vi.fn();
+        const readyRunnerFactory = () =>
+            ({
+                PreviewModelSelection: vi.fn(() => [
+                    { ModelID: MODEL_A, HasCredentials: true },
+                    { ModelID: MODEL_B, HasCredentials: true },
+                ]),
+                ExecutePrompt: promptCalls,
+            }) as unknown as AIPromptRunner;
+
+        const fpSkipRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                CompanyID: 'comp-icf-1',
+                DryRun: false,
+                PromptRunnerFactory: readyRunnerFactory,
+            },
+            user,
+            fingerprintProvider,
+        );
+        expect(fpSkipRes.Executed).toBe(false);
+        expect(fpSkipRes.SkippedCode).toBe('NO_NEW_ACTIVITY');
+        expect(promptCalls).not.toHaveBeenCalled();
+
+        // Verify R2-H4 tenant scoping clauses on sampled notes!
+        const noteQuery = capturedFilters.find((f) => f.EntityName === 'MJ: AI Agent Notes');
+        expect(noteQuery?.ExtraFilter).toContain("[CompanyID] = 'comp-icf-1'");
+        expect(noteQuery?.ExtraFilter).toContain('[PrimaryScopeEntityID] IS NULL');
+
+        // User-scoped call enforces [UserID] on failed runs and ([UserID] = ... OR [UserID] IS NULL) on notes!
+        capturedFilters.length = 0;
+        const userScopedRunnerFactory = () =>
+            ({
+                PreviewModelSelection: vi.fn(() => [
+                    { ModelID: MODEL_A, HasCredentials: true },
+                    { ModelID: MODEL_B, HasCredentials: true },
+                ]),
+                ExecutePrompt: vi.fn(async () => ({
+                    success: true,
+                    result: { candidates: [] },
+                    modelInfo: { modelId: MODEL_A },
+                    promptRun: { ID: 'pr-scoped', ModelID: MODEL_A, TotalCost: 0.001 },
+                })),
+            }) as unknown as AIPromptRunner;
+        await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                CompanyID: 'comp-icf-1',
+                UserID: user.ID,
+                DryRun: true,
+                PromptRunnerFactory: userScopedRunnerFactory,
+            },
+            user,
+            fingerprintProvider,
+        );
+        const failedRunQuery = capturedFilters.find((f) => f.EntityName === 'MJ: AI Agent Runs');
+        expect(failedRunQuery?.ExtraFilter).toContain(`[UserID] = '${user.ID}'`);
+        const userNoteQuery = capturedFilters.find((f) => f.EntityName === 'MJ: AI Agent Notes');
+        expect(userNoteQuery?.ExtraFilter).toContain(`[UserID] = '${user.ID}'`);
+
+        // Unscoped call MUST enforce [CompanyID] IS NULL AND [PrimaryScopeEntityID] IS NULL
+        capturedFilters.length = 0;
+        await dreaming.RunCycle(
+            { AgentID: AGENT_ID, DryRun: false, PromptRunnerFactory: readyRunnerFactory },
+            user,
+            fingerprintProvider,
+        );
+        const unscopedNoteQuery = capturedFilters.find((f) => f.EntityName === 'MJ: AI Agent Notes');
+        expect(unscopedNoteQuery?.ExtraFilter).toContain('[CompanyID] IS NULL');
+        expect(unscopedNoteQuery?.ExtraFilter).toContain('[PrimaryScopeEntityID] IS NULL');
+
+        // H6: Failed watermark query throws fail-closed instead of executing paid calls
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
+                    return { Success: false, ErrorMessage: 'watermark query timeout', Results: [] };
+                }
+                return { Success: true, Results: notesBefore };
+            }),
+        } as unknown as RunView);
+        await expect(
+            dreaming.RunCycle(
+                { AgentID: AGENT_ID, DryRun: false, PromptRunnerFactory: readyRunnerFactory },
+                user,
+                fingerprintProvider,
+            ),
+        ).rejects.toThrow(/watermark query timeout/i);
+        expect(promptCalls).not.toHaveBeenCalled();
+
+        // 4. R2-H3: Unpersistable 'Revise Concept' / 'Create Graph Edge' rejected by synthesizer parser
+        const { NormalizeDreamingSynthesizerCandidates } = await import('../learning/CanonDreamingCycleTypes');
+        const normalized = NormalizeDreamingSynthesizerCandidates(
+            {
+                candidates: [
+                    {
+                        proposalType: 'Revise Concept',
+                        title: 'Should be dropped',
+                        claim: 'Graph-only type',
+                        rationale: 'Not persistable without GraphID',
+                        problemKey: 'dream:drop-1',
+                        proposedPayload: {},
+                    },
+                    {
+                        proposalType: 'Create Note',
+                        title: 'Valid note proposal',
+                        claim: 'Persistable note claim',
+                        rationale: 'Backed by note pair',
+                        problemKey: 'dream:keep-1',
+                        proposedPayload: { note: 'Keep me' },
+                    },
+                ],
+            },
+            'sample-r2-h3',
+        );
+        expect(normalized).toHaveLength(1);
+        expect(normalized[0].ProposalType).toBe('Create Note');
+    });
+
+    it('Round 2 hardening (Astra H2/H4/H5/H7/M10, Opus H2/H3/H4/M1/M3/M4/M7): non-throwing Loaded=false, multi-cycle sample convergence, failed-run isolation, opaque keys, failed-prompt spend accounting, and malformed JSON resilience', async () => {
+        const { ResolveCanonContextConfig } = await import('../canon/CanonContextConfig');
+        const { NormalizeDreamingSynthesizerCandidates } = await import('../learning/CanonDreamingCycleTypes');
+
+        // 1. Astra H5 / Opus M3: non-throwing ApplicationSettingEngine.Config() with Loaded=false fails safe!
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValueOnce({
+            Loaded: false,
+            Config: vi.fn().mockResolvedValue(undefined),
+            GetSetting: vi.fn(() => 'true'),
+        } as unknown as ApplicationSettingEngine);
+        const nonThrowingOutageCfg = await ResolveCanonContextConfig(user, {
+            Entities: [],
+            EntityByName: () => ({ ID: 'ent-app-settings', Name: 'MJ: Application Settings' }),
+        } as unknown as IMetadataProvider);
+        expect(nonThrowingOutageCfg.DreamingEnabled).toBe(false);
+        expect(nonThrowingOutageCfg.MaxDreamCycleCostUSD).toBe(0);
+        expect(nonThrowingOutageCfg.HarnessRefinerEnabled).toBe(false);
+        expect(nonThrowingOutageCfg.GoverningPoliciesBeforeActionEnabled).toBe(false);
+
+        // 2. Astra H2 / Opus H3: BuildFailedRunClusters uses opaque hash keys (never leaks raw ErrorMessage)
+        //    and sanitizes control chars in summaries.
+        const rawErr = 'Confidential customer error\nwith\u0007control chars and secret-token-99';
+        const clusters = BuildFailedRunClusters([
+            { ID: 'run-f1', ErrorMessage: rawErr },
+            { ID: 'run-f2', ErrorMessage: rawErr },
+        ]);
+        expect(clusters).toHaveLength(1);
+        expect(clusters[0].Key).toMatch(/^failed-cluster:[0-9a-f]{16}$/);
+        expect(clusters[0].Key).not.toContain('secret-token-99');
+        expect(clusters[0].Summary).not.toContain('\u0007');
+
+        // 3. Astra H7 / Opus H2: 4 notes (6 pairs) under MaxSamples=3 converges across 2 cycles to NO_NEW_ACTIVITY
+        //    and queries notes/runs ordered by [__mj_CreatedAt] ASC, [ID] ASC with strict tenant clauses!
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD]: '1.0',
+        });
+        const fourNotes = [
+            { ID: 'n-c1', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months aging.' },
+            { ID: 'n-c2', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days humidity control.' },
+            { ID: 'n-c3', Type: 'Context', Status: 'Active', Note: 'ICF Roquefort caves stay at 9C.' },
+            { ID: 'n-c4', Type: 'Issue', Status: 'Active', Note: 'ICF Camembert wrap must remain breathable.' },
+        ];
+        const persistedSummaries: Array<{ Status: string; AgentSummary: string | null }> = [];
+        const capturedQueries: Array<{ EntityName: string; OrderBy?: string; ExtraFilter?: string }> = [];
+        const convergenceProvider = {
+            Entities: [],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            GetEntityObject: vi.fn(async () => {
+                const rec = {
+                    ID: `cyc-conv-${persistedSummaries.length + 1}`,
+                    Status: 'In-Progress',
+                    AgentSummary: null as string | null,
+                    LatestResult: null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (rec.Status === 'Complete' || rec.Status === 'Failed') {
+                            persistedSummaries.push({ Status: rec.Status, AgentSummary: rec.AgentSummary });
+                        }
+                        return true;
+                    }),
+                };
+                return rec;
+            }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string; OrderBy?: string; ExtraFilter?: string }) => {
+                capturedQueries.push({ EntityName: p.EntityName, OrderBy: p.OrderBy, ExtraFilter: p.ExtraFilter });
+                if (p.EntityName === 'MJ: AI Agent Learning Cycles') {
+                    return {
+                        Success: true,
+                        Results: [...persistedSummaries].reverse().map((s, idx) => ({
+                            ID: `cyc-prev-${idx}`,
+                            Status: s.Status,
+                            AgentSummary: s.AgentSummary,
+                            StartedAt: new Date(Date.now() - (idx + 1) * 60_000),
+                        })),
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent Notes') {
+                    return { Success: true, Results: fourNotes };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const dreaming = new CanonDreamingCycleService();
+        let synthExecutions = 0;
+        const convergenceRunnerFactory = () =>
+            ({
+                PreviewModelSelection: vi.fn(() => [
+                    { ModelID: PROPOSER_MODEL_ID, HasCredentials: true },
+                    { ModelID: JUDGE_MODEL_ID, HasCredentials: true },
+                ]),
+                ExecutePrompt: vi.fn(async () => {
+                    synthExecutions++;
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        modelInfo: { modelId: PROPOSER_MODEL_ID },
+                        promptRun: { ID: `pr-conv-${synthExecutions}`, ModelID: PROPOSER_MODEL_ID, TotalCost: 0.01 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+
+        // Cycle 1 processes first 3 of 6 pairs
+        const c1 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 3, DryRun: false, PromptRunnerFactory: convergenceRunnerFactory },
+            user,
+            convergenceProvider,
+        );
+        expect(c1.Executed).toBe(true);
+        expect(c1.SamplesProcessed).toBe(3);
+
+        // Verify deterministic oldest-first ordering + unscoped tenant filters on BOTH notes & failed runs
+        const noteQ = capturedQueries.find((q) => q.EntityName === 'MJ: AI Agent Notes');
+        const runQ = capturedQueries.find((q) => q.EntityName === 'MJ: AI Agent Runs');
+        expect(noteQ?.OrderBy).toBe('[__mj_CreatedAt] ASC, [ID] ASC');
+        expect(runQ?.OrderBy).toBe('[__mj_CreatedAt] ASC, [ID] ASC');
+        expect(runQ?.ExtraFilter).toContain('[UserID] IS NULL');
+
+        // Cycle 2 processes remaining 3 of 6 pairs (full coverage!)
+        const c2 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 3, DryRun: false, PromptRunnerFactory: convergenceRunnerFactory },
+            user,
+            convergenceProvider,
+        );
+        expect(c2.Executed).toBe(true);
+        expect(c2.SamplesProcessed).toBe(3);
+
+        // Cycle 3 skips at $0 with NO_NEW_ACTIVITY because all 6 pairs converged!
+        const callsBeforeC3 = synthExecutions;
+        const c3 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 3, DryRun: false, PromptRunnerFactory: convergenceRunnerFactory },
+            user,
+            convergenceProvider,
+        );
+        expect(c3.Executed).toBe(false);
+        expect(c3.SkippedCode).toBe('NO_NEW_ACTIVITY');
+        expect(synthExecutions).toBe(callsBeforeC3);
+
+        // 4. Astra H4 / Opus M1 & M7: Failed prompt run charges spend and stops fail-closed on unknown cost;
+        //    0 samples succeeded + partialFailureCount > 0 marks cycle row 'Failed'!
+        let unknownCostCalls = 0;
+        const unknownCostRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: false,
+                SkipFalsifier: true,
+                MaxCostUSD: 0.5,
+                Samples: [
+                    { Key: 's-u1', SamplerStrategy: 'Distant Note Pair', Summary: 'S1', Sources: [{ TrustTier: 'Verified Active' }] },
+                    { Key: 's-u2', SamplerStrategy: 'Distant Note Pair', Summary: 'S2', Sources: [{ TrustTier: 'Verified Active' }] },
+                ],
+                PromptRunnerFactory: () =>
+                    ({
+                        PreviewModelSelection: vi.fn(() => [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]),
+                        ExecutePrompt: vi.fn(async () => {
+                            unknownCostCalls++;
+                            return {
+                                success: false,
+                                errorMessage: 'Upstream provider timeout',
+                                promptRun: { ID: `pr-unk-${unknownCostCalls}`, ModelID: PROPOSER_MODEL_ID, Cost: null, TotalCost: null },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
+            },
+            user,
+            convergenceProvider,
+        );
+        expect(unknownCostCalls).toBe(1); // stopped immediately after first unknown-cost paid call!
+        expect(unknownCostRes.StoppedForUnknownCost).toBe(true);
+        expect(unknownCostRes.PartialFailureCount).toBe(1);
+        expect(persistedSummaries[persistedSummaries.length - 1]?.Status).toBe('Failed');
+
+        // 5. Astra M10 / Opus L7: Malformed non-string fields in LLM JSON never throw TypeError,
+        //    and model-supplied GraphID is ignored.
+        const malformed = NormalizeDreamingSynthesizerCandidates(
+            {
+                candidates: [
+                    {
+                        proposalType: 42,
+                        title: ['bad'],
+                        claim: { nested: true },
+                        rationale: null,
+                    },
+                    {
+                        proposalType: 'Create Note',
+                        title: 'Valid Note Title',
+                        claim: 'Valid Claim',
+                        rationale: 'Valid Rationale',
+                        problemKey: 'dream:safe-1',
+                        graphId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                        proposedPayload: { note: 'Safe note text', noteType: 'Context' },
+                    },
+                ],
+            },
+            'sample-malformed',
+        );
+        expect(malformed).toHaveLength(1);
+        expect(malformed[0].Title).toBe('Valid Note Title');
+        expect(malformed[0].GraphID).toBeNull();
+    });
+
+    it('Round 3 hardening (Astra H3/H5/H7/M1, Opus H1/H2/H3): 24+ notes converge past 25 cycles with 0 repeats, mid-run new note runs only new pairs, 48 notes page past MaxScanRows=40, FlushPendingSaves throw charges spend, missing settings fail safe, and D61 pre-check avoids falsifier & orphan notes', async () => {
+        const AGENT_ID = '92000000-0000-4000-8000-00000000a033';
+        const PROPOSER_MODEL_ID = '11111111-1111-4111-8111-111111111111';
+        const FALSIFIER_MODEL_ID = '22222222-2222-4222-8222-222222222222';
+        const user = { ID: '32000000-0000-4000-8000-00000000c001', Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'Owner', UserRoles: [{ Role: 'Administrator' }] } as unknown as UserInfo;
+
+        // 1. Astra R3-H5: Provider lacking 'MJ: Application Settings' entity metadata MUST fail safe (DreamingEnabled=false, MaxDreamCycleCostUSD=0)
+        const bareProvider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            Applications: [],
+        } as unknown as IMetadataProvider;
+        const failSafeCfg = await ResolveCanonContextConfig(user, bareProvider);
+        expect(failSafeCfg.DreamingEnabled).toBe(false);
+        expect(failSafeCfg.MaxDreamCycleCostUSD).toBe(0);
+
+        // Shared AIEngine setup for Dreaming tests
+        vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            Prompts: [
+                { ID: 'p-synth', Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, Status: 'Active' },
+                { ID: 'p-fals', Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME, Status: 'Active' },
+            ],
+            PromptModels: [
+                { PromptID: 'p-synth', ModelID: PROPOSER_MODEL_ID, Status: 'Active', Priority: 100 },
+                { PromptID: 'p-fals', ModelID: FALSIFIER_MODEL_ID, Status: 'Active', Priority: 100 },
+            ],
+            Models: [
+                { ID: PROPOSER_MODEL_ID, Name: 'Proposer-A', IsActive: true, AIModelTypeID: 'llm' },
+                { ID: FALSIFIER_MODEL_ID, Name: 'Falsifier-B', IsActive: true, AIModelTypeID: 'llm' },
+            ],
+            ModelTypes: [{ ID: 'llm', Name: 'LLM' }],
+        } as unknown as AIEngine);
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (k: string) => {
+                if (k === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled) return 'true';
+                if (k === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD) return '1.0';
+                return undefined;
+            },
+        } as unknown as ApplicationSettingEngine);
+
+        // Helper building a realistic in-memory Dreaming provider supporting keyset cursor pagination & cycle history
+        const makeDreamingEnv = (initialNoteCount: number) => {
+            const notes: Array<{
+                ID: string;
+                AgentID: string;
+                UserID: string | null;
+                CompanyID: string | null;
+                PrimaryScopeEntityID: string | null;
+                Type: string;
+                Status: string;
+                Note: string;
+                SourceConversationID: string | null;
+                __mj_CreatedAt: string;
+            }> = [];
+            for (let i = 1; i <= initialNoteCount; i++) {
+                const pad = String(i).padStart(4, '0');
+                notes.push({
+                    ID: `81000000-0000-4000-8000-00000000${pad}`,
+                    AgentID: AGENT_ID,
+                    UserID: null,
+                    CompanyID: null,
+                    PrimaryScopeEntityID: null,
+                    Type: i % 2 === 0 ? 'Preference' : 'Constraint',
+                    Status: 'Active',
+                    Note: `ICF cheese cave rule #${i}: age batch ${i} cleanly.`,
+                    SourceConversationID: `conv-${i}`,
+                    __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+                });
+            }
+            const cycles: Array<{ ID: string; Status: string; AgentSummary: string; StartedAt: string }> = [];
+            const createdPendingNotes: Array<Record<string, unknown>> = [];
+            const provider = {
+                Entities: [
+                    { Name: 'MJ: Application Settings', ID: 'e-app-settings' },
+                    { Name: 'MJ: AI Agent Learning Cycles', ID: 'e-cycles' },
+                    { Name: 'MJ: AI Agent Notes', ID: 'e-notes' },
+                ],
+                EntityByName: (name: string) =>
+                    ['MJ: Application Settings', 'MJ: AI Agent Learning Cycles', 'MJ: AI Agent Notes'].includes(name)
+                        ? { Name: name, ID: `id-${name}` }
+                        : undefined,
+                Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Notes') {
+                        const noteRow: Record<string, unknown> = { ID: `pending-note-${createdPendingNotes.length + 1}` };
+                        return Object.assign(noteRow, {
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                createdPendingNotes.push({ ...noteRow });
+                                return true;
+                            },
+                            LatestResult: { CompleteMessage: '' },
+                        });
+                    }
+                    const cycleRow: Record<string, unknown> = { ID: `cycle-${cycles.length + 1}` };
+                    return Object.assign(cycleRow, {
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            const existingIdx = cycles.findIndex((c) => c.ID === cycleRow.ID);
+                            const snap = {
+                                ID: String(cycleRow.ID),
+                                Status: String(cycleRow.Status ?? 'Running'),
+                                AgentSummary: String(cycleRow.AgentSummary ?? ''),
+                                StartedAt: new Date(Date.UTC(2026, 2, 1, 0, 0, cycles.length + 1)).toISOString(),
+                            };
+                            if (existingIdx >= 0) cycles[existingIdx] = snap;
+                            else cycles.push(snap);
+                            return true;
+                        },
+                        LatestResult: { CompleteMessage: '' },
+                    });
+                }),
+            } as unknown as IMetadataProvider;
+
+            const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+                    if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
+                        return {
+                            Success: true,
+                            Results: [...cycles].reverse().filter((c) => c.Status === 'Complete').slice(0, params.MaxRows ?? 25),
+                        };
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Notes') {
+                        let filtered = [...notes];
+                        const filter = params.ExtraFilter ?? '';
+                        const cursorMatch = filter.match(
+                            /\(\[__mj_CreatedAt\] > '([^']+)' OR \(\[__mj_CreatedAt\] = '([^']+)' AND \[ID\] > '([^']+)'\)\)/,
+                        );
+                        if (cursorMatch) {
+                            const cursorTs = cursorMatch[1];
+                            const cursorId = cursorMatch[3].toLowerCase();
+                            filtered = filtered.filter(
+                                (n) => n.__mj_CreatedAt > cursorTs || (n.__mj_CreatedAt === cursorTs && n.ID.toLowerCase() > cursorId),
+                            );
+                        }
+                        const maxRows = params.MaxRows ?? filtered.length;
+                        return { Success: true, Results: filtered.slice(0, maxRows) };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+
+            return { notes, cycles, createdPendingNotes, provider, runViewSpy };
+        };
+
+        const dreaming = new CanonDreamingCycleService();
+
+        // 2. Opus R3-H1 & Astra R3-H7: 24 unchanged notes (276 pairs) across 29+ cycles converges to
+        //    NO_NEW_ACTIVITY with ZERO repeated sample pairs!
+        const env24 = makeDreamingEnv(24);
+        const seenSamplePrompts24 = new Set<string>();
+        let repeatCount24 = 0;
+        const synthOnlyFactory = (seenSet: Set<string>, onRepeat: () => void) => () =>
+            ({
+                PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ),
+                ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                    const summary = String((p.data as Record<string, unknown>)?.SampleSummary ?? '');
+                    if (seenSet.has(summary)) onRepeat();
+                    seenSet.add(summary);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-24-${seenSet.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.001, TotalCost: 0.001 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+
+        let executedCycles24 = 0;
+        let converged24 = false;
+        for (let night = 0; night < 32; night++) {
+            const res = await dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    MaxSamples: 10,
+                    MaxSampleScanRows: 40,
+                    MaxCostUSD: 1.0,
+                    PromptRunnerFactory: synthOnlyFactory(seenSamplePrompts24, () => {
+                        repeatCount24++;
+                    }),
+                },
+                user,
+                env24.provider,
+            );
+            if (!res.Executed) {
+                expect(res.SkippedCode).toBe('NO_NEW_ACTIVITY');
+                converged24 = true;
+                break;
+            }
+            executedCycles24++;
+        }
+        expect(converged24).toBe(true);
+        expect(executedCycles24).toBe(28); // ceil(276 / 10) = 28 cycles!
+        expect(seenSamplePrompts24.size).toBe(276);
+        expect(repeatCount24).toBe(0);
+        env24.runViewSpy.mockRestore();
+
+        // 3. Opus R3-H1 (incremental new note): 10 notes converge in 5 cycles (45 pairs); adding 1 new
+        //    note (#11) ONLY processes the 10 new pairs involving note #11 — 0 repeated old pairs!
+        const env10 = makeDreamingEnv(10);
+        const seen10 = new Set<string>();
+        let repeats10 = 0;
+        const factory10 = synthOnlyFactory(seen10, () => {
+            repeats10++;
+        });
+        for (let c = 0; c < 6; c++) {
+            await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory10 },
+                user,
+                env10.provider,
+            );
+        }
+        expect(seen10.size).toBe(45);
+        expect(repeats10).toBe(0);
+        env10.notes.push({
+            ID: '81000000-0000-4000-8000-000000000011',
+            AgentID: AGENT_ID,
+            UserID: null,
+            CompanyID: null,
+            PrimaryScopeEntityID: null,
+            Type: 'Preference',
+            Status: 'Active',
+            Note: 'ICF cheese cave rule #11: brand new Camembert rule.',
+            SourceConversationID: 'conv-11',
+            __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 11)).toISOString(),
+        });
+        const afterNewNote = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 20, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory10 },
+            user,
+            env10.provider,
+        );
+        expect(afterNewNote.Executed).toBe(true);
+        expect(afterNewNote.SamplesProcessed).toBe(10); // ONLY the 10 pairs involving note #11!
+        expect(repeats10).toBe(0);
+        env10.runViewSpy.mockRestore();
+
+        // 4. Opus R3-H2 & Astra R3-M1: 12 notes with MaxSampleScanRows=8 advances keyset cursor past row 8
+        //    so notes 9..12 are reached instead of being permanently starved!
+        const envKeyset = makeDreamingEnv(12);
+        const seenKeyset = new Set<string>();
+        let sawNoteBeyondWindow = false;
+        const keysetFactory = () =>
+            ({
+                PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ),
+                ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                    const summary = String((p.data as Record<string, unknown>)?.SampleSummary ?? '');
+                    if (summary.includes('rule #9') || summary.includes('rule #10') || summary.includes('rule #11') || summary.includes('rule #12')) {
+                        sawNoteBeyondWindow = true;
+                    }
+                    seenKeyset.add(summary);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-ks-${seenKeyset.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.001, TotalCost: 0.001 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+        // First 3 cycles finish window 1 (8 notes -> 28 pairs at 10/cycle); cycle 4 advances keyset cursor to notes 9..12!
+        for (let c = 0; c < 5; c++) {
+            await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 8, MaxCostUSD: 1.0, PromptRunnerFactory: keysetFactory },
+                user,
+                envKeyset.provider,
+            );
+        }
+        expect(sawNoteBeyondWindow).toBe(true);
+        envKeyset.runViewSpy.mockRestore();
+
+        // 5. Astra R3-H3: FlushPendingSaves() throwing AFTER a $0.80 prompt run still charges $0.80
+        //    and stops at the $1.00 cap instead of executing unlimited extra calls!
+        const envFlush = makeDreamingEnv(0);
+        let flushSpendCalls = 0;
+        const flushRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                MaxCostUSD: 1.0,
+                SkipFalsifier: true,
+                Samples: [
+                    { Key: 'f1', SamplerStrategy: 'Distant Note Pair', Summary: 'F1', Sources: [{ TrustTier: 'Verified Active' }] },
+                    { Key: 'f2', SamplerStrategy: 'Distant Note Pair', Summary: 'F2', Sources: [{ TrustTier: 'Verified Active' }] },
+                    { Key: 'f3', SamplerStrategy: 'Distant Note Pair', Summary: 'F3', Sources: [{ TrustTier: 'Verified Active' }] },
+                ],
+                PromptRunnerFactory: () =>
+                    ({
+                        PreviewModelSelection: vi.fn(() => [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]),
+                        ExecutePrompt: vi.fn(async () => {
+                            flushSpendCalls++;
+                            return {
+                                success: true,
+                                result: { candidates: [] },
+                                promptRun: { ID: `pr-flush-${flushSpendCalls}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.8, TotalCost: 0.8 },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => {
+                            throw new Error('Simulated DB flush timeout');
+                        }),
+                    }) as unknown as AIPromptRunner,
+            },
+            user,
+            envFlush.provider,
+        );
+        expect(flushSpendCalls).toBe(2); // $0.80 -> under $1.00 -> $1.60 >= $1.00 -> STOPPED before 3rd call!
+        expect(flushRes.TotalCostUSD).toBeCloseTo(1.6, 5);
+        expect(flushRes.StoppedAtCostCap).toBe(true);
+        envFlush.runViewSpy.mockRestore();
+
+        // 6. Opus R3-H3: D61 note-source pre-check skips uncorroborated single-user/system note pairs
+        //    BEFORE paying the falsifier AND creates ZERO orphan Pending notes!
+        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+        const envD61 = makeDreamingEnv(2);
+        const d61Note1Id = envD61.notes[0].ID;
+        const d61Note2Id = envD61.notes[1].ID;
+        const origEntityByName = envD61.provider.EntityByName;
+        const d61Provider = {
+            ...envD61.provider,
+            EntityByName: (name: string) =>
+                name === 'MJ: AI Agent Learning Cycle Proposals'
+                    ? { Name: name, ID: 'id-proposals' }
+                    : origEntityByName.call(envD61.provider, name),
+        } as unknown as IMetadataProvider;
+        let falsifierCallsD61 = 0;
+        const d61Res = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                MaxCostUSD: 1.0,
+                Samples: [
+                    {
+                        Key: 'd61-single-author',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'Two system-authored notes',
+                        Sources: [
+                            { Kind: 'Note', NoteID: d61Note1Id, TrustTier: 'Provisional User', AuthorUserID: null },
+                            { Kind: 'Note', NoteID: d61Note2Id, TrustTier: 'Provisional User', AuthorUserID: null },
+                        ],
+                    },
+                ],
+                PromptRunnerFactory: () =>
+                    ({
+                        PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                            p.ID === 'p-synth'
+                                ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                                : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                        ),
+                        ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                            if (p.prompt.ID === 'p-fals') {
+                                falsifierCallsD61++;
+                                return {
+                                    success: true,
+                                    result: { verdict: 'Pass', critique: 'ok', gateProbability: 0.9 },
+                                    promptRun: { ID: 'pr-d61-fals', ModelID: FALSIFIER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                                };
+                            }
+                            return {
+                                success: true,
+                                result: {
+                                    candidates: [
+                                        {
+                                            proposalType: 'Create Note',
+                                            title: 'Uncorroborated note',
+                                            claim: 'System notes without 2 human authors',
+                                            rationale: 'Test D61 pre-check',
+                                            problemKey: 'dream:d61-precheck',
+                                            proposedPayload: { note: 'Should not create orphan pending note', type: 'Context' },
+                                        },
+                                    ],
+                                },
+                                promptRun: { ID: 'pr-d61-synth', ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
+            },
+            user,
+            d61Provider,
+        );
+        expect(falsifierCallsD61).toBe(0); // Falsifier NEVER billed!
+        expect(d61Res.ProposalsFilteredOut).toBe(1);
+        expect(d61Res.ProposalsGenerated).toBe(0);
+        expect(envD61.createdPendingNotes).toHaveLength(0); // ZERO orphan Pending notes!
+        envD61.runViewSpy.mockRestore();
+        sysUserSpy.mockRestore();
     });
 });

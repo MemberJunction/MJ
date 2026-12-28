@@ -9,12 +9,14 @@
 import {
     CompositeKey,
     LogError,
+    RunView,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
 import {
     AssertProposalTargetsNotRetracted,
     GraphEngine,
+    IsCanonGraph,
     IsUserProposerOfProposal,
     PROPOSAL_LEDGER_ENTITY,
     ResolveAuthoritativeProposalTargetGraphIDs,
@@ -27,8 +29,13 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { CleanAndParseJSON, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { CanonContextResolver } from './CanonContextResolver';
+import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
 import { IsOwnerOrSystemUser } from './CanonGovernanceRequestHelpers';
 import { EscapeUntrustedReviewPromptText } from './CanonProposalAIReviewer';
+import {
+    ExtractLearningPromptRunCostUSD,
+    LearningPromptExecutionError,
+} from '../learning/CanonLearningPromptUtils';
 import {
     LoadPastDecisionReplayTrials,
     type LoadPastDecisionReplayTrialsResult,
@@ -287,6 +294,7 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
     }
 
     public async ProduceAnswer(input: CanonReplayResponderInput): Promise<CanonReplayResponderOutput> {
+        AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayResponder');
         const resolver = this.options.Resolver ?? new CanonContextResolver();
         const provider = this.options.Provider ?? input.ContextUser?.OwningProvider;
         const resolved = await resolver.Resolve({
@@ -323,6 +331,7 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
 
         let lastError = 'empty response';
         for (const candidate of Candidates) {
+            AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayResponder');
             const promptParams = new AIPromptParams();
             promptParams.prompt = Prompt;
             promptParams.contextUser = input.ContextUser;
@@ -330,16 +339,41 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
                 ? { modelId: candidate.ModelID, vendorId: candidate.VendorID }
                 : { modelId: candidate.ModelID };
             promptParams.data = promptData;
+            if (input.AbortSignal) {
+                promptParams.cancellationToken = input.AbortSignal;
+            }
 
             const runner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
-            const res = await runner.ExecutePrompt(promptParams);
+            let res: AIPromptRunResult<unknown>;
+            try {
+                res = await runner.ExecutePrompt(promptParams);
+            } catch (execErr: unknown) {
+                if (input.AbortSignal?.aborted || execErr instanceof CanonGovernanceError) {
+                    throw execErr;
+                }
+                const detail = execErr instanceof Error ? execErr.message : String(execErr);
+                throw new LearningPromptExecutionError(
+                    `ManagedPromptCanonReplayResponder: prompt execution threw (${detail}).`,
+                    { CostUSD: null, ModelID: candidate.ModelID },
+                );
+            }
+            const callCostUSD = ExtractLearningPromptRunCostUSD(res.promptRun);
+            AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayResponder');
             if (!res.success || !res.rawResult?.trim()) {
                 lastError = res.errorMessage ?? 'empty response';
                 LogError(
                     `ManagedPromptCanonReplayResponder: candidate ModelID '${candidate.ModelID}' failed (${lastError}).`,
                 );
                 if (didAttemptConsumePaidCall(res)) {
-                    break;
+                    throw new LearningPromptExecutionError(
+                        `ManagedPromptCanonReplayResponder: prompt execution failed (${lastError}).`,
+                        {
+                            PromptRun: res.promptRun,
+                            PromptRunID: res.promptRun?.ID ?? null,
+                            CostUSD: callCostUSD,
+                            ModelID: res.promptRun?.ModelID ?? candidate.ModelID,
+                        },
+                    );
                 }
                 continue;
             }
@@ -349,6 +383,7 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
                 ModelID: executed.ModelID,
                 Vendor: executed.VendorName,
                 PromptRunID: res.promptRun?.ID ?? null,
+                CostUSD: callCostUSD,
             };
         }
         throw new Error(`ManagedPromptCanonReplayResponder: prompt execution failed (${lastError}).`);
@@ -384,6 +419,7 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
     }
 
     public async JudgePair(input: CanonReplayJudgeInput): Promise<CanonReplayJudgeOutput> {
+        AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayJudge');
         const mergedExcluded = Array.from(
             new Set(
                 [...(this.options.ExcludedVendors ?? []), ...(input.ExcludedVendors ?? [])]
@@ -418,6 +454,7 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
         let lastError = 'unknown error';
         let exclusionViolationError: string | null = null;
         for (const candidate of Candidates) {
+            AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayJudge');
             const promptParams = new AIPromptParams();
             promptParams.prompt = Prompt;
             promptParams.contextUser = input.ContextUser;
@@ -425,9 +462,26 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
                 ? { modelId: candidate.ModelID, vendorId: candidate.VendorID }
                 : { modelId: candidate.ModelID };
             promptParams.data = promptData;
+            if (input.AbortSignal) {
+                promptParams.cancellationToken = input.AbortSignal;
+            }
 
             const runner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
-            const attempt = await runner.ExecutePrompt<ParsedReplayJudgePayload>(promptParams);
+            let attempt: AIPromptRunResult<ParsedReplayJudgePayload>;
+            try {
+                attempt = await runner.ExecutePrompt<ParsedReplayJudgePayload>(promptParams);
+            } catch (execErr: unknown) {
+                if (input.AbortSignal?.aborted || execErr instanceof CanonGovernanceError) {
+                    throw execErr;
+                }
+                const detail = execErr instanceof Error ? execErr.message : String(execErr);
+                throw new LearningPromptExecutionError(
+                    `ManagedPromptCanonReplayJudge: judge execution threw (${detail}).`,
+                    { CostUSD: null, ModelID: candidate.ModelID },
+                );
+            }
+            const attemptCostUSD = ExtractLearningPromptRunCostUSD(attempt.promptRun);
+            AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonReplayJudge');
             if (attempt.success) {
                 const attemptExecuted = resolveActualExecutedModelAndVendor(attempt, 'ManagedPromptCanonReplayJudge');
                 if (excludedNorm.has(normalizeVendor(attemptExecuted.VendorName))) {
@@ -443,7 +497,15 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
             lastError = attempt.errorMessage ?? 'unknown error';
             LogError(`ManagedPromptCanonReplayJudge: candidate ModelID '${candidate.ModelID}' failed (${lastError}).`);
             if (didAttemptConsumePaidCall(attempt)) {
-                break;
+                throw new LearningPromptExecutionError(
+                    `ManagedPromptCanonReplayJudge: judge execution failed (${lastError}).`,
+                    {
+                        PromptRun: attempt.promptRun,
+                        PromptRunID: attempt.promptRun?.ID ?? null,
+                        CostUSD: attemptCostUSD,
+                        ModelID: attempt.promptRun?.ModelID ?? candidate.ModelID,
+                    },
+                );
             }
         }
         if (!res || !executed) {
@@ -453,6 +515,7 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
             throw new Error(`ManagedPromptCanonReplayJudge: judge execution failed (${lastError}).`);
         }
 
+        const judgeCostUSD = ExtractLearningPromptRunCostUSD(res.promptRun);
         const parsed: ParsedReplayJudgePayload | null =
             res.result && typeof res.result === 'object'
                 ? res.result
@@ -462,8 +525,14 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
         if (rawWinner === 'A' || rawWinner === 'B' || rawWinner === 'Tie') {
             winner = rawWinner;
         } else {
-            throw new Error(
+            throw new LearningPromptExecutionError(
                 `ManagedPromptCanonReplayJudge: invalid winner '${rawWinner}' in judge response (expected 'A', 'B', or 'Tie').`,
+                {
+                    PromptRun: res.promptRun,
+                    PromptRunID: res.promptRun?.ID ?? null,
+                    CostUSD: judgeCostUSD,
+                    ModelID: executed.ModelID,
+                },
             );
         }
         return {
@@ -472,6 +541,7 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
             JudgeModelID: executed.ModelID,
             JudgeVendor: executed.VendorName,
             PromptRunID: res.promptRun?.ID ?? null,
+            CostUSD: judgeCostUSD,
         };
     }
 }
@@ -482,12 +552,16 @@ export interface RunCanonProposalReplayVerificationParams {
     /** Optional expected graph ID; when supplied, MUST match the proposal's authoritative target graph (Finding 1186). */
     readonly GraphID?: string;
     readonly MaxTrials?: number;
+    /** Optional USD budget cap enforced across counterfactual replay calls (Opus R3-M5 / Canon A2). */
+    readonly MaxCostUSD?: number;
     readonly AgentRunIDs?: readonly string[];
     readonly IncludeOtherUsersRuns?: boolean;
     readonly Responder?: ICanonReplayResponder;
     readonly Judge?: ICanonReplayJudge;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
+    /** Optional cooperative cancellation signal checked before loading trials and running replay. */
+    readonly AbortSignal?: AbortSignal;
 }
 
 /** Result returned by {@link RunCanonProposalReplayVerification}. */
@@ -498,6 +572,12 @@ export interface RunCanonProposalReplayVerificationResult {
     readonly GraphName: string;
     readonly LoaderSummary: LoadPastDecisionReplayTrialsResult;
     readonly VerificationResult: VerifyProposalByReplayResult | null;
+    /** Total USD spend incurred during replay verification (0 when skipped). */
+    readonly TotalCostUSD?: number;
+    /** True when replay stopped or skipped because `MaxCostUSD` was exhausted or `<= 0`. */
+    readonly StoppedAtCostCap?: boolean;
+    /** True when replay stopped fail-closed due to unknown model cost (Canon A2). */
+    readonly StoppedForUnknownCost?: boolean;
 }
 
 const ELIGIBLE_REPLAY_PROPOSAL_STATUSES = new Set<MJAIAgentLearningCycleProposalEntity['Status']>([
@@ -517,10 +597,14 @@ async function loadAndAuthorizeProposalForReplay(
         params.ContextUser,
     );
     if (!(await proposal.InnerLoad(CompositeKey.FromID(params.ProposalID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        throw new Error(`RunCanonProposalReplayVerification: proposal '${params.ProposalID}' not found.`);
+        throw new CanonGovernanceError(
+            'NOT_FOUND',
+            `RunCanonProposalReplayVerification: proposal '${params.ProposalID}' not found.`,
+        );
     }
     if (!ELIGIBLE_REPLAY_PROPOSAL_STATUSES.has(proposal.Status)) {
-        throw new Error(
+        throw new CanonGovernanceError(
+            'INVALID_PROPOSAL_STATE',
             `RunCanonProposalReplayVerification: proposal '${proposal.ID}' has status '${proposal.Status}' and cannot be replayed (only Draft or Awaiting Approval proposals are eligible; Finding 1186).`,
         );
     }
@@ -528,7 +612,8 @@ async function loadAndAuthorizeProposalForReplay(
     // Decision A64 / Finding 1194: proposer cannot stamp replay evidence on their own proposal
     // (covers both relational proposal.UserID and ProposedPayload.proposedByUserId via shared helper).
     if (IsUserProposerOfProposal(proposal, params.ContextUser.ID)) {
-        throw new Error(
+        throw new CanonGovernanceError(
+            'PROPOSER_SELF_REPLAY',
             `RunCanonProposalReplayVerification: caller '${params.ContextUser.ID}' is the proposer of '${proposal.ID}' and cannot stamp replay verification evidence on their own proposal (Decision A64 / Finding 1194).`,
         );
     }
@@ -543,13 +628,15 @@ async function loadAndAuthorizeProposalForReplay(
         params.Provider,
     );
     if (targetGraphs.GraphIDs.length !== 1) {
-        throw new Error(
+        throw new CanonGovernanceError(
+            'OUT_OF_SCOPE',
             `RunCanonProposalReplayVerification: proposal '${proposal.ID}' must resolve to exactly one authoritative graph (resolved ${targetGraphs.GraphIDs.length}; Finding 1186).`,
         );
     }
     const derivedGraphId = targetGraphs.GraphIDs[0];
     if (params.GraphID && !UUIDsEqual(params.GraphID, derivedGraphId)) {
-        throw new Error(
+        throw new CanonGovernanceError(
+            'OUT_OF_SCOPE',
             `RunCanonProposalReplayVerification: requested GraphID '${params.GraphID}' does not match proposal '${proposal.ID}' authoritative graph '${derivedGraphId}' (Finding 1186).`,
         );
     }
@@ -559,7 +646,8 @@ async function loadAndAuthorizeProposalForReplay(
         IsOwnerOrSystemUser(params.ContextUser) ||
         (await GraphEngine.Instance.CanUserApproveGraph(params.ContextUser, derivedGraphId, params.Provider));
     if (!canApprove) {
-        throw new Error(
+        throw new CanonGovernanceError(
+            'ACCESS_DENIED',
             `RunCanonProposalReplayVerification: caller lacks Approve permission on graph '${derivedGraphId}' to stamp replay verification evidence (Decision A64).`,
         );
     }
@@ -567,14 +655,61 @@ async function loadAndAuthorizeProposalForReplay(
     // Findings 1186 & 1195: refuse proposals whose target concept(s) or edge(s) (relational OR payload) are retracted
     await AssertProposalTargetsNotRetracted(proposal, parsedPayload, params.ContextUser, params.Provider);
 
-    // Finding 1186: fail closed if the authoritative graph cannot be loaded or is inactive
+    // Finding 1186 & Astra M5: fail closed if the authoritative graph cannot be loaded, is inactive, or is non-Canon
     const graph = await params.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', params.ContextUser);
     if (!(await graph.InnerLoad(CompositeKey.FromID(derivedGraphId))) || graph.Status !== 'Active' || !graph.Name?.trim()) { // first-pk-ok: MJ: Graphs single PK ID
         throw new Error(
             `RunCanonProposalReplayVerification: authoritative graph '${derivedGraphId}' could not be loaded or is not Active (Finding 1186).`,
         );
     }
+    let graphTypes = GraphEngine.Instance.GraphTypes ?? [];
+    if (graphTypes.length === 0 && params.Provider.EntityByName?.('MJ: Graph Types')) {
+        const gtRes = await RunView.FromMetadataProvider(params.Provider).RunView<{ ID: string; IsCanon?: boolean }>(
+            {
+                EntityName: 'MJ: Graph Types',
+                Fields: ['ID', 'IsCanon'],
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            params.ContextUser,
+        );
+        if (!gtRes.Success) {
+            throw new CanonGovernanceError(
+                'OUT_OF_SCOPE',
+                `RunCanonProposalReplayVerification: failed verifying Canon graph type for '${graph.Name.trim()}': ${gtRes.ErrorMessage ?? 'unknown error'} (Astra R3-M5).`,
+            );
+        }
+        graphTypes = (gtRes.Results ?? []) as typeof graphTypes;
+    }
+    if (graphTypes.length > 0) {
+        const canonTypeIds = new UUIDSet(graphTypes.filter((gt) => gt.IsCanon).map((gt) => gt.ID));
+        if (!IsCanonGraph(graph, canonTypeIds)) {
+            throw new CanonGovernanceError(
+                'OUT_OF_SCOPE',
+                `RunCanonProposalReplayVerification: authoritative graph '${graph.Name.trim()}' is not a Canon graph (Astra M5).`,
+            );
+        }
+    } else if (params.Provider.EntityByName?.('MJ: Graph Types')) {
+        throw new CanonGovernanceError(
+            'OUT_OF_SCOPE',
+            `RunCanonProposalReplayVerification: cannot verify Canon graph type for '${graph.Name.trim()}' because MJ: Graph Types metadata returned zero rows (Astra R3-M5).`,
+        );
+    }
     return { Proposal: proposal, GraphID: derivedGraphId, GraphName: graph.Name.trim() };
+}
+
+/**
+ * Pre-validates that a proposal exists, is in an eligible replay status (`Draft` / `Awaiting Approval`),
+ * is not self-proposed, resolves to a single authorized active graph, and has no retracted targets.
+ * Used by callers that also reset another proposal so invalid replay inputs fail before any DB write.
+ */
+export async function ValidateProposalEligibleForReplay(
+    params: Pick<RunCanonProposalReplayVerificationParams, 'ProposalID' | 'GraphID' | 'ContextUser' | 'Provider' | 'AbortSignal'>,
+): Promise<{ readonly GraphID: string; readonly GraphName: string }> {
+    AssertCanonOperationNotAborted(params.AbortSignal, 'ValidateProposalEligibleForReplay');
+    const validated = await loadAndAuthorizeProposalForReplay(params);
+    return { GraphID: validated.GraphID, GraphName: validated.GraphName };
 }
 
 /**
@@ -585,8 +720,37 @@ async function loadAndAuthorizeProposalForReplay(
 export async function RunCanonProposalReplayVerification(
     params: RunCanonProposalReplayVerificationParams,
 ): Promise<RunCanonProposalReplayVerificationResult> {
+    AssertCanonOperationNotAborted(params.AbortSignal, 'RunCanonProposalReplayVerification');
     const { Proposal: proposal, GraphID: graphId, GraphName: graphName } =
         await loadAndAuthorizeProposalForReplay(params);
+    AssertCanonOperationNotAborted(params.AbortSignal, 'RunCanonProposalReplayVerification');
+
+    // Opus R3-M5: Skip replay cleanly at $0 when effective budget cap is <= 0.
+    if (params.MaxCostUSD !== undefined && params.MaxCostUSD <= 0) {
+        return {
+            Skipped: true,
+            SkipReason: 'Counterfactual replay skipped: effective MaxCostUSD is 0 ($0 cost cap).',
+            GraphID: graphId,
+            GraphName: graphName,
+            LoaderSummary: {
+                Trials: [],
+                CapHit: false,
+                CapReason: null,
+                SettingsClamped: false,
+                MaxTrialsApplied: 0,
+                ScanLimitApplied: 0,
+                MaxTurnsPerConversationApplied: 0,
+                ScannedContextItemsCount: 0,
+                SkippedMissingQuestionCount: 0,
+                SkippedConversationTurnCapCount: 0,
+                SkippedUnauthorizedOrOtherGraphCount: 0,
+            },
+            VerificationResult: null,
+            TotalCostUSD: 0,
+            StoppedAtCostCap: true,
+            StoppedForUnknownCost: false,
+        };
+    }
 
     const loaderSummary = await LoadPastDecisionReplayTrials({
         GraphID: graphId,
@@ -604,6 +768,9 @@ export async function RunCanonProposalReplayVerification(
             GraphName: graphName,
             LoaderSummary: loaderSummary,
             VerificationResult: null,
+            TotalCostUSD: 0,
+            StoppedAtCostCap: false,
+            StoppedForUnknownCost: false,
         };
     }
 
@@ -635,7 +802,10 @@ export async function RunCanonProposalReplayVerification(
         Judge: judge,
         ProposingModelVendor: proposingModelVendor,
         MaxTrials: loaderSummary.MaxTrialsApplied,
+        MaxCostUSD: params.MaxCostUSD,
+        AbortSignal: params.AbortSignal,
         ReloadAndVerifyBeforeSave: async (targetProposal) => {
+            AssertCanonOperationNotAborted(params.AbortSignal, 'RunCanonProposalReplayVerification');
             // Findings 1199 & 1202: reload fresh DB row right before stamping so concurrent status
             // changes are caught and concurrent AI reviewer fields are preserved (never clobbered).
             const latest = await params.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
@@ -656,6 +826,24 @@ export async function RunCanonProposalReplayVerification(
         },
         ContextUser: params.ContextUser,
     });
+    const totalCostUSD = verificationResult.TotalCostUSD ?? 0;
+    const stoppedAtCostCap = verificationResult.StoppedAtCostCap === true;
+    const stoppedForUnknownCost = verificationResult.StoppedForUnknownCost === true;
+    if (verificationResult.ReplayTrialsCount === 0) {
+        return {
+            Skipped: true,
+            SkipReason: stoppedForUnknownCost
+                ? 'Counterfactual replay halted fail-closed due to unknown model cost (Canon A2).'
+                : 'Counterfactual replay halted before completing a trial because MaxCostUSD was reached.',
+            GraphID: graphId,
+            GraphName: graphName,
+            LoaderSummary: loaderSummary,
+            VerificationResult: null,
+            TotalCostUSD: totalCostUSD,
+            StoppedAtCostCap: stoppedAtCostCap,
+            StoppedForUnknownCost: stoppedForUnknownCost,
+        };
+    }
     return {
         Skipped: false,
         SkipReason: null,
@@ -663,5 +851,8 @@ export async function RunCanonProposalReplayVerification(
         GraphName: graphName,
         LoaderSummary: loaderSummary,
         VerificationResult: verificationResult,
+        TotalCostUSD: totalCostUSD,
+        StoppedAtCostCap: stoppedAtCostCap,
+        StoppedForUnknownCost: stoppedForUnknownCost,
     };
 }

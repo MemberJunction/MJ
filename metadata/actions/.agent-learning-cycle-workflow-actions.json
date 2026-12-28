@@ -1,0 +1,3755 @@
+[
+  {
+    "fields": {
+      "Name": "Agent Learning: Sync Agent Memory",
+      "Description": "Step 0 of the Agent Learning Canon Cycle Workflow: coordinates idempotent Memory Manager extraction and consolidation ahead of Dreaming while respecting cooldown windows, in-flight run detection, canonical note protection, and DryRun write suppression.",
+      "DriverClass": "Agent Learning: Sync Agent Memory",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-memory",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, skips memory extraction and consolidation so no durable writes occur.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "3379B149-9018-4202-9901-772006C938B0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunMemoryConsolidation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default on non-dry-run, non-replay-only cycles), runs idempotent Memory Manager sync.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB6EDA5B-3C68-40D1-A7D1-D2602077106A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySyncCooldownMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum minutes since the last completed Memory Manager run before triggering a fresh sync (default 10).",
+            "IsRequired": false,
+            "DefaultValue": "10"
+          },
+          "primaryKey": {
+            "ID": "A9A2EB2E-2478-40B1-9A59-023937D67252"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySyncWaitMaxMs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum milliseconds to wait for an external in-flight Memory Manager run to complete before advancing to Dreaming (default 30000; 0 disables waiting).",
+            "IsRequired": false,
+            "DefaultValue": "30000"
+          },
+          "primaryKey": {
+            "ID": "288B1F8C-BB05-407B-AB5C-44D4C34E9F7C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID checked for cross-user authorization.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "498B1EDE-D5F6-4246-B316-54BABFCFF735"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID checked for cross-user authorization.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9F56FD30-6385-4028-802C-4F28002D6EAD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating Step 0 completed or skipped cleanly.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D9724ADB-6E19-4426-9DCD-7E4A40301D47"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 0 halted on a hard auth or cancellation block.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2FF18554-9517-4F8E-AA66-586D5EB5AA29"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Memory Manager sync hit a recoverable runtime error.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3BA511AC-4267-47BE-BAAB-FC960469331B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Memory Manager executed during this cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2093D9A8-3692-494B-B757-C99DC626319C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Memory Manager sync was skipped by DryRun, flag, cooldown, in-flight run, or fresh-install $0 guard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6E3626ED-9F3E-4EEF-AC5C-E1A6D75261B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryManagerRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "MJ: AI Agent Runs ID produced by Memory Manager, if executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2DB7B694-5C5A-48D9-8C8C-C4B268E77EB7"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Memory Manager synchronization completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "7C8DEBEB-E90B-4D35-BAC5-12F5CB8D228F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Memory synchronization skipped cleanly ($0 idempotent or DryRun no-op)."
+          },
+          "primaryKey": {
+            "ID": "64FD1457-7CC6-4F23-87D5-5A607A6F9FAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "E75EC2F6-E7A4-42AA-B42E-8424153EA91F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks Create permission on MJ: AI Agent Notes or cross-user privilege."
+          },
+          "primaryKey": {
+            "ID": "A129E0F9-BE4E-4928-93E1-744222B475DE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CONFIGURATION",
+            "IsSuccess": false,
+            "Description": "MemorySyncCooldownMinutes or MemorySyncWaitMaxMs was not a valid finite number."
+          },
+          "primaryKey": {
+            "ID": "2A5AB1B8-3927-49ED-B982-53BC5E121B47"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Memory synchronization stage cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "46C245C1-2114-4565-B121-FC53897B4600"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Recoverable runtime error during Memory Manager synchronization."
+          },
+          "primaryKey": {
+            "ID": "CB0DAB51-4B65-4A41-880F-A7586A2ACBFA"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "579F68A6-CB19-40A9-B405-F4DB7E6C463C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Learning: Run Dreaming Stage",
+      "Description": "Step 1 of the Agent Learning Canon Cycle Workflow: enforces caller create permissions, cross-user scope, canon.learning.dreamingEnabled (smart ON with $0 no-op guards), D33 proposer/falsifier separation, and hard USD cost caps via CanonDreamingCycleService, holding full candidate outcomes strictly in server memory.",
+      "DriverClass": "Agent Learning: Run Dreaming Stage",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-cloud-moon",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunDreaming",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When false, skips dreaming cleanly while enforcing cross-user authorization. Defaults to true when AgentID/AgentName is supplied or on Scheduled runs (auto-discovering active memory-enabled agents under a single shared canon.learning.maxDreamCycleCostUSD cap).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FBC943EB-A6A9-4712-867A-87796B7F84F9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents UUID for the dreaming cycle (may alternatively pass AgentName).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "95A63940-E30C-4388-B51D-07D1FA72A9EE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents name when AgentID is omitted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8421F548-5DCA-46C3-9691-6F8852611ADB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional CompanyID scoping the dreaming cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ABF66736-4A0F-46C1-978E-8CF6E9E9ADE1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID scoping private agent notes (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E8C374DE-1A1B-41E2-93E1-A6AD680C5001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D1C58043-9B7D-4D52-BBF7-A5B97AF7C54F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name applied to dreaming managed prompts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C0175E8-E1BE-436B-BBF4-D296EBF074D1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposerModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit synthesizer model ID override.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C23750D6-9CF0-42F6-9F10-51556DD9F5F3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FalsifierModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit cold-falsifier model ID override (must differ from ProposerModelID per D33).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "29B5F147-6DD2-4622-B0AE-69A834BB9553"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter USD cost cap bounded by canon.learning.maxDreamCycleCostUSD.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "20F4806D-4C30-4C8D-8E2D-D69EB6E5361E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinGateProbability",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional minimum calibrated cold-falsifier gate probability in [0, 1].",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DEA6E563-7E2B-4346-9B50-ED650D84BD64"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSamples",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum juxtaposition samples processed per cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DE2F4F38-3726-46B5-BB01-0F0504D5967C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSampleScanRows",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter cap on scanned rows per source bounded by canon.learning.maxDreamSampleScanRows.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "25BA3FCB-2CDB-4994-9CAA-DA8F34E5BC06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, evaluates dreaming samples without persisting cycle or proposal rows.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "F3711D87-EE1E-481C-97D0-B9DAEC544FE1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating Step 1 completed or skipped cleanly.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA200FA6-5BCD-4E3C-BF9F-F7DEEE1B5FCF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 1 halted fail-closed on a governance, config, model-separation, unknown-cost, or cancellation block.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7E7AA019-021E-4E44-BFED-33A7F9E93A0B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 1 encountered non-governance per-sample or per-agent runtime errors and allowed recovery to Steps 2-5.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C5A3EB99-3A4C-4B14-9577-45B4EF0D14CA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when dreaming ran and executed samples.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "52C7F96F-4F74-4FC5-A3F7-FC9179C6F5AC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingSkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when dreaming was skipped by flag, disabled setting, or smart $0 no-op guard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B5D20383-BEF7-44A6-805D-51D773CCA434"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: AI Agent Learning Cycles ID (empty on DryRun or skip).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "874B538E-4139-4D29-AD2E-2E9846A17CF3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplesProcessed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of juxtaposition samples processed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA27457C-F48E-4D4E-92FC-486B6BF82896"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsGenerated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals recorded in MJ: AI Agent Learning Cycle Proposals.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "599E61FD-2791-4C19-A40C-E69ADC1B22FE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsFilteredOut",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate proposals filtered by dedup, cold falsifier, or gate threshold.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B8E0C7C3-D066-45E4-9CEC-D2BB0F796CB6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD spend across dreaming prompt runs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A346A3EA-ED65-4A6A-B551-DED702DDA695"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when dreaming stopped upon reaching the configured cost cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F95EA446-845B-4049-A9E1-BA33EAEF2E9F"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Dreaming stage completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "36C620F1-8C2E-4EF9-9DE0-D2ED06A531E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Dreaming stage skipped by RunDreaming=false, omitted target agent, or smart $0 no-op guard."
+          },
+          "primaryKey": {
+            "ID": "5828B1EA-FA57-46C6-AE7B-4EE6F35A81D5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED",
+            "IsSuccess": true,
+            "Description": "Dreaming stage skipped because canon.learning.dreamingEnabled is explicitly false."
+          },
+          "primaryKey": {
+            "ID": "F0CACE93-1997-4404-BED2-40047D1A32A3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "COST_CAP_REACHED",
+            "IsSuccess": true,
+            "Description": "Dreaming stage completed after reaching its configured USD cost cap."
+          },
+          "primaryKey": {
+            "ID": "F9D69634-7E32-4132-980E-71DA83CE2365"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "D5F94E1F-8719-498D-A4C1-3CC99E866FC2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks Create permission or Owner/Administrator privilege for cross-user scope."
+          },
+          "primaryKey": {
+            "ID": "CC524B99-B366-4D20-B8BE-2C63C901695F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "One or more dreaming samples or agents encountered non-governance errors; workflow may still proceed to review, expiry, and finalization."
+          },
+          "primaryKey": {
+            "ID": "CB37B062-EAAE-4924-B038-0CBB62CA3460"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target AI Agent was not found or is not accessible."
+          },
+          "primaryKey": {
+            "ID": "858D2C02-616D-44F8-8114-76DF9E769C60"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CONFIGURATION",
+            "IsSuccess": false,
+            "Description": "Specified AIConfigurationName was not found."
+          },
+          "primaryKey": {
+            "ID": "77C2265F-1C8E-49A0-AFF2-49523AB37AC0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MODEL_SEPARATION_VIOLATION",
+            "IsSuccess": false,
+            "Description": "Proposer and falsifier model IDs violated D33 model separation."
+          },
+          "primaryKey": {
+            "ID": "AEB8D7BD-A714-44EF-8779-02CAB9851D25"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNKNOWN_COST_STOP",
+            "IsSuccess": false,
+            "Description": "Dreaming stage halted fail-closed due to unknown prompt-run cost (A2)."
+          },
+          "primaryKey": {
+            "ID": "FCF92999-9AEC-441D-BA99-02D2F94CE450"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PRIOR_STAGE_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Refused to execute because a prior workflow stage halted with a hard block."
+          },
+          "primaryKey": {
+            "ID": "2EF10B29-EF87-4652-BD4F-209479690DAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Dreaming stage cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "DB113699-ACE9-4B4E-82DD-119439F78AE2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected runtime error during dreaming stage."
+          },
+          "primaryKey": {
+            "ID": "D51B5BF9-950C-48B2-915C-1401B7830BA4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7EC0553E-745B-42BD-AC94-FC16365B4E6C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Learning: Verify and Review Proposals",
+      "Description": "Step 2 of the Agent Learning Canon Cycle Workflow: enforces per-graph Use permission, DryRun write suppression, optional failed-review reset (validated before mutating), D34 cross-vendor counterfactual replay verification, and independent Canon Proposal AI Review with governed auto-promotion while keeping blind-sample details strictly in server memory.",
+      "DriverClass": "Agent Learning: Verify and Review Proposals",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-scale-balanced",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, skips all mutating reset, replay stamping, AI review, and auto-promotion operations.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "2C6CFC03-AAA9-4A2E-BB80-FE73E48818C1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunAIReview",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, runs independent AI proposal review. Defaults to true unless RunCounterfactualReplay is true without explicit RunAIReview (Decision A64).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5445DB4F-974A-4401-BC2B-B75BA9FC8B3E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromote",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, evaluates governed automatic promotion after non-blind AI Approve verdicts (Decision A64 applies on replay-only runs).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9E483D86-3ABB-4249-B531-CB110A3FA3D2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunCounterfactualReplay",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true with ProposalID, runs D34 cross-vendor counterfactual replay verification.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "D7BD10F9-CF52-4804-B2BD-EED439062491"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional active graph name or ID. When omitted, processes all active graphs caller has Use permission on ($0 no-op if deployment has 0 active graphs).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "60E8FE21-F070-4FBC-9F16-D9DDCD6547AC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional single unreviewed Awaiting Approval proposal ID to review and/or replay.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A4940281-A572-42DB-9754-0DCD19F39164"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResetProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional Failed/attempt-capped proposal ID to reset to Pending before review (requires Owner or per-graph Approve permission).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "30CEF078-C417-4238-9B42-9DB4A762A9B8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxProposals",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum number of proposals to review (bounded by canon.aiReview.maxBatchSize).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F2F81BC7-5F25-4DB3-9F1D-D8954FE168E8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayMaxTrials",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum trials for counterfactual replay (bounded by canon.replay.maxTrials).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "861DA919-0A66-4443-828A-4747777E9C89"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating Step 2 finished (including partial item failures).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B9E3F104-F38A-4CBE-A975-10442854DCB9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 2 halted on a hard auth, scope, validation, cancellation, or prior-stage block.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "794A213E-44A2-40F6-85A9-472128502D79"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when one or more proposals failed review or Step 2 encountered a recoverable runtime error.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EFE951B0-1AC4-4BAB-8D8B-F4B7F3AE5CD4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when AI review, replay verification, or proposal reset executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "968CFC1B-3D48-4265-ADEE-9153A0883555"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewSkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 2 was skipped by DryRun, input flags, or 0-graph fresh install.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1E39F643-87A0-4CB2-A0BE-23E9F25641A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals stamped by the independent AI reviewer.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DB183B86-3941-4135-829A-2201E6D85DA9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of reviewed proposals automatically promoted under governed decision-class rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "37837759-DBE8-4ABA-88F9-328D848F3A8E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotionErrorCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of post-review auto-promotion attempts that failed and require steward attention.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CC0E65DB-F1B2-4187-88DA-84D3B267AFEA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PendingHumanReviewCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Blind-sample-safe aggregate count of AI-reviewed proposals awaiting human steward review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "21C0E9F4-C05D-409F-BD3C-734F6C19F083"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIReviewBacklogCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Count of open graph-scoped proposals remaining in the AI review queue (deferred by batch or budget cap).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "65CDFA37-6EAA-4E0C-85A3-51B900BB78E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedReviewCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals that failed AI review in this run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "22B570DE-0975-486D-B3F0-DB095B64747E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AttemptCapBacklogCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Count of open proposals currently in Failed or attempt-capped AI review backlog.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9B7B2A01-43C7-48E0-AB31-9A3B061D2872"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedReviewCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals skipped due to scope or attempt cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0C3658A1-3D3F-4CA2-B4E2-B02A6F068B19"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NonGraphScopeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of unreviewed proposals outside graph scope.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EF9974F7-D5D7-417D-980D-866B52E3DCC8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when counterfactual replay executed without skip.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "88C79DF1-89C8-4B33-9A0F-1A0FE7B19B86"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplaySkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when counterfactual replay was skipped due to insufficient eligible trials.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "24BB879A-368E-48CC-B2A5-3326CAAD7AEA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayTrialsCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of replay trials evaluated when counterfactual replay ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA6F513D-A7D8-41A2-BC7E-CD7526008C6B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayWinDelta",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Observed replay win delta when counterfactual replay ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B6A22679-F8F0-47A6-8A2B-38DA15D7DF56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Accumulated USD cost recorded across AI review calls in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "690548A3-85A5-4868-8B14-FCED98A8CF82"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewStoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 2 AI review stopped early at the shared USD budget cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6BD1580A-A919-4C52-BC3E-493C823D45FE"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Proposal verification and review stage completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "12F0FF51-5826-4777-8E6C-8189B6F064BC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Proposal verification and review stage skipped by DryRun, input flags, or 0-graph install."
+          },
+          "primaryKey": {
+            "ID": "D141A129-A9C7-422F-B11A-A20140F2C507"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "One or more proposals failed AI review; workflow may still run provisional expiry and finalize."
+          },
+          "primaryKey": {
+            "ID": "05EDF23F-440E-4FE0-BAF5-281FBDD8648D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "459EE329-AF8C-4DDF-9A82-3F697790C61C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PROPOSAL_ID",
+            "IsSuccess": false,
+            "Description": "RunCounterfactualReplay=true requires a non-empty ProposalID."
+          },
+          "primaryKey": {
+            "ID": "FE14D8C2-A2B6-4D11-829C-3D674BAB521E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GRAPH_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested graph was not found, is inactive, or caller lacks Use permission."
+          },
+          "primaryKey": {
+            "ID": "3202262E-4F4F-4380-B052-6DAB2A200001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks required Use/Approve permission, attempted proposer self-replay, or targeted an out-of-scope proposal."
+          },
+          "primaryKey": {
+            "ID": "9327B147-FB16-4D67-A740-CDBFE21A9A8F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PRIOR_STAGE_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Refused to execute because a prior workflow stage halted with a hard block."
+          },
+          "primaryKey": {
+            "ID": "E66D0DFD-64E9-4923-A768-244214A5C557"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Proposal verification stage cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "7C29F927-3BAC-48D8-A0F7-1581EFC5DD27"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CONFIGURATION",
+            "IsSuccess": false,
+            "Description": "Invalid or out-of-range numeric configuration parameter supplied to proposal review stage."
+          },
+          "primaryKey": {
+            "ID": "20DD1832-BD60-4242-BA47-292D1541B30A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected runtime error during proposal review stage."
+          },
+          "primaryKey": {
+            "ID": "A0A82562-4781-4E1D-9841-BC115AFBC8CA"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "661AC809-79F2-4D20-89CB-3B9EB375C606"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Learning: Process Provisional Expiry",
+      "Description": "Step 3 of the Agent Learning Canon Cycle Workflow: scans expired D28 Provisional concepts and edges across authorized graphs and raises ratification proposals (skipped on DryRun or 0-graph installs).",
+      "DriverClass": "Agent Learning: Process Provisional Expiry",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-hourglass-end",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, skips provisional expiry sweep so no durable ratification proposals are created.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "9C8DCDEB-C2A1-47B8-9A94-4F77C3398C2C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunProvisionalExpiry",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default unless replay-only), scans expired D28 Provisional items and raises ratification proposals.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8F152E0F-99F8-43A8-9986-7398EBBE4F7E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional active graph name or ID. When omitted, scans all active graphs caller has Use permission on ($0 no-op if deployment has 0 active graphs).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3523361E-E99C-4BCF-A85A-B5C3C8082E64"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating Step 3 finished.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FC3953D7-9B1A-401B-BB5F-22EF1583B2C1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 3 halted on a hard auth, cancellation, prior-stage, or missing-graph error.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DF5CC73E-F3CC-4918-A38E-E8B6AEF66B49"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when one or more graphs reported provisional expiry errors.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "32A4148E-0D80-4F7A-9085-D74AF8680137"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when provisional expiry sweep ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DB032C1F-DAB0-4252-9B89-3FB6062531FC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpirySkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when provisional expiry sweep was skipped by DryRun, flag, or 0-graph install.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B4008122-FC48-4C70-9753-DAE6543D7531"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of D28 ratification proposals raised for expired Provisional items.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E0BC9847-FF88-4746-9E05-8F2944D0DB10"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryErrorCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of per-graph errors encountered during provisional expiry sweep.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E0E62F82-7239-4017-8FA0-ADE844D528AA"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Provisional expiry sweep completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "B436821F-70DF-4A80-8EBE-D22BE98863AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Provisional expiry sweep skipped by DryRun, RunProvisionalExpiry=false, or 0-graph install."
+          },
+          "primaryKey": {
+            "ID": "FAD56989-8CB3-4FB3-8ED6-4DDEAFE1BFB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "Provisional expiry sweep encountered one or more per-graph errors."
+          },
+          "primaryKey": {
+            "ID": "0D9C4752-75DA-403A-A711-05A552F6D08D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "597D3DA9-2D4C-458B-8FCE-B968EE9C324F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GRAPH_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested graph was not found, is inactive, or caller lacks Use permission."
+          },
+          "primaryKey": {
+            "ID": "E75D8BC6-60F4-4216-8E42-E7893D07C5B6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks Use permission on target graph."
+          },
+          "primaryKey": {
+            "ID": "518556FD-EDAB-4CE8-B24C-E742D9AA5E5F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PRIOR_STAGE_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Refused to execute because a prior workflow stage halted with a hard block."
+          },
+          "primaryKey": {
+            "ID": "D368CB45-B639-4D52-B708-446AC670E95D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Provisional expiry sweep cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "BF445755-C6DB-4336-87DA-9C3764BE62EA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected runtime error during provisional expiry sweep."
+          },
+          "primaryKey": {
+            "ID": "579C43D4-9BAC-4C3C-A110-A144A3E6DFAD"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "926B72DA-87E2-40F1-8640-7F5E4718AC9E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Learning: Finalize Learning Cycle",
+      "Description": "Step 4 of the Agent Learning Canon Cycle Workflow: authoritatively aggregates blind-sample-safe stage counts from server scope state and determines whether Canon stewards need review or error attention.",
+      "DriverClass": "Agent Learning: Finalize Learning Cycle",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": 30000,
+      "IconClass": "fa-solid fa-clipboard-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Execution origin: 'Scheduled' or 'OnDemand'.",
+            "IsRequired": false,
+            "DefaultValue": "OnDemand"
+          },
+          "primaryKey": {
+            "ID": "08AA8DB3-12CA-47BE-9F20-FDF3DA977A37"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether this cycle ran in DryRun mode.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "C9DE0ECE-0C52-4FFB-87F6-BEA7952FF668"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunMemoryConsolidation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 memory consolidation was requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C7999CD4-6BD2-4353-AC08-9BC2AC2A9413"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryCompleted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 completed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9FDE6873-6EB2-4496-B12E-1096B70290F1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 reported partial failure.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "233CF9F3-2FAD-4980-A0E2-1560AD53EB7A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryExecuted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 ran Memory Manager.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F1D7611A-1B61-4725-8864-4F181021039E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySkipped",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 skipped Memory Manager.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C9C72B31-BD14-465D-B27C-1BECB1CF3510"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryManagerRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "AgentRun ID from Step 0, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A3113195-2AB8-4F01-87D2-489A6854F967"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunAIReview",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 AI review was requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E112D64C-C0AE-42A6-863E-FB8E41C99FF6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunCounterfactualReplay",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 counterfactual replay was requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "477F84D6-4920-4A8C-B5B5-35C701CFDDEF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunProvisionalExpiry",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 provisional expiry sweep was requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "61A04189-FB85-46B7-8F9C-C8B8AED69B0A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunDreaming",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 dreaming was requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "50048042-6548-463F-B27E-ED189C03486F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingCompleted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 dreaming completed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C8968F46-405A-4783-9F0C-59A2CC3E9611"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 dreaming reported partial errors.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "057F0F5A-0C72-46F0-A6E7-208609C7D822"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingExecuted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 executed dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CA204AEA-76CC-447A-B259-8C8393AE48BE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingSkipped",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 skipped dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0C8E904B-63BF-46A7-A139-7746ED7170E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "LearningCycleID produced by Step 1, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3E0F43B2-627D-44A7-B43E-29C28E7829E9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplesProcessed",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Samples processed by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2563B145-3607-4BF5-8562-3B5D040CC784"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsGenerated",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals generated by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3AE2B9D8-E7FB-4003-BE1E-AB59C8E78030"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsFilteredOut",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Candidates filtered out by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C43B6E5-4798-42EE-A1C4-70FEF95D41CD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "USD spend recorded by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3A078342-0E2E-4CED-A740-12B13B42A558"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 stopped at its cost cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1876C458-7D09-4862-9539-8B9F7696142D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewCompleted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 completed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4D72298A-7D5C-407C-87AB-621011E184E2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 reported partial failures.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E2B790CF-6F02-4C99-B931-26BD2891B127"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewExecuted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "91043B83-60D4-4B96-9300-3E0C33CDA4BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewSkipped",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 was skipped.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1DC35344-32CC-48A4-915B-859ED02B9DA3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "USD cost incurred during Step 2 proposal verification and AI review.",
+            "DefaultValue": "0",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "162A4C61-7A2A-40CB-AD4A-44721F5E45A8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewStoppedAtCostCap",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 AI proposal review stopped at its USD budget cap.",
+            "DefaultValue": "false",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "464F81A2-FC02-4B58-AD4D-8B7137FBC36F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals AI-reviewed in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "53820F4E-F33D-4CF8-8279-624D8D386255"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals auto-promoted in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B83C7A70-FB75-4F41-928A-0617D1B154AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotionErrorCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Post-review auto-promotion errors in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A0383D44-AEA2-4D95-A1C7-3BC26689D03E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PendingHumanReviewCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "AI-reviewed proposals awaiting human steward review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "85215A6B-AD18-48B3-9626-568EB3BB77A1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIReviewBacklogCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals remaining in the AI review queue.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "432A8ABE-1D4A-4D7B-A6EC-698F2245FAE0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedReviewCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals that failed review in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4DBD0A4F-81BD-4208-AB4E-CFCB2BEA4E3A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AttemptCapBacklogCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Attempt-capped failed proposal review backlog count.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2C41D8F8-5588-4986-AAC7-635CE6529E60"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedReviewCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals skipped in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FFE1DA81-FAD4-4F48-8658-CAACA7CFB7BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NonGraphScopeCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Unreviewed proposals outside graph scope.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E3433865-2C82-45E5-B9CD-6DFA47EAE014"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayExecuted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether counterfactual replay executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26A9EF6F-46DC-4E6E-AC3B-D7C697F33175"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplaySkipped",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether counterfactual replay was skipped.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AD5A388B-F412-49BF-B469-FA1E021D131E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayTrialsCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of replay trials evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "95E4DBB0-CC05-4E9F-B264-019912C92F4E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayWinDelta",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Observed replay win delta.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C90FE550-C62C-4960-A69F-67E7B2C9B088"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryCompleted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 completed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8CE88F65-4C17-4DC8-846E-A3D873CD0FE7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 reported partial errors.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8652B5D7-5059-4007-92EF-313691BDD834"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryExecuted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FB2FAA31-C655-46BB-91CB-2AB9DA599A6B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpirySkipped",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 was skipped.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F5A65878-BF10-428A-B307-4B8B36B5A374"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Expired provisional ratification proposals raised in Step 3.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "76E0455E-3FBA-4202-9331-F1572AF86A69"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryErrorCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Per-graph expiry errors in Step 3.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "879D610B-9165-44D2-B83B-EBF52D30C0A7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CycleFinalized",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True once authoritative non-blocked FinalOutcome is recorded.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F09D111A-B829-448B-A71B-8CD9FF791394"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsStewardReview",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when pending human reviews, expired provisionals, auto-promotion errors, attempt-cap backlog, or stage errors require steward attention.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F46B7E13-55FD-4B9C-B250-2738673DAA2C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasPartialErrors",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when any core stage reported partial failures.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "346096B9-61A7-495F-8EA0-6DEE41C54B73"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalAutoPromoted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total proposals auto-promoted in this cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6E317425-F729-425A-8BA0-391932151A9E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalPendingStewardReview",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total proposals pending human steward review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FC2C8F25-6057-4028-8244-D59F6E36D9A8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Authoritative cumulative USD spend across Step 1 Dreaming and Step 2 AI Review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B4E0284D-1D97-4254-9645-AE7A030C1D97"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalExpiredProvisionalRaised",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total expired provisional ratification proposals raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5CEF6928-FD97-451F-8479-7C3DDF551404"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CycleSummary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Blind-sample-safe aggregate cycle summary object (redacted from action logs).",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "26416FF2-5A5E-45C0-B3B2-9FDD12A10282"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Agent Learning cycle summary finalized cleanly."
+          },
+          "primaryKey": {
+            "ID": "D7C67F8B-2D5C-4509-B218-9C830831B752"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "04A3D8E5-5EA6-4DAD-B0D7-D62EE6423FB6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with ACCESS_DENIED."
+          },
+          "primaryKey": {
+            "ID": "3011F872-59E0-4CD0-A233-2DACD833A66B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with AGENT_NOT_FOUND."
+          },
+          "primaryKey": {
+            "ID": "A11C7DDC-8BC1-4256-8547-AD2CB1E31F6A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GRAPH_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with GRAPH_NOT_FOUND."
+          },
+          "primaryKey": {
+            "ID": "1E8E439D-5249-495B-81CE-46ED2251A1C4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PROPOSAL_ID",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with MISSING_PROPOSAL_ID."
+          },
+          "primaryKey": {
+            "ID": "330539FD-F141-4CD2-A835-40C7B0484C00"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CONFIGURATION",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with INVALID_CONFIGURATION."
+          },
+          "primaryKey": {
+            "ID": "8B860E6D-19CD-44DE-AE7A-4ED9F6583B50"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MODEL_SEPARATION_VIOLATION",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with MODEL_SEPARATION_VIOLATION."
+          },
+          "primaryKey": {
+            "ID": "8FD30D22-E7BC-4959-A166-A1277BB964BD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNKNOWN_COST_STOP",
+            "IsSuccess": false,
+            "Description": "Prior stage halted with UNKNOWN_COST_STOP."
+          },
+          "primaryKey": {
+            "ID": "4B321420-F423-48B0-AFF6-B013A8C48906"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Learning cycle finalization cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "889473BC-F037-4EE7-8467-D09425693845"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected runtime error finalizing learning cycle."
+          },
+          "primaryKey": {
+            "ID": "E3E69DB4-6327-4EA1-B5F9-2BEA809D8656"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "D1496A47-5DC1-4792-8FCA-1C1D2557BF12"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Learning: Notify Steward Queue",
+      "Description": "Step 5 of the Agent Learning Canon Cycle Workflow: extensible conditional steward notification hook invoked when non-dry-run cycles have pending human reviews, expired provisionals, auto-promotion errors, attempt-cap backlog, or stage errors. Default telemetry channel returns Notified=false; subclass at priority 2 or swap in Workflow Studio to deliver external alerts without exposing blind-sample verdicts.",
+      "DriverClass": "Agent Learning: Notify Steward Queue",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-bell",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Execution origin: 'Scheduled' or 'OnDemand'.",
+            "IsRequired": false,
+            "DefaultValue": "OnDemand"
+          },
+          "primaryKey": {
+            "ID": "74EE0198-EBF1-43D5-AEAB-BDD202370F31"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, suppresses steward notifications cleanly.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "970343FB-6453-42B9-B4C8-32152D6D882C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Agent Learning Cycles ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AB409E06-83CE-4617-BEEB-A89E4FD898CA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsGenerated",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals generated during dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B03ADEF5-0584-452B-A735-446CF77A6C80"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals reviewed during Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C755CAE-C536-43C2-9283-F4AAC2C3854F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals auto-promoted during Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C48C22AD-D280-46F8-BE7C-0A00AC008BD1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotionErrorCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Post-review auto-promotion errors during Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4E2E758A-03E4-4534-800E-7DBEB81103A5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PendingHumanReviewCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Aggregate count of proposals awaiting steward review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "13050BD5-6EC4-4CAD-B774-0595232C82AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Expired provisional ratification proposals raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "357DE6B9-824F-4700-860E-9EABDF1119F2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedReviewCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Failed proposal reviews in this run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E9176AA-F959-4483-97A3-439BF8B3EB31"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AttemptCapBacklogCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Attempt-capped failed proposal review backlog count.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1CD563DD-C8FC-48CE-B712-73A3BBCD8B35"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryErrorCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Provisional expiry errors in this run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "800395E4-F250-47AA-98A7-124B3DD3948D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StewardNotified",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when an external notification channel delivered the alert (false for default telemetry-only channel).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9C6D741B-375E-47A8-AEB1-C69BC83C19CA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NotificationSummary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Privacy-safe steward notification outcome object (redacted from action logs).",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "23B69831-0E21-45F0-A5EF-C95436F1CF6E"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Steward notification hook completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "8B8005F3-D3F3-4E44-9243-78D5CC11EC0E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Steward notification suppressed on DryRun."
+          },
+          "primaryKey": {
+            "ID": "06CECD22-F9EE-4E27-A9DE-C5A4F0FE0B39"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "29043685-50FA-4DEB-87C7-5B49B7222C63"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Steward notification hook cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "E551482A-DCFB-42F4-A508-2FDD3F38C1AA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Steward notification hook encountered an error (non-fatal to durable learning cycle stages)."
+          },
+          "primaryKey": {
+            "ID": "AF4D5F34-A8A9-4244-B7C8-229DE652896A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6D785146-6B46-464A-857B-6166196CD6FB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Run Agent Learning Cycle",
+      "Description": "Top-level orchestrator Action (invoked on demand or via ActionScheduledJobDriver) that resolves the org-configured Flow workflow via AgentLearning.CycleWorkflow (falling back to 'Agent Learning: Canon Cycle Workflow') and executes Sync Agent Memory -> Dreaming -> AI Review & Replay -> Provisional Expiry -> Finalize -> Steward Queue Notification.",
+      "DriverClass": "Run Agent Learning Cycle",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": null,
+      "IconClass": "fa-solid fa-brain",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApplicationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Applications UUID enabling an app-scoped AgentLearning.CycleWorkflow override.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "926642D0-726F-45C4-8207-39556409FD9F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Execution origin: 'Scheduled' or 'OnDemand'.",
+            "IsRequired": false,
+            "DefaultValue": "OnDemand"
+          },
+          "primaryKey": {
+            "ID": "F339E5EE-1C80-41C6-B1AA-1FE1F2351C9B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequireConfiguredWorkflow",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, refuses unseeded fallback if the canonical workflow row is missing.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "9762AA1A-B33F-4070-BFFC-74A326FC601B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunMemoryConsolidation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 0 runs idempotent Memory Manager sync ahead of Dreaming (default true on non-dry-run, non-replay-only cycles).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C2215EB6-2095-454C-8CB0-072FB5A43712"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySyncCooldownMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum minutes since the last completed Memory Manager run before triggering a fresh sync (default 10).",
+            "IsRequired": false,
+            "DefaultValue": "10"
+          },
+          "primaryKey": {
+            "ID": "876FD6B5-AFA6-4D51-94AB-6629E58922F8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemorySyncWaitMaxMs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum milliseconds Step 0 waits for an external in-flight Memory Manager run before advancing to Dreaming (default 30000; 0 disables waiting).",
+            "IsRequired": false,
+            "DefaultValue": "30000"
+          },
+          "primaryKey": {
+            "ID": "473F2455-1360-4A39-9553-5988B47FBF15"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents UUID for Step 1 dreaming (or supply AgentName).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5C40719D-0387-434A-A991-9EBEB885F613"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents name for Step 1 dreaming when AgentID is omitted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "07315B2B-A942-4630-BDC6-C78278DCBEB0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional CompanyID scoping Step 1 dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "14049A90-5862-48F7-8527-A22941F55D4A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID scoping private agent notes (cross-user requires Owner or Administrator).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0EC8F6DC-FB6B-4927-ABAE-F18D2D958833"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested (cross-user requires Owner or Administrator).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5D6121C3-7816-4003-9891-AF5C9BB92916"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name applied to dreaming managed prompts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6BE9CC0A-08E0-4C61-AE1C-D70041521ABA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposerModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit synthesizer model ID override for dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C23AD823-8845-40DB-9863-EE194D8A4D72"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FalsifierModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit cold-falsifier model ID override for dreaming (must differ per D33).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CDB0EFCF-75EB-40D7-B16D-5E6D2E772042"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter shared USD cost cap across Step 1 Dreaming and Step 2 AI Review (bounded by canon.learning.maxDreamCycleCostUSD; 0 skips paid model calls at $0).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "93EB0B31-2676-4020-BC2E-A89A0858680F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinGateProbability",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional minimum calibrated cold-falsifier gate probability in [0, 1].",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "97C681FF-D574-40FB-968F-EBB88E86A03C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSamples",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum juxtaposition samples processed during dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E7100E72-B32A-46B3-998B-DCE7A4B3142F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSampleScanRows",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter scan cap per source during dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "74B444BA-B171-49B5-9471-C71E739B68BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional active graph name or ID for review, replay, and provisional expiry.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EE207D39-3CEE-41DC-A5F5-CF17F3E5B739"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional single Awaiting Approval proposal ID for review and/or counterfactual replay.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1C1D458A-CBD4-4B88-BA45-1F35E2BAE5FD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResetProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional Failed/attempt-capped proposal ID to reset to Pending before review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "660441B7-5B6C-40B2-A799-EF4C4138A645"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxProposals",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum number of proposals to AI-review in Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1C73784C-42C9-4F72-92C1-831E4A49669C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayMaxTrials",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum trials for D34 counterfactual replay.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C52BB045-C21F-4F8B-AEFB-6C61019B342A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunDreaming",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 1 executes dreaming (defaults to true when AgentID/AgentName is provided or when TriggerSource='Scheduled', auto-discovering active memory-enabled agents under a single shared USD cost cap).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C3AAB886-7D1F-48C9-8D79-96C135A4DFF2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunAIReview",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 runs AI proposal review (defaults to true, or false on replay-only runs per Decision A64).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "286C3AF7-7D36-4675-B81B-82617ECE2A9E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromote",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 2 runs governed auto-promotion after non-blind Approve verdicts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AD7D7FCF-7155-44B9-B1CA-FBA2BC799520"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunCounterfactualReplay",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true with ProposalID, runs D34 counterfactual replay verification.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "1A6EAACC-971F-464F-8636-176B86B1D77B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunProvisionalExpiry",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether Step 3 scans expired D28 Provisionals (defaults to true, or false on replay-only runs per Decision A64).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5CEA47FF-063E-445D-B219-AAA024C0A3E4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, evaluates dreaming without persisting rows and skips all mutating memory sync, review, promotion, provisional expiry, and steward notification stages.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "D094B1DD-38AD-4865-9188-DC83E68F1CD9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NotifyStewards",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default), Step 5 notifies stewards when non-dry-run items or errors need review.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "B5AD9CFB-445B-4E62-988D-75B91432481F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExecutedViaWorkflow",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when executed through a resolved MJ Flow workflow agent.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1445641F-9923-4937-A425-19E35A5304DA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WorkflowAgentID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resolved MJ: AI Agents UUID of the executed Flow workflow.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0EAEA7C1-5E45-4CA0-A9F2-5D743DE1CD81"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WorkflowAgentName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resolved MJ: AI Agents Name of the executed Flow workflow.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A02B7F74-DAF8-4DD1-9F69-51CE56A07934"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DisabledBySetting",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when AgentLearning.CycleWorkflow is explicitly set to disabled/none/off.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1CB771CB-859E-4147-9A21-FFE6530C26BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when one or more core stages completed with partial failures.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "251FD1C5-D1C3-482D-A039-E15D57AF5B15"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: AI Agent Learning Cycles ID from Step 1, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0FC7C13B-C85F-423D-B5FB-3B544105E933"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 0 Memory Manager sync executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A4545DAE-699C-4580-A2D3-F63ED1245849"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MemoryManagerRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "MJ: AI Agent Runs ID from Step 0 Memory Manager sync, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B9213316-29B6-408D-A1BE-4E2872056631"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DreamingExecuted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 1 dreaming executed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "12A48609-F1EB-4541-8AEE-76D1BA62E7D0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsGenerated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals generated by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B080889-727E-4EF0-9A79-94D8F3E8732B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals AI-reviewed by Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DD694824-F11C-432F-B445-BB5979D144C3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals auto-promoted by Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7B7022BF-9939-45A2-9C6C-44255ED7D4E3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotionErrorCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Post-review auto-promotion errors from Step 2.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5C10473B-C6AB-4933-A9D7-8A2D971BDAAA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PendingHumanReviewCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Aggregate proposals awaiting human steward review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA848613-47E0-4BF8-AD71-127E1AC1AC7B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AttemptCapBacklogCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Attempt-capped failed proposal review backlog count.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D5A5EC0A-2D0D-4449-A852-ECB177972731"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Expired D28 provisional ratification proposals raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "45F42824-C46A-49A9-BF22-458F16193578"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsStewardReview",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when items or errors need steward attention.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AF04D5D2-57D9-4A05-9B32-B0DD5C50A019"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StewardNotified",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 5 delivered external steward notification.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "58CFF201-829C-4A86-8F3A-273B3EDC9C04"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total USD cost incurred during Step 2 AI Proposal Review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7F3848AD-B93F-4AF3-B46F-7C046AA67A1A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Authoritative cumulative USD cost across Step 1 Dreaming and Step 2 AI Review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "70CCE871-29D1-4201-8615-7AA0E0A33161"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when Step 1 Dreaming or Step 2 AI Review stopped early at the shared USD cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A109CB59-11D6-4FAE-A133-EE93585E7C6D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CycleSummary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Blind-sample-safe aggregate cycle summary object (redacted from action logs).",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "88593F6F-DDE7-4070-8D6C-AD1F9FE67757"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Agent Learning Cycle workflow completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "A4E2C734-782F-4FF7-BD46-0ECD51F98EDE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED",
+            "IsSuccess": true,
+            "Description": "Agent Learning Cycle workflow is explicitly disabled by AgentLearning.CycleWorkflow."
+          },
+          "primaryKey": {
+            "ID": "F96B23E2-2A60-4182-9310-960D265DE05A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "Workflow finalized with one or more partial memory, review, or expiry failures."
+          },
+          "primaryKey": {
+            "ID": "E02C10A6-04B1-48FE-A6E8-F075B6CB2948"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_MISCONFIGURED",
+            "IsSuccess": false,
+            "Description": "Configured AgentLearning.CycleWorkflow setting is missing, inactive, or unreadable."
+          },
+          "primaryKey": {
+            "ID": "FEE9E559-BACB-4733-86EA-A3FC8107A68F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANONICAL_WORKFLOW_INACTIVE",
+            "IsSuccess": false,
+            "Description": "Canonical Agent Learning workflow agent is inactive."
+          },
+          "primaryKey": {
+            "ID": "07833A9B-E42F-47E6-8D71-CCFE94F2A539"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANONICAL_WORKFLOW_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Canonical Agent Learning workflow agent was not seeded and RequireConfiguredWorkflow=true."
+          },
+          "primaryKey": {
+            "ID": "1DC9E9E0-A4B9-4A7E-A914-0F2F53709FD6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_EXECUTION_FAILED",
+            "IsSuccess": false,
+            "Description": "Flow workflow failed or completed without producing a FinalOutcome."
+          },
+          "primaryKey": {
+            "ID": "A3885B91-1185-409D-B124-662E844356D9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT",
+            "IsSuccess": false,
+            "Description": "ContextUser and Provider are required."
+          },
+          "primaryKey": {
+            "ID": "05F92EB3-0E39-4927-92FE-805B86BB50AB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks required learning/note/graph permissions or Owner/Admin privileges."
+          },
+          "primaryKey": {
+            "ID": "0CDAAB8D-3A0D-43D5-B6DC-58426A63EFE7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PROPOSAL_ID",
+            "IsSuccess": false,
+            "Description": "RunCounterfactualReplay=true requires ProposalID."
+          },
+          "primaryKey": {
+            "ID": "08020CAB-9290-4B33-BDE0-88A8DF3C3205"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target AI Agent was not found or is not accessible."
+          },
+          "primaryKey": {
+            "ID": "E861E03C-E1F6-49B9-8734-7A3967AD9991"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GRAPH_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested graph was not found, inactive, or caller lacks Use permission."
+          },
+          "primaryKey": {
+            "ID": "25960B70-5AC8-45AF-979C-F32C2E0B2163"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CONFIGURATION",
+            "IsSuccess": false,
+            "Description": "Specified AIConfigurationName was not found."
+          },
+          "primaryKey": {
+            "ID": "0D0DAC3A-3EEB-438C-9796-FC75419B75D9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MODEL_SEPARATION_VIOLATION",
+            "IsSuccess": false,
+            "Description": "Proposer and falsifier model IDs violated D33 model separation."
+          },
+          "primaryKey": {
+            "ID": "A6E86726-55F4-4921-BBB1-B663AD8B4A00"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNKNOWN_COST_STOP",
+            "IsSuccess": false,
+            "Description": "Dreaming stage halted fail-closed due to unknown prompt-run cost (A2)."
+          },
+          "primaryKey": {
+            "ID": "F9AF0A01-5558-45A6-9A6C-B06684E4DCE2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PRIOR_STAGE_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Workflow stage refused after prior stage hard block."
+          },
+          "primaryKey": {
+            "ID": "5332A01E-4930-4B17-9C95-BCE639F38064"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CANCELLED",
+            "IsSuccess": false,
+            "Description": "Agent Learning Cycle workflow cancelled by AbortSignal."
+          },
+          "primaryKey": {
+            "ID": "E5C95374-D85C-47FB-A9CA-68047464E210"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected runtime error executing Run Agent Learning Cycle."
+          },
+          "primaryKey": {
+            "ID": "304D3E37-C019-463A-B948-FCBB86D67BF6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7DC7AB9D-19F4-43DF-A359-4EA3B78F760A"
+    }
+  }
+]

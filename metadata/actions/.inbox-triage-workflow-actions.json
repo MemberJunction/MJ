@@ -191,7 +191,7 @@
   {
     "fields": {
       "Name": "Inbox: Evaluate Deterministic Triage Rules",
-      "Description": "Step 2 of the Inbox Message Triage Workflow: evaluates compiled $0 deterministic MJ: Inbox Rules in governance order (Org Lock -> Org Default -> User) and signals whether the downstream LLM step can be short-circuited.",
+      "Description": "Step 2 (Tier 1) of the Inbox Message Triage Workflow: evaluates explicit hard user/org policies in MJ: Inbox Rules in governance order (Org Lock -> Org Default -> User) and only short-circuits AI intelligence when an explicit policy rule sets SkipAITriage=true or governance policy disables AI triage on ingestion.",
       "DriverClass": "Inbox: Evaluate Deterministic Triage Rules",
       "Type": "Custom",
       "Status": "Active",
@@ -279,7 +279,7 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "False when deterministic rules or $0 governance policy short-circuit Step 3 (AI Classify Thread).",
+            "Description": "False when an explicit hard policy rule (SkipAITriage = true) or disabled ingestion governance (EnableAITriage = false) short-circuits downstream AI triage tiers (Step 3 Fast Decision and Step 4 AI Classify Thread).",
             "IsRequired": false
           },
           "primaryKey": {
@@ -391,8 +391,259 @@
   },
   {
     "fields": {
+      "Name": "Inbox: Fast Decision Triage",
+      "Description": "Step 3 (Tier 2) of the Inbox Message Triage Workflow: runs MJ's native AIDecisionRunner (Default Decision prompt -> Gemini Decision 2 / Jev / LLM Decision) over server-scoped thread state to produce fast typed priority, category, needsReply, disposition, and complexity/ambiguity decisions in milliseconds, automatically escalating to Tier 3 (Smart General LLM) on low confidence, Urgent/High priority, VIP threads, complex/ambiguous content, personal user steering, rule smart overrides, manual re-triage, or Decision model failover.",
+      "DriverClass": "Inbox: Fast Decision Triage",
+      "Type": "Custom",
+      "Status": "Active",
+      "MaxExecutionTimeMS": 45000,
+      "IconClass": "fa-solid fa-gauge-high",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to evaluate with the fast Decision model.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "848FA55F-8A5C-401A-B0F0-82A07D7170FB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triggering MJ: Inbox Messages ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "361DB0A0-8A8D-43C3-A59B-4983A10865EC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "DefaultValue": "Ingestion",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Triage origin: 'Ingestion' or 'ManualReTriage'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2CBA58B4-C883-4072-9432-55A9869CB654"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DecisionEvaluated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean routing flag indicating Tier 2 Fast Decision evaluation ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F77DE6FD-210A-4229-B35B-252D1A86C126"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DecisionSucceeded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the fast Decision model returned usable typed triage answers; false triggers graceful failover to Tier 3 Smart General LLM.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5A630440-ACD3-4B8D-8CE1-940F2D9539AE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DecisionConfidence",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum typed Decision confidence in [0, 1] across answered Choice questions, or null on failover.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C750906E-94FF-4E56-B975-EB2457439BE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsDeepLLM",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the thread should escalate to Tier 3 (Inbox: AI Classify Thread — Smart General LLM).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9B17BA2C-D48D-42F2-932F-03DC292B6E1B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EscalationReasons",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Allowlisted non-content escalation reason codes explaining why Tier 2 escalated to Tier 3.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C4ABCE5D-A3F4-4FF4-9008-0A2E565EF5D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DecisionPromptRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "MJ: AI Prompt Runs ID recorded for the Tier 2 Decision model execution.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A7F5F6D2-C66C-4757-870E-A4A8E236BA7B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "LogValue": false,
+            "Description": "Populated on AGENT_NOT_BOUND with binding remediation hints.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "809A6E57-DF73-41D8-8892-3E5E30ABF5F3"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Fast Decision model evaluated the thread cleanly."
+          },
+          "primaryKey": {
+            "ID": "39E45740-EEBB-467E-9233-7218FFFB745D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Fast Decision triage skipped because AI triage is disabled by governance policy."
+          },
+          "primaryKey": {
+            "ID": "4A2BFED6-45F7-416F-BB7D-F5C4FA001213"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FAILOVER",
+            "IsSuccess": true,
+            "Description": "Fast Decision model was unavailable or returned incomplete answers; failing over seamlessly to Tier 3 Smart General LLM."
+          },
+          "primaryKey": {
+            "ID": "08422F49-38C0-43EE-A1E6-372C981F5944"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user Connected Account binding."
+          },
+          "primaryKey": {
+            "ID": "BD507F47-53C7-467D-8ADE-C2189A3A94E5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target thread or message was not found or is not accessible to ContextUser."
+          },
+          "primaryKey": {
+            "ID": "363CE1FD-6E20-46C9-B05B-57DFA06471BE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER",
+            "IsSuccess": false,
+            "Description": "ContextUser is required for Fast Decision triage."
+          },
+          "primaryKey": {
+            "ID": "FE9F8207-BD24-4A80-9F60-31984EEBD44F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "Required ThreadID parameter was omitted or blank."
+          },
+          "primaryKey": {
+            "ID": "478252A1-23F1-4E29-A1BD-EFE6225B3C0E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SERVICE_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "InboxService runtime is not registered for standalone action execution."
+          },
+          "primaryKey": {
+            "ID": "14002E47-962A-48EF-B88C-B04A0008AE02"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "D6A006BB-86B3-478B-97EC-4991B0B4DA36"
+    }
+  },
+  {
+    "fields": {
       "Name": "Inbox: AI Classify Thread",
-      "Description": "Step 3 of the Inbox Message Triage Workflow: runs the prompt-injection-hardened Inbox triage prompt (respecting user steering, T0 resolved entity context, org governance policy, and optional smart-model override).",
+      "Description": "Step 4 (Tier 3) of the Inbox Message Triage Workflow: runs the prompt-injection-hardened Smart General LLM triage prompt when escalated by Tier 2 Fast Decision (low confidence, Urgent/High, VIP, complex/ambiguous, personal user steering, rule smart override, manual re-triage, or Decision model failover).",
       "DriverClass": "Inbox: AI Classify Thread",
       "Type": "Custom",
       "Status": "Active",
@@ -590,7 +841,7 @@
   {
     "fields": {
       "Name": "Inbox: Apply Triage Outcomes",
-      "Description": "Step 4 of the Inbox Message Triage Workflow: persists priority, NeedsReply, summary, category, native tags, and provenance onto the thread/message and dispatches declarative provider actions and source label sync.",
+      "Description": "Step 5 of the Inbox Message Triage Workflow: persists priority, NeedsReply, summary, category, native tags, and provenance onto the thread/message and dispatches declarative provider actions and source label sync.",
       "DriverClass": "Inbox: Apply Triage Outcomes",
       "Type": "Custom",
       "Status": "Active",
@@ -707,7 +958,7 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "True on Ingestion when every active escalation reason (Urgent/VIP) already has a durable Step 5 triageEscalation completion marker on the thread, preventing duplicate alerts while allowing failed or re-entered escalations to retry.",
+            "Description": "True on Ingestion when every active escalation reason (Urgent/VIP) already has a durable Step 6 ('Inbox: Handle Urgent Escalation') triageEscalation completion marker on the thread, preventing duplicate alerts while allowing failed or re-entered escalations to retry.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -749,7 +1000,7 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "AI prompt run ID when Step 3 executed.",
+            "Description": "AI prompt run ID produced by Step 3 (Fast Decision) or Step 4 (AI Classify Thread), if executed.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -859,7 +1110,7 @@
   {
     "fields": {
       "Name": "Inbox: Handle Urgent Escalation",
-      "Description": "Step 5 of the Inbox Message Triage Workflow (conditional on Priority === 'Urgent' or IsVIP === true when not already durably escalated): clean default no-op / telemetry hook that orgs can subclass via @RegisterClass(BaseAction, 'Inbox: Handle Urgent Escalation', 2) (automatically maintaining durable deduplication markers) or visually swap in Workflow Studio to alert Slack, Teams, Tasks, or Chief of Staff.",
+      "Description": "Step 6 of the Inbox Message Triage Workflow (conditional on Priority === 'Urgent' or IsVIP === true when not already durably escalated): clean default no-op / telemetry hook that orgs can subclass via @RegisterClass(BaseAction, 'Inbox: Handle Urgent Escalation', 2) (automatically maintaining durable deduplication markers) or visually swap in Workflow Studio to alert Slack, Teams, Tasks, or Chief of Staff.",
       "DriverClass": "Inbox: Handle Urgent Escalation",
       "Type": "Custom",
       "Status": "Active",

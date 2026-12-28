@@ -1,6 +1,6 @@
 /**
- * @fileoverview Five overrideable `BaseAction` steps backing the shipped
- * `'Inbox: Message Triage Workflow'` Flow agent.
+ * @fileoverview Six overrideable `BaseAction` steps backing the shipped
+ * `'Inbox: Message Triage Workflow'` 3-tier Flow agent.
  *
  * Every step exposes clean PascalCase `protected` extension methods so downstream
  * applications and organizations can subclass a single step and register it at higher
@@ -28,12 +28,22 @@ import type { ActionResultSimple, RunActionParams } from '@memberjunction/action
 import {
   AgentExecutionContext,
   LogStatus,
-  Metadata,
+  LogWarning,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
 import type { MJInboxThreadEntity } from '@memberjunction/core-entities';
-import type { InboxTriageResult } from '../ai/inbox-ai-service.js';
+import {
+  EvaluateInboxFastDecisionEscalation,
+  FastDecisionToTriageResult,
+  type InboxDecisionEscalationReason,
+  type InboxFastDecisionResult,
+} from '../ai/inbox-decision-service.js';
+import {
+  IsCustomTriagePromptID,
+  type InboxTriageResult,
+} from '../ai/inbox-ai-service.js';
+import type { InboxFastDecisionMode } from '../governance/governance-policy-engine.js';
 import type { InboxAgentBindingDenial } from '../engine/inbox-agent-binding-gate.js';
 import { EvaluateDeterministicRules } from '../rules/deterministic-rule-engine.js';
 import {
@@ -55,10 +65,11 @@ import {
   type InboxTriageWorkflowScopeFrame,
 } from '../entities/inbox-server-scope.js';
 
-/** Canonical `@RegisterClass(BaseAction, ...)` driver names for the 5 Inbox Triage Workflow steps. */
+/** Canonical `@RegisterClass(BaseAction, ...)` driver names for the 6 Inbox Triage Workflow steps. */
 export const INBOX_TRIAGE_ACTION_NAMES = Object.freeze({
   LoadContext: 'Inbox: Load Triage Context',
   EvaluateRules: 'Inbox: Evaluate Deterministic Triage Rules',
+  FastDecision: 'Inbox: Fast Decision Triage',
   AIClassify: 'Inbox: AI Classify Thread',
   ApplyOutcomes: 'Inbox: Apply Triage Outcomes',
   HandleUrgentEscalation: 'Inbox: Handle Urgent Escalation',
@@ -81,7 +92,7 @@ export function RegisterDefaultInboxTriageServiceFactory(factory: DefaultInboxSe
   registeredDefaultServiceFactory = factory;
 }
 
-/** Resolved execution context passed to every `protected` step hook on the 5 triage actions. */
+/** Resolved execution context passed to every `protected` step hook on the 6 triage actions. */
 export interface InboxTriageStepExecutionContext {
   readonly Provider: IMetadataProvider;
   readonly ContextUser: UserInfo;
@@ -121,6 +132,15 @@ export interface InboxEvaluateRulesOutput {
   RequiresLLM: boolean;
 }
 
+/** Input passed to {@link InboxFastDecisionTriageAction.EvaluateDecision}. */
+export interface InboxFastDecisionStepInput {
+  ThreadID: string;
+  MessageID?: string | null;
+  TriggerSource: InboxTriageTriggerSource;
+  TriageContext: InboxLoadedTriageContext;
+  RuleOutcome?: InboxRuleEvaluationSnapshot | null;
+}
+
 /** Input passed to {@link InboxAIClassifyThreadAction.ClassifyThread}. */
 export interface InboxAIClassifyThreadInput {
   ThreadID: string;
@@ -128,6 +148,7 @@ export interface InboxAIClassifyThreadInput {
   TriggerSource: InboxTriageTriggerSource;
   TriageContext: InboxLoadedTriageContext;
   RuleOutcome?: InboxRuleEvaluationSnapshot | null;
+  FastDecision?: InboxFastDecisionResult | null;
 }
 
 /** Input passed to {@link InboxApplyTriageOutcomesAction.ApplyOutcomes}. */
@@ -219,6 +240,107 @@ function matchesVipIndicator(
   return tags.some((tag) => VIP_WORD_REGEX.test(tag));
 }
 
+const MAX_FAST_DECISION_LOG_ERROR_CHARS = 240; // bounds sanitized Tier 2 failure diagnostics in server warning logs
+
+function sanitizeFastDecisionLogError(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_FAST_DECISION_LOG_ERROR_CHARS);
+}
+
+/**
+ * Authoritative ingestion AI-skip policy shared across Step 2 (EvaluateRules), Step 3 (FastDecision),
+ * and Step 4 (AIClassify) (Astra R3-H10):
+ * - Explicit `SkipAITriage: true` on a matched deterministic rule ALWAYS suppresses AI triage on
+ *   Ingestion, taking precedence over any `SmartOverrideInstructions` or `SmartOverridePromptID`.
+ * - Disabled governance policy (`EnableAITriage: false`) ALWAYS suppresses AI triage on Ingestion.
+ * - Authorized `ManualReTriage` always permits AI classification on demand.
+ */
+export function ResolveAuthoritativeTriageSkipPolicy(
+  triggerSource: InboxTriageTriggerSource,
+  triageContext: InboxLoadedTriageContext,
+  ruleOutcome: InboxRuleEvaluationSnapshot | null | undefined,
+): { readonly SkipAI: boolean; readonly SkipForRule: boolean; readonly SkipForPolicy: boolean } {
+  if (triggerSource === 'ManualReTriage') {
+    return { SkipAI: false, SkipForRule: false, SkipForPolicy: false };
+  }
+  const matchedDeterministic = (ruleOutcome?.MatchedRuleIDs.length ?? 0) > 0;
+  const skipForRule = matchedDeterministic && ruleOutcome?.SkipAITriage === true;
+  const skipForPolicy = !triageContext.ResolvedPolicy.EffectivePolicy.EnableAITriage;
+  return {
+    SkipAI: skipForRule || skipForPolicy,
+    SkipForRule: skipForRule,
+    SkipForPolicy: skipForPolicy,
+  };
+}
+
+function resolveEffectiveRoutingContextForTier2(
+  triageContext: InboxLoadedTriageContext,
+  ruleOutcome: InboxRuleEvaluationSnapshot | null | undefined,
+): {
+  readonly RulePriority: MJInboxThreadEntity['TriagePriority'] | null;
+  readonly RuleCategoryName: string | null;
+  readonly RuleTags: string[];
+  readonly EffectiveIsVIP: boolean;
+  readonly HasPersonalSteering: boolean;
+  readonly HasRuleSmartOverride: boolean;
+  readonly HasUserSmartOverride: boolean;
+  readonly HasCustomTriagePrompt: boolean;
+  readonly HasExistingThreadSummary: boolean;
+} {
+  const combinedTags = [...triageContext.ImportedSourceTags, ...(ruleOutcome?.TagsToAdd ?? [])];
+  const ruleCategoryName = ruleOutcome?.CategoryName ?? null;
+  const effectiveIsVip =
+    triageContext.IsVIP || matchesVipIndicator(ruleCategoryName, combinedTags);
+  const hasPersonalSteering =
+    !triageContext.IsOrgShared && Boolean(triageContext.UserTriageSteering?.trim());
+  const allowSmartOverride = triageContext.ResolvedPolicy.EffectivePolicy.AllowSmartModelOverride;
+  const smartOverrideOptions = allowSmartOverride
+    ? BuildTriageSmartOverrideOptions(ruleOutcome, triageContext.UserSettings)
+    : null;
+  const hasRuleSmartOverride =
+    allowSmartOverride &&
+    Boolean(ruleOutcome?.SmartOverridePromptID || ruleOutcome?.SmartOverrideInstructions);
+  const hasUserSmartOverride =
+    allowSmartOverride &&
+    !triageContext.IsOrgShared &&
+    !hasRuleSmartOverride &&
+    Boolean(smartOverrideOptions && triageContext.UserSettings?.Triage.EnableSmartModelOverride);
+  const hasCustomTriagePrompt = IsCustomTriagePromptID(
+    triageContext.ResolvedPolicy.EffectivePolicy.DefaultTriagePromptID,
+  );
+  const hasExistingThreadSummary = Boolean(triageContext.ExistingTriageSummary?.trim());
+  return {
+    RulePriority: ruleOutcome?.Priority ?? null,
+    RuleCategoryName: ruleCategoryName,
+    RuleTags: combinedTags,
+    EffectiveIsVIP: effectiveIsVip,
+    HasPersonalSteering: hasPersonalSteering,
+    HasRuleSmartOverride: hasRuleSmartOverride,
+    HasUserSmartOverride: hasUserSmartOverride,
+    HasCustomTriagePrompt: hasCustomTriagePrompt,
+    HasExistingThreadSummary: hasExistingThreadSummary,
+  };
+}
+
+function isPrimaryTriageUnusableForIngestion(primary: InboxTriageResult | null): boolean {
+  if (!primary) return true;
+  if (primary.ErrorMessage) return true;
+  if (primary.Skipped) {
+    // Preserve intentional PolicyDisabled skips, but recover from PromptUnavailable / non-policy skips (Astra R3-H12 / Opus R3-M11).
+    return primary.SkipCode !== 'PolicyDisabled';
+  }
+  return (
+    !primary.CategoryID &&
+    !primary.Priority &&
+    !primary.Summary &&
+    primary.NeedsReply === undefined
+  );
+}
+
+function stripDispositionFromTriageResult(result: InboxTriageResult): InboxTriageResult {
+  const { Disposition: _dropped, ...rest } = result;
+  return rest;
+}
+
 function evaluateRulesFromContext(context: InboxLoadedTriageContext): InboxRuleEvaluationSnapshot {
   const rawOutcome = EvaluateDeterministicRules(context.ActiveRules, {
     SenderAddress: context.SenderAddress,
@@ -260,7 +382,7 @@ function buildEscalationSummary(outcome: InboxUrgentEscalationOutcome): InboxUrg
 }
 
 /**
- * Shared abstract base class for all 5 Inbox Triage Workflow step actions.
+ * Shared abstract base class for all 6 Inbox Triage Workflow step actions.
  * Centralizes parameter access, `#8324` Agent Inbox Binding enforcement, server-side
  * scope-state hydration, and structured `AGENT_NOT_BOUND` responses.
  */
@@ -359,7 +481,17 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
       };
     }
 
-    const provider = params.Provider ?? Metadata.Provider;
+    // Astra R3-M16: Never fall back to global Metadata.Provider; require params.Provider or ContextUser.OwningProvider.
+    const provider = params.Provider ?? params.ContextUser.OwningProvider;
+    if (!provider) {
+      return {
+        Ok: false,
+        Result: this.Fail(
+          'CONFIG_ERROR',
+          'No metadata provider available for standalone triage action execution (params.Provider or ContextUser.OwningProvider required).',
+        ),
+      };
+    }
     const service = this.resolveDefaultService();
     if (!service) {
       return {
@@ -425,7 +557,7 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
   }
 
   /**
-   * Resolves the {@link InboxLoadedTriageContext} for downstream steps (Steps 2–4).
+   * Resolves the {@link InboxLoadedTriageContext} for downstream steps (Steps 2–5).
    * Inside a verified server-minted workflow scope, reuses the Step 1 context held strictly in
    * `ScopeState` (never read from serialized action params); outside a workflow scope, always
    * reloads fresh under `ContextUser` so external callers cannot spoof policy, rules, or content.
@@ -468,7 +600,7 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
   }
 
   /**
-   * Resolves the server-trusted {@link InboxRuleEvaluationSnapshot} for Steps 3 and 4.
+   * Resolves the server-trusted {@link InboxRuleEvaluationSnapshot} for downstream steps (Steps 3–5).
    * Inside an authorized workflow scope, reuses Step 2's in-memory snapshot from `ScopeState`;
    * outside a workflow scope, ALWAYS re-evaluates deterministic rules server-side from the
    * reloaded `triageContext` — never trusting caller-supplied rule triggers or prompt overrides.
@@ -592,9 +724,11 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
 }
 
 /**
- * Step 2 of `'Inbox: Message Triage Workflow'`: runs the `$0` compiled deterministic rule engine
- * in governance order (`Org Lock -> Org Default -> User`) and decides whether Step 3 (AI Classify)
- * is required or short-circuited at `$0` cost.
+ * Step 2 of `'Inbox: Message Triage Workflow'` (Tier 1 — Explicit Hard Policies): runs the
+ * compiled deterministic rule engine in governance order (`Org Lock -> Org Default -> User`)
+ * and decides whether downstream AI tiers (Step 3 Fast Decision & Step 4 Smart General LLM)
+ * should run or be short-circuited by an explicit hard rule (`SkipAITriage: true`) or disabled
+ * ingestion governance (`EnableAITriage: false`).
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules)
 export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBaseAction {
@@ -649,8 +783,9 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
   }
 
   /**
-   * Overridable extension point: evaluates deterministic rules and computes whether
-   * Step 3 (`AI Classify and Triage`) can be skipped at `$0` cost.
+   * Overridable extension point: evaluates deterministic rules and applies the authoritative
+   * ingestion skip policy (`SkipAITriage: true` takes precedence over smart overrides;
+   * `EnableAITriage: false` skips ingestion AI; `ManualReTriage` always permits AI).
    */
   protected async EvaluateRules(
     _ctx: InboxTriageStepExecutionContext,
@@ -658,31 +793,396 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
   ): Promise<InboxEvaluateRulesOutput> {
     const snapshot = evaluateRulesFromContext(input.TriageContext);
     const matchedDeterministic = snapshot.MatchedRuleIDs.length > 0;
-    const hasSmartOverride = Boolean(
-      snapshot.SmartOverridePromptID || snapshot.SmartOverrideInstructions,
+    const skipPolicy = ResolveAuthoritativeTriageSkipPolicy(
+      input.TriggerSource,
+      input.TriageContext,
+      snapshot,
     );
-    const skipForRule = matchedDeterministic && snapshot.SkipAITriage && !hasSmartOverride;
-    const skipForPolicy =
-      input.TriggerSource === 'Ingestion' &&
-      !input.TriageContext.ResolvedPolicy.EffectivePolicy.EnableAITriage;
-
-    // Explicit manual re-triage always permits AI classification on demand even when
-    // background auto-triage is $0 off, matching existing TriageThread UX.
-    const requiresLLM =
-      input.TriggerSource === 'ManualReTriage' ? true : !(skipForRule || skipForPolicy);
 
     return {
       RuleOutcome: snapshot,
       MatchedDeterministic: matchedDeterministic,
-      RequiresLLM: requiresLLM,
+      RequiresLLM: !skipPolicy.SkipAI,
     };
   }
 }
 
 /**
- * Step 3 of `'Inbox: Message Triage Workflow'`: invokes the prompt-injection-hardened
- * `InboxAIService.TriageMessage` prompt (honoring user steering, T0 resolved entity context,
- * org governance policy, and optional smart-model override).
+ * Step 3 of `'Inbox: Message Triage Workflow'` (Tier 2 — Fast Smart Decision Model):
+ * invokes MJ's native `AIDecisionRunner` (`Default Decision` prompt -> Gemini Decision 2 / Jev /
+ * LLM Decision) to run fast, high-accuracy typed triage decisions (`priority`, `category`,
+ * `needsReply`, `disposition`, `isComplexOrAmbiguous`) in one sub-second call, holding all email
+ * text strictly inside server-only `ScopeState`.
+ *
+ * Implemented as an overrideable `BaseAction` (rather than a raw `StepType: 'Decision'` node) so:
+ * 1. Email body/subject/sender NEVER enter persisted `MJ: AI Agent Runs` / `Run Steps` payloads (`#8324` / H1).
+ * 2. Live org/user `MJ: Inbox Categories` are injected dynamically as typed `Choice` options.
+ * 3. Orgs can subclass via `@RegisterClass(BaseAction, 'Inbox: Fast Decision Triage', 2)` to customize
+ *    decision prompts or escalation thresholds without replacing the workflow.
+ */
+@RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision)
+export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction {
+  protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
+    if (!threadId) {
+      return this.Fail('MISSING_PARAM', 'ThreadID is required.');
+    }
+
+    const resolved = await this.ResolveStepContext(params, threadId);
+    if (resolved.Ok === false) {
+      return resolved.Result;
+    }
+
+    const triggerSource = resolveEffectiveTriggerSource(
+      this.GetParamValue<string>(params, 'TriggerSource'),
+      resolved.Context,
+    );
+    const messageId = this.GetParamValue<string>(params, 'MessageID') ?? null;
+    const contextRes = await this.ResolveOrLoadTriageContext(
+      params,
+      resolved.Context,
+      threadId,
+      messageId,
+      triggerSource,
+    );
+    if (contextRes.Ok === false) {
+      return contextRes.Result;
+    }
+    const triageContext = contextRes.TriageContext;
+    const ruleOutcome = this.ResolveTrustedRuleOutcome(resolved.Context, triageContext);
+
+    // Astra R3-H10: Re-enforce authoritative ingestion skip policy at the Tier 2 model boundary.
+    const skipPolicy = ResolveAuthoritativeTriageSkipPolicy(triggerSource, triageContext, ruleOutcome);
+    if (skipPolicy.SkipAI) {
+      const skippedDecision: InboxFastDecisionResult = {
+        Skipped: true,
+        SkipReason: skipPolicy.SkipForRule
+          ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+          : 'EnableAITriage is disabled by effective governance policy.',
+        Succeeded: false,
+        NeedsDeepLLM: false,
+        EscalationReasons: [],
+        Confidence: null,
+      };
+      if (
+        resolved.Context.ScopeState &&
+        !resolved.Context.AbortSignal?.aborted &&
+        !resolved.Context.ScopeState.Step4Started &&
+        !resolved.Context.ScopeState.Step5Started
+      ) {
+        resolved.Context.ScopeState.FastDecision = skippedDecision;
+      }
+      this.SetOutputParam(params, 'DecisionEvaluated', true);
+      this.SetOutputParam(params, 'DecisionSucceeded', false);
+      this.SetOutputParam(params, 'DecisionConfidence', null);
+      this.SetOutputParam(params, 'NeedsDeepLLM', false);
+      this.SetOutputParam(params, 'EscalationReasons', []);
+      this.SetOutputParam(params, 'DecisionPromptRunID', null);
+      return {
+        Success: true,
+        ResultCode: 'SKIPPED',
+        Message: `Fast decision triage skipped for thread '${threadId}' by authoritative ingestion policy.`,
+      };
+    }
+
+    const stepInput: InboxFastDecisionStepInput = {
+      ThreadID: threadId,
+      MessageID: messageId ?? triageContext.MessageID,
+      TriggerSource: triggerSource,
+      TriageContext: triageContext,
+      RuleOutcome: ruleOutcome,
+    };
+
+    // Opus R3-L7: Skip Tier 2 on ManualReTriage and route straight to Tier 3 General LLM without billing Tier 2.
+    if (triggerSource === 'ManualReTriage') {
+      const manualBypass: InboxFastDecisionResult = {
+        Skipped: false,
+        Succeeded: false,
+        NeedsDeepLLM: true,
+        EscalationReasons: ['ManualReTriage'],
+        Confidence: null,
+      };
+      if (
+        resolved.Context.ScopeState &&
+        !resolved.Context.AbortSignal?.aborted &&
+        !resolved.Context.ScopeState.Step4Started &&
+        !resolved.Context.ScopeState.Step5Started
+      ) {
+        resolved.Context.ScopeState.FastDecision = manualBypass;
+      }
+      this.SetOutputParam(params, 'DecisionEvaluated', true);
+      this.SetOutputParam(params, 'DecisionSucceeded', false);
+      this.SetOutputParam(params, 'DecisionConfidence', null);
+      this.SetOutputParam(params, 'NeedsDeepLLM', true);
+      this.SetOutputParam(params, 'EscalationReasons', ['ManualReTriage']);
+      this.SetOutputParam(params, 'DecisionPromptRunID', null);
+      return {
+        Success: true,
+        ResultCode: 'SKIPPED',
+        Message: `Manual re-triage for thread '${threadId}' routed directly to Tier 3 Smart General LLM.`,
+      };
+    }
+
+    // Opus R3-M9: Respect governed FastDecisionMode ('Active' default | 'Shadow' observe-only | 'Off' direct to Tier 3).
+    const fastDecisionMode = this.GetFastDecisionMode(stepInput);
+    if (fastDecisionMode === 'Off') {
+      const offResult: InboxFastDecisionResult = {
+        Skipped: false,
+        Succeeded: false,
+        NeedsDeepLLM: true,
+        EscalationReasons: ['FastDecisionDisabled'],
+        Confidence: null,
+      };
+      if (
+        resolved.Context.ScopeState &&
+        !resolved.Context.AbortSignal?.aborted &&
+        !resolved.Context.ScopeState.Step4Started &&
+        !resolved.Context.ScopeState.Step5Started
+      ) {
+        resolved.Context.ScopeState.FastDecision = offResult;
+      }
+      this.SetOutputParam(params, 'DecisionEvaluated', true);
+      this.SetOutputParam(params, 'DecisionSucceeded', false);
+      this.SetOutputParam(params, 'DecisionConfidence', null);
+      this.SetOutputParam(params, 'NeedsDeepLLM', true);
+      this.SetOutputParam(params, 'EscalationReasons', ['FastDecisionDisabled']);
+      this.SetOutputParam(params, 'DecisionPromptRunID', null);
+      return {
+        Success: true,
+        ResultCode: 'SKIPPED',
+        Message: `Fast decision triage disabled by governance policy (FastDecisionMode=Off) for thread '${threadId}'; escalating to Tier 3.`,
+      };
+    }
+
+    const rawDecision = await this.EvaluateDecision(resolved.Context, stepInput);
+
+    // Astra R3-H14 / Opus R3-M10: Recheck cancellation and downstream step progression BEFORE mutating
+    // ScopeState so a late-resolving aborted Tier 2 call can NEVER overwrite Tier 3 or Apply state!
+    if (
+      resolved.Context.AbortSignal?.aborted ||
+      resolved.Context.ScopeState?.Step4Started ||
+      resolved.Context.ScopeState?.Step5Started
+    ) {
+      LogWarning(
+        `InboxFastDecisionTriageAction: discarded stale Tier 2 result for thread '${threadId}' after abort or downstream step start.`,
+      );
+      this.SetOutputParam(params, 'DecisionEvaluated', true);
+      this.SetOutputParam(params, 'DecisionSucceeded', false);
+      this.SetOutputParam(params, 'DecisionConfidence', null);
+      this.SetOutputParam(params, 'NeedsDeepLLM', true);
+      this.SetOutputParam(params, 'EscalationReasons', ['DecisionModelUnavailable']);
+      this.SetOutputParam(params, 'DecisionPromptRunID', rawDecision.PromptRunID ?? null);
+      return {
+        Success: true,
+        ResultCode: 'FAILOVER',
+        Message: `Fast decision timed out or was superseded for thread '${threadId}'; failing over to general LLM.`,
+      };
+    }
+
+    const escalation = rawDecision.Skipped
+      ? { NeedsDeepLLM: false, EscalationReasons: [] as InboxDecisionEscalationReason[] }
+      : this.EvaluateEscalation(resolved.Context, stepInput, rawDecision);
+    const escalationReasons =
+      fastDecisionMode === 'Shadow' && !escalation.EscalationReasons.includes('ShadowMode')
+        ? [...escalation.EscalationReasons, 'ShadowMode' as const]
+        : [...escalation.EscalationReasons];
+    const needsDeepLLM = fastDecisionMode === 'Shadow' ? true : escalation.NeedsDeepLLM;
+    const decision: InboxFastDecisionResult = {
+      ...rawDecision,
+      NeedsDeepLLM: needsDeepLLM,
+      EscalationReasons: escalationReasons,
+    };
+
+    if (!decision.Skipped && !decision.Succeeded && decision.ErrorMessage) {
+      // Opus R3-L8: Surface Tier 2 outages in server logs without leaking email content.
+      LogWarning(
+        `InboxFastDecisionTriageAction: Tier 2 fast decision unavailable for thread '${threadId}' (${sanitizeFastDecisionLogError(decision.ErrorMessage)}); failing over to Tier 3.`,
+      );
+    }
+
+    if (resolved.Context.ScopeState) {
+      resolved.Context.ScopeState.FastDecision = decision;
+      if (decision.Succeeded && fastDecisionMode === 'Active') {
+        const baseline = FastDecisionToTriageResult(decision, {
+          ConfidenceThreshold: this.GetDecisionConfidenceThreshold(stepInput),
+        });
+        resolved.Context.ScopeState.FastDecisionBaseline = baseline;
+        if (!decision.NeedsDeepLLM) {
+          resolved.Context.ScopeState.AIClassification = baseline;
+        }
+      } else if (decision.ErrorMessage) {
+        resolved.Context.ScopeState.FastDecisionErrorMessage = decision.ErrorMessage;
+      }
+    }
+
+    this.SetOutputParam(params, 'DecisionEvaluated', true);
+    this.SetOutputParam(params, 'DecisionSucceeded', decision.Succeeded);
+    this.SetOutputParam(params, 'DecisionConfidence', decision.Confidence);
+    this.SetOutputParam(params, 'NeedsDeepLLM', decision.NeedsDeepLLM);
+    this.SetOutputParam(params, 'EscalationReasons', [...decision.EscalationReasons]);
+    this.SetOutputParam(params, 'DecisionPromptRunID', decision.PromptRunID ?? null);
+
+    // Fail-soft on unavailability/error so Flow edge routes seamlessly to Tier 3 Smart General LLM.
+    // Never leak raw provider error text or message content into ActionExecutionLogs.
+    const promptRunSuffix = decision.PromptRunID ? ` (PromptRunID=${decision.PromptRunID})` : '';
+    const resultCode = decision.Skipped ? 'SKIPPED' : decision.Succeeded ? 'SUCCESS' : 'FAILOVER';
+    return {
+      Success: true,
+      ResultCode: resultCode,
+      Message: decision.Skipped
+        ? `Fast decision triage skipped for thread '${threadId}'.`
+        : decision.Succeeded
+          ? `Fast decision evaluated thread '${threadId}' (Priority=${decision.Priority ?? 'Normal'}, Confidence=${decision.Confidence ?? 'n/a'}, NeedsDeepLLM=${decision.NeedsDeepLLM})${promptRunSuffix}.`
+          : `Fast decision unavailable for thread '${threadId}'; failing over to general LLM${promptRunSuffix}.`,
+    };
+  }
+
+  /**
+   * Overridable extension point: executes Tier 2 Fast Decision Triage via `InboxAIService.EvaluateFastDecision`.
+   */
+  protected async EvaluateDecision(
+    ctx: InboxTriageStepExecutionContext,
+    input: InboxFastDecisionStepInput,
+  ): Promise<InboxFastDecisionResult> {
+    const canForceEnableAI =
+      input.TriggerSource === 'ManualReTriage' &&
+      (ctx.InsideAuthorizedWorkflowScope || ctx.EffectiveAgentID === null);
+    const effectivePolicy = canForceEnableAI
+      ? {
+          ...input.TriageContext.ResolvedPolicy,
+          EffectivePolicy: {
+            ...input.TriageContext.ResolvedPolicy.EffectivePolicy,
+            EnableAITriage: true,
+          },
+        }
+      : input.TriageContext.ResolvedPolicy;
+
+    const routingCtx = resolveEffectiveRoutingContextForTier2(input.TriageContext, input.RuleOutcome);
+    const configuredThreshold = this.GetDecisionConfidenceThreshold(input);
+    const shadowMode = this.GetFastDecisionMode(input) === 'Shadow';
+
+    try {
+      return await ctx.Service.AIService.EvaluateFastDecision(ctx.Provider, ctx.ContextUser, effectivePolicy, {
+        ChannelKind: input.TriageContext.ChannelKind,
+        IsExternalAudience: input.TriageContext.IsExternalAudience,
+        SenderName: input.TriageContext.SenderName,
+        SenderAddress: input.TriageContext.SenderAddress,
+        Subject: input.TriageContext.Subject,
+        BodyText: input.TriageContext.BodyText,
+        OrgOnly: input.TriageContext.IsOrgShared,
+        IsVIP: routingCtx.EffectiveIsVIP,
+        RulePriority: routingCtx.RulePriority,
+        RuleCategoryName: routingCtx.RuleCategoryName,
+        RuleTags: routingCtx.RuleTags,
+        UserTriagePreferences: input.TriageContext.UserTriageSteering,
+        HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
+        HasUserSmartOverride: routingCtx.HasUserSmartOverride,
+        HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
+        HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
+        ShadowMode: shadowMode,
+        IsManualReTriage: input.TriggerSource === 'ManualReTriage',
+        ResolvedEntityContext: input.TriageContext.ResolvedEntityContext,
+        ConfidenceThreshold: configuredThreshold,
+        CancellationToken: ctx.AbortSignal,
+      });
+    } catch (err: unknown) {
+      const escalation = EvaluateInboxFastDecisionEscalation({
+        Succeeded: false,
+        Priority: null,
+        RulePriority: routingCtx.RulePriority,
+        CategoryName: null,
+        RuleCategoryName: routingCtx.RuleCategoryName,
+        RuleTags: routingCtx.RuleTags,
+        Confidence: null,
+        IsComplexOrAmbiguous: false,
+        ExceededCategoryLimit: false,
+        IsVIP: routingCtx.EffectiveIsVIP,
+        HasPersonalSteering: routingCtx.HasPersonalSteering,
+        HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
+        HasUserSmartOverride: routingCtx.HasUserSmartOverride,
+        HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
+        HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
+        ShadowMode: shadowMode,
+        IsManualReTriage: input.TriggerSource === 'ManualReTriage',
+        ConfidenceThreshold: configuredThreshold,
+      });
+      return {
+        Skipped: false,
+        Succeeded: false,
+        NeedsDeepLLM: escalation.NeedsDeepLLM,
+        EscalationReasons: escalation.EscalationReasons,
+        Confidence: null,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Overridable extension point: evaluates whether the fast Decision output should escalate to
+   * Step 4 (`Inbox: AI Classify Thread` — Smart General LLM), incorporating effective VIP/Priority
+   * from trusted deterministic rules, user/rule smart overrides, custom prompts, and existing summaries.
+   */
+  protected EvaluateEscalation(
+    _ctx: InboxTriageStepExecutionContext,
+    input: InboxFastDecisionStepInput,
+    decision: InboxFastDecisionResult,
+  ): { readonly NeedsDeepLLM: boolean; readonly EscalationReasons: InboxDecisionEscalationReason[] } {
+    const routingCtx = resolveEffectiveRoutingContextForTier2(input.TriageContext, input.RuleOutcome);
+    const effectivePriority =
+      input.RuleOutcome?.PriorityLocked && input.RuleOutcome.Priority
+        ? input.RuleOutcome.Priority
+        : (decision.Priority ?? input.RuleOutcome?.Priority ?? null);
+    const effectiveCategoryName =
+      input.RuleOutcome?.CategoryLocked && input.RuleOutcome.CategoryName
+        ? input.RuleOutcome.CategoryName
+        : (decision.CategoryName ?? input.RuleOutcome?.CategoryName ?? null);
+    const exceededLimit = decision.EscalationReasons.includes('TooManyCategories');
+    const shadowMode = this.GetFastDecisionMode(input) === 'Shadow';
+    return EvaluateInboxFastDecisionEscalation({
+      Succeeded: decision.Succeeded,
+      Priority: effectivePriority,
+      RulePriority: routingCtx.RulePriority,
+      CategoryName: effectiveCategoryName,
+      RuleCategoryName: routingCtx.RuleCategoryName,
+      RuleTags: routingCtx.RuleTags,
+      Disposition: decision.Disposition ?? null,
+      Confidence: decision.Confidence,
+      IsComplexOrAmbiguous: Boolean(decision.IsComplexOrAmbiguous),
+      ExceededCategoryLimit: exceededLimit,
+      IsVIP: routingCtx.EffectiveIsVIP,
+      HasPersonalSteering: routingCtx.HasPersonalSteering,
+      HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
+      HasUserSmartOverride: routingCtx.HasUserSmartOverride,
+      HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
+      HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
+      ShadowMode: shadowMode,
+      IsManualReTriage: input.TriggerSource === 'ManualReTriage',
+      ConfidenceThreshold: this.GetDecisionConfidenceThreshold(input),
+    });
+  }
+
+  /**
+   * Overridable operating mode for Tier 2 Fast Decision (`'Active'` default, `'Shadow'` observe-only,
+   * `'Off'` route straight to Tier 3). Defaults to `EffectivePolicy.FastDecisionMode ?? 'Active'` (Opus R3-M9).
+   */
+  protected GetFastDecisionMode(input: InboxFastDecisionStepInput): InboxFastDecisionMode {
+    return input.TriageContext.ResolvedPolicy.EffectivePolicy.FastDecisionMode ?? 'Active';
+  }
+
+  /**
+   * Overridable confidence threshold below which Tier 2 automatically escalates to Tier 3
+   * Smart General LLM. Returns `null` to use {@link DEFAULT_DECISION_ESCALATION_CONFIDENCE_THRESHOLD} (`0.75`).
+   */
+  protected GetDecisionConfidenceThreshold(_input: InboxFastDecisionStepInput): number | null {
+    return null;
+  }
+}
+
+/**
+ * Step 4 of `'Inbox: Message Triage Workflow'` (Tier 3 — Smart General LLM Reasoning):
+ * invokes the prompt-injection-hardened `InboxAIService.TriageMessage` prompt whenever Tier 2
+ * escalates (low confidence, Urgent/High, VIP, complex/ambiguous, personal steering, rule override,
+ * manual re-triage, or Decision model failover).
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify)
 export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
@@ -715,15 +1215,48 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
     const triageContext = contextRes.TriageContext;
     const ruleOutcome = this.ResolveTrustedRuleOutcome(resolved.Context, triageContext);
 
+    if (resolved.Context.ScopeState) {
+      resolved.Context.ScopeState.Step4Started = true;
+    }
+
+    // Astra R3-H10: Re-enforce authoritative ingestion skip policy at the Tier 3 model boundary.
+    const skipPolicy = ResolveAuthoritativeTriageSkipPolicy(triggerSource, triageContext, ruleOutcome);
+    if (skipPolicy.SkipAI) {
+      const skippedResult: InboxTriageResult = {
+        Skipped: true,
+        SkipCode: 'PolicyDisabled',
+        SkipReason: skipPolicy.SkipForRule
+          ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+          : 'EnableAITriage is disabled by effective governance policy.',
+        SuggestedTags: [],
+      };
+      if (resolved.Context.ScopeState && !resolved.Context.ScopeState.Step5Started) {
+        resolved.Context.ScopeState.AIClassification = skippedResult;
+      }
+      this.SetOutputParam(params, 'AIClassified', false);
+      this.SetOutputParam(params, 'AISkipped', true);
+      this.SetOutputParam(params, 'PromptRunID', null);
+      return {
+        Success: true,
+        ResultCode: 'SKIPPED',
+        Message: `AI triage skipped for thread '${threadId}' by authoritative ingestion policy.`,
+      };
+    }
+
+    const fastDecision = resolved.Context.InsideAuthorizedWorkflowScope
+      ? (resolved.Context.ScopeState?.FastDecision ?? null)
+      : null;
+
     const classification = await this.ClassifyThread(resolved.Context, {
       ThreadID: threadId,
       MessageID: messageId ?? triageContext.MessageID,
       TriggerSource: triggerSource,
       TriageContext: triageContext,
       RuleOutcome: ruleOutcome,
+      FastDecision: fastDecision,
     });
 
-    if (resolved.Context.ScopeState) {
+    if (resolved.Context.ScopeState && !resolved.Context.ScopeState.Step5Started) {
       // Preserve a finished baseline already stored by OnBaselineCompleted if the action timed out during Smart Override.
       if (!resolved.Context.AbortSignal?.aborted || !resolved.Context.ScopeState.AIClassification) {
         resolved.Context.ScopeState.AIClassification = classification;
@@ -738,9 +1271,9 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
     this.SetOutputParam(params, 'AISkipped', Boolean(classification.Skipped));
     this.SetOutputParam(params, 'PromptRunID', classification.PromptRunID ?? null);
 
-    // On Ingestion, AI failures are fail-soft so Step 4 still persists deterministic rule outcomes
-    // and provenance while surfacing the AI error in telemetry. On ManualReTriage, Step 4 handles
-    // Skipped/ErrorMessage by returning Success: false cleanly.
+    // On Ingestion, AI failures are fail-soft so Step 5 ('Inbox: Apply Triage Outcomes') still persists
+    // deterministic rule / Tier 2 outcomes while surfacing the AI error in telemetry. On ManualReTriage,
+    // Step 5 handles Skipped/ErrorMessage by returning Success: false cleanly.
     // L5: Keep raw provider error text strictly in-memory on ScopeState; emit only fixed non-content
     // text + PromptRunID to action execution logs and agent run steps.
     const resultCode = classification.Skipped ? 'SKIPPED' : 'SUCCESS';
@@ -795,6 +1328,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
         ResolvedEntityContext: input.TriageContext.ResolvedEntityContext,
         DeclaredProviderActions: input.TriageContext.DeclaredProviderActions,
         SmartOverride: smartOverride,
+        FastDecisionBaseline: input.FastDecision ?? null,
         CancellationToken: ctx.AbortSignal,
         OnBaselineCompleted: (baseline) => {
           if (ctx.ScopeState) {
@@ -813,7 +1347,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
 }
 
 /**
- * Step 4 of `'Inbox: Message Triage Workflow'`: persists priority, `NeedsReply`, summary,
+ * Step 5 of `'Inbox: Message Triage Workflow'`: persists priority, `NeedsReply`, summary,
  * category, native tags, provenance, and executes declarative provider/rule actions and
  * source label synchronization under `ContextUser`.
  */
@@ -854,10 +1388,30 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
     }
     const triageContext = contextRes.TriageContext;
     const ruleOutcome = this.ResolveTrustedRuleOutcome(resolved.Context, triageContext);
-    // H2: Outside an authorized server-minted workflow scope, NEVER accept caller-supplied AIClassification.
-    const aiClassification = resolved.Context.InsideAuthorizedWorkflowScope
-      ? (resolved.Context.ScopeState?.AIClassification ?? null)
-      : null;
+    if (resolved.Context.ScopeState) {
+      resolved.Context.ScopeState.Step5Started = true;
+    }
+    // H2 / Astra R3-H12 / Opus R3-H6 & M11: Outside an authorized server-minted workflow scope, NEVER
+    // accept caller-supplied AIClassification. On Ingestion, if Tier 3 General LLM failed, timed out,
+    // returned unusable output, or skipped for PromptUnavailable after Tier 2 Fast Decision succeeded,
+    // fall back to the succeeded Tier 2 FastDecisionBaseline WITH Disposition stripped so fallback
+    // preserves category/priority/needsReply without ever auto-archiving!
+    let aiClassification: InboxTriageResult | null = null;
+    if (resolved.Context.InsideAuthorizedWorkflowScope) {
+      const primary = resolved.Context.ScopeState?.AIClassification ?? null;
+      const decisionFallback = resolved.Context.ScopeState?.FastDecisionBaseline ?? null;
+      const primaryWasDirectTier2 = primary !== null && primary === decisionFallback;
+      if (
+        triggerSource === 'Ingestion' &&
+        decisionFallback &&
+        !primaryWasDirectTier2 &&
+        isPrimaryTriageUnusableForIngestion(primary)
+      ) {
+        aiClassification = stripDispositionFromTriageResult(decisionFallback);
+      } else {
+        aiClassification = primary;
+      }
+    }
 
     const outcome = await this.ApplyOutcomes(resolved.Context, {
       ThreadID: threadId,
@@ -905,7 +1459,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
 
   /**
    * Overridable extension point: persists rule + AI outcomes, tags, provenance, compiled rule
-   * automations, and source label sync, and computes `IsVIP` for Step 5 conditional routing.
+   * automations, and source label sync, and computes `IsVIP` for Step 6 conditional routing.
    */
   protected async ApplyOutcomes(
     ctx: InboxTriageStepExecutionContext,
@@ -987,7 +1541,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
   }
 
   /**
-   * Overridable VIP classifier determining whether Step 5 (`Urgent / VIP Hook`) should fire.
+   * Overridable VIP classifier determining whether Step 6 (`Inbox: Handle Urgent Escalation`) should fire.
    */
   protected DetermineIsVIP(
     input: InboxApplyOutcomesInput,
@@ -1003,7 +1557,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
 }
 
 /**
- * Step 5 of `'Inbox: Message Triage Workflow'` (conditional on `Priority === 'Urgent' || IsVIP === true`):
+ * Step 6 of `'Inbox: Message Triage Workflow'` (conditional on `Priority === 'Urgent' || IsVIP === true`):
  * default no-op / telemetry hook that orgs can visually swap in Workflow Studio or override via
  * `@RegisterClass(BaseAction, 'Inbox: Handle Urgent Escalation', 2)` to notify Slack, Teams,
  * Tasks, or Chief of Staff.

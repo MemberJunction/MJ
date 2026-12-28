@@ -400,7 +400,7 @@ export function ValidateCreateServerOnlyProposalFields(
         }
     }
     const attemptField = entity.GetFieldByName('AIReviewAttemptCount');
-    if (attemptField && attemptField.Dirty && Number(attemptField.Value ?? 0) !== 0) {
+    if (attemptField && attemptField.Value != null && Number(attemptField.Value) !== 0) {
         errors.push(
             new ValidationErrorInfo(
                 'AIReviewAttemptCount',
@@ -411,10 +411,22 @@ export function ValidateCreateServerOnlyProposalFields(
         );
     }
 
-    // Verification columns (Finding 638) cannot be explicitly populated by clients on create (allow untouched DB defaults).
+    // Verification columns (Finding 638 + Opus R3-H4): reject ANY non-default value on create
+    // regardless of `field.Dirty` (SetMany on a new record does not mark fields dirty).
     for (const fieldName of PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS) {
         const field = entity.GetFieldByName(fieldName);
-        if (field && field.Dirty && field.Value != null) {
+        if (!field || field.Value == null) {
+            continue;
+        }
+        const isSchemaDefault =
+            (fieldName === 'CrossModelAgreementCount' && Number(field.Value) === 1) ||
+            (fieldName === 'IsSingleModelOutlier' && Boolean(field.Value) === false) ||
+            (fieldName === 'VerificationMethod' && String(field.Value) === 'None') ||
+            ((fieldName === 'ReplayTrialsCount' ||
+                fieldName === 'ReplayWinsCount' ||
+                fieldName === 'ReplayLossesCount') &&
+                Number(field.Value) === 0);
+        if (!isSchemaDefault) {
             errors.push(
                 new ValidationErrorInfo(
                     fieldName,

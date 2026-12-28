@@ -6,6 +6,7 @@
  */
 
 import {
+    CompositeKey,
     LogError,
     LogWarning,
     RunInEntityTransaction,
@@ -14,11 +15,13 @@ import {
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
+import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
 import {
     BuildBlindReviewHoldoutJSON,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     InsertBlindReviewInTx,
     LockAndReadProposalRowInTx,
+    ProcessExpiredProvisionalProposals,
     PROPOSAL_BLIND_REVIEW_ENTITY,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
@@ -26,6 +29,7 @@ import {
     ReadKnowledgeHubSettingsWithSystemAuthority,
     RedactUnsettledBlindReviewBrief,
     RunWithInMemoryProposalLock,
+    type ExpiredProvisionalProcessingResult,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentLearningCycleProposalSourceEntity,
     type MJGraphConceptEntity,
@@ -412,6 +416,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
     readonly ReviewedAt: Date;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider | undefined;
+    readonly AbortSignal?: AbortSignal;
 }): Promise<void> {
     const { Proposal: proposal, Brief: brief, ContextUser: contextUser } = params;
     const resolvedProvider = params.Provider ?? contextUser?.OwningProvider;
@@ -441,6 +446,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         : JSON.stringify(brief);
 
     const executeInLock = async (): Promise<void> => {
+        AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
         // Finding 807: fail closed when provider lacks ExecuteSQL instead of skipping the row lock.
         if (typeof (resolvedProvider as { ExecuteSQL?: unknown }).ExecuteSQL !== 'function') {
             throw new Error(
@@ -448,6 +454,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
             );
         }
         const stored = await LockAndReadProposalRowInTx(proposal.ID, contextUser, resolvedProvider, 'AI review');
+        AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
         if (stored.Status !== 'Awaiting Approval') {
             throw new Error(
                 `CanonProposalAIReviewer: proposal '${proposal.ID}' changed status to '${stored.Status}' concurrently and cannot be stamped (Finding 754).`,
@@ -495,6 +502,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
             proposal.ReviewBrief = ledgerBriefJson;
             proposal.AIReviewState = 'Completed';
             proposal.AIReviewLastError = null;
+            AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
 
             const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
@@ -530,4 +538,179 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
         () => RunInEntityTransaction(txProvider, executeInLock),
     );
+}
+
+/**
+ * Atomically increments `AIReviewAttemptCount` and updates `AIReviewState` (`'Retrying'` or
+ * `'Failed'` at cap) under a locked read + entity transaction, honoring cooperative cancellation
+ * immediately before saving (Findings 755 & 769, Astra M4).
+ */
+export async function RecordFailedCanonReviewAttemptOnProposal(params: {
+    readonly ProposalID: string;
+    readonly FallbackPriorAttempts: number;
+    readonly MaxAttempts: number;
+    readonly ErrorMessage: string;
+    readonly BlindFailureMessage: string;
+    readonly IsBlindFailure?: boolean;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+    readonly AbortSignal?: AbortSignal;
+}): Promise<{ readonly AttemptCount: number; readonly CapReached: boolean; readonly SaveError?: string }> {
+    const { ProposalID: proposalId, FallbackPriorAttempts: fallbackPriorAttempts, MaxAttempts: maxAttempts, ContextUser: contextUser, Provider: provider } = params;
+    let nextAttempt = fallbackPriorAttempts + 1;
+    let capReached = nextAttempt >= maxAttempts;
+
+    const persistAttempt = async (): Promise<void> => {
+        AssertCanonOperationNotAborted(params.AbortSignal, 'RecordFailedCanonReviewAttemptOnProposal');
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const locked = await LockAndReadProposalRowInTx(proposalId, contextUser, provider, 'AI review attempt');
+            if (locked.Status !== 'Awaiting Approval' || locked.AIReviewedAt != null) {
+                return;
+            }
+            nextAttempt = Math.max(0, Math.floor(Number(locked.AIReviewAttemptCount ?? 0))) + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        const fresh = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
+        if (!(await fresh.InnerLoad(CompositeKey.FromID(proposalId)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            throw new Error(`Could not reload proposal '${proposalId}' to record failed AI review attempt.`);
+        }
+        if (fresh.Status !== 'Awaiting Approval' || fresh.AIReviewedAt != null) {
+            return;
+        }
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL !== 'function') {
+            nextAttempt = Math.max(fallbackPriorAttempts, Math.floor(Number(fresh.AIReviewAttemptCount ?? 0))) + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        AssertCanonOperationNotAborted(params.AbortSignal, 'RecordFailedCanonReviewAttemptOnProposal');
+        fresh.AIReviewAttemptCount = nextAttempt;
+        fresh.AIReviewState = capReached ? 'Failed' : 'Retrying';
+        fresh.AIReviewLastError = params.IsBlindFailure
+            ? params.BlindFailureMessage
+            : params.ErrorMessage.slice(0, 1000);
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+                targetRecordId: fresh.ID,
+            },
+            () => fresh.Save(),
+        );
+        if (!saved) {
+            throw new Error(fresh.LatestResult?.CompleteMessage ?? 'proposal.Save() returned false');
+        }
+    };
+
+    try {
+        const txProvider = toTransactableProvider(provider);
+        if (txProvider) {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                () => RunInEntityTransaction(txProvider, persistAttempt),
+            );
+        } else {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                persistAttempt,
+            );
+        }
+        return { AttemptCount: nextAttempt, CapReached: capReached };
+    } catch (saveErr: unknown) {
+        if (params.AbortSignal?.aborted || (saveErr instanceof Error && saveErr.name === 'CanonGovernanceError')) {
+            throw saveErr;
+        }
+        const saveMsg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        LogError(`RecordFailedCanonReviewAttemptOnProposal: failed recording attempt state for proposal '${proposalId}': ${saveMsg}`);
+        return { AttemptCount: nextAttempt, CapReached: capReached, SaveError: saveMsg };
+    }
+}
+
+/**
+ * Drains expired D28 Provisional concepts and edges across authorized graphs up to the configured
+ * page cap (Findings 783, 833 & 869), respecting cooperative `AbortSignal`.
+ */
+export async function ExecuteCanonProvisionalExpiryStage(
+    uniqueGraphIds: readonly string[],
+    now: Date,
+    maxExpiryPagesPerGraph: number,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    abortSignal?: AbortSignal,
+): Promise<{
+    readonly Results: ExpiredProvisionalProcessingResult[];
+    readonly Errors: Array<{ readonly GraphID: string; readonly ErrorMessage: string }>;
+}> {
+    const results: ExpiredProvisionalProcessingResult[] = [];
+    const errors: Array<{ readonly GraphID: string; readonly ErrorMessage: string }> = [];
+    for (const gid of uniqueGraphIds) {
+        AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiry');
+        try {
+            let startRow = 0;
+            let checkedTotal = 0;
+            let expiredTotal = 0;
+            let skippedTotal = 0;
+            let maxRowsCap = 100;
+            let hasMore = false;
+            let stoppedOnNoAdvance = false;
+            const raisedProposalIDs: string[] = [];
+            const raisedApprovalRequestIDs: string[] = [];
+
+            for (let pageIndex = 0; pageIndex < maxExpiryPagesPerGraph; pageIndex++) {
+                AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiry');
+                const pageRes = await ProcessExpiredProvisionalProposals(gid, contextUser, provider, {
+                    Now: now,
+                    StartRow: startRow,
+                });
+                checkedTotal += pageRes.CheckedCount;
+                expiredTotal += pageRes.ExpiredCount;
+                skippedTotal += pageRes.SkippedAlreadyOpenCount;
+                maxRowsCap = pageRes.MaxRowsCap;
+                raisedProposalIDs.push(...pageRes.RaisedProposalIDs);
+                raisedApprovalRequestIDs.push(...pageRes.RaisedApprovalRequestIDs);
+                hasMore = pageRes.HasMore;
+                if (!pageRes.HasMore) {
+                    break;
+                }
+                const nextStart = pageRes.NextStartRow ?? startRow + pageRes.MaxRowsCap;
+                if (nextStart <= startRow) {
+                    stoppedOnNoAdvance = true;
+                    errors.push({
+                        GraphID: gid,
+                        ErrorMessage: `Provisional expiry paging stopped: StartRow did not advance past ${startRow} while HasMore remained true.`,
+                    });
+                    break;
+                }
+                startRow = nextStart;
+            }
+            if (hasMore && !stoppedOnNoAdvance) {
+                errors.push({
+                    GraphID: gid,
+                    ErrorMessage: `Provisional expiry reached maximum page cap (${maxExpiryPagesPerGraph}) while more due items remained (Finding 783/833).`,
+                });
+            }
+            results.push({
+                GraphID: gid,
+                CheckedCount: checkedTotal,
+                ExpiredCount: expiredTotal,
+                RaisedProposalIDs: raisedProposalIDs,
+                RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
+                SkippedAlreadyOpenCount: skippedTotal,
+                HasMore: hasMore,
+                MaxRowsCap: maxRowsCap,
+            });
+        } catch (err: unknown) {
+            if (err instanceof CanonGovernanceError && err.Code === 'CANCELLED') {
+                throw err;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalProposals failed on graph '${gid}': ${msg}`);
+            errors.push({ GraphID: gid, ErrorMessage: msg });
+        }
+    }
+    return { Results: results, Errors: errors };
 }

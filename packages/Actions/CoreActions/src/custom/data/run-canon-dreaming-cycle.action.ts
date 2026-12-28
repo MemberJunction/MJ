@@ -1,11 +1,14 @@
 /**
  * @fileoverview CoreAction `Run Canon Dreaming Cycle` (Wave 6 / Slice 6.3 / Follow-up Slice 2).
  *
- * Exposes {@link CanonDreamingCycleService} as an MJ Action invoked on demand or by the disabled
- * `'Canon Dreaming Cycle'` scheduled job. Ships OFF (`canon.learning.dreamingEnabled = false`),
- * enforces caller create permission on `MJ: AI Agent Learning Cycles` and
- * `MJ: AI Agent Learning Cycle Proposals` before executing any model calls, and runs managed
- * prompts through `AIPromptRunner` with D33 proposer/falsifier separation and cost-cap enforcement.
+ * Exposes {@link CanonDreamingCycleService} as an MJ Action invoked on demand or by the legacy
+ * disabled `'Canon Dreaming Cycle'` scheduled job (superseded by the unified active
+ * `'Agent Learning: Canon Cycle Workflow'` scheduled job). Ships smart ON
+ * (`canon.learning.dreamingEnabled = true`) with `$0` no-op guards when there is no new activity
+ * or fewer than 2 distinct credentialed models, enforces caller create permission on
+ * `MJ: AI Agent Learning Cycles` and `MJ: AI Agent Learning Cycle Proposals` before executing any
+ * model calls, and runs managed prompts through `AIPromptRunner` with D33 proposer/falsifier
+ * separation, cooperative `AbortSignal` cancellation, and cost-cap enforcement.
  *
  * @module @memberjunction/core-actions
  */
@@ -17,18 +20,20 @@ import {
     CanonDreamingCycleService,
     type RunDreamingCycleResult,
 } from '@memberjunction/ai-agents';
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { PROPOSAL_LEDGER_ENTITY, type MJAIAgentEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
+import {
+    CheckCrossUserScopeAuthorization,
+    CheckLearningCycleAuthorization,
+    LogAndSanitizeStepError,
+    MapGovernanceErrorToWorkflowCode,
+    ParseStrictOptionalNumber,
+    ResolveTargetAgentId,
+} from './canon-learning-auth.helpers';
 import {
     GetGraphActionBoolean,
-    GetGraphActionNumber,
     GetGraphActionString,
     SetGraphActionOutput,
 } from './graph-action-params';
-
-const LEARNING_CYCLES_ENTITY = 'MJ: AI Agent Learning Cycles';
-const AI_AGENTS_ENTITY = 'MJ: AI Agents';
 
 export interface RunCanonDreamingCycleActionResult extends ActionResultSimple {
     DreamingResult?: RunDreamingCycleResult;
@@ -49,7 +54,7 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             }
 
             const dryRun = GetGraphActionBoolean(params, 'DryRun', false);
-            const authDenial = checkLearningCycleAuthorization(user, provider);
+            const authDenial = CheckLearningCycleAuthorization(user, provider);
             if (authDenial) {
                 return {
                     Success: false,
@@ -61,8 +66,8 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             const scopedUserId = GetGraphActionString(params, 'UserID') ?? null;
             const requestForUserId = GetGraphActionString(params, 'RequestForUserID') ?? null;
             const userScopeDenial =
-                checkCrossUserScopeAuthorization(scopedUserId, 'UserID', user) ??
-                checkCrossUserScopeAuthorization(requestForUserId, 'RequestForUserID', user);
+                CheckCrossUserScopeAuthorization(scopedUserId, 'UserID', user) ??
+                CheckCrossUserScopeAuthorization(requestForUserId, 'RequestForUserID', user);
             if (userScopeDenial) {
                 return {
                     Success: false,
@@ -80,7 +85,7 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 };
             }
 
-            const agentId = await resolveTargetAgentId(agentIdOrName, user, provider);
+            const agentId = await ResolveTargetAgentId(agentIdOrName, user, provider, 'RunCanonDreamingCycleAction');
             if (!agentId) {
                 return {
                     Success: false,
@@ -106,10 +111,34 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 aiConfigId = match.ID;
             }
 
-            const maxCost = GetGraphActionNumber(params, 'MaxCostUSD', NaN);
-            const minGateProb = GetGraphActionNumber(params, 'MinGateProbability', NaN);
-            const maxSamples = GetGraphActionNumber(params, 'MaxSamples', NaN);
-            const maxSampleScanRows = GetGraphActionNumber(params, 'MaxSampleScanRows', NaN);
+            if (params.AbortSignal?.aborted) {
+                return {
+                    Success: false,
+                    ResultCode: 'CANCELLED',
+                    Message: 'Run Canon Dreaming Cycle cancelled by AbortSignal.',
+                };
+            }
+
+            const parsedMaxCost = ParseStrictOptionalNumber(params, 'MaxCostUSD', { Min: 0 });
+            const parsedMinGateProb = ParseStrictOptionalNumber(params, 'MinGateProbability', { Min: 0, Max: 1 });
+            const parsedMaxSamples = ParseStrictOptionalNumber(params, 'MaxSamples', { Min: 1, Integer: true });
+            const parsedMaxSampleScanRows = ParseStrictOptionalNumber(params, 'MaxSampleScanRows', {
+                Min: 1,
+                Integer: true,
+            });
+            const numericError =
+                (!parsedMaxCost.Valid && parsedMaxCost.ErrorMessage) ||
+                (!parsedMinGateProb.Valid && parsedMinGateProb.ErrorMessage) ||
+                (!parsedMaxSamples.Valid && parsedMaxSamples.ErrorMessage) ||
+                (!parsedMaxSampleScanRows.Valid && parsedMaxSampleScanRows.ErrorMessage) ||
+                null;
+            if (numericError) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_CONFIGURATION',
+                    Message: numericError,
+                };
+            }
 
             const service = new CanonDreamingCycleService();
             const result = await service.RunCycle(
@@ -117,19 +146,42 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                     AgentID: agentId,
                     CompanyID: GetGraphActionString(params, 'CompanyID') ?? null,
                     UserID: scopedUserId,
-                    MaxCostUSD: Number.isFinite(maxCost) ? maxCost : undefined,
-                    MinGateProbability: Number.isFinite(minGateProb) ? minGateProb : undefined,
-                    MaxSamples: Number.isFinite(maxSamples) ? maxSamples : undefined,
-                    MaxSampleScanRows: Number.isFinite(maxSampleScanRows) ? maxSampleScanRows : undefined,
+                    MaxCostUSD: parsedMaxCost.Valid ? parsedMaxCost.Value : undefined,
+                    MinGateProbability: parsedMinGateProb.Valid ? parsedMinGateProb.Value : undefined,
+                    MaxSamples: parsedMaxSamples.Valid ? parsedMaxSamples.Value : undefined,
+                    MaxSampleScanRows: parsedMaxSampleScanRows.Valid ? parsedMaxSampleScanRows.Value : undefined,
                     AIConfigurationID: aiConfigId,
                     ProposerModelID: GetGraphActionString(params, 'ProposerModelID') ?? null,
                     FalsifierModelID: GetGraphActionString(params, 'FalsifierModelID') ?? null,
                     RequestForUserID: requestForUserId,
                     DryRun: dryRun,
+                    AbortSignal: params.AbortSignal,
                 },
                 user,
                 provider,
             );
+
+            // H8 / R2-M8: Serialize an allowlisted, privacy-safe summary into ResultJSON (omitting
+            // candidate titles, filter critiques, and private note excerpts) while preserving the
+            // full RunDreamingCycleResult strictly in memory on the returned action result object.
+            const safeResultSummary = {
+                Executed: result.Executed,
+                SkippedCode: result.SkippedCode ?? null,
+                SkippedReason: result.SkippedReason ?? null,
+                LearningCycleID: result.LearningCycleID,
+                SamplesProcessed: result.SamplesProcessed,
+                ProposalsGenerated: result.ProposalsGenerated,
+                ProposalsFilteredOut: result.ProposalsFilteredOut,
+                TotalCostUSD: result.TotalCostUSD,
+                MaxCostUSD: result.MaxCostUSD,
+                StoppedAtCostCap: result.StoppedAtCostCap,
+                StoppedForUnknownCost: result.StoppedForUnknownCost,
+                SampleScanLimitHit: result.SampleScanLimitHit,
+                MaxSampleScanRows: result.MaxSampleScanRows,
+                CapsHit: result.CapsHit,
+                PromptRunIDs: result.PromptRunIDs,
+                PartialFailureCount: result.PartialFailureCount ?? 0,
+            };
 
             SetGraphActionOutput(params, 'Executed', result.Executed);
             SetGraphActionOutput(params, 'LearningCycleID', result.LearningCycleID ?? '');
@@ -139,13 +191,18 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             SetGraphActionOutput(params, 'TotalCostUSD', result.TotalCostUSD);
             SetGraphActionOutput(params, 'StoppedAtCostCap', result.StoppedAtCostCap);
             SetGraphActionOutput(params, 'PromptRunIDsJSON', JSON.stringify(result.PromptRunIDs));
-            SetGraphActionOutput(params, 'ResultJSON', JSON.stringify(result));
+            SetGraphActionOutput(params, 'ResultJSON', JSON.stringify(safeResultSummary));
 
             if (!result.Executed) {
+                const isDisabled =
+                    result.SkippedCode === 'DISABLED' ||
+                    (result.SkippedCode === undefined && (result.SkippedReason ?? '').includes('dreamingEnabled = false'));
                 return {
                     Success: true,
-                    ResultCode: 'DISABLED',
-                    Message: result.SkippedReason ?? 'Canon dreaming cycle is disabled.',
+                    ResultCode: isDisabled ? 'DISABLED' : 'SKIPPED',
+                    Message:
+                        result.SkippedReason ??
+                        (isDisabled ? 'Canon dreaming cycle is disabled.' : 'Canon dreaming cycle skipped ($0 no-op).'),
                     DreamingResult: result,
                 };
             }
@@ -155,6 +212,19 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                     Success: false,
                     ResultCode: 'UNKNOWN_COST_STOP',
                     Message: `Dreaming cycle stopped fail-closed due to unknown model cost (A2). Processed ${result.SamplesProcessed} sample(s).`,
+                    DreamingResult: result,
+                };
+            }
+
+            // Opus MEDIUM-7: Surface isolated sample/candidate failures explicitly instead of reporting clean SUCCESS.
+            if ((result.PartialFailureCount ?? 0) > 0) {
+                return {
+                    Success: false,
+                    ResultCode: 'PARTIAL_FAILURE',
+                    Message:
+                        `Dreaming cycle completed with ${result.PartialFailureCount} partial error(s) for agent '${agentId}': ` +
+                        `${result.SamplesProcessed} sample(s) processed, ${result.ProposalsGenerated} proposal(s) generated, ` +
+                        `total cost $${result.TotalCostUSD.toFixed(6)}.`,
                     DreamingResult: result,
                 };
             }
@@ -170,86 +240,25 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 DreamingResult: result,
             };
         } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            LogError(`RunCanonDreamingCycleAction failed: ${msg}`);
+            if (params.AbortSignal?.aborted) {
+                return {
+                    Success: false,
+                    ResultCode: 'CANCELLED',
+                    Message: 'Run Canon Dreaming Cycle cancelled by AbortSignal.',
+                };
+            }
+            const sanitized = LogAndSanitizeStepError(
+                err,
+                'RunCanonDreamingCycleAction',
+                'Run Canon Dreaming Cycle encountered an unexpected error',
+            );
             return {
                 Success: false,
-                ResultCode: 'ERROR',
-                Message: msg,
+                ResultCode: sanitized.GovernanceCode
+                    ? MapGovernanceErrorToWorkflowCode(sanitized.GovernanceCode)
+                    : 'ERROR',
+                Message: sanitized.SafeMessage,
             };
         }
     }
-}
-
-function isOwnerOrSystemAdmin(user: UserInfo): boolean {
-    if (user.Type?.trim().toLowerCase() === 'owner') {
-        return true;
-    }
-    return (user.UserRoles ?? []).some((r) => {
-        const roleName = (r.Role ?? '').trim().toLowerCase();
-        return roleName === 'administrator' || roleName === 'system administrator';
-    });
-}
-
-function checkCrossUserScopeAuthorization(
-    targetUserId: string | null,
-    fieldName: 'UserID' | 'RequestForUserID',
-    user: UserInfo,
-): string | null {
-    const trimmed = targetUserId?.trim() ?? '';
-    if (trimmed.length === 0) {
-        return null;
-    }
-    if (!UUIDsEqual(trimmed, user.ID) && !isOwnerOrSystemAdmin(user)) {
-        return `Caller '${user.Name || user.ID}' cannot specify cross-user ${fieldName} '${trimmed}' without Owner or Administrator privileges.`;
-    }
-    return null;
-}
-
-function checkLearningCycleAuthorization(
-    user: UserInfo,
-    provider: IMetadataProvider,
-): string | null {
-    if (user.Type?.trim().toLowerCase() === 'owner') {
-        return null;
-    }
-    const cycleEntity = provider.EntityByName?.(LEARNING_CYCLES_ENTITY);
-    const proposalEntity = provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY);
-    if (!cycleEntity || !proposalEntity) {
-        return `Required metadata for '${LEARNING_CYCLES_ENTITY}' or '${PROPOSAL_LEDGER_ENTITY}' is unavailable.`;
-    }
-    const cyclePerms = cycleEntity.GetUserPermisions(user);
-    const proposalPerms = proposalEntity.GetUserPermisions(user);
-    // Require Create permission even when DryRun=true because DryRun executes live managed LLM prompts
-    // and samples agent runs/notes.
-    if (!cyclePerms.CanCreate || !proposalPerms.CanCreate) {
-        return `Caller '${user.Name || user.ID}' lacks Create permission on '${LEARNING_CYCLES_ENTITY}' or '${PROPOSAL_LEDGER_ENTITY}'.`;
-    }
-    return null;
-}
-
-async function resolveTargetAgentId(
-    agentIdOrName: string,
-    user: UserInfo,
-    provider: IMetadataProvider,
-): Promise<string | null> {
-    const trimmed = agentIdOrName.trim();
-    const rv = RunView.FromMetadataProvider(provider);
-    const filter = IsValidUUID(trimmed)
-        ? `[ID] = '${EscapeSQLString(trimmed)}'`
-        : `[Name] = '${EscapeSQLString(trimmed)}'`;
-    const res = await rv.RunView<Pick<MJAIAgentEntity, 'ID'>>(
-        {
-            EntityName: AI_AGENTS_ENTITY,
-            Fields: ['ID'],
-            ExtraFilter: filter,
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        user,
-    );
-    if (!res.Success) {
-        throw new Error(`RunCanonDreamingCycleAction: failed resolving agent '${trimmed}': ${res.ErrorMessage ?? 'unknown error'}`);
-    }
-    return res.Results?.[0]?.ID ?? null;
 }

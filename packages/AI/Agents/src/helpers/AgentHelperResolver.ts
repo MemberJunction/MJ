@@ -20,7 +20,7 @@ import {
 import { type EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { LogError } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
     CODE_ONLY_HELPER_SEAMS,
     type AgentHelperPluginConfig,
@@ -240,4 +240,52 @@ export function ResolveAgentHelperPluginsForRun(
                   ...ParseAgentHelperPlugins(agent?.TypeConfiguration),
               ];
     return [...metadataPlugins, ...(runtimePlugins ?? [])];
+}
+
+/** Options controlling {@link IsAgentMemoryEligible}. */
+export interface AgentMemoryEligibilityOptions {
+    /** Optional agent IDs to exclude (e.g. Memory Manager itself or the orchestrating workflow agent). */
+    readonly ExcludeAgentIDs?: ReadonlyArray<string | null | undefined>;
+    /** When `true`, excludes the built-in `'Memory Manager'` and `'Agent Learning: Canon Cycle Workflow'` system agents. */
+    readonly ExcludeSystemLearningAgents?: boolean;
+    /**
+     * When `true`, excludes personal derived instances (`BaseAgentID != null && InstantiationMode === 'None'`)
+     * while retaining shared base and org-derived agents that inherit effective memory settings (M7 / R2-M6).
+     */
+    readonly ExcludePersonalInstances?: boolean;
+}
+
+const SYSTEM_LEARNING_AGENT_NAMES = new Set<string>([
+    'memory manager',
+    'agent learning: canon cycle workflow',
+]);
+
+/**
+ * Shared effective memory-eligibility predicate used by BOTH `MemoryManagerAgent` and the
+ * `Agent Learning: Canon Cycle Workflow` (Steps 0 & 1) so inheritance cascades (`BaseAgentID`,
+ * `Configuration.memory.injectNotes`, `Configuration.memory.injectExamples`) never drift (M7 / R2-M6).
+ */
+export function IsAgentMemoryEligible(
+    agent: MJAIAgentEntityExtended | null | undefined,
+    options?: AgentMemoryEligibilityOptions,
+): boolean {
+    if (!agent || (agent.Status ?? '').trim().toLowerCase() !== 'active') {
+        return false;
+    }
+    if (options?.ExcludeAgentIDs?.some((id) => Boolean(id) && UUIDsEqual(agent.ID, id!))) {
+        return false;
+    }
+    if (options?.ExcludeSystemLearningAgents) {
+        const lowerName = (agent.Name ?? '').trim().toLowerCase();
+        if (SYSTEM_LEARNING_AGENT_NAMES.has(lowerName)) {
+            return false;
+        }
+    }
+    if (options?.ExcludePersonalInstances && Boolean(agent.BaseAgentID) && agent.InstantiationMode === 'None') {
+        return false;
+    }
+    const effective = SafeResolveEffectiveAgentProperties(agent);
+    const notesEnabled = effective?.InjectNotes ?? Boolean(agent.InjectNotes);
+    const examplesEnabled = effective?.InjectExamples ?? Boolean(agent.InjectExamples);
+    return notesEnabled || examplesEnabled;
 }

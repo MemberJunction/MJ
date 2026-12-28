@@ -2184,7 +2184,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (245 classes)
+// @memberjunction/core-actions (252 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2195,6 +2195,12 @@ import {
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
@@ -2380,6 +2386,7 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -2441,7 +2448,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (71 classes)
+// @memberjunction/inbox-server (72 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2466,6 +2473,7 @@ import {
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
+    InboxFastDecisionTriageAction,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -4295,6 +4303,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
@@ -4455,16 +4469,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PerplexitySearchAction,
     PostalCodeLookupAction,
     PrepareOutboundCallBriefAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     ReadRSSFeedAction,
     RedactTextAction,
     ReembedLocalVectorsAction,
@@ -4484,6 +4498,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -4562,6 +4577,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
+    InboxFastDecisionTriageAction,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -4657,6 +4673,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
@@ -4665,10 +4685,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
@@ -4719,7 +4735,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2029;
+export const CLASS_REGISTRATIONS_COUNT = 2037;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

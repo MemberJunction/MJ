@@ -728,7 +728,16 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         if (!proposalType || (problemKey.length === 0 && claim.length === 0)) {
             return null;
         }
-        return ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
+        const nonGraphScope = derivedGraphId
+            ? undefined
+            : {
+                  TargetAgentID: this.TargetAgentID,
+                  UserID: this.UserID,
+                  CompanyID: this.CompanyID,
+                  PrimaryScopeEntityID: this.PrimaryScopeEntityID,
+                  PrimaryScopeRecordID: this.PrimaryScopeRecordID,
+              };
+        return ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`, nonGraphScope);
     }
 
     private async recomputeClaimHashAndCheckD68Async(derivedGraphId: string | null): Promise<ValidationErrorInfo | null> {
@@ -741,9 +750,19 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (provider && this.ContextCurrentUser) {
-            // D68 duplicate rejection check (Finding 1244): always re-check authoritatively inside
-            // ValidateAsync/transaction so concurrent rejections cannot slip through.
-            const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            // D68 duplicate rejection check (Finding 1244 + Opus R3-L4): check canonical scoped hash
+            // AND legacy unscoped non-graph hash so prior rejections stay suppressed after scope expansion.
+            let alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            if (!alreadyRejected && !derivedGraphId && this.ProposalType) {
+                const legacyHash = await ComputeCanonProposalClaimHash(
+                    this.ProposalType,
+                    null,
+                    `${this.ProblemKey?.trim() ?? ''}|${this.Claim?.trim() ?? ''}`,
+                );
+                if (legacyHash !== computedHash) {
+                    alreadyRejected = await HasRejectedProposalWithClaimHash(legacyHash, this.ContextCurrentUser, provider);
+                }
+            }
             if (alreadyRejected) {
                 return new ValidationErrorInfo(
                     'ClaimHash',

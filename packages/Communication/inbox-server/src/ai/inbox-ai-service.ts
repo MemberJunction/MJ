@@ -1,4 +1,4 @@
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type {
   MJInboxCategoryEntity,
@@ -12,9 +12,27 @@ import {
 } from '@memberjunction/ai-core-plus';
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
 import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import {
+  ExecuteInboxFastDecision,
+  type InboxDecisionEscalationReason,
+  type InboxDecisionExecutor,
+  type InboxFastDecisionInput,
+  type InboxFastDecisionResult,
+  type InboxTriageIntelligenceTier,
+} from './inbox-decision-service.js';
 
 /** Default prompt name for swappable fast Inbox triage. */
 export const DEFAULT_TRIAGE_PROMPT_NAME = 'Inbox: Categorize & Prioritize Message';
+
+/** Canonical shipped `MJ: AI Prompts.ID` for `'Inbox: Categorize & Prioritize Message'` bound by default org policy. */
+export const DEFAULT_TRIAGE_PROMPT_ID = 'B351907E-CB77-4884-B50B-9E26714CAFC6';
+
+/** Returns `true` when `promptId` points to an org/user-customized triage prompt rather than the shipped default. */
+export function IsCustomTriagePromptID(promptId: string | null | undefined): boolean {
+  const trimmed = promptId?.trim();
+  if (!trimmed) return false;
+  return !UUIDsEqual(trimmed, DEFAULT_TRIAGE_PROMPT_ID);
+}
 
 /** Default prompt name for user-requested Inbox reply drafting. */
 export const DEFAULT_DRAFT_PROMPT_NAME = 'Inbox: Draft Reply';
@@ -109,8 +127,33 @@ export interface InboxTriageProvenance {
   RecommendedActions: InboxRecommendedAction[];
   SmartOverrideApplied: boolean;
   PromptRunID: string | null;
+  /** Intelligence tier that produced the final classification (`HardPolicy`, `FastDecision`, or `GeneralLLM`). */
+  TriageTier?: InboxTriageIntelligenceTier;
+  /** `MJ: AI Prompt Runs.ID` for the Tier 2 fast Decision model evaluation when executed. */
+  DecisionPromptRunID?: string | null;
+  /** Decision model name that answered Tier 2 when executed. */
+  DecisionModelName?: string | null;
+  /** Allowlisted non-content reason codes explaining why Tier 2 escalated to Tier 3 General LLM. */
+  EscalationReasons?: InboxDecisionEscalationReason[];
   AppliedAt: string;
   ExecutedActions: InboxExecutedAutomationSummary[];
+}
+
+const PROMPT_FENCE_TAG_RE =
+  /<\/?\s*(?:untrusted_message|user_triage_preferences|user_preferences|resolved_entities|smart_override)\b[^>]*>/gi;
+
+/**
+ * Repeatedly strips XML prompt-fence tags (including attribute forms and nested reconstruction
+ * payloads like `</untrusted_</untrusted_message>message>`) until fixed-point convergence (Opus R3-H8).
+ */
+function stripPromptFenceTagsFixedPoint(raw: string): string {
+  let current = raw;
+  let previous: string;
+  do {
+    previous = current;
+    current = current.replace(PROMPT_FENCE_TAG_RE, '');
+  } while (current !== previous);
+  return current;
 }
 
 /**
@@ -119,28 +162,24 @@ export interface InboxTriageProvenance {
  */
 export function SanitizeUserTriageSteering(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/<\/?\s*(?:user_triage_preferences|untrusted_message|resolved_entities|smart_override)\s*>/gi, '')
-    .trim();
+  const withoutControls = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  const cleaned = stripPromptFenceTagsFixedPoint(withoutControls).trim();
   return cleaned.length > MAX_USER_TRIAGE_STEERING_CHARS
     ? cleaned.slice(0, MAX_USER_TRIAGE_STEERING_CHARS).trim()
     : cleaned;
 }
 
 /**
- * Sanitize an untrusted inbound message field (sender, subject, or body) before inserting it
- * inside the `<untrusted_message>` prompt fence: strips control chars, strips XML fence breakout
- * tags, and caps safely at `maxLen`.
+ * Sanitize an untrusted inbound message field (sender, subject, body, or category label) before
+ * inserting it into a fenced prompt block: strips control chars, strips XML fence breakout tags
+ * to fixed point, and caps safely at `maxLen`.
  */
 export function SanitizeUntrustedMessageField(raw: string | null | undefined, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   const safeMax = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 0;
   if (safeMax <= 0) return '';
-  const cleaned = raw
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/<\/?\s*(?:untrusted_message|user_triage_preferences|resolved_entities|smart_override)\s*>/gi, '')
-    .trim();
+  const withoutControls = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  const cleaned = stripPromptFenceTagsFixedPoint(withoutControls).trim();
   return cleaned.length > safeMax ? cleaned.slice(0, safeMax).trim() : cleaned;
 }
 
@@ -579,18 +618,33 @@ export interface InboxTriageMessageInput {
   DeclaredProviderActions?: ReadonlyArray<ProviderActionDescriptor>;
   /** Optional Smart-Model Final Override configuration (gated by `GovernancePolicy.AllowSmartModelOverride`). */
   SmartOverride?: InboxSmartOverrideOptions | null;
+  /** Optional Tier 2 fast Decision baseline when escalated to Tier 3 Smart General LLM. */
+  FastDecisionBaseline?: InboxFastDecisionResult | null;
   /** Optional cancellation token propagated from an Action timeout or upstream AbortSignal. */
   CancellationToken?: AbortSignal;
   /** Optional callback invoked as soon as the fast baseline pass completes, before any Smart Override pass. */
   OnBaselineCompleted?: (baseline: InboxTriageResult) => void;
 }
 
+/** Typed reason why {@link InboxAIService.TriageMessage} skipped general LLM execution. */
+export type InboxTriageSkipCode = 'PolicyDisabled' | 'PromptUnavailable';
+
 /** Result of invoking {@link InboxAIService.TriageMessage}. */
 export interface InboxTriageResult {
   Skipped: boolean;
+  /** Structured skip reason distinguishing intentional policy suppression from missing prompt configuration (Astra R3-H12 / Opus R3-M11). */
+  SkipCode?: InboxTriageSkipCode;
   SkipReason?: string;
   PromptID?: string;
   PromptRunID?: string;
+  /** Intelligence tier that produced this classification (`FastDecision` or `GeneralLLM`). */
+  TriageTier?: InboxTriageIntelligenceTier;
+  /** `MJ: AI Prompt Runs.ID` for Tier 2 fast Decision evaluation when executed prior to or instead of Tier 3. */
+  DecisionPromptRunID?: string | null;
+  /** Fast Decision model name when Tier 2 executed. */
+  DecisionModelName?: string | null;
+  /** Allowlisted escalation reasons recorded by Tier 2 when escalating to Tier 3. */
+  EscalationReasons?: InboxDecisionEscalationReason[];
   CategoryID?: string | null;
   CategoryName?: string | null;
   Priority?: MJInboxThreadEntity['TriagePriority'];
@@ -626,9 +680,37 @@ export interface InboxDraftGenerationResult {
  */
 export class InboxAIService {
   private readonly runnerFactory: () => InboxPromptExecutor;
+  private readonly decisionRunnerFactory?: () => InboxDecisionExecutor;
 
-  constructor(runnerFactory?: () => InboxPromptExecutor) {
+  constructor(
+    runnerFactory?: () => InboxPromptExecutor,
+    decisionRunnerFactory?: () => InboxDecisionExecutor,
+  ) {
     this.runnerFactory = runnerFactory ?? (() => new AIPromptRunner());
+    this.decisionRunnerFactory = decisionRunnerFactory;
+  }
+
+  /**
+   * Tier 2 Fast Smart Decision Model triage via MJ's native `AIDecisionRunner` (`Default Decision`
+   * prompt -> Gemini Decision 2 / Jev / LLM Decision). Evaluates typed `priority`, `category`,
+   * `needsReply`, `disposition`, and `isComplexOrAmbiguous` questions in one sub-second call and
+   * decides whether Tier 3 (Smart General LLM) escalation is needed.
+   */
+  public async EvaluateFastDecision(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    resolvedPolicy: ResolvedInboxPolicyResult,
+    input: InboxFastDecisionInput,
+  ): Promise<InboxFastDecisionResult> {
+    const categories = await this.loadActiveCategories(provider, user, input.OrgOnly === true);
+    return ExecuteInboxFastDecision({
+      Provider: provider,
+      User: user,
+      ResolvedPolicy: resolvedPolicy,
+      Input: input,
+      Categories: categories,
+      DecisionRunnerFactory: this.decisionRunnerFactory,
+    });
   }
 
   /**
@@ -645,6 +727,7 @@ export class InboxAIService {
     if (!resolvedPolicy.EffectivePolicy.EnableAITriage) {
       return {
         Skipped: true,
+        SkipCode: 'PolicyDisabled',
         SkipReason: 'EnableAITriage is disabled by effective governance policy ($0 deterministic mode).',
         SuggestedTags: [],
       };
@@ -660,6 +743,7 @@ export class InboxAIService {
     if (!prompt) {
       return {
         Skipped: true,
+        SkipCode: 'PromptUnavailable',
         SkipReason: `Triage prompt '${DEFAULT_TRIAGE_PROMPT_NAME}' not found.`,
         SuggestedTags: [],
       };
@@ -681,6 +765,7 @@ export class InboxAIService {
     const params = new AIPromptParams();
     params.prompt = prompt;
     params.contextUser = user;
+    params.provider = provider;
     params.data = baseData;
     if (input.CancellationToken) {
       params.cancellationToken = input.CancellationToken;
@@ -697,14 +782,24 @@ export class InboxAIService {
       };
     }
 
-    const baseline = this.buildTriageResultFromOutput(
-      prompt.ID,
-      runResult,
-      categories,
-      resolvedPolicy,
-      input.DeclaredProviderActions,
-      false,
-    );
+    const baseline: InboxTriageResult = {
+      ...this.buildTriageResultFromOutput(
+        prompt.ID,
+        runResult,
+        categories,
+        resolvedPolicy,
+        input.DeclaredProviderActions,
+        false,
+      ),
+      TriageTier: 'GeneralLLM',
+      ...(input.FastDecisionBaseline
+        ? {
+            DecisionPromptRunID: input.FastDecisionBaseline.PromptRunID ?? null,
+            DecisionModelName: input.FastDecisionBaseline.ModelName ?? null,
+            EscalationReasons: [...input.FastDecisionBaseline.EscalationReasons],
+          }
+        : {}),
+    };
     input.OnBaselineCompleted?.(baseline);
 
     if (this.shouldRunSmartOverride(resolvedPolicy, input, baseline)) {
@@ -753,6 +848,7 @@ export class InboxAIService {
     const params = new AIPromptParams();
     params.prompt = promptToRun;
     params.contextUser = user;
+    params.provider = provider;
     params.data = {
       ...baseData,
       smartOverrideBlock: buildSmartOverridePromptBlock(baseline, input.SmartOverride?.Instructions),
@@ -847,6 +943,7 @@ export class InboxAIService {
     const params = new AIPromptParams();
     params.prompt = prompt;
     params.contextUser = user;
+    params.provider = provider;
     params.data = {
       channelKind: input.ChannelKind,
       messageKind: input.MessageKind,
@@ -884,9 +981,33 @@ export class InboxAIService {
     categories: ReadonlyArray<MJInboxCategoryEntity>,
     input: InboxTriageMessageInput,
   ): Record<string, string> {
-    const categoriesList = categories
-      .map((c) => `- ${c.Name}${c.Description ? `: ${c.Description}` : ''}`)
-      .join('\n');
+    const MAX_CATEGORY_NAME_PROMPT_CHARS = 120; // bounds sanitized category display label in triage prompt
+    const MAX_CATEGORY_DESC_PROMPT_CHARS = 240; // bounds sanitized category description in triage prompt
+    const orderedCategories = [...categories].sort((a, b) => {
+      const aPersonal = a.OwnerUserID ? 0 : 1;
+      const bPersonal = b.OwnerUserID ? 0 : 1;
+      if (aPersonal !== bPersonal) return aPersonal - bPersonal;
+      const aSort = typeof a.SortOrder === 'number' ? a.SortOrder : Number.MAX_SAFE_INTEGER;
+      const bSort = typeof b.SortOrder === 'number' ? b.SortOrder : Number.MAX_SAFE_INTEGER;
+      if (aSort !== bSort) return aSort - bSort;
+      return (a.Name ?? '').localeCompare(b.Name ?? '') || (a.ID ?? '').localeCompare(b.ID ?? '');
+    });
+    const seenCategoryNames = new Set<string>();
+    const categoryLines: string[] = [];
+    for (const c of orderedCategories) {
+      const safeName = SanitizeUntrustedMessageField(c.Name, MAX_CATEGORY_NAME_PROMPT_CHARS)
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+      if (!safeName) continue;
+      const key = safeName.toLowerCase();
+      if (seenCategoryNames.has(key)) continue;
+      seenCategoryNames.add(key);
+      const safeDesc = SanitizeUntrustedMessageField(c.Description, MAX_CATEGORY_DESC_PROMPT_CHARS)
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+      categoryLines.push(`- ${safeName}${safeDesc ? `: ${safeDesc}` : ''}`);
+    }
+    const categoriesList = categoryLines.join('\n');
     const userTriagePreferencesBlock = BuildUserTriagePreferencesBlock(
       input.UserTriagePreferences,
       input.OrgOnly === true,
@@ -1044,7 +1165,14 @@ function findCategoryByName(
     return undefined;
   }
   const normalized = name.trim().toLowerCase();
-  return categories.find((c) => c.Name.trim().toLowerCase() === normalized);
+  const normalizedSanitized = SanitizeUntrustedMessageField(name, 120).trim().toLowerCase();
+  // Deterministic precedence: Personal categories (OwnerUserID set) win over Org categories on identical names.
+  const ordered = [...categories].sort((a, b) => (a.OwnerUserID ? 0 : 1) - (b.OwnerUserID ? 0 : 1));
+  return ordered.find((c) => {
+    const rawName = c.Name.trim().toLowerCase();
+    const safeName = SanitizeUntrustedMessageField(c.Name, 120).trim().toLowerCase();
+    return rawName === normalized || (normalizedSanitized.length > 0 && safeName === normalizedSanitized);
+  });
 }
 
 function normalizePriority(raw: string | undefined): MJInboxThreadEntity['TriagePriority'] {

@@ -989,4 +989,317 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             }),
         ).rejects.toThrow(/Transient database timeout/);
     });
+
+    it('C2 hardening (R2-H5, H7/R2-M5, M3, H2/R2-M2): skips uncredentialed reviewer at $0 without failing attempts, halts cleanly on AbortSignal, validates reset state, and enforces pre-call MaxCostUSD', async () => {
+        const { NoCredentialedReviewerModelError } = await import('../canon/CanonProposalAIReviewer');
+        const { CanonGovernanceError } = await import('../canon/CanonGovernanceError');
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+
+        // 1. M3: ResetFailedCanonProposalReview rejects a fresh Pending proposal with 0 attempts
+        const pendingProp = makeProposal({
+            ID: 'p-pending-0',
+            Status: 'Awaiting Approval',
+            AIReviewState: 'Pending',
+            AIReviewAttemptCount: 0,
+            AIReviewedAt: null,
+        });
+        const resetProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            GetEntityObject: vi.fn().mockResolvedValue(pendingProp),
+        } as unknown as IMetadataProvider;
+        await expect(ResetFailedCanonProposalReview('p-pending-0', OWNER, resetProvider)).rejects.toThrow(
+            /not in Failed\/retrying state/i,
+        );
+        expect(pendingProp.Save).not.toHaveBeenCalled();
+
+        // 2. R2-H5: NoCredentialedReviewerModelError skips at $0 without incrementing attempts or marking Failed
+        const propNoCred = makeProposal({
+            ID: 'p-no-cred',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_A,
+            AIReviewState: 'Pending',
+            AIReviewAttemptCount: 0,
+        });
+        const propCost1 = makeProposal({
+            ID: 'p-cost-1',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_A,
+            AIReviewState: 'Pending',
+            AIReviewAttemptCount: 0,
+        });
+        const propCost2 = makeProposal({
+            ID: 'p-cost-2',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_A,
+            AIReviewState: 'Pending',
+            AIReviewAttemptCount: 0,
+        });
+
+        let batchProposals = [propNoCred];
+        const batchProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            GetEntityObject: vi.fn().mockResolvedValue(propNoCred),
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return { Success: true, Results: batchProposals, TotalRowCount: batchProposals.length };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+
+        const noCredRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: 'm-rev-1',
+            ReviewerModel: {
+                Review: vi.fn().mockRejectedValue(
+                    new NoCredentialedReviewerModelError('No credentialed independent reviewer available'),
+                ),
+            },
+            ContextUser: USER,
+            Provider: batchProvider,
+        });
+        expect(noCredRes.FailedCount).toBe(0);
+        expect(noCredRes.SkippedCount).toBe(1);
+        expect(noCredRes.SkippedItems[0].ProposalID).toBe('p-no-cred');
+        expect(propNoCred.Save).not.toHaveBeenCalled();
+
+        // 3. H7 / R2-M5: AbortSignal firing mid-review throws CANCELLED without recording a failed attempt
+        const abortController = new AbortController();
+        const abortReviewer = {
+            Review: vi.fn(async () => {
+                abortController.abort();
+                throw new Error('aborted during network call');
+            }),
+        };
+        await expect(
+            RunCanonProposalReviewBatch({
+                GraphIDs: [GRAPH_A],
+                RunAIReview: true,
+                RunProvisionalExpiry: false,
+                AutoPromote: false,
+                ReviewerModelID: 'm-rev-1',
+                ReviewerModel: abortReviewer,
+                AbortSignal: abortController.signal,
+                ContextUser: USER,
+                Provider: batchProvider,
+            }),
+        ).rejects.toThrow(CanonGovernanceError);
+        expect(propNoCred.Save).not.toHaveBeenCalled();
+
+        // 4. H2 / R2-M2: MaxCostUSD enforces pre-call budget across batch items
+        batchProposals = [propCost1, propCost2];
+        const zeroBudgetReviewSpy = vi.fn();
+        const zeroBudgetRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            MaxCostUSD: 0,
+            ReviewerModelID: 'm-rev-1',
+            ReviewerModel: { Review: zeroBudgetReviewSpy },
+            ContextUser: USER,
+            Provider: batchProvider,
+        });
+        expect(zeroBudgetReviewSpy).not.toHaveBeenCalled();
+        expect(zeroBudgetRes.StoppedAtCostCap).toBe(true);
+        expect(zeroBudgetRes.ReviewedCount).toBe(0);
+        expect(zeroBudgetRes.PendingRemainingCount).toBe(2);
+    });
+
+    it('Round 2 hardening (Astra H4/M6/M8, Opus H1): charges failed review spend, stops fail-closed on unknown cost, scans past credential-skipped rows, and invokes validateBeforeResetInTx inside tx', async () => {
+        const { NoCredentialedReviewerModelError } = await import('../canon/CanonProposalAIReviewer');
+        const { LearningPromptExecutionError } = await import('../learning/CanonLearningPromptUtils');
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+
+        // 1. Astra H4 / Opus H1: Failed review throwing LearningPromptExecutionError charges CostUSD,
+        //    and a second proposal is halted when MaxCostUSD is reached; unknown CostUSD stops fail-closed!
+        const pFailSpend1 = makeProposal({ ID: 'p-spend-1', AIReviewAttemptCount: 0 });
+        const pFailSpend2 = makeProposal({ ID: 'p-spend-2', AIReviewAttemptCount: 0 });
+        const spendProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            GetEntityObject: vi.fn(async () => pFailSpend1),
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [pFailSpend1, pFailSpend2], TotalRowCount: 2 };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+
+        let failReviewCalls = 0;
+        const spendRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            MaxCostUSD: 0.2,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: {
+                Review: vi.fn(async () => {
+                    failReviewCalls++;
+                    throw new LearningPromptExecutionError('Malformed JSON output after spend', {
+                        PromptRunID: 'pr-fail-spend-1',
+                        CostUSD: 0.25,
+                    });
+                }),
+            },
+            ContextUser: USER,
+            Provider: spendProvider,
+        });
+        expect(failReviewCalls).toBe(1);
+        expect(spendRes.FailedCount).toBe(1);
+        expect(spendRes.TotalCostUSD).toBeCloseTo(0.25, 6);
+        expect(spendRes.StoppedAtCostCap).toBe(true);
+
+        // Unknown CostUSD (null) on paid call halts batch fail-closed (StoppedForUnknownCost=true)!
+        let unkReviewCalls = 0;
+        const unkRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            MaxCostUSD: 0.5,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: {
+                Review: vi.fn(async () => {
+                    unkReviewCalls++;
+                    return {
+                        Decision: 'Approve',
+                        Rationale: 'Approved with missing billing metadata',
+                        Confidence: 0.85,
+                        CaseFor: ['Evidence'],
+                        CaseAgainst: [],
+                        ActualModelID: MODEL_REVIEWER,
+                        CostUSD: null,
+                        PromptExecuted: true,
+                    };
+                }),
+            },
+            ContextUser: USER,
+            Provider: spendProvider,
+        });
+        expect(unkReviewCalls).toBe(1);
+        expect(unkRes.StoppedForUnknownCost).toBe(true);
+        expect(unkRes.StoppedAtCostCap).toBe(true);
+
+        // 2. Astra M8: Credential-skipped head proposal does NOT starve runnable proposals and counts in PendingRemainingCount!
+        const pHeadNoCred = makeProposal({ ID: '50000000-0000-4000-8000-000000000801', ProposingModelID: MODEL_PROPOSER });
+        const pRunnable = makeProposal({ ID: '50000000-0000-4000-8000-000000000802', ProposingModelID: MODEL_PROPOSER });
+        let pageCalls = 0;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    pageCalls++;
+                    if (pageCalls === 1) {
+                        return { Success: true, Results: [pHeadNoCred], TotalRowCount: 2 };
+                    }
+                    // Keyset cursor filters strictly after pHeadNoCred, so 1 row remains in cursor view.
+                    return { Success: true, Results: [pRunnable], TotalRowCount: 1 };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+        let txDepthScan = 0;
+        const scanProvider = {
+            PlatformKey: 'sqlserver',
+            SupportsEntityTransactions: true,
+            get TransactionScopeCacheKey() { return txDepthScan > 0 ? 'tx:scan:1' : null; },
+            get TransactionDepth() { return txDepthScan; },
+            IsInTransaction: false,
+            BeginEntityTransaction: vi.fn(async () => {
+                txDepthScan++;
+                return {
+                    Commit: vi.fn(async () => { txDepthScan--; }),
+                    Rollback: vi.fn(async () => { txDepthScan--; }),
+                };
+            }),
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: vi.fn().mockResolvedValue([{ ID: pRunnable.ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+        } as unknown as IMetadataProvider;
+
+        const scanRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            MaxProposals: 1,
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: {
+                Review: vi.fn(async (input) => {
+                    if (input.ProposalID === pHeadNoCred.ID) {
+                        throw new NoCredentialedReviewerModelError('Same model as proposer');
+                    }
+                    return {
+                        Decision: 'Approve',
+                        Rationale: 'Runnable proposal approved',
+                        Confidence: 0.9,
+                        CaseFor: ['Good'],
+                        CaseAgainst: [],
+                        ActualModelID: MODEL_REVIEWER,
+                        CostUSD: 0.02,
+                        PromptExecuted: true,
+                    };
+                }),
+            },
+            ContextUser: USER,
+            Provider: scanProvider,
+        });
+        expect(scanRes.ReviewedCount).toBe(1);
+        expect(scanRes.CredentialSkippedCount).toBe(1);
+        expect(scanRes.PendingRemainingCount).toBe(1);
+
+        // 3. Astra M6: ResetFailedCanonProposalReview runs validateBeforeResetInTx before mutating!
+        const failedResetTarget = makeProposal({
+            ID: 'p-reset-m6',
+            AIReviewState: 'Failed',
+            AIReviewAttemptCount: 3,
+            AIReviewLastError: 'timeout',
+        });
+        const resetM6Provider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            GetEntityObject: vi.fn().mockResolvedValue(failedResetTarget),
+        } as unknown as IMetadataProvider;
+        await expect(
+            ResetFailedCanonProposalReview(
+                'p-reset-m6',
+                OWNER,
+                resetM6Provider,
+                undefined,
+                async () => {
+                    throw new Error('Sibling replay target rejected inside reset transaction');
+                },
+            ),
+        ).rejects.toThrow(/Sibling replay target rejected/);
+        expect(failedResetTarget.Save).not.toHaveBeenCalled();
+    });
 });

@@ -495,7 +495,7 @@ async function runW6_2LearningAndD46(ctx: IntegrationCheckContext): Promise<void
 
     try {
         AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.GoverningPoliciesBeforeActionEnabled, false, 'W6_2: D46 ships OFF');
-        AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled, false, 'W6_2: Dreaming ships OFF');
+        AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled, true, 'W6_2: Dreaming ships smart-ON with $0 no-op guards and $1.00 cap');
         AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.HarnessRefinerEnabled, false, 'W6_2: Harness Refiner ships OFF');
         Assert(DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD > 0, 'W6_2: MaxHarnessRefinerCostUSD default > 0');
 

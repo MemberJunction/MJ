@@ -288,16 +288,41 @@ export class CanonHarnessRefinerService {
                         candidate.ProposalType,
                         null,
                         `${input.ProblemKey}|${effectiveClaim}`,
+                        {
+                            TargetAgentID: input.TargetAgentID,
+                            UserID: contextUser.ID,
+                            CompanyID: input.CompanyID ?? null,
+                        },
+                    );
+                    const legacyAgentHash = await ComputeCanonProposalClaimHash(
+                        candidate.ProposalType,
+                        null,
+                        `${input.ProblemKey}|${effectiveClaim}`,
+                        { TargetAgentID: input.TargetAgentID, CompanyID: input.CompanyID ?? null },
+                    );
+                    const legacyUnscopedHash = await ComputeCanonProposalClaimHash(
+                        candidate.ProposalType,
+                        null,
+                        `${input.ProblemKey}|${effectiveClaim}`,
+                    );
+                    const candidateClaimHashes = Array.from(
+                        new Set([claimHash, legacyAgentHash, legacyUnscopedHash]),
                     );
 
                     const candidatePromptRunIds: string[] = proposerExec.PromptRunID
                         ? [proposerExec.PromptRunID]
                         : [];
 
-                    const alreadyRejectedInMemory = rejectedHashes.has(claimHash);
-                    const alreadyRejectedInLedger =
-                        !input.DryRun &&
-                        (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider));
+                    const alreadyRejectedInMemory = candidateClaimHashes.some((h) => rejectedHashes.has(h));
+                    let alreadyRejectedInLedger = false;
+                    if (!input.DryRun) {
+                        for (const h of candidateClaimHashes) {
+                            if (await HasRejectedProposalWithClaimHash(h, contextUser, provider)) {
+                                alreadyRejectedInLedger = true;
+                                break;
+                            }
+                        }
+                    }
                     if (alreadyRejectedInMemory || alreadyRejectedInLedger) {
                         outcomes.push({
                             Title: candidate.Title,

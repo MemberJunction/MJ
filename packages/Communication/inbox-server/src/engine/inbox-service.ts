@@ -126,7 +126,12 @@ import type {
   PrincipalScopedInboxTools,
 } from '../registries/base-agent-extension.js';
 import {
+  FastDecisionToTriageResult,
+  type InboxFastDecisionResult,
+} from '../ai/inbox-decision-service.js';
+import {
   InboxAIService,
+  IsCustomTriagePromptID,
   SanitizeSuggestedTags,
   SanitizeUserTriageSteering,
   type InboxExecutedAutomationSummary,
@@ -1950,6 +1955,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IsSharedGrant: IsSharedGrant,
       IsSharedNonOwner: isSharedNonOwnerThread(thread, user.ID, IsSharedGrant),
       ExistingCollapsedCount: thread.CollapsedCount ?? 0,
+      ExistingTriageSummary: thread.TriageSummary ?? null,
       ActiveRules: activeRules,
       ResolvedPolicy: resolvedPolicy,
       UserSettings: userSettings,
@@ -2310,6 +2316,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     triageResult: InboxTriageResult | null,
     executedActions: InboxExecutedAutomationSummary[],
   ): InboxTriageProvenance {
+    const inferredTier =
+      triageResult?.TriageTier ??
+      (triageResult && !triageResult.Skipped && !triageResult.ErrorMessage
+        ? 'GeneralLLM'
+        : ruleOutcome && ruleOutcome.MatchedRuleIDs.length > 0
+          ? 'HardPolicy'
+          : undefined);
     return {
       MatchedRuleIDs: ruleOutcome?.MatchedRuleIDs ?? [],
       MatchedRuleNames: ruleOutcome?.MatchedRuleNames ?? [],
@@ -2321,6 +2334,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       RecommendedActions: triageResult?.RecommendedActions ?? [],
       SmartOverrideApplied: Boolean(triageResult?.SmartOverrideApplied),
       PromptRunID: triageResult?.PromptRunID ?? null,
+      ...(inferredTier ? { TriageTier: inferredTier } : {}),
+      ...(triageResult?.DecisionPromptRunID !== undefined
+        ? { DecisionPromptRunID: triageResult.DecisionPromptRunID }
+        : {}),
+      ...(triageResult?.DecisionModelName !== undefined
+        ? { DecisionModelName: triageResult.DecisionModelName }
+        : {}),
+      ...(triageResult?.EscalationReasons && triageResult.EscalationReasons.length > 0
+        ? { EscalationReasons: [...triageResult.EscalationReasons] }
+        : {}),
       AppliedAt: new Date().toISOString(),
       ExecutedActions: executedActions,
     };
@@ -2953,19 +2976,71 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         proposedActions.push(`FlowAgent:${ag.AgentID}`);
       }
 
-      const wouldSkipAI = afterRules.SkipAITriage && !afterRules.SmartOverridePromptID && !afterRules.SmartOverrideInstructions;
+      // Astra R3-H10: Explicit SkipAITriage takes precedence over SmartOverride in simulation as well as production.
+      const wouldSkipAI = afterRules.MatchedRuleIDs.length > 0 && afterRules.SkipAITriage;
       if (includeAI && !wouldSkipAI) {
-        const aiRes = await this.AIService.TriageMessage(provider, user, aiPolicy, {
-          ChannelKind: channelKind,
-          IsExternalAudience: thread.IsExternalAudience,
-          SenderName: latestMsg?.SenderName ?? summary?.SenderName ?? null,
-          SenderAddress: sender,
-          Subject: subject,
-          BodyText: latestMsg?.BodyPlainText ?? thread.Snippet ?? subject,
-          OrgOnly: isOrgShared,
-          UserTriagePreferences: isOrgShared ? null : proposedSteering,
-        });
-        if (!aiRes.Skipped && !aiRes.ErrorMessage) {
+        // Opus R3-L9: Mirror production 3-tier execution (Tier 2 Fast Decision -> Tier 3 General LLM escalation)
+        // so rule/steering previews reflect production routing and provenance accurately.
+        const fastDecisionMode = resolvedPolicy.EffectivePolicy.FastDecisionMode ?? 'Active';
+        const allowSmartOverride = resolvedPolicy.EffectivePolicy.AllowSmartModelOverride;
+        const hasRuleSmartOverride =
+          allowSmartOverride && Boolean(afterRules.SmartOverridePromptID || afterRules.SmartOverrideInstructions);
+        const hasCustomTriagePrompt = IsCustomTriagePromptID(
+          resolvedPolicy.EffectivePolicy.DefaultTriagePromptID,
+        );
+        const hasExistingSummary = Boolean(thread.TriageSummary?.trim());
+        const bodyText = latestMsg?.BodyPlainText ?? thread.Snippet ?? subject;
+        let fastDecision: InboxFastDecisionResult | null = null;
+        let fastBaseline: InboxTriageResult | null = null;
+        let needsDeepLLM = fastDecisionMode !== 'Active';
+
+        if (fastDecisionMode !== 'Off') {
+          fastDecision = await this.AIService.EvaluateFastDecision(provider, user, aiPolicy, {
+            ChannelKind: channelKind,
+            IsExternalAudience: thread.IsExternalAudience,
+            SenderName: latestMsg?.SenderName ?? summary?.SenderName ?? null,
+            SenderAddress: sender,
+            Subject: subject,
+            BodyText: bodyText,
+            OrgOnly: isOrgShared,
+            RulePriority: afterRules.Priority,
+            RuleCategoryName: afterRules.CategoryName,
+            RuleTags: [...baseTags, ...afterRules.TagsToAdd],
+            UserTriagePreferences: isOrgShared ? null : proposedSteering,
+            HasRuleSmartOverride: hasRuleSmartOverride,
+            HasCustomTriagePrompt: hasCustomTriagePrompt,
+            HasExistingThreadSummary: hasExistingSummary,
+            ShadowMode: fastDecisionMode === 'Shadow',
+          });
+          if (fastDecision.Succeeded && fastDecisionMode === 'Active') {
+            fastBaseline = FastDecisionToTriageResult(fastDecision);
+          }
+          needsDeepLLM = fastDecisionMode === 'Shadow' ? true : fastDecision.NeedsDeepLLM;
+        }
+
+        let aiRes: InboxTriageResult | null = fastBaseline;
+        if (needsDeepLLM) {
+          const llmRes = await this.AIService.TriageMessage(provider, user, aiPolicy, {
+            ChannelKind: channelKind,
+            IsExternalAudience: thread.IsExternalAudience,
+            SenderName: latestMsg?.SenderName ?? summary?.SenderName ?? null,
+            SenderAddress: sender,
+            Subject: subject,
+            BodyText: bodyText,
+            OrgOnly: isOrgShared,
+            UserTriagePreferences: isOrgShared ? null : proposedSteering,
+            FastDecisionBaseline: fastDecision,
+          });
+          const llmUnusable =
+            Boolean(llmRes.ErrorMessage) || (llmRes.Skipped && llmRes.SkipCode !== 'PolicyDisabled');
+          if (llmUnusable && fastBaseline) {
+            const { Disposition: _dropped, ...safeFallback } = fastBaseline;
+            aiRes = safeFallback;
+          } else {
+            aiRes = llmRes;
+          }
+        }
+        if (aiRes && !aiRes.Skipped && !aiRes.ErrorMessage) {
           if (aiRes.CategoryName && !afterRules.CategoryLocked) {
             afterState.CategoryName = aiRes.CategoryName;
           }
@@ -2982,7 +3057,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             afterState.Disposition = aiRes.Disposition;
             if (resolvedPolicy.EffectivePolicy.AllowAutoDisposition) {
               if (aiRes.Disposition === 'Archive') afterState.Status = 'Archived';
-              else if (aiRes.Disposition === 'Snooze') afterState.Status = 'Snoozed';
+              else if (aiRes.Disposition === 'Snooze' && aiRes.SnoozeUntilIso) afterState.Status = 'Snoozed';
               else if (aiRes.Disposition === 'Collapse') afterState.Collapsed = true;
             }
           }

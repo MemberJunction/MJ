@@ -376,5 +376,6 @@ export * from './checks/harbor-substrate-driver.checks';
 export * from './checks/graphql-resolver-pen-it.checks';
 export * from './checks/graphql-wire-auth-ws-pen-it.checks';
 export * from './checks/graphql-fls-sqli-xss-pen-it.checks';
+export * from './checks/mj-core-workflows-dogfood.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

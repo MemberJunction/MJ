@@ -972,5 +972,127 @@ function createOverruleCalibrationFixture(): {
                 }),
             ).rejects.toThrow(/invalid Confidence/i);
         });
+
+        it('Round 2 hardening (Opus H1, Astra H6): flushes pending prompt saves before reading CostUSD and refuses falling open when PreviewModelSelection throws or returns empty', async () => {
+            const { NoCredentialedReviewerModelError } = await import('../canon/CanonProposalAIReviewer');
+            const { LearningPromptExecutionError } = await import('../learning/CanonLearningPromptUtils');
+            vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+                Loaded: true,
+                Prompts: [{ ID: 'prompt-1', Name: CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME }],
+                Configurations: [{ ID: 'cfg-rev', Name: CANON_PROPOSAL_REVIEWER_CONFIG_NAME }],
+                PromptModels: [
+                    { PromptID: 'prompt-1', ConfigurationID: 'cfg-rev', ModelID: REVIEWER_MODEL_ID, Priority: 20, Status: 'Active' },
+                ],
+            } as unknown as AIEngine);
+
+            // 1. Opus H1: Cost is populated ONLY inside FlushPendingSaves() -> ManagedPromptCanonAIReviewerModel reads it!
+            const promptRunMutable: { ID: string; ModelID: string; Cost: number | null; TotalCost: number | null } = {
+                ID: 'pr-flush-1',
+                ModelID: REVIEWER_MODEL_ID,
+                Cost: null,
+                TotalCost: null,
+            };
+            const flushSpy = vi.fn(async () => {
+                promptRunMutable.TotalCost = 0.045;
+            });
+            const managedFlush = new ManagedPromptCanonAIReviewerModel({
+                RunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async () => ({
+                            success: true,
+                            result: JSON.stringify({
+                                Decision: 'Approve',
+                                Confidence: 0.9,
+                                Rationale: 'Flushed cost verified',
+                                CaseFor: ['Strong'],
+                                CaseAgainst: [],
+                            }),
+                            modelInfo: { modelId: REVIEWER_MODEL_ID },
+                            promptRun: promptRunMutable,
+                        })),
+                        FlushPendingSaves: flushSpy,
+                    }) as unknown as AIPromptRunner,
+            });
+            const flushedOut = await managedFlush.Review({
+                ProposalID: PROPOSAL_ID,
+                ProposalType: 'Create Canon Concept',
+                Title: 'T',
+                Claim: 'C',
+                TargetSummary: 'S',
+                ProposedPayload: '{}',
+                ImpactLevel: 'Low',
+                ConfidenceScore: 0.8,
+                EvidenceLinks: [],
+                Dependents: [],
+                ReviewerModelID: REVIEWER_MODEL_ID,
+                OverruleFewShotExamples: [],
+                ContextUser: TEST_USER,
+            });
+            expect(flushSpy).toHaveBeenCalledTimes(1);
+            expect(flushedOut.CostUSD).toBeCloseTo(0.045, 6);
+
+            // 2. Opus H1 / Astra H4: Malformed output after paid prompt throws LearningPromptExecutionError with flushed CostUSD!
+            const failedRunMutable: { ID: string; ModelID: string; TotalCost: number | null } = {
+                ID: 'pr-flush-fail',
+                ModelID: REVIEWER_MODEL_ID,
+                TotalCost: null,
+            };
+            const managedMalformed = new ManagedPromptCanonAIReviewerModel({
+                RunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async () => ({
+                            success: true,
+                            result: JSON.stringify({ Decision: 'InvalidChoice', Confidence: 0.5, Rationale: 'Bad' }),
+                            modelInfo: { modelId: REVIEWER_MODEL_ID },
+                            promptRun: failedRunMutable,
+                        })),
+                        FlushPendingSaves: vi.fn(async () => {
+                            failedRunMutable.TotalCost = 0.031;
+                        }),
+                    }) as unknown as AIPromptRunner,
+            });
+            let caughtErr: unknown;
+            try {
+                await managedMalformed.Review({
+                    ProposalID: PROPOSAL_ID,
+                    ProposalType: 'Create Canon Concept',
+                    Title: 'T',
+                    Claim: 'C',
+                    TargetSummary: 'S',
+                    ProposedPayload: '{}',
+                    ImpactLevel: 'Low',
+                    ConfidenceScore: 0.8,
+                    EvidenceLinks: [],
+                    Dependents: [],
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    OverruleFewShotExamples: [],
+                    ContextUser: TEST_USER,
+                });
+            } catch (e) {
+                caughtErr = e;
+            }
+            expect(caughtErr).toBeInstanceOf(LearningPromptExecutionError);
+            expect((caughtErr as InstanceType<typeof LearningPromptExecutionError>).CostUSD).toBeCloseTo(0.031, 6);
+
+            // 3. Astra H6 / Opus L8: ResolveIndependentReviewerModelID throws NoCredentialedReviewerModelError
+            //    when PreviewModelSelection throws or returns empty (never falls open to eligible[0])!
+            await expect(
+                ResolveIndependentReviewerModelID(PROPOSING_MODEL_ID, TEST_USER, {
+                    PreviewRunner: {
+                        PreviewModelSelection: vi.fn(() => {
+                            throw new Error('credential vault unavailable');
+                        }),
+                    } as unknown as AIPromptRunner,
+                }),
+            ).rejects.toThrow(NoCredentialedReviewerModelError);
+
+            await expect(
+                ResolveIndependentReviewerModelID(PROPOSING_MODEL_ID, TEST_USER, {
+                    PreviewRunner: {
+                        PreviewModelSelection: vi.fn(() => []),
+                    } as unknown as AIPromptRunner,
+                }),
+            ).rejects.toThrow(NoCredentialedReviewerModelError);
+        });
     });
 });

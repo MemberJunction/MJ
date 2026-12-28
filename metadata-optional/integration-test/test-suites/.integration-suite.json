@@ -3268,6 +3268,17 @@
           "primaryKey": {
             "ID": "8A3F89D3-BBB9-4BE0-AB62-60B338C1F9BA"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT250 - MJ Core Workflows Dogfood (Inbox Triage and Agent Learning Canon Cycle)",
+            "Sequence": 92,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CDB41F85-258D-4829-938A-F70A316EE0FD"
+          }
         }
       ]
     },

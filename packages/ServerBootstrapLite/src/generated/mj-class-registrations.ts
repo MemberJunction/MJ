@@ -1715,7 +1715,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (245 classes)
+// @memberjunction/core-actions (252 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1726,6 +1726,12 @@ import {
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
@@ -1911,6 +1917,7 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -3499,6 +3506,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
@@ -3516,16 +3529,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     CreateGovernedArtifactAction,
     CreateInteractiveFormAction,
     CreateListAction,
@@ -3688,6 +3701,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -3719,6 +3733,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     TextAnalyzerAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
@@ -3726,10 +3744,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -3855,7 +3869,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1706;
+export const CLASS_REGISTRATIONS_COUNT = 1713;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -20,6 +20,7 @@ export * from './entities/MJInboxRuleEntityServer.server.js';
 export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
 export * from './entities/MJInboxThreadEntityServer.server.js';
+export * from './ai/inbox-decision-service.js';
 export * from './ai/inbox-ai-service.js';
 export * from './engine/inbox-agent-binding-gate.js';
 export * from './engine/inbox-triage-workflow-helpers.js';
@@ -36,6 +37,7 @@ import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
   InboxEvaluateDeterministicRulesAction,
+  InboxFastDecisionTriageAction,
   InboxHandleUrgentEscalationAction,
   InboxLoadTriageContextAction,
 } from './actions/triage-workflow-actions.js';
@@ -50,6 +52,7 @@ export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
+  void InboxFastDecisionTriageAction;
   void InboxAIClassifyThreadAction;
   void InboxApplyTriageOutcomesAction;
   void InboxHandleUrgentEscalationAction;

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Run Canon Dreaming Cycle",
-      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships OFF (canon.learning.dreamingEnabled = false).",
+      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships smart ON (canon.learning.dreamingEnabled = true) with $0 no-op guards when there are zero new/changed agent runs or notes since the last cycle or fewer than 2 distinct usable models; set canon.learning.dreamingEnabled = 'false' to opt out.",
       "DriverClass": "Run Canon Dreaming Cycle",
       "Type": "Custom",
       "Status": "Active",
@@ -399,8 +399,9 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Full JSON RunDreamingCycleResult.",
-            "IsRequired": false
+            "Description": "Privacy-safe allowlisted JSON summary of RunDreamingCycleResult (omits candidate titles/critiques; redacted from action logs).",
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "06ACF913-39A8-4491-B058-31FFA997AD13"

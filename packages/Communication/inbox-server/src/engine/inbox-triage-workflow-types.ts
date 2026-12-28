@@ -10,6 +10,10 @@ import type {
   ConfiguredWorkflowResolutionSource,
 } from '@memberjunction/ai-agents';
 import type {
+  InboxDecisionEscalationReason,
+  InboxFastDecisionResult,
+} from '../ai/inbox-decision-service.js';
+import type {
   InboxExecutedAutomationSummary,
   InboxSmartOverrideOptions,
   InboxTriageProvenance,
@@ -62,6 +66,8 @@ export interface InboxLoadedTriageContext {
   IsSharedGrant: boolean;
   IsSharedNonOwner: boolean;
   ExistingCollapsedCount: number;
+  /** Existing persisted thread `TriageSummary` prior to this triage run (Opus R3-M12). */
+  ExistingTriageSummary?: string | null;
   ActiveRules: InboxRuleRecord[];
   ResolvedPolicy: ResolvedInboxPolicyResult;
   UserSettings: InboxUserSettings | null;
@@ -91,7 +97,7 @@ export interface InboxTriageContextSummary {
 
 /**
  * JSON-serializable projection of {@link InboxRuleEvaluationResult} held in-memory inside the
- * server workflow scope frame between Step 2, Step 3, and Step 4.
+ * server workflow scope frame across downstream triage steps.
  */
 export interface InboxRuleEvaluationSnapshot {
   MatchedRuleIDs: string[];
@@ -172,12 +178,12 @@ export function FromRuleEvaluationSnapshot(snapshot: InboxRuleEvaluationSnapshot
   };
 }
 
-/** Escalation trigger reason durably recorded once Step 5 completes cleanly. */
+/** Escalation trigger reason durably recorded once Step 6 (`Inbox: Handle Urgent Escalation`) completes cleanly. */
 export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
 
 /**
  * Durable marker written onto `MJ: Inbox Messages.MetadataJSON.triageEscalation` ONLY after
- * Step 5 (`Inbox: Handle Urgent Escalation`) completes without error.
+ * Step 6 (`Inbox: Handle Urgent Escalation`) completes without error.
  */
 export interface InboxTriageEscalationMarker {
   HandledAt: string;
@@ -185,7 +191,7 @@ export interface InboxTriageEscalationMarker {
   Reasons: InboxTriageEscalationReason[];
 }
 
-/** Full persisted triage outcome returned in-memory by Step 4 (`Inbox: Apply Triage Outcomes`). */
+/** Full persisted triage outcome returned in-memory by Step 5 (`Inbox: Apply Triage Outcomes`). */
 export interface InboxAppliedTriageOutcome {
   Success: boolean;
   ThreadID: string;
@@ -212,7 +218,7 @@ export interface InboxAppliedTriageOutcome {
   NotFound?: boolean;
 }
 
-/** Full escalation result returned in-memory by Step 5 (`Inbox: Handle Urgent Escalation`). */
+/** Full escalation result returned in-memory by Step 6 (`Inbox: Handle Urgent Escalation`). */
 export interface InboxUrgentEscalationOutcome {
   Escalated: boolean;
   HandledBy: string;
@@ -227,7 +233,7 @@ export interface InboxUrgentEscalationOutcome {
 }
 
 /**
- * Privacy-safe escalation summary persisted to the Flow payload by Step 5.
+ * Privacy-safe escalation summary persisted to the Flow payload by Step 6 (`Inbox: Handle Urgent Escalation`).
  * Contains NO email summary, subject, or message text.
  */
 export interface InboxUrgentEscalationSummary {
@@ -256,14 +262,23 @@ export interface InboxTriageIngestionBatchCache {
  * Mutable per-run server-side state held inside {@link InboxTriageWorkflowScopeFrame} (Node
  * `AsyncLocalStorage`, never serialized to DB). Keeps sensitive email bodies, subjects, rules,
  * steering, and triage summaries strictly out of unguarded `MJ: AI Agent Runs` / `Run Steps` /
- * `Action Execution Logs` tables while passing typed data seamlessly across all 5 steps.
+ * `Action Execution Logs` tables while passing typed data seamlessly across all 6 steps.
  */
 export interface InboxTriageWorkflowRuntimeState {
   LoadedContext?: InboxLoadedTriageContext;
   EvaluatedRuleOutcome?: InboxRuleEvaluationSnapshot;
+  /** Tier 2 fast Decision model outcome held strictly in-memory inside the server scope frame. */
+  FastDecision?: InboxFastDecisionResult;
+  /** Persistable Tier 2 fast Decision baseline retained for routine threads or Tier 3 ingestion recovery. */
+  FastDecisionBaseline?: InboxTriageResult;
+  /** Set once Step 4 (`Inbox: AI Classify Thread`) begins so a late aborted Step 3 cannot overwrite Tier 3 state (Astra R3-H14 / Opus R3-M10). */
+  Step4Started?: boolean;
+  /** Set once Step 5 (`Inbox: Apply Triage Outcomes`) begins so a late aborted Tier 2/3 cannot mutate state after persistence begins. */
+  Step5Started?: boolean;
   AIClassification?: InboxTriageResult;
   AppliedOutcome?: InboxAppliedTriageOutcome;
   EscalationOutcome?: InboxUrgentEscalationOutcome;
+  FastDecisionErrorMessage?: string;
   Step3ErrorMessage?: string;
   Step5ErrorMessage?: string;
   readonly ImportedSourceTags?: ReadonlyArray<string>;
@@ -288,6 +303,12 @@ export interface InboxTriageWorkflowPayload {
   MatchedDeterministic?: boolean;
   RequiresLLM?: boolean;
   MatchedRuleIDs?: string[];
+  DecisionEvaluated?: boolean;
+  DecisionSucceeded?: boolean;
+  DecisionConfidence?: number | null;
+  NeedsDeepLLM?: boolean;
+  EscalationReasons?: InboxDecisionEscalationReason[];
+  DecisionPromptRunID?: string | null;
   AIClassified?: boolean;
   AISkipped?: boolean;
   OutcomesApplied?: boolean;
@@ -299,8 +320,8 @@ export interface InboxTriageWorkflowPayload {
   PromptRunID?: string | null;
   EscalationSummary?: InboxUrgentEscalationSummary;
   /**
-   * Optional output slot populated by custom org workflows that replace Step 4 with their own
-   * action. The shipped Step 4 action stores the full outcome in-memory on `scope.State` instead.
+   * Optional output slot populated by custom org workflows that replace Step 5 with their own
+   * action. The shipped Step 5 action stores the full outcome in-memory on `scope.State` instead.
    */
   AppliedOutcome?: InboxAppliedTriageOutcome;
 }
@@ -340,7 +361,7 @@ export type CheckThreadAgentBindingResult =
   | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean };
 
 /**
- * Minimal runtime surface exposed by `InboxService` to the 5 triage workflow step actions
+ * Minimal runtime surface exposed by `InboxService` to the 6 triage workflow step actions
  * (avoids circular imports between `inbox-service.ts` and `actions/triage-workflow-actions.ts`).
  */
 export interface InboxTriageWorkflowServiceRuntime {
@@ -397,6 +418,8 @@ export interface InboxTriageWorkflowRunInput {
    * workflow metadata is not seeded (useful in tests and strict deployments).
    */
   RequireConfiguredWorkflow?: boolean;
+  /** Optional cooperative cancellation signal propagated into Flow execution and unseeded fallback steps (Astra R3-H14). */
+  AbortSignal?: AbortSignal;
 }
 
 /** Structured outcome returned by {@link InboxTriageWorkflowRunner.Execute}. */
