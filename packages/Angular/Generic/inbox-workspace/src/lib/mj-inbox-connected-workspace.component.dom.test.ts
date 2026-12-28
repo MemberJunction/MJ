@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RemoteOpResult } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import type { InboxThreadModel } from '@memberjunction/inbox-core';
 import { MJInboxConnectedWorkspaceComponent } from './mj-inbox-connected-workspace.component';
 
 function flushMicrotasks(): Promise<void> {
@@ -2247,6 +2248,83 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     const finalThr2 = comp.WorkspaceData.Threads.find((t) => t.ID === THR_2);
     expect(finalThr2?.IsRead).toBe(true);
     expect(finalThr2?.UnreadCount).toBe(0);
+
+    fixture.destroy();
+  });
+
+  it('Round 5 R5-H12: workspace thread merge carries AudienceRecipients alongside AudienceHash and invalidates both together when summary changes', () => {
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    const verifiedRoster = [
+      { Name: 'Verified Guest', Address: 'guest@outside.io', Role: 'To' as const, IsExternal: true },
+    ];
+    const existingHydrated: InboxThreadModel = {
+      ID: '11111111-0000-4000-8000-000000000055',
+      AccountID: '22222222-0000-4000-8000-000000000055',
+      ChannelTypeID: '33333333-0000-4000-8000-000000000055',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelCategory: 'FirstParty',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'Teams',
+      Subject: 'R5 Merge',
+      Snippet: 'Hello',
+      SenderName: 'Verified Guest',
+      SenderAddress: 'guest@outside.io',
+      Participants: verifiedRoster,
+      AudienceHash: 'hmac-verified-r5',
+      AudienceRecipients: verifiedRoster,
+      LastActivityAt: '2026-12-28T10:00:00.000Z',
+      Status: 'Open',
+      IsRead: true,
+      IsStarred: false,
+      NeedsReply: false,
+      IsExternalAudience: true,
+      HasSentMessage: false,
+      MessageCount: 1,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      Tags: [],
+      Messages: [],
+      EntityLinks: [],
+      RecordLinks: [],
+      EntityReferences: [],
+      IsHydrated: true,
+    };
+    const mergeHelper = comp as unknown as {
+      mergeThreadLists: (
+        existing: ReadonlyArray<InboxThreadModel>,
+        incoming: ReadonlyArray<InboxThreadModel>,
+      ) => InboxThreadModel[];
+      mergeOrderedUserViewThreads: (
+        existing: ReadonlyArray<InboxThreadModel>,
+        incoming: ReadonlyArray<InboxThreadModel>,
+        append: boolean,
+      ) => InboxThreadModel[];
+    };
+
+    const incomingUnchanged: InboxThreadModel = {
+      ...existingHydrated,
+      AudienceHash: null,
+      AudienceRecipients: null,
+      IsHydrated: false,
+    };
+    const mergedSame = mergeHelper.mergeThreadLists([existingHydrated], [incomingUnchanged]);
+    expect(mergedSame[0]?.AudienceHash).toBe('hmac-verified-r5');
+    expect(mergedSame[0]?.AudienceRecipients?.map((r) => r.Address)).toEqual(['guest@outside.io']);
+
+    const mergedUserView = mergeHelper.mergeOrderedUserViewThreads([existingHydrated], [incomingUnchanged], false);
+    expect(mergedUserView[0]?.AudienceHash).toBe('hmac-verified-r5');
+    expect(mergedUserView[0]?.AudienceRecipients?.map((r) => r.Address)).toEqual(['guest@outside.io']);
+
+    const incomingChanged: InboxThreadModel = {
+      ...incomingUnchanged,
+      MessageCount: 2,
+      LastActivityAt: '2026-12-28T10:05:00.000Z',
+    };
+    const mergedChanged = mergeHelper.mergeThreadLists([existingHydrated], [incomingChanged]);
+    expect(mergedChanged[0]?.AudienceHash).toBeNull();
+    expect(mergedChanged[0]?.AudienceRecipients).toBeNull();
 
     fixture.destroy();
   });

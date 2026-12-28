@@ -13,6 +13,7 @@ import {
     ExcludedBaseViewFieldNames,
     OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { BuildMetadataSupportObjectsSQL } from './metadataSupportObjects';
@@ -2804,22 +2805,138 @@ END $$`;
 
     /** @inheritdoc */
     getViewExistsSQL(): string {
-        return `SELECT 1 FROM information_schema.views WHERE table_name = @ViewName AND table_schema = @SchemaName`;
+        // Query pg_catalog so both regular views ('v') and materialized views ('m') are recognized,
+        // matching getViewColumnsSQL() which introspects both relation kinds.
+        return `SELECT 1
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = @SchemaName
+  AND c.relname = @ViewName
+  AND c.relkind IN ('v', 'm')`;
+    }
+
+    /** @inheritdoc */
+    get ViewColumnsReportNullability(): boolean {
+        return false;
     }
 
     /** @inheritdoc */
     getViewColumnsSQL(schema: string, viewName: string): string {
-        return `SELECT
-    column_name AS "FieldName",
-    data_type AS "Type",
-    COALESCE(character_maximum_length, 0) AS "Length",
-    COALESCE(numeric_precision, 0) AS "Precision",
-    COALESCE(numeric_scale, 0) AS "Scale",
-    CASE WHEN is_nullable = 'YES' THEN TRUE ELSE FALSE END AS "AllowsNull"
-FROM information_schema.columns
-WHERE table_schema = '${schema}'
-  AND table_name = '${viewName}'
-ORDER BY ordinal_position`;
+        const safeSchema = schema.replace(/'/g, "''");
+        const safeView = viewName.replace(/'/g, "''");
+        // Query pg_catalog using the exact same MJ-canonical Type/Length/Precision/Scale mapping as
+        // vwSQLColumnsAndEntityFields so virtual entities keep cross-platform SQL-Server-compatible
+        // EntityField metadata (e.g. 'uniqueidentifier' length 16, 'nvarchar', 'datetimeoffset', 'bit')
+        // instead of raw PostgreSQL information_schema names ('uuid', 'character varying', etc.).
+        // M13: Recursively unwind domain-over-domain chains (typtype = 'd') carrying forward the first
+        // non-default typmod down to the root non-domain base type.
+        // L3: Decode PostgreSQL's signed 11-bit numeric scale so negative scales (e.g. numeric(3,-2))
+        // map to -2 rather than unsigned 2046.
+        return `WITH RECURSIVE domain_chain AS (
+    SELECT
+        t.oid AS orig_oid,
+        t.oid AS cur_oid,
+        t.typname AS cur_typname,
+        t.typtype AS cur_typtype,
+        t.typbasetype AS next_oid,
+        t.typtypmod AS eff_typmod
+    FROM pg_catalog.pg_type t
+    UNION ALL
+    SELECT
+        dc.orig_oid,
+        parent.oid AS cur_oid,
+        parent.typname AS cur_typname,
+        parent.typtype AS cur_typtype,
+        parent.typbasetype AS next_oid,
+        COALESCE(NULLIF(dc.eff_typmod, -1), parent.typtypmod) AS eff_typmod
+    FROM domain_chain dc
+    JOIN pg_catalog.pg_type parent ON parent.oid = dc.next_oid
+    WHERE dc.cur_typtype = 'd'
+      AND dc.next_oid <> 0
+),
+resolved_types AS (
+    SELECT
+        orig_oid,
+        cur_typname AS base_typname,
+        eff_typmod AS domain_typmod
+    FROM domain_chain
+    WHERE cur_typtype <> 'd' OR next_oid = 0
+)
+SELECT
+    a.attname AS "FieldName",
+    CASE rt.base_typname
+        WHEN 'varchar'     THEN 'nvarchar'
+        WHEN 'text'        THEN 'nvarchar'
+        WHEN 'bpchar'      THEN 'nchar'
+        WHEN 'char'        THEN 'nchar'
+        WHEN 'uuid'        THEN 'uniqueidentifier'
+        WHEN 'bool'        THEN 'bit'
+        WHEN 'timestamptz' THEN 'datetimeoffset'
+        WHEN 'timestamp'   THEN 'datetime'
+        WHEN 'int4'        THEN 'int'
+        WHEN 'int2'        THEN 'smallint'
+        WHEN 'int8'        THEN 'bigint'
+        WHEN 'numeric'     THEN 'decimal'
+        WHEN 'float8'      THEN 'float'
+        WHEN 'float4'      THEN 'real'
+        WHEN 'bytea'       THEN 'varbinary'
+        WHEN 'jsonb'       THEN 'nvarchar'
+        WHEN 'json'        THEN 'nvarchar'
+        ELSE rt.base_typname::text
+    END AS "Type",
+    CASE
+        WHEN rt.base_typname IN ('varchar', 'bpchar', 'char') THEN
+            CASE WHEN tm.eff_typmod = -1 THEN -1 ELSE (tm.eff_typmod - 4) * 2 END
+        WHEN rt.base_typname IN ('text', 'bytea', 'jsonb', 'json') THEN -1
+        WHEN rt.base_typname = 'uuid'        THEN 16
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'timestamptz' THEN 10
+        WHEN rt.base_typname = 'timestamp'   THEN 8
+        WHEN rt.base_typname = 'numeric' THEN
+            CASE
+                WHEN tm.eff_typmod = -1 THEN 17
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 9  THEN 5
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 19 THEN 9
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 28 THEN 13
+                ELSE 17
+            END
+        ELSE a.attlen::integer
+    END AS "Length",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN ((tm.eff_typmod - 4) >> 16) & 65535
+        WHEN rt.base_typname = 'numeric'     THEN 38
+        WHEN rt.base_typname = 'int4'        THEN 10
+        WHEN rt.base_typname = 'int2'        THEN 5
+        WHEN rt.base_typname = 'int8'        THEN 19
+        WHEN rt.base_typname = 'timestamptz' THEN 34
+        WHEN rt.base_typname = 'timestamp'   THEN 23
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'float8'      THEN 53
+        WHEN rt.base_typname = 'float4'      THEN 24
+        ELSE 0
+    END AS "Precision",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN
+            CASE WHEN ((tm.eff_typmod - 4) & 2047) >= 1024
+                THEN ((tm.eff_typmod - 4) & 2047) - 2048
+                ELSE (tm.eff_typmod - 4) & 2047
+            END
+        WHEN rt.base_typname = 'timestamptz' THEN 7
+        WHEN rt.base_typname = 'timestamp'   THEN 3
+        ELSE 0
+    END AS "Scale",
+    NOT a.attnotnull AS "AllowsNull"
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+JOIN resolved_types rt ON rt.orig_oid = a.atttypid
+CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(a.atttypmod, -1), rt.domain_typmod) AS eff_typmod
+) tm
+WHERE n.nspname = '${safeSchema}'
+  AND c.relname = '${safeView}'
+  AND c.relkind IN ('v', 'm', 'r', 'p', 'f')
+ORDER BY a.attnum`;
     }
 
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
@@ -3617,7 +3734,8 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         let select = this.baseTableSelectList(
             context.entity,
             alias,
-            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? [])
+            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
         );
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
@@ -4326,9 +4444,9 @@ END $$;`;
         const scopeFilter = entityIDs && entityIDs.length > 0
             ? `AND sf."EntityID" IN (${entityIDs.map(id => `'${id}'`).join(',')})`
             : '';
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // H13/M9: Match excludeSchemas case-insensitively and honor `%` wildcards (with literal `_` escaped)
+        // via the shared schema exclusion predicate builder.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true).trimStart();
         return `
 WITH fk_all AS (
    SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema",
@@ -4461,8 +4579,9 @@ ORDER BY "EntityID", "Sequence";
         qs: (schema: string, name: string) => string,
         excludeSchemas?: string[]
     ): string {
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID" AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')}))`
+        const excludePredicate = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true);
+        const schemaFilter = excludePredicate
+            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID"${excludePredicate})`
             : '';
         return `
 UPDATE ${qs(mjCoreSchema, 'EntityField')} vf

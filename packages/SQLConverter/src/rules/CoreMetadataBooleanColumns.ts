@@ -201,6 +201,25 @@ export function SeedCoreMetadataBooleanColumns(
   }
 }
 
+/**
+ * Return schema-qualified `[table, column, schema]` tuples (all lowercased) for every MJ core
+ * baseline boolean column, scoped to `coreSchema` so AST-level transpilation coerces core
+ * `INSERT ... SELECT ... UNION ...` / `SELECT DISTINCT` without leaking into non-core schemas (M30).
+ */
+export function GetCoreMetadataBooleanColumnRefs(
+  coreSchema: string = '__mj',
+): Array<readonly [string, string, string]> {
+  const normalizedSchema = coreSchema.trim().replace(/^[\["]|[\]"]$/g, '').toLowerCase() || '__mj';
+  const refs: Array<readonly [string, string, string]> = [];
+  for (const [table, columns] of Object.entries(CORE_METADATA_BOOLEAN_COLUMNS)) {
+    const t = table.toLowerCase();
+    for (const col of columns) {
+      refs.push([t, col.toLowerCase(), normalizedSchema] as const);
+    }
+  }
+  return refs;
+}
+
 /** @deprecated Use {@link SeedCoreMetadataBooleanColumns}. */
 export function seedCoreMetadataBooleanColumns(
   tableColumns: Map<string, Map<string, string>>
