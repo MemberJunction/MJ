@@ -1191,4 +1191,221 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             ]);
         });
     });
+
+    describe('Restricted rendition FileID reuse guard on LinkStoredFileToEntityRecord (F-2)', () => {
+        const SHARED_ARTIFACT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+        const BOB_USER_ID = '33333333-3333-4333-8333-333333333333';
+        const SOURCE_VERSION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9';
+        const FORBID_WIDENING_POLICY = JSON.stringify({
+            RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }],
+            PublisherPolicy: { AllowWidening: false },
+        });
+
+        it('blocks trusted LinkStoredFileToEntityRecord from linking a restricted rendition FileID onto an already-shared artifact (F-2 repro)', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: SHARED_ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks,
+                runViewHandler: async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/restricted.mp4', Name: 'restricted.mp4' }],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(FILE_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    SourceArtifactVersionID: SOURCE_VERSION_ID,
+                                    OutputArtifactVersionID: null,
+                                    FileID: FILE_ID,
+                                    ContainsRestrictedData: true,
+                                    DataPolicyJSON: FORBID_WIDENING_POLICY,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifacts' && filter.includes(SHARED_ARTIFACT_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: SHARED_ARTIFACT_ID,
+                                    UserID: CLAIRE_USER_ID,
+                                    DelegateEntityID: null,
+                                    DelegateRecordID: null,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Permissions' && filter.includes(SHARED_ARTIFACT_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { UserID: BOB_USER_ID, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false },
+                            ],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: SHARED_ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/forbids referencing or widening/i);
+
+            expect(savedLinks).toHaveLength(0);
+
+            // Direct (non-trusted) LinkStoredFileToEntityRecord is also blocked before Save
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: SHARED_ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: false,
+                }),
+            ).rejects.toThrow(/forbids referencing or widening/i);
+
+            expect(savedLinks).toHaveLength(0);
+        });
+
+        it('blocks linking a restricted sidecar file (e.g. captions.vtt) onto an already-shared artifact and fails closed on non-artifact entities (F-2 + F-3)', async () => {
+            const CAPTIONS_FILE_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc7';
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: SHARED_ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+
+            const fileLinkMeta = makeEntityInfo(FILE_LINK_ENTITY_ID, 'MJ: File Entity Record Links', {
+                canRead: true,
+                canCreate: true,
+            });
+            const conversationDetailMeta = makeEntityInfo(
+                CONVERSATION_DETAIL_ENTITY_ID,
+                'MJ: Conversation Details',
+                { canRead: true, canUpdate: true },
+            );
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo, fileLinkMeta, conversationDetailMeta],
+                savedLinks,
+                runViewHandler: async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/captions.vtt', Name: 'captions.vtt' }],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Conversation Details') {
+                        return { Success: true, Results: [{ ID: CONVERSATION_DETAIL_ID }] } as RunViewResult;
+                    }
+                    if (
+                        params.EntityName === 'MJ: File Entity Record Links' &&
+                        filter.includes(RENDITION_ENTITY_ID) &&
+                        filter.includes(CAPTIONS_FILE_ID)
+                    ) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { FileID: CAPTIONS_FILE_ID, RecordUUID: RENDITION_ID, RecordID: RENDITION_ID },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(RENDITION_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    SourceArtifactVersionID: SOURCE_VERSION_ID,
+                                    OutputArtifactVersionID: null,
+                                    FileID: FILE_ID,
+                                    ContainsRestrictedData: true,
+                                    DataPolicyJSON: FORBID_WIDENING_POLICY,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifacts' && filter.includes(SHARED_ARTIFACT_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: SHARED_ARTIFACT_ID,
+                                    UserID: CLAIRE_USER_ID,
+                                    DelegateEntityID: null,
+                                    DelegateRecordID: null,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Permissions' && filter.includes(SHARED_ARTIFACT_ID)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { UserID: BOB_USER_ID, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false },
+                            ],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            // Linking restricted sidecar captions.vtt to already-shared artifact -> blocked!
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: CAPTIONS_FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: SHARED_ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/forbids referencing or widening/i);
+
+            // Linking restricted sidecar captions.vtt to a non-artifact entity -> fails closed!
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: CAPTIONS_FILE_ID,
+                    EntityName: 'MJ: Conversation Details',
+                    RecordID: CONVERSATION_DETAIL_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/audience cannot be verified/i);
+
+            expect(savedLinks).toHaveLength(0);
+        });
+    });
 });

@@ -1551,7 +1551,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (170 classes)
+// @memberjunction/core-entities-server (171 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1636,6 +1636,7 @@ import {
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
+    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -3426,6 +3427,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
+    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -3534,11 +3536,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CancelAgentWakeAction,
     CensusDataLookupAction,
     CheckUserPermissionAction,
-    CloneRecordAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CloneRecordAction,
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
@@ -3738,11 +3740,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SlackWebhookAction,
     SuggestFieldChangeAction,
     SummarizeContentAction,
-    SyncMCPToolsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
     TavilySearchAction,
     TeamsWebhookAction,
@@ -3881,7 +3883,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1719;
+export const CLASS_REGISTRATIONS_COUNT = 1720;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

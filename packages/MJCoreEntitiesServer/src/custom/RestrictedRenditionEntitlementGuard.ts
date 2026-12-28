@@ -1,8 +1,17 @@
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    EntityInfo,
+    IMetadataProvider,
+    RunView,
+    RunViewParams,
+    UserInfo,
+    WellKnownUserSource
+} from '@memberjunction/core';
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IsValidUUID } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CollectDescendantCollectionArtifactIds,
+    ExtractUuidFromFileRecordLinkKey,
     LoadArtifactIdsForVersionIds,
     LoadRestrictedRenditionsForArtifactIds,
     LoadRestrictedRenditionsForFileIds,
@@ -34,6 +43,7 @@ export {
     EvaluateRestrictedRenditionCreationAgainstExistingAudience,
     EvaluateRestrictedRenditionEntitlement,
     EvaluateRestrictedRenditionWideningForAudience,
+    ExtractUuidFromFileRecordLinkKey,
     IsSharePermissionWidening,
     LoadArtifactIdsForVersionIds,
     LoadRestrictedRenditionsForArtifactIds,
@@ -362,6 +372,86 @@ async function resolveCombinedAudienceForArtifacts(
     };
 }
 
+/**
+ * Input parameters for checking whether creating or updating an `MJ: File Entity Record Links`
+ * row referencing a `FileID` violates any governing restricted rendition `DataPolicyJSON`.
+ */
+export interface RestrictedFileEntityRecordLinkCheckInput {
+    /** The `MJ: Files` UUID being linked. */
+    FileID: string | null | undefined;
+    /** Target `MJ: Entities.ID` UUID (`FileEntityRecordLink.EntityID`). */
+    TargetEntityID?: string | null;
+    /** Optional canonical target entity name (used when `TargetEntityID` is omitted or as fallback). */
+    TargetEntityName?: string | null;
+    /** Target record key (`FileEntityRecordLink.RecordID`, raw UUID or `ID|<uuid>`). */
+    TargetRecordID: string | null | undefined;
+    /** Optional persisted `RecordUUID` from `FileEntityRecordLink.RecordUUID`. */
+    TargetRecordUUID?: string | null;
+    /** Authenticated calling user on whose behalf the link is being saved. */
+    Actor: UserInfo | null | undefined;
+    /** Optional diagnostic context label included in denial reasons. */
+    ContextLabel?: string;
+}
+
+interface TargetRenditionLinkRow {
+    ID?: string | null;
+    SourceArtifactVersionID?: string | null;
+    OutputArtifactVersionID?: string | null;
+    RequestedByUserID?: string | null;
+}
+
+const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';
+const GLOBAL_KEY_ACTING_USER_BY_LINK = '__MJ_FILE_ENTITY_RECORD_LINK_ACTING_USER__';
+
+function getFileLinkActingUserWeakMap(): WeakMap<object, UserInfo> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_ACTING_USER_BY_LINK];
+        if (existing instanceof WeakMap) {
+            return existing as WeakMap<object, UserInfo>;
+        }
+        const created = new WeakMap<object, UserInfo>();
+        store[GLOBAL_KEY_ACTING_USER_BY_LINK] = created;
+        return created;
+    }
+    return new WeakMap<object, UserInfo>();
+}
+
+/**
+ * Associates the original authenticated calling user with an `MJ: File Entity Record Links`
+ * entity instance that trusted server code is about to save under the MJ system user.
+ * `MJFileEntityRecordLinkEntityServer.Save` consumes this association via
+ * {@link ConsumeFileEntityRecordLinkActingUser} so restricted-data file reuse checks evaluate
+ * the original caller even when `ContextCurrentUser` is System.
+ */
+export function SetFileEntityRecordLinkActingUser(entity: object, actingUser: UserInfo): void {
+    if (entity && typeof entity === 'object' && actingUser) {
+        getFileLinkActingUserWeakMap().set(entity, actingUser);
+    }
+}
+
+/**
+ * Returns and removes any delegated calling user previously attached to `entity` via
+ * {@link SetFileEntityRecordLinkActingUser}.
+ */
+export function ConsumeFileEntityRecordLinkActingUser(entity: object): UserInfo | null {
+    if (!entity || typeof entity !== 'object') {
+        return null;
+    }
+    const map = getFileLinkActingUserWeakMap();
+    const user = map.get(entity) ?? null;
+    map.delete(entity);
+    return user;
+}
+
+async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+    const cached = UserCache.Instance.GetSystemUser();
+    if (cached) {
+        return cached;
+    }
+    return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+}
+
 async function loadRestrictedFileMatches(
     provider: IMetadataProvider,
     fileId: string | null | undefined,
@@ -371,7 +461,7 @@ async function loadRestrictedFileMatches(
     if (!trimmedFileId || !IsValidUUID(trimmedFileId)) {
         return { Ok: true, Matches: [] };
     }
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Ok: false,
@@ -412,7 +502,7 @@ async function evaluateRestrictedFileMatchesForArtifacts(
             Reason: 'Cannot reference a restricted rendition FileID without an authenticated calling user.'
         };
     }
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -518,7 +608,7 @@ export async function CheckRestrictedFileIdReuseForVersions(
         versionIds.push(outputArtifactVersionId.trim());
     }
 
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -537,4 +627,221 @@ export async function CheckRestrictedFileIdReuseForVersions(
         ...options,
         ContextLabel: options?.ContextLabel ?? 'rendition artifact readers'
     });
+}
+
+function resolveTargetEntityInfoForLink(
+    provider: IMetadataProvider,
+    targetEntityId?: string | null,
+    targetEntityName?: string | null
+): EntityInfo | null {
+    if (targetEntityId && IsValidUUID(targetEntityId)) {
+        const byId =
+            typeof provider.EntityByID === 'function'
+                ? provider.EntityByID(targetEntityId)
+                : provider.Entities?.find((e) => UUIDsEqual(e.ID, targetEntityId));
+        if (byId) {
+            return byId;
+        }
+    }
+    if (typeof targetEntityName === 'string' && targetEntityName.trim().length > 0) {
+        return provider.EntityByName(targetEntityName.trim()) ?? null;
+    }
+    return null;
+}
+
+async function resolveTargetRenditionLinkAudienceContext(
+    provider: IMetadataProvider,
+    renditionId: string,
+    actor: UserInfo,
+    systemUser: UserInfo
+): Promise<{ Ok: boolean; ArtifactIDs?: string[]; AdditionalReaderUserIDs?: string[]; Reason?: string }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const params: RunViewParams = {
+        EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
+        ExtraFilter: `ID = '${EscapeSQLString(renditionId)}'`,
+        Fields: ['ID', 'SourceArtifactVersionID', 'OutputArtifactVersionID', 'RequestedByUserID'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'simple'
+    };
+    ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+    const res = await rv.RunView<TargetRenditionLinkRow>(params, systemUser);
+    if (!res.Success || !res.Results?.[0]) {
+        return {
+            Ok: false,
+            Reason: `Cannot resolve target MJ: Artifact Renditions record '${renditionId}' when linking a restricted FileID; save refused.`
+        };
+    }
+
+    const targetRow = res.Results[0];
+    const versionIds: string[] = [];
+    if (targetRow.SourceArtifactVersionID && IsValidUUID(targetRow.SourceArtifactVersionID)) {
+        versionIds.push(targetRow.SourceArtifactVersionID.trim());
+    } else {
+        return {
+            Ok: false,
+            Reason: `Target rendition '${renditionId}' has an invalid SourceArtifactVersionID; linking restricted FileID refused.`
+        };
+    }
+    if (targetRow.OutputArtifactVersionID && targetRow.OutputArtifactVersionID.trim().length > 0) {
+        if (!IsValidUUID(targetRow.OutputArtifactVersionID)) {
+            return {
+                Ok: false,
+                Reason: `Target rendition '${renditionId}' has an invalid OutputArtifactVersionID; linking restricted FileID refused.`
+            };
+        }
+        versionIds.push(targetRow.OutputArtifactVersionID.trim());
+    }
+
+    const artifactIds = await LoadArtifactIdsForVersionIds(provider, versionIds, systemUser);
+    if (artifactIds === null || artifactIds.length === 0) {
+        return {
+            Ok: false,
+            Reason: `Cannot resolve owning artifact(s) for target rendition '${renditionId}' when linking a restricted FileID; save refused.`
+        };
+    }
+
+    const additionalReaders: string[] = [];
+    const requestedBy = typeof targetRow.RequestedByUserID === 'string' ? targetRow.RequestedByUserID.trim() : '';
+    if (!requestedBy || !IsValidUUID(requestedBy)) {
+        return {
+            Ok: false,
+            Reason: `Target rendition '${renditionId}' has an invalid RequestedByUserID; linking restricted FileID refused.`
+        };
+    }
+    if (!UUIDsEqual(requestedBy, actor.ID)) {
+        additionalReaders.push(requestedBy);
+    }
+
+    return {
+        Ok: true,
+        ArtifactIDs: artifactIds,
+        AdditionalReaderUserIDs: additionalReaders
+    };
+}
+
+/**
+ * Checks whether creating or updating an `MJ: File Entity Record Links` row referencing `FileID`
+ * violates the `DataPolicyJSON` of any restricted `MJ: Artifact Renditions` row that owns or
+ * attaches `FileID` (directly via `ArtifactRendition.FileID` or as a linked sidecar file).
+ *
+ * Resolves the target artifact(s) for `MJ: Artifacts`, `MJ: Artifact Versions`, and
+ * `MJ: Artifact Renditions` targets and evaluates {@link EvaluateRestrictedFileIdReuse} against
+ * both `Actor` and every existing reader of the target artifact(s) (plus `RequestedByUserID` for
+ * rendition targets). Fails closed when a restricted file is linked to any other entity type
+ * whose reader audience cannot be resolved against `DataPolicyJSON`.
+ */
+export async function CheckRestrictedFileIdReuseForEntityRecordLink(
+    provider: IMetadataProvider,
+    input: RestrictedFileEntityRecordLinkCheckInput
+): Promise<RestrictedDataEntitlementResult> {
+    const rawFileId = typeof input.FileID === 'string' ? input.FileID.trim() : '';
+    if (!rawFileId || !IsValidUUID(rawFileId)) {
+        return { Allowed: true };
+    }
+
+    const targetEntityInfo = resolveTargetEntityInfoForLink(
+        provider,
+        input.TargetEntityID,
+        input.TargetEntityName
+    );
+    const normalizedEntityName = (
+        targetEntityInfo?.Name ??
+        (typeof input.TargetEntityName === 'string' ? input.TargetEntityName : '')
+    )
+        .trim()
+        .toLowerCase();
+    const targetUuid = ExtractUuidFromFileRecordLinkKey(
+        input.TargetRecordUUID,
+        input.TargetRecordID,
+        targetEntityInfo
+    );
+    const excludeRenditionId =
+        normalizedEntityName === 'mj: artifact renditions' && targetUuid ? targetUuid : null;
+
+    const loaded = await loadRestrictedFileMatches(provider, rawFileId, excludeRenditionId);
+    if (!loaded.Ok) {
+        return { Allowed: false, Reason: loaded.Reason };
+    }
+    if (loaded.Matches.length === 0) {
+        return { Allowed: true };
+    }
+
+    if (!input.Actor) {
+        return {
+            Allowed: false,
+            Reason: 'Authenticated user context is required when linking a restricted rendition FileID.'
+        };
+    }
+
+    const systemUser = await resolveSystemUser(provider);
+    if (!systemUser) {
+        return {
+            Allowed: false,
+            Reason: 'Cannot verify restricted FileID record link because the system user is unavailable.'
+        };
+    }
+
+    if (!targetUuid) {
+        return {
+            Allowed: false,
+            Reason: `Cannot resolve target record UUID for restricted FileID '${rawFileId}' link; save refused.`
+        };
+    }
+
+    if (normalizedEntityName === 'mj: artifacts') {
+        return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, [targetUuid], input.Actor, {
+            ContextLabel: input.ContextLabel ?? `artifact '${targetUuid}' file link`
+        });
+    }
+
+    if (normalizedEntityName === 'mj: artifact versions') {
+        const artifactIds = await LoadArtifactIdsForVersionIds(provider, [targetUuid], systemUser);
+        if (artifactIds === null || artifactIds.length === 0) {
+            return {
+                Allowed: false,
+                Reason: `Cannot resolve owning artifact for target version '${targetUuid}' when linking restricted FileID '${rawFileId}'; save refused.`
+            };
+        }
+        return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, artifactIds, input.Actor, {
+            ContextLabel: input.ContextLabel ?? `artifact version '${targetUuid}' file link`
+        });
+    }
+
+    if (normalizedEntityName === 'mj: artifact renditions') {
+        const renditionTarget = await resolveTargetRenditionLinkAudienceContext(
+            provider,
+            targetUuid,
+            input.Actor,
+            systemUser
+        );
+        if (!renditionTarget.Ok || !renditionTarget.ArtifactIDs) {
+            return {
+                Allowed: false,
+                Reason:
+                    renditionTarget.Reason ??
+                    `Cannot resolve target rendition '${targetUuid}' when linking restricted FileID '${rawFileId}'.`
+            };
+        }
+        return evaluateRestrictedFileMatchesForArtifacts(
+            provider,
+            loaded.Matches,
+            renditionTarget.ArtifactIDs,
+            input.Actor,
+            {
+                AdditionalReaderUserIDs: renditionTarget.AdditionalReaderUserIDs,
+                ContextLabel: input.ContextLabel ?? `artifact rendition '${targetUuid}' file link`
+            }
+        );
+    }
+
+    const displayTarget =
+        targetEntityInfo?.Name ??
+        (typeof input.TargetEntityName === 'string' && input.TargetEntityName.trim().length > 0
+            ? input.TargetEntityName.trim()
+            : input.TargetEntityID ?? 'unknown');
+    return {
+        Allowed: false,
+        Reason: `Cannot link restricted rendition FileID '${rawFileId}' to entity '${displayTarget}' because its reader audience cannot be verified against DataPolicyJSON.`
+    };
 }

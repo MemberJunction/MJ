@@ -1888,7 +1888,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (170 classes)
+// @memberjunction/core-entities-server (171 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1973,6 +1973,7 @@ import {
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
+    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -4128,6 +4129,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
+    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -4271,11 +4273,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
-    PredictiveStudioTrainModelServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
     IntegrationTestDriver,
@@ -4475,11 +4477,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ObjectExistsAction,
     OpenAgentChannelAction,
     PDFExtractorAction,
-    ParallelExecuteAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ParallelExecuteAction,
     PasswordStrengthAction,
     PerplexitySearchAction,
     PostalCodeLookupAction,
@@ -4679,11 +4681,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
-    CommsTransitionPrincipalPreferenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -4749,7 +4751,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2044;
+export const CLASS_REGISTRATIONS_COUNT = 2045;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

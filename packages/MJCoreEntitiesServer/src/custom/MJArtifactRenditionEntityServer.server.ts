@@ -162,9 +162,9 @@ function resolveEffectiveRenditionActor(
  * Enforces restricted-data audience governance whenever a rendition carries
  * `ContainsRestrictedData = true`:
  * 1. Prevents non-system callers from clearing `ContainsRestrictedData`, altering `DataPolicyJSON`,
- *    detaching or re-pointing `SourceArtifactVersionID` / `OutputArtifactVersionID` away from a
- *    non-null link, changing `RequestedByUserID`, or deleting an existing restricted rendition
- *    without satisfying the prior `DataPolicyJSON`.
+ *    detaching or re-pointing `SourceArtifactVersionID` / `OutputArtifactVersionID` / `FileID`
+ *    away from a non-null link, changing `RequestedByUserID`, or deleting an existing restricted
+ *    rendition without satisfying the prior `DataPolicyJSON`.
  * 2. When creating a restricted rendition or attaching/updating `ContainsRestrictedData`,
  *    `SourceArtifactVersionID`, `OutputArtifactVersionID`, `DataPolicyJSON`, `FileID`, or
  *    `RequestedByUserID` (including background `System` saves acting on behalf of `RequestedByUserID`),
@@ -273,6 +273,7 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
         const policyField = readFieldOldValue(this, 'DataPolicyJSON');
         const sourceVersionField = readFieldOldValue(this, 'SourceArtifactVersionID');
         const outputVersionField = readFieldOldValue(this, 'OutputArtifactVersionID');
+        const fileField = readFieldOldValue(this, 'FileID');
         const requestedByField = readFieldOldValue(this, 'RequestedByUserID');
 
         const requiresPriorPolicy =
@@ -280,6 +281,7 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
             policyField.Dirty ||
             isUuidLinkDetachedOrRepointed(sourceVersionField) ||
             isUuidLinkDetachedOrRepointed(outputVersionField) ||
+            isUuidLinkDetachedOrRepointed(fileField) ||
             requestedByField.Dirty;
 
         if (!requiresPriorPolicy) {

@@ -35,6 +35,10 @@ import {
     MJFileEntity,
     MJFileEntityRecordLinkEntity,
 } from '@memberjunction/core-entities';
+import {
+    CheckRestrictedFileIdReuseForEntityRecordLink,
+    SetFileEntityRecordLinkActingUser,
+} from '@memberjunction/core-entities-server/restricted-rendition-guard';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     FileStorageEngine,
@@ -635,6 +639,23 @@ async function linkFileToEntityRecordInternal(
         await assertCallerCanReadFile(input.FileID, input.ContextUser, provider);
     }
 
+    if (!WellKnownUserSource.Instance.IsSystemUser(input.ContextUser)) {
+        const restrictedCheck = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
+            FileID: input.FileID,
+            TargetEntityID: entityInfo.ID,
+            TargetEntityName: entityInfo.Name,
+            TargetRecordID: recordKey,
+            Actor: input.ContextUser,
+            ContextLabel: `linked record '${entityInfo.Name}' (${recordKey})`,
+        });
+        if (!restrictedCheck.Allowed) {
+            throw new Error(
+                restrictedCheck.Reason ??
+                    `Caller is not entitled to link restricted FileID '${input.FileID}' to ${entityInfo.Name} (${recordKey}).`,
+            );
+        }
+    }
+
     let execUser = input.ContextUser;
     if (input.UseTrustedSystemUser) {
         const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
@@ -665,6 +686,9 @@ async function linkFileToEntityRecordInternal(
     link.FileID = input.FileID;
     link.EntityID = entityInfo.ID;
     link.RecordID = recordKey;
+    if (input.UseTrustedSystemUser) {
+        SetFileEntityRecordLinkActingUser(link, input.ContextUser);
+    }
 
     const saved = await link.Save();
     if (!saved) {
@@ -683,10 +707,13 @@ async function linkFileToEntityRecordInternal(
  *
  * Always verifies `ContextUser` authorization on BOTH the owning record AND read access to the
  * target `MJ: Files` record (via `MJ: Files` RLS + `FileStorageEngine.ResolveFileObject(..., 'Read')`)
- * before writing, failing closed on any unreadable file. When `UseTrustedSystemUser` is `true`,
- * persists the link under the MJ system user (failing closed if no system user is configured) so
- * `UI`-only users can bind readable media and sidecars without holding direct `CanCreate` on
- * `MJ: File Entity Record Links`.
+ * AND enforces restricted-rendition `FileID` reuse governance (via
+ * `CheckRestrictedFileIdReuseForEntityRecordLink`) before writing or elevating to the MJ system
+ * user, failing closed on any unreadable file or unentitled restricted-file exposure. When
+ * `UseTrustedSystemUser` is `true`, persists the link under the MJ system user (still passing the
+ * original `ContextUser` to `MJFileEntityRecordLinkEntityServer`, and failing closed if no system
+ * user is configured) so `UI`-only users can bind readable media and sidecars without holding
+ * direct `CanCreate` on `MJ: File Entity Record Links`.
  *
  * @returns The `MJ: File Entity Record Links` record ID.
  */

@@ -17,7 +17,8 @@ import {
     MJArtifactVersionEntity,
     MJCollectionArtifactEntity,
     MJCollectionEntity,
-    MJCollectionPermissionEntityExtended
+    MJCollectionPermissionEntityExtended,
+    MJFileEntityRecordLinkEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -28,7 +29,12 @@ import { MJArtifactVersionEntityServer } from '../custom/MJArtifactVersionEntity
 import { MJCollectionArtifactEntityServer } from '../custom/MJCollectionArtifactEntityServer.server';
 import { MJCollectionEntityServer } from '../custom/MJCollectionEntityServer.server';
 import { MJCollectionPermissionEntityServer } from '../custom/MJCollectionPermissionEntityServer.server';
-import { CheckRestrictedRenditionsWideningForBroadAudience } from '../custom/RestrictedRenditionEntitlementGuard';
+import { MJFileEntityRecordLinkEntityServer } from '../custom/MJFileEntityRecordLinkEntityServer.server';
+import {
+    CheckRestrictedRenditionsWideningForBroadAudience,
+    LoadRestrictedRenditionsForFileIds,
+    SetFileEntityRecordLinkActingUser
+} from '../custom/RestrictedRenditionEntitlementGuard';
 
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const CLAIRE_HR_ID = '11111111-1111-4111-8111-111111111111';
@@ -53,6 +59,9 @@ const COLLECTION_CHILD_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
 const FILE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
 const PROJECT_ENTITY_ID = 'f1111111-1111-4111-8111-111111111111';
 const ARTIFACTS_ENTITY_ID = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+const ARTIFACT_VERSIONS_ENTITY_ID = 'f48d2341-8667-40bb-bca8-87d7f80e16ce';
+const ARTIFACT_RENDITIONS_ENTITY_ID = '81e9ff8b-4569-43c5-adc9-55c24988feb5';
+const FILE_LINKS_ENTITY_ID = '2b248f34-2837-ef11-86d4-6045bdee16e6';
 const COLLECTIONS_ENTITY_ID = 'fa0d11d1-4e8d-44d6-8c2b-55eeb3208e3e';
 const RECORD_GRANTS_ENTITY_ID = 'f2222222-2222-4222-8222-222222222222';
 const GUEST_LINKS_ENTITY_ID = 'f3333333-3333-4333-8333-333333333333';
@@ -208,7 +217,7 @@ function createRenditionEntity(
     const current = {
         SourceArtifactVersionID: options.sourceVersionId ?? VERSION_SOURCE_ID,
         OutputArtifactVersionID: options.outputVersionId ?? null,
-        FileID: options.fileId ?? FILE_ID,
+        FileID: options.fileId !== undefined ? options.fileId : FILE_ID,
         RequestedByUserID: options.requestedByUserId ?? actor.ID,
         ContainsRestrictedData: options.containsRestrictedData,
         DataPolicyJSON: options.dataPolicyJson ?? null
@@ -876,6 +885,231 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                 }
             });
             expect(await unrestrictedDelete.Delete()).toBe(true);
+        });
+
+        it('blocks detaching or re-pointing FileID on a restricted rendition under FORBID_WIDENING_POLICY and SALARY_ONLY_POLICY, keeping reuse and sharing blocked (F-1)', async () => {
+            const devActor = makeUser(ANALYST_ID, 'dev.owner@icf.example', [
+                { RoleID: ROLE_DEVELOPER_ID, Role: 'Developer' }
+            ]);
+            vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) => {
+                if (UUIDsEqual(id, CLAIRE_HR_ID)) return claireHr;
+                if (UUIDsEqual(id, DIANE_HR_ID)) return dianeHr;
+                if (UUIDsEqual(id, ANALYST_ID)) return devActor;
+                if (UUIDsEqual(id, BOB_READER_ID)) return bobUnentitled;
+                if (UUIDsEqual(id, SYSTEM_USER_ID)) return systemUser;
+                return undefined;
+            });
+
+            const DECOY_FILE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee9';
+            const FRESH_FILE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee8';
+            const UNFLAGGED_RENDITION_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc9';
+
+            interface StatefulFileScenario {
+                ID: string;
+                SourceArtifactVersionID: string;
+                OutputArtifactVersionID: string | null;
+                RequestedByUserID: string;
+                ContainsRestrictedData: boolean;
+                DataPolicyJSON: string | null;
+                FileID: string | null;
+            }
+
+            const makeFileDetachHarness = (policyJson: string, initialFileId: string | null = FILE_ID) => {
+                let stored: StatefulFileScenario = {
+                    ID: RENDITION_ID,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    RequestedByUserID: devActor.ID,
+                    ContainsRestrictedData: true,
+                    DataPolicyJSON: policyJson,
+                    FileID: initialFileId
+                };
+                let unflaggedRow: StatefulFileScenario | null = null;
+                let decoyVersionFileId: string | null = null;
+
+                vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                    ArtifactID: ARTIFACT_DECOY_ID,
+                    CanRead: true,
+                    CanEdit: true,
+                    CanDelete: true,
+                    CanShare: true,
+                    Source: 'Owner',
+                    Reason: 'Owner'
+                });
+
+                const provider = createMockProvider(async (params) => {
+                    const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        const versions = [
+                            { ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID, ContentMode: 'Text', FileID: null },
+                            {
+                                ID: VERSION_DECOY_ID,
+                                ArtifactID: ARTIFACT_DECOY_ID,
+                                ContentMode: decoyVersionFileId ? 'File' : 'Text',
+                                FileID: decoyVersionFileId
+                            }
+                        ];
+                        return okResult(versions.filter((v) => filter.includes(v.ID) || filter.includes(v.ArtifactID)));
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        const artifacts = [
+                            { ID: ARTIFACT_SOURCE_ID, UserID: devActor.ID, Type: 'Document', DelegateEntityID: null, DelegateRecordID: null },
+                            { ID: ARTIFACT_DECOY_ID, UserID: devActor.ID, Type: 'Document', DelegateEntityID: null, DelegateRecordID: null }
+                        ];
+                        return okResult(artifacts.filter((a) => filter.includes(a.ID)));
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        const allRows = unflaggedRow ? [stored, unflaggedRow] : [stored];
+                        const matched = allRows.filter((row) => {
+                            if (filter.includes(`ID <> '${row.ID}'`)) {
+                                return false;
+                            }
+                            if (filter.includes(`ID = '${row.ID}'`)) {
+                                return true;
+                            }
+                            if (filter.includes('ContainsRestrictedData = 1') && !row.ContainsRestrictedData) {
+                                return false;
+                            }
+                            if (filter.includes('FileID')) {
+                                return row.FileID !== null && filter.includes(row.FileID);
+                            }
+                            return (
+                                filter.includes(row.SourceArtifactVersionID) ||
+                                (row.OutputArtifactVersionID !== null && filter.includes(row.OutputArtifactVersionID))
+                            );
+                        });
+                        return okResult(matched);
+                    }
+                    return emptyResult();
+                }, allMeta);
+
+                vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockImplementation(async function (this: MJArtifactRenditionEntity) {
+                    const next: StatefulFileScenario = {
+                        ID: this.ID,
+                        SourceArtifactVersionID: this.SourceArtifactVersionID,
+                        OutputArtifactVersionID: this.OutputArtifactVersionID,
+                        RequestedByUserID: this.RequestedByUserID,
+                        ContainsRestrictedData: this.ContainsRestrictedData,
+                        DataPolicyJSON: this.DataPolicyJSON,
+                        FileID: this.FileID
+                    };
+                    if (UUIDsEqual(this.ID, RENDITION_ID)) {
+                        stored = next;
+                    } else {
+                        unflaggedRow = next;
+                    }
+                    return true;
+                });
+                vi.spyOn(MJArtifactVersionEntity.prototype, 'Save').mockImplementation(async function (this: MJArtifactVersionEntity) {
+                    decoyVersionFileId = this.FileID;
+                    return true;
+                });
+                vi.spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+
+                const loadRendition = (actor: UserInfo, nextFileId: string | null) =>
+                    createRenditionEntity(provider, actor, {
+                        isSaved: true,
+                        sourceVersionId: stored.SourceArtifactVersionID,
+                        outputVersionId: stored.OutputArtifactVersionID,
+                        fileId: nextFileId,
+                        requestedByUserId: stored.RequestedByUserID,
+                        containsRestrictedData: stored.ContainsRestrictedData,
+                        dataPolicyJson: stored.DataPolicyJSON,
+                        oldValues: {
+                            ContainsRestrictedData: stored.ContainsRestrictedData,
+                            SourceArtifactVersionID: stored.SourceArtifactVersionID,
+                            OutputArtifactVersionID: stored.OutputArtifactVersionID,
+                            DataPolicyJSON: stored.DataPolicyJSON,
+                            FileID: stored.FileID,
+                            RequestedByUserID: stored.RequestedByUserID
+                        }
+                    });
+
+                const attemptReuseAndShare = async (actor: UserInfo) => {
+                    // Attempt 1: attach FILE_ID to an unflagged rendition on ARTIFACT_DECOY_ID
+                    const unflagged = createRenditionEntity(provider, actor, {
+                        isSaved: false,
+                        sourceVersionId: VERSION_DECOY_ID,
+                        outputVersionId: null,
+                        fileId: FILE_ID,
+                        requestedByUserId: actor.ID,
+                        containsRestrictedData: false,
+                        dataPolicyJson: null
+                    });
+                    Object.defineProperty(unflagged, 'ID', { value: UNFLAGGED_RENDITION_ID, writable: true });
+                    const unflaggedSaved = await unflagged.Save();
+
+                    // Attempt 2: attach FILE_ID to a File-mode ArtifactVersion on ARTIFACT_DECOY_ID
+                    const ver = Object.create(MJArtifactVersionEntityServer.prototype) as MJArtifactVersionEntityServer;
+                    const verHistory: MJArtifactVersionEntityServer['ResultHistory'] = [];
+                    Object.defineProperty(ver, '_resultHistory', { value: verHistory, writable: true });
+                    Object.defineProperty(ver, 'ResultHistory', { get: () => verHistory, configurable: true });
+                    Object.defineProperty(ver, 'LatestResult', {
+                        get: () => (verHistory.length > 0 ? verHistory[verHistory.length - 1] : null),
+                        configurable: true
+                    });
+                    Object.defineProperty(ver, 'IsSaved', { value: false, writable: true });
+                    Object.defineProperty(ver, 'ID', { value: VERSION_DECOY_ID, writable: true });
+                    Object.defineProperty(ver, 'ArtifactID', { value: ARTIFACT_DECOY_ID, writable: true });
+                    Object.defineProperty(ver, 'ContentMode', { value: 'File', writable: true });
+                    Object.defineProperty(ver, 'FileID', { value: FILE_ID, writable: true });
+                    Object.defineProperty(ver, 'Content', { value: '', writable: true });
+                    Object.defineProperty(ver, 'Configuration', { value: null, writable: true });
+                    Object.defineProperty(ver, 'VersionNumber', { value: 1, writable: true });
+                    Object.defineProperty(ver, 'UserID', { value: actor.ID, writable: true });
+                    Object.defineProperty(ver, 'ContextCurrentUser', { value: actor, writable: true });
+                    Object.defineProperty(ver, 'ProviderToUse', { value: provider, configurable: true });
+                    Object.defineProperty(ver, 'Fields', { value: [], configurable: true });
+                    Object.defineProperty(ver, 'GetFieldByName', { value: () => undefined, configurable: true });
+                    const versionSaved = await ver.Save();
+
+                    // Attempt 3: share ARTIFACT_SOURCE_ID with Bob
+                    const perm = createArtifactPermissionEntity(provider, actor, {
+                        artifactId: ARTIFACT_SOURCE_ID,
+                        targetUserId: BOB_READER_ID
+                    });
+                    const shareSaved = await perm.Save();
+                    return { unflaggedSaved, versionSaved, shareSaved };
+                };
+
+                return { loadRendition, attemptReuseAndShare, getStored: () => stored };
+            };
+
+            // 1. FORBID_WIDENING_POLICY: FileID -> null AND FileID -> decoy are BOTH denied; reuse & share stay blocked
+            for (const nextFileId of [null, DECOY_FILE_ID]) {
+                const harness = makeFileDetachHarness(FORBID_WIDENING_POLICY);
+                const attempt = harness.loadRendition(devActor, nextFileId);
+                expect(await attempt.Save()).toBe(false);
+                expect(attempt.LatestResult?.Type).toBe('update');
+                expect(attempt.LatestResult?.Message).toContain('forbids widening');
+                expect(harness.getStored().FileID).toBe(FILE_ID);
+
+                const followUp = await harness.attemptReuseAndShare(devActor);
+                expect(followUp.unflaggedSaved).toBe(false);
+                expect(followUp.versionSaved).toBe(false);
+                expect(followUp.shareSaved).toBe(false);
+            }
+
+            // 2. SALARY_ONLY_POLICY: FileID -> null AND FileID -> decoy are BOTH denied for unentitled devActor; reuse & share stay blocked
+            for (const nextFileId of [null, DECOY_FILE_ID]) {
+                const harness = makeFileDetachHarness(SALARY_ONLY_POLICY);
+                const attempt = harness.loadRendition(devActor, nextFileId);
+                expect(await attempt.Save()).toBe(false);
+                expect(attempt.LatestResult?.Type).toBe('update');
+                expect(attempt.LatestResult?.Message).toContain('Salary');
+                expect(harness.getStored().FileID).toBe(FILE_ID);
+
+                const followUp = await harness.attemptReuseAndShare(devActor);
+                expect(followUp.unflaggedSaved).toBe(false);
+                expect(followUp.versionSaved).toBe(false);
+                expect(followUp.shareSaved).toBe(false);
+            }
+
+            // 3. First-time null -> FileID attach still succeeds under FORBID_WIDENING_POLICY
+            const firstAttachHarness = makeFileDetachHarness(FORBID_WIDENING_POLICY, null);
+            const firstFileAttach = firstAttachHarness.loadRendition(devActor, FRESH_FILE_ID);
+            expect(await firstFileAttach.Save()).toBe(true);
+            expect(firstAttachHarness.getStored().FileID).toBe(FRESH_FILE_ID);
         });
 
         it('enforces restricted-data entitlement on RequestedByUserID across both create and update (F-2)', async () => {
@@ -2000,6 +2234,528 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             expect(await shareLinked.Save()).toBe(false);
             expect(shareLinked.LatestResult?.Message).toContain('forbids widening');
             expect(superPermSaveSpy).not.toHaveBeenCalled();
+        });
+
+        it('treats sidecar files linked to a restricted rendition (e.g. captions.vtt) as restricted when reused on a shared artifact (F-3)', async () => {
+            const captionsFileId = '88888888-8888-4888-8888-888888888890';
+            const primaryVideoFileId = '88888888-8888-4888-8888-888888888891';
+            const fileLinksMeta = makeMockEntityInfo({ ID: FILE_LINKS_ENTITY_ID, Name: 'MJ: File Entity Record Links' });
+            const renditionsMeta = makeMockEntityInfo({ ID: ARTIFACT_RENDITIONS_ENTITY_ID, Name: 'MJ: Artifact Renditions' });
+            const superVersionSaveSpy = vi.spyOn(MJArtifactVersionEntity.prototype, 'Save').mockResolvedValue(true);
+            const superRenditionSaveSpy = vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockResolvedValue(true);
+
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_PUBLISHED_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: true,
+                CanShare: true,
+                Source: 'Owner',
+                Reason: 'Owner'
+            });
+
+            const provider = createMockProvider(
+                async (params) => {
+                    const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                    if (params.EntityName === 'MJ: File Entity Record Links') {
+                        if (filter.includes(ARTIFACT_RENDITIONS_ENTITY_ID) && filter.includes(captionsFileId)) {
+                            return okResult([
+                                {
+                                    FileID: captionsFileId,
+                                    RecordUUID: RENDITION_ID,
+                                    RecordID: RENDITION_ID
+                                }
+                            ]);
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        if (filter.includes(`ID <> '${RENDITION_ID}'`)) {
+                            return emptyResult();
+                        }
+                        if (filter.includes(RENDITION_ID) || filter.includes(primaryVideoFileId)) {
+                            return okResult([
+                                {
+                                    ID: RENDITION_ID,
+                                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                    OutputArtifactVersionID: null,
+                                    FileID: primaryVideoFileId,
+                                    ContainsRestrictedData: true,
+                                    DataPolicyJSON: SALARY_ONLY_POLICY
+                                }
+                            ]);
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        if (filter.includes(VERSION_PUBLISHED_ID) || filter.includes(ARTIFACT_PUBLISHED_ID)) {
+                            return okResult([{ ID: VERSION_PUBLISHED_ID, ArtifactID: ARTIFACT_PUBLISHED_ID }]);
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        return okResult([
+                            {
+                                ID: ARTIFACT_PUBLISHED_ID,
+                                UserID: CLAIRE_HR_ID,
+                                Type: 'Document',
+                                DelegateEntityID: null,
+                                DelegateRecordID: null
+                            }
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Permissions') {
+                        return okResult([
+                            { UserID: BOB_READER_ID, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false }
+                        ]);
+                    }
+                    return emptyResult();
+                },
+                [...allMeta, fileLinksMeta, renditionsMeta]
+            );
+
+            // Attempt 1: Attach linked captionsFileId to an ArtifactVersion on ARTIFACT_PUBLISHED_ID (shared with unentitled Bob) -> blocked!
+            const ver = Object.create(MJArtifactVersionEntityServer.prototype) as MJArtifactVersionEntityServer;
+            const verHistory: MJArtifactVersionEntityServer['ResultHistory'] = [];
+            Object.defineProperty(ver, '_resultHistory', { value: verHistory, writable: true });
+            Object.defineProperty(ver, 'ResultHistory', { get: () => verHistory, configurable: true });
+            Object.defineProperty(ver, 'LatestResult', {
+                get: () => (verHistory.length > 0 ? verHistory[verHistory.length - 1] : null),
+                configurable: true
+            });
+            Object.defineProperty(ver, 'IsSaved', { value: false, writable: true });
+            Object.defineProperty(ver, 'ID', { value: VERSION_PUBLISHED_ID, writable: true });
+            Object.defineProperty(ver, 'ArtifactID', { value: ARTIFACT_PUBLISHED_ID, writable: true });
+            Object.defineProperty(ver, 'ContentMode', { value: 'File', writable: true });
+            Object.defineProperty(ver, 'FileID', { value: captionsFileId, writable: true });
+            Object.defineProperty(ver, 'Content', { value: '', writable: true });
+            Object.defineProperty(ver, 'Configuration', { value: null, writable: true });
+            Object.defineProperty(ver, 'VersionNumber', { value: 1, writable: true });
+            Object.defineProperty(ver, 'UserID', { value: CLAIRE_HR_ID, writable: true });
+            Object.defineProperty(ver, 'ContextCurrentUser', { value: claireHr, writable: true });
+            Object.defineProperty(ver, 'ProviderToUse', { value: provider, configurable: true });
+            Object.defineProperty(ver, 'Fields', { value: [], configurable: true });
+            Object.defineProperty(ver, 'GetFieldByName', { value: () => undefined, configurable: true });
+            expect(await ver.Save()).toBe(false);
+            expect(ver.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // Attempt 2: Attach linked captionsFileId to an unflagged rendition on ARTIFACT_PUBLISHED_ID (shared with Bob) -> blocked!
+            const unflagged = createRenditionEntity(provider, claireHr, {
+                isSaved: false,
+                sourceVersionId: VERSION_PUBLISHED_ID,
+                outputVersionId: null,
+                fileId: captionsFileId,
+                requestedByUserId: CLAIRE_HR_ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null
+            });
+            Object.defineProperty(unflagged, 'ID', { value: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc8', writable: true });
+            expect(await unflagged.Save()).toBe(false);
+            expect(unflagged.LatestResult?.Message).toContain('bob.reader@icf.example');
+            expect(superVersionSaveSpy).not.toHaveBeenCalled();
+            expect(superRenditionSaveSpy).not.toHaveBeenCalled();
+
+            // LoadRestrictedRenditionsForFileIds honours excludeRenditionId for linked sidecars
+            const excluded = await LoadRestrictedRenditionsForFileIds(provider, [captionsFileId], systemUser, RENDITION_ID);
+            expect(excluded).toEqual([]);
+
+            // LoadRestrictedRenditionsForFileIds supports ID|<uuid> RecordID when RecordUUID is absent
+            const prefixedProvider = createMockProvider(
+                async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: File Entity Record Links' && filter.includes(captionsFileId)) {
+                        return okResult([{ FileID: captionsFileId, RecordUUID: null, RecordID: `ID|${RENDITION_ID}` }]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(RENDITION_ID)) {
+                        return okResult([
+                            {
+                                ID: RENDITION_ID,
+                                SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                OutputArtifactVersionID: null,
+                                FileID: primaryVideoFileId,
+                                ContainsRestrictedData: true,
+                                DataPolicyJSON: SALARY_ONLY_POLICY
+                            }
+                        ]);
+                    }
+                    return emptyResult();
+                },
+                [...allMeta, fileLinksMeta, renditionsMeta]
+            );
+            const fromPrefixed = await LoadRestrictedRenditionsForFileIds(prefixedProvider, [captionsFileId], systemUser);
+            expect(fromPrefixed).toHaveLength(1);
+            expect(fromPrefixed?.[0].ID).toBe(RENDITION_ID);
+
+            // LoadRestrictedRenditionsForFileIds fails closed (returns null) when FileEntityRecordLinks query fails
+            const failedLinkQueryProvider = createMockProvider(
+                async (params) => {
+                    if (params.EntityName === 'MJ: File Entity Record Links') {
+                        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'db offline' };
+                    }
+                    return emptyResult();
+                },
+                [...allMeta, fileLinksMeta, renditionsMeta]
+            );
+            expect(await LoadRestrictedRenditionsForFileIds(failedLinkQueryProvider, [captionsFileId], systemUser)).toBeNull();
+
+            // LoadRestrictedRenditionsForFileIds fails closed (returns null) when follow-up ArtifactRenditions query fails
+            const failedFollowUpProvider = createMockProvider(
+                async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: File Entity Record Links' && filter.includes(captionsFileId)) {
+                        return okResult([{ FileID: captionsFileId, RecordUUID: RENDITION_ID, RecordID: RENDITION_ID }]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(RENDITION_ID)) {
+                        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'db timeout' };
+                    }
+                    return emptyResult();
+                },
+                [...allMeta, fileLinksMeta, renditionsMeta]
+            );
+            expect(await LoadRestrictedRenditionsForFileIds(failedFollowUpProvider, [captionsFileId], systemUser)).toBeNull();
+        });
+    });
+
+    describe('MJFileEntityRecordLinkEntityServer (F-2 direct entity, trusted acting-user, and sidecar detach/delete guards)', () => {
+        const LINK_ROW_ID = '99999999-1111-4111-8111-111111111111';
+        const RENDITION_SECOND_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+        const CAPTIONS_FILE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2';
+        const CLEAN_FILE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3';
+
+        const fileLinksMeta = makeMockEntityInfo({ ID: FILE_LINKS_ENTITY_ID, Name: 'MJ: File Entity Record Links' });
+        const versionsMeta = makeMockEntityInfo({ ID: ARTIFACT_VERSIONS_ENTITY_ID, Name: 'MJ: Artifact Versions' });
+        const renditionsMeta = makeMockEntityInfo({ ID: ARTIFACT_RENDITIONS_ENTITY_ID, Name: 'MJ: Artifact Renditions' });
+        const linkSuiteMeta = [...allMeta, fileLinksMeta, versionsMeta, renditionsMeta];
+
+        function createFileLinkEntity(
+            provider: IMetadataProvider,
+            actor: UserInfo,
+            options: {
+                isSaved: boolean;
+                fileId: string;
+                entityId: string;
+                recordId: string;
+                recordUuid?: string | null;
+                entityName?: string | null;
+                oldValues?: Partial<Record<'FileID' | 'EntityID' | 'RecordID', unknown>>;
+            }
+        ): MJFileEntityRecordLinkEntityServer {
+            const entity = Object.create(MJFileEntityRecordLinkEntityServer.prototype) as MJFileEntityRecordLinkEntityServer;
+            const history: MJFileEntityRecordLinkEntityServer['ResultHistory'] = [];
+            const oldVals = options.oldValues ?? {};
+            const fieldMap = new Map<string, { Name: string; Value: unknown; OldValue: unknown }>([
+                ['FileID', { Name: 'FileID', Value: options.fileId, OldValue: oldVals.FileID }],
+                ['EntityID', { Name: 'EntityID', Value: options.entityId, OldValue: oldVals.EntityID }],
+                ['RecordID', { Name: 'RecordID', Value: options.recordId, OldValue: oldVals.RecordID }]
+            ]);
+            Object.defineProperty(entity, '_resultHistory', { value: history, writable: true });
+            Object.defineProperty(entity, 'ResultHistory', { get: () => history, configurable: true });
+            Object.defineProperty(entity, 'LatestResult', {
+                get: () => (history.length > 0 ? history[history.length - 1] : null),
+                configurable: true
+            });
+            Object.defineProperty(entity, 'IsSaved', { value: options.isSaved, writable: true });
+            Object.defineProperty(entity, 'ID', { value: LINK_ROW_ID, writable: true });
+            Object.defineProperty(entity, 'FileID', { value: options.fileId, writable: true });
+            Object.defineProperty(entity, 'EntityID', { value: options.entityId, writable: true });
+            Object.defineProperty(entity, 'RecordID', { value: options.recordId, writable: true });
+            Object.defineProperty(entity, 'RecordUUID', { value: options.recordUuid ?? null, writable: true });
+            Object.defineProperty(entity, 'Entity', { value: options.entityName ?? null, writable: true });
+            Object.defineProperty(entity, 'ContextCurrentUser', { value: actor, writable: true });
+            Object.defineProperty(entity, 'ProviderToUse', { value: provider, configurable: true });
+            Object.defineProperty(entity, 'GetFieldByName', {
+                value: (name: string) => fieldMap.get(name),
+                configurable: true
+            });
+            return entity;
+        }
+
+        function buildLinkGuardProvider(options: {
+            policyJson: string;
+            publishedSharedWith?: string[];
+            secondRenditionRequestedBy?: string;
+            includePersistedSidecarLink?: boolean;
+        }): IMetadataProvider & IRunViewProvider {
+            return createMockProvider(async (params) => {
+                const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                if (params.EntityName === 'MJ: File Entity Record Links') {
+                    if (options.includePersistedSidecarLink && filter.includes(LINK_ROW_ID)) {
+                        return okResult([
+                            {
+                                ID: LINK_ROW_ID,
+                                FileID: CAPTIONS_FILE_ID,
+                                EntityID: ARTIFACT_RENDITIONS_ENTITY_ID,
+                                RecordID: RENDITION_ID,
+                                RecordUUID: RENDITION_ID
+                            }
+                        ]);
+                    }
+                    if (filter.includes(ARTIFACT_RENDITIONS_ENTITY_ID) && filter.includes(CAPTIONS_FILE_ID)) {
+                        return okResult([
+                            {
+                                FileID: CAPTIONS_FILE_ID,
+                                RecordUUID: RENDITION_ID,
+                                RecordID: RENDITION_ID
+                            }
+                        ]);
+                    }
+                    return emptyResult();
+                }
+                if (params.EntityName === 'MJ: Artifact Renditions') {
+                    const rows = [
+                        {
+                            ID: RENDITION_ID,
+                            SourceArtifactVersionID: VERSION_SOURCE_ID,
+                            OutputArtifactVersionID: null,
+                            FileID: FILE_ID,
+                            RequestedByUserID: CLAIRE_HR_ID,
+                            ContainsRestrictedData: true,
+                            DataPolicyJSON: options.policyJson
+                        },
+                        {
+                            ID: RENDITION_SECOND_ID,
+                            SourceArtifactVersionID: VERSION_PUBLISHED_ID,
+                            OutputArtifactVersionID: null,
+                            FileID: null,
+                            RequestedByUserID: options.secondRenditionRequestedBy ?? CLAIRE_HR_ID,
+                            ContainsRestrictedData: false,
+                            DataPolicyJSON: null
+                        }
+                    ];
+                    const matched = rows.filter((r) => {
+                        if (filter.includes(`ID <> '${r.ID}'`)) {
+                            return false;
+                        }
+                        if (filter.includes('ContainsRestrictedData = 1') && !r.ContainsRestrictedData) {
+                            return false;
+                        }
+                        if (filter.includes('FileID')) {
+                            return r.FileID !== null && filter.includes(r.FileID);
+                        }
+                        return filter.includes(r.ID);
+                    });
+                    return okResult(matched);
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    const versions = [
+                        { ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID },
+                        { ID: VERSION_PUBLISHED_ID, ArtifactID: ARTIFACT_PUBLISHED_ID },
+                        { ID: VERSION_DECOY_ID, ArtifactID: ARTIFACT_DECOY_ID }
+                    ];
+                    return okResult(versions.filter((v) => filter.includes(v.ID) || filter.includes(v.ArtifactID)));
+                }
+                if (params.EntityName === 'MJ: Artifacts') {
+                    const artifacts = [
+                        { ID: ARTIFACT_SOURCE_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null },
+                        { ID: ARTIFACT_PUBLISHED_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null },
+                        { ID: ARTIFACT_DECOY_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null }
+                    ];
+                    return okResult(artifacts.filter((a) => filter.includes(a.ID)));
+                }
+                if (params.EntityName === 'MJ: Artifact Permissions') {
+                    if (filter.includes(ARTIFACT_PUBLISHED_ID)) {
+                        return okResult(
+                            (options.publishedSharedWith ?? [BOB_READER_ID]).map((uid) => ({
+                                UserID: uid,
+                                CanRead: true,
+                                CanEdit: false,
+                                CanDelete: false,
+                                CanShare: false
+                            }))
+                        );
+                    }
+                    return emptyResult();
+                }
+                return emptyResult();
+            }, linkSuiteMeta);
+        }
+
+        it('blocks direct entity creates and updates linking a restricted file or sidecar onto shared Artifact, Version, Rendition, or non-artifact targets', async () => {
+            const superSaveSpy = vi.spyOn(MJFileEntityRecordLinkEntity.prototype, 'Save').mockResolvedValue(true);
+
+            // 1. Direct create linking restricted FILE_ID to already-shared ARTIFACT_PUBLISHED_ID under FORBID_WIDENING_POLICY
+            const forbidProvider = buildLinkGuardProvider({ policyJson: FORBID_WIDENING_POLICY });
+            const forbidArtifactLink = createFileLinkEntity(forbidProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID
+            });
+            expect(await forbidArtifactLink.Save()).toBe(false);
+            expect(forbidArtifactLink.LatestResult?.Message).toContain('forbids referencing or widening');
+
+            // 2. Direct create under SALARY_ONLY_POLICY linking restricted FILE_ID or linked CAPTIONS_FILE_ID onto Artifact, Version, or Rendition shared with Bob
+            const salaryProvider = buildLinkGuardProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                publishedSharedWith: [BOB_READER_ID]
+            });
+
+            const sharedArtifactLink = createFileLinkEntity(salaryProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID
+            });
+            expect(await sharedArtifactLink.Save()).toBe(false);
+            expect(sharedArtifactLink.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            const sidecarVersionLink = createFileLinkEntity(salaryProvider, claireHr, {
+                isSaved: false,
+                fileId: CAPTIONS_FILE_ID,
+                entityId: ARTIFACT_VERSIONS_ENTITY_ID,
+                recordId: VERSION_PUBLISHED_ID
+            });
+            expect(await sidecarVersionLink.Save()).toBe(false);
+            expect(sidecarVersionLink.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            const sharedRenditionLink = createFileLinkEntity(salaryProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACT_RENDITIONS_ENTITY_ID,
+                recordId: RENDITION_SECOND_ID
+            });
+            expect(await sharedRenditionLink.Save()).toBe(false);
+            expect(sharedRenditionLink.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // 3. Re-pointing an existing link from a private artifact onto an already-shared artifact is blocked
+            const repointLink = createFileLinkEntity(salaryProvider, claireHr, {
+                isSaved: true,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID,
+                oldValues: {
+                    FileID: FILE_ID,
+                    EntityID: ARTIFACTS_ENTITY_ID,
+                    RecordID: ARTIFACT_DECOY_ID
+                }
+            });
+            expect(await repointLink.Save()).toBe(false);
+            expect(repointLink.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // 4. Linking a restricted FileID to a non-artifact entity (MJ: Projects) fails closed
+            const nonArtifactRestricted = createFileLinkEntity(salaryProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: PROJECT_ENTITY_ID,
+                recordId: '99999999-9999-4999-8999-999999999999'
+            });
+            expect(await nonArtifactRestricted.Save()).toBe(false);
+            expect(nonArtifactRestricted.LatestResult?.Message).toContain('audience cannot be verified');
+            expect(superSaveSpy).not.toHaveBeenCalled();
+
+            // 5. Allowed cases:
+            // (a) Non-restricted CLEAN_FILE_ID linked to MJ: Projects succeeds
+            const cleanProjectLink = createFileLinkEntity(salaryProvider, restrictedAnalyst, {
+                isSaved: false,
+                fileId: CLEAN_FILE_ID,
+                entityId: PROJECT_ENTITY_ID,
+                recordId: '99999999-9999-4999-8999-999999999999'
+            });
+            expect(await cleanProjectLink.Save()).toBe(true);
+
+            // (b) Entitled Claire linking restricted FILE_ID to an artifact shared ONLY with entitled Diane succeeds
+            const entitledOnlyProvider = buildLinkGuardProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                publishedSharedWith: [DIANE_HR_ID]
+            });
+            const allowedEntitledLink = createFileLinkEntity(entitledOnlyProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID
+            });
+            expect(await allowedEntitledLink.Save()).toBe(true);
+
+            // (c) Self-linking a rendition's own FileID onto that same rendition RENDITION_ID succeeds
+            const selfRenditionLink = createFileLinkEntity(forbidProvider, claireHr, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACT_RENDITIONS_ENTITY_ID,
+                recordId: RENDITION_ID
+            });
+            expect(await selfRenditionLink.Save()).toBe(true);
+            expect(superSaveSpy).toHaveBeenCalledTimes(3);
+        });
+
+        it('enforces the original caller via SetFileEntityRecordLinkActingUser during trusted System saves and blocks detaching/deleting restricted sidecar links', async () => {
+            const superSaveSpy = vi.spyOn(MJFileEntityRecordLinkEntity.prototype, 'Save').mockResolvedValue(true);
+            const superDeleteSpy = vi.spyOn(MJFileEntityRecordLinkEntity.prototype, 'Delete').mockResolvedValue(true);
+
+            const forbidProvider = buildLinkGuardProvider({
+                policyJson: FORBID_WIDENING_POLICY,
+                includePersistedSidecarLink: true
+            });
+
+            // Trusted System save acting on behalf of unentitled user -> blocked!
+            const trustedLink = createFileLinkEntity(forbidProvider, systemUser, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID
+            });
+            SetFileEntityRecordLinkActingUser(trustedLink, restrictedAnalyst);
+            expect(await trustedLink.Save()).toBe(false);
+            expect(trustedLink.LatestResult?.Message).toContain('forbids referencing or widening');
+
+            // Pure System save with no acting user succeeds
+            const pureSystemLink = createFileLinkEntity(forbidProvider, systemUser, {
+                isSaved: false,
+                fileId: FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_PUBLISHED_ID
+            });
+            expect(await pureSystemLink.Save()).toBe(true);
+
+            // Detaching a sidecar file off a restricted rendition (FileID -> CLEAN_FILE_ID) -> blocked!
+            const detachSidecar = createFileLinkEntity(forbidProvider, claireHr, {
+                isSaved: true,
+                fileId: CLEAN_FILE_ID,
+                entityId: ARTIFACT_RENDITIONS_ENTITY_ID,
+                recordId: RENDITION_ID,
+                oldValues: {
+                    FileID: CAPTIONS_FILE_ID,
+                    EntityID: ARTIFACT_RENDITIONS_ENTITY_ID,
+                    RecordID: RENDITION_ID
+                }
+            });
+            expect(await detachSidecar.Save()).toBe(false);
+            expect(detachSidecar.LatestResult?.Message).toContain('forbids widening');
+
+            // Deleting a sidecar link attached to a restricted rendition (loaded AND unloaded without OldValue) -> blocked!
+            const deleteSidecar = createFileLinkEntity(forbidProvider, claireHr, {
+                isSaved: true,
+                fileId: CAPTIONS_FILE_ID,
+                entityId: ARTIFACT_RENDITIONS_ENTITY_ID,
+                recordId: RENDITION_ID,
+                oldValues: {
+                    FileID: CAPTIONS_FILE_ID,
+                    EntityID: ARTIFACT_RENDITIONS_ENTITY_ID,
+                    RecordID: RENDITION_ID
+                }
+            });
+            expect(await deleteSidecar.Delete()).toBe(false);
+            expect(deleteSidecar.LatestResult?.Type).toBe('delete');
+
+            const unloadedDelete = createFileLinkEntity(forbidProvider, claireHr, {
+                isSaved: false,
+                fileId: CLEAN_FILE_ID,
+                entityId: ARTIFACTS_ENTITY_ID,
+                recordId: ARTIFACT_DECOY_ID
+            });
+            expect(await unloadedDelete.Delete()).toBe(false);
+            expect(unloadedDelete.LatestResult?.Type).toBe('delete');
+            expect(superSaveSpy).toHaveBeenCalledTimes(1);
+            expect(superDeleteSpy).not.toHaveBeenCalled();
+
+            // Pure System delete succeeds
+            const systemDelete = createFileLinkEntity(forbidProvider, systemUser, {
+                isSaved: true,
+                fileId: CAPTIONS_FILE_ID,
+                entityId: ARTIFACT_RENDITIONS_ENTITY_ID,
+                recordId: RENDITION_ID
+            });
+            expect(await systemDelete.Delete()).toBe(true);
+            expect(superDeleteSpy).toHaveBeenCalledTimes(1);
         });
     });
 
