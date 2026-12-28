@@ -35,14 +35,6 @@
   "dependencies": {
     "@memberjunction/pii-protection": "6.3.0-edge.7"
   },
-  "peerDependencies": {
-    "@memberjunction/global": "6.3.0-edge.7"
-  },
-  "peerDependenciesMeta": {
-    "@memberjunction/global": {
-      "optional": true
-    }
-  },
   "optionalDependencies": {
     "@huggingface/transformers": "^4.3.1"
   }
