@@ -14,7 +14,7 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
-import { CompareDiagramOrder, NormalizeDiagramDocument } from './model-validation.js';
+import { CompareDiagramOrder, DiagramPaintComparator, NormalizeDiagramDocument } from './model-validation.js';
 import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
@@ -531,7 +531,14 @@ export class DiagramDocumentStore {
             Annotations: notes && CloneDiagramValue(notes),
             PasteCount: 0,
         };
-        return CloneDiagramValue(this.clipboard);
+        const snapshot = CloneDiagramValue(this.clipboard);
+        // Only the internal copy uses relative ranks. Preserve the caller's authored z-indices.
+        const clip = this.clipboard;
+        [clip.Groups, clip.Edges, clip.Nodes, clip.Annotations ?? []]
+            .flatMap((items, rank) => items.map(item => ({ item, rank })))
+            .sort(DiagramPaintComparator(this.document.Layers!))
+            .forEach(({ item }, index) => item.ZIndex = index);
+        return snapshot;
     }
 
     /**
@@ -810,7 +817,21 @@ function preparePastePlacement(
             delete node.TargetPageID;
         }
     }
-    for (const item of pasted) delete item.ZIndex;
+    // Rebase after relocation, so merged layers retain their original relative order.
+    const maxima = new DiagramIdMap<number>();
+    for (const item of elements(doc)) {
+        const layer = item.LayerID!;
+        maxima.Set(layer, Math.max(maxima.Get(layer) ?? -Infinity, item.ZIndex ?? 0));
+    }
+    for (const item of pasted.sort(CompareDiagramOrder)) {
+        const layer = item.LayerID!;
+        const top = maxima.Get(layer) ?? -1;
+        // Above the safe integer range a unit increment can round back to top.
+        const next = top + Math.max(1, Math.abs(top) * Number.EPSILON);
+        if (!Number.isFinite(next)) return false;
+        item.ZIndex = next;
+        maxima.Set(layer, next);
+    }
     return true;
 }
 

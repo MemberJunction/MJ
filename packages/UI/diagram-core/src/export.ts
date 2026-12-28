@@ -7,7 +7,7 @@ import { EstimateDiagramEdgeLabelSize } from './layout.js';
 import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
 import { DIAGRAM_SCHEMA_VERSION } from './types.js';
 import type { DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup, DiagramLayoutDirection, DiagramNode, DiagramShapeKind } from './types.js';
-import { CheckDiagramColor, CompareDiagramOrder, NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from './model-validation.js';
+import { CheckDiagramColor, DiagramPaintComparator, NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from './model-validation.js';
 export { ValidateDiagramDocument } from './model-validation.js';
 import { ComputeDocumentBounds, ComputeFitViewport, type DiagramFitViewportOptions } from './viewport.js';
 
@@ -129,8 +129,6 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
         `<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(theme.Background)}" />`,
     ];
 
-    const layers = new DiagramIdMap<number>();
-    doc.Layers!.forEach((layer, rank) => layers.Set(layer.ID, rank));
     const items = [
         ...doc.Groups.map(item => ({ item, rank: 0, render: () => renderSvgGroup(item, theme) })),
         ...doc.Edges.map(item => ({ item, rank: 1, render: () => {
@@ -141,9 +139,7 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
         ...notes.map(item => ({ item, rank: 3, render: () => renderSvgNode(item, theme, true) })),
     ];
     // Equal-z paint order is group, edge, node, annotation. IDs only order peers.
-    items.sort(({ item: a, rank: left }, { item: b, rank: right }) =>
-        layers.Get(a.LayerID)! - layers.Get(b.LayerID)! ||
-        (a.ZIndex ?? 0) - (b.ZIndex ?? 0) || left - right || CompareDiagramOrder(a, b));
+    items.sort(DiagramPaintComparator(doc.Layers!));
     for (const entry of items) parts.push(entry.render());
 
     parts.push('</svg>');

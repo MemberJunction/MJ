@@ -578,6 +578,29 @@ describe('authored stacking', () => {
         expect(painted({ ...graph, SchemaVersion: 1, Nodes: [{ ...a, ZIndex: 5 }, b] })).toEqual(['group-z', 'b', 'a']);
     });
 
+    it('pastes a sticky behind a node and a group in front, above the existing stack', () => {
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Pages: extended.Pages, Layers: extended.Layers,
+            Nodes: [{ ...a, ...placement, ZIndex: 1 }], Groups: [{ ...group, ...placement, ID: 'g', ZIndex: 2 }],
+            Annotations: [{ ...placement, ...box, Kind: 'sticky', ID: 'note', Text: 'Behind', ZIndex: 0 }] });
+        store.SelectAll();
+        store.CopySelection();
+        const pasted = store.PasteClipboard();
+        expect(painted(store.Document)).toEqual(['note', 'a', 'g', pasted.AnnotationIDs![0], pasted.NodeIDs[0], pasted.GroupIDs[0]]);
+        store.Undo();
+        expect(painted(store.Document)).toEqual(['note', 'a', 'g']);
+    });
+
+    it('retains source layer order when pasting onto one replacement layer', () => {
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Pages: [extended.Pages![0]!],
+            Layers: ['lower', 'upper'].map((ID, Order) => ({ ...extended.Layers![0]!, PageID: 'other', ID, Order })),
+            Nodes: [{ ...a, LayerID: 'lower', ZIndex: 9 }, { ...b, LayerID: 'upper', ZIndex: -2 }] });
+        store.SelectAll();
+        store.CopySelection();
+        store.ReplaceDocument({ ...base, ID: 'target', Nodes: [{ ...node, ZIndex: 100 }] });
+        store.PasteClipboard();
+        expect(read(store.Document).Nodes.map(n => n.Label)).toEqual([node.Label, 'A', 'B']);
+    });
+
     it('preserves canonical ties across paste even when IDs and array order disagree', () => {
         const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Nodes: [b, a] });
         store.SelectAll();

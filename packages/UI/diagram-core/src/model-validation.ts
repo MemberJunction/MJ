@@ -503,6 +503,17 @@ export function CompareDiagramOrder(a: Item & { Order?: number }, b: Item & { Or
     return delta || (left < right ? -1 : left > right ? 1 : 0);
 }
 
+type RankedItem = { item: Item; rank: number };
+
+/** Compare normalized elements in paint order, with kind breaking equal z-indices. */
+export function DiagramPaintComparator(layers: NonNullable<DiagramDocument['Layers']>) {
+    const order = new DiagramIdMap<number>();
+    layers.forEach((layer, index) => order.Set(layer.ID, index));
+    return ({ item: a, rank: left }: RankedItem, { item: b, rank: right }: RankedItem) =>
+        order.Get(a.LayerID)! - order.Get(b.LayerID)! ||
+        (a.ZIndex ?? 0) - (b.ZIndex ?? 0) || left - right || CompareDiagramOrder(a, b);
+}
+
 type PaintEntry = { item: Item; rank: number; z: number; appended: boolean };
 
 // Compute paint order before encoding it. Legacy ties follow the array, current
