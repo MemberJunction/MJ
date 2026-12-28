@@ -3,7 +3,7 @@
 import '@angular/compiler';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { ResolvedLayoutConfig } from 'golden-layout';
-import { ExtractPanelsFromLayout, LayoutEditError, PANEL_PLACEMENTS, SimplifyLayout, type DashboardConfig, type DashboardPanel } from '@memberjunction/ng-dashboard-viewer';
+import { DescribePath, ExtractPanelsFromLayout, FindPanelPath, InsertPanel, LayoutEditError, PANEL_PLACEMENTS, ResizePanel, SimplifyLayout, type DashboardConfig, type DashboardPanel } from '@memberjunction/ng-dashboard-viewer';
 import { SOURCE_KINDS, type SourceSearchResult } from './dashboard-source-search';
 import { BuildDashboardStudioTools, DASHBOARD_STUDIO_EDIT_TIMEOUT_MS, DescribePanelSource, type DashboardStudioHost } from './dashboard-studio-tools';
 import type { DashboardTabToolResult } from './dashboard-tab-agent';
@@ -145,7 +145,7 @@ describe('BuildDashboardStudioTools', () => {
     const tools = BuildDashboardStudioTools(makeHost());
     expect(tools.map(t => t.Name)).toEqual(
       expect.arrayContaining([
-        'GetDashboardState', 'AddPanel', 'RemovePanel', 'MovePanel', 'ResizePanel', 'UpdatePanelSettings',
+        'GetDashboardState', 'AddPanel', 'RemovePanel', 'MovePanel', 'SwapPanels', 'ResizePanel', 'UpdatePanelSettings',
         'GetDashboardScreenshot', 'RequestSaveDashboard', 'RequestPinToHome', 'SearchSources',
       ]),
     );
@@ -429,6 +429,61 @@ describe('MovePanel', () => {
     const r = await tool(host, 'MovePanel').Handler({ dashboardId: 'd-1', panelId: 'A', position: { placement: 'end' } });
     expect(r.Success).toBe(true);
     expect(panelOrder(host.config.layout)).toEqual(['B', 'C', 'A']);
+  });
+});
+
+describe('SwapPanels', () => {
+  it('swaps two panels in place without altering container topology or split sizes', async () => {
+    const host = makeHost();
+    host.GetPanelPath = (id: string) => {
+      const p = FindPanelPath(host.config.layout, id);
+      return p ? DescribePath(p) : null;
+    };
+    // Build asymmetric 3-pane layout: row [ A (40%), column (60%) [ B (65%), C (35%) ] ]
+    const three = InsertPanel(host.config.layout, { id: 'C', title: 'Count', partTypeId: 'pt-query', config: { type: 'Query', queryId: 'q-c' } }, { relativeTo: 'B', placement: 'below' });
+    const sized = ResizePanel(ResizePanel(three, 'A', { widthPct: 40 }), 'B', { heightPct: 65 });
+    host.config.layout = sized;
+
+    const r = await tool(host, 'SwapPanels').Handler({ dashboardId: 'd-1', panelIdA: 'A', panelIdB: 'B' });
+    expect(r).toEqual({
+      Success: true,
+      Data: {
+        swapped: true,
+        panelIdA: 'A',
+        pathA: 'row/1 › column/0 › tab 0',
+        panelIdB: 'B',
+        pathB: 'row/0 › tab 0',
+      },
+    });
+    expect(host.ApplyLayout).toHaveBeenCalledTimes(1);
+    expect(SimplifyLayout(host.config.layout)).toEqual({
+      kind: 'row',
+      children: [
+        { kind: 'stack', sizePct: 40, children: [{ kind: 'panel', panelId: 'B', title: 'Orders' }] },
+        {
+          kind: 'column',
+          sizePct: 60,
+          children: [
+            { kind: 'stack', sizePct: 65, children: [{ kind: 'panel', panelId: 'A', title: 'Users' }] },
+            { kind: 'stack', sizePct: 35, children: [{ kind: 'panel', panelId: 'C', title: 'Count' }] },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('refuses swapping a panel with itself without calling ApplyLayout', async () => {
+    const host = makeHost();
+    const r = await tool(host, 'SwapPanels').Handler({ dashboardId: 'd-1', panelIdA: 'A', panelIdB: 'A' });
+    expect(r.Success).toBe(false);
+    expect(host.ApplyLayout).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown panel id without calling ApplyLayout', async () => {
+    const host = makeHost();
+    const r = await tool(host, 'SwapPanels').Handler({ dashboardId: 'd-1', panelIdA: 'A', panelIdB: 'missing' });
+    expect(r.Success).toBe(false);
+    expect(host.ApplyLayout).not.toHaveBeenCalled();
   });
 });
 

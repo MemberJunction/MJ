@@ -223,10 +223,16 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         await this.ensureBrowser();
         const cfg = config ?? new BrowserConfig();
         const browser = this._browser!;
-        const context = await this.createContext(cfg);
+        this.retainBrowserRef(browser);
+        let context: BrowserContext;
+        try {
+            context = await this.createContext(cfg, browser);
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._fresh.push({ Context: context, Adapter: adapter, Browser: browser });
-        this.retainBrowserRef(browser);
         return adapter;
     }
 
@@ -257,6 +263,7 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
             if (existing.UseCount >= this.RotateAfterUses) {
                 // Rotate: close stale context, fall through to create a fresh one
                 await this.Release(key);
+                await this.ensureBrowser();
             } else {
                 existing.UseCount++;
                 return existing.Adapter;
@@ -265,10 +272,16 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
 
         const cfg = config ?? new BrowserConfig();
         const browser = this._browser!;
-        const context = await this.createContext(cfg);
+        this.retainBrowserRef(browser);
+        let context: BrowserContext;
+        try {
+            context = await this.createContext(cfg, browser);
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._recycled.set(key, { Context: context, Adapter: adapter, UseCount: 1, Browser: browser });
-        this.retainBrowserRef(browser);
         return adapter;
     }
 
@@ -296,22 +309,30 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         this.retireBrowserIfDue();
         await this.ensureBrowser();
         const browser = this._browser!;
+        this.retainBrowserRef(browser);
         const cfg = config ?? new BrowserConfig();
         // Shared seed (single-login mode) wins over the per-worker capture: every
         // worker's context starts from the same up-front authenticated state.
         const cachedState = this._sharedSeedState ?? this._workerStorageState.get(workerKey);
-        const context = await browser.newContext({
-            viewport: {
-                width: cfg.ViewportWidth,
-                height: cfg.ViewportHeight,
-            },
-            userAgent: cfg.UserAgent,
-            storageState: cachedState,
-        });
+        let context: BrowserContext;
+        try {
+            context = await browser.newContext({
+                viewport: {
+                    width: cfg.ViewportWidth,
+                    height: cfg.ViewportHeight,
+                },
+                userAgent: cfg.UserAgent,
+                storageState: cachedState,
+            });
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._isolatedAdapters.set(adapter, { Context: context, WorkerKey: workerKey, Browser: browser });
-        this._contextsSinceLaunch++;
-        this.retainBrowserRef(browser);
+        if (this._browser === browser) {
+            this._contextsSinceLaunch++;
+        }
         return adapter;
     }
 
@@ -452,10 +473,10 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
     public async Release(key: string): Promise<void> {
         const entry = this._recycled.get(key);
         if (!entry) return;
+        this._recycled.delete(key);
 
         try { if (entry.Adapter.IsOpen) await entry.Adapter.Close(); } catch { /* swallow */ }
         try { await entry.Context.close(); } catch { /* swallow */ }
-        this._recycled.delete(key);
         await this.releaseBrowserRef(entry.Browser);
     }
 
@@ -643,7 +664,11 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
      * Chromium's RSS actually returns to the OS.
      */
     private async releaseBrowserRef(browser: Browser): Promise<void> {
-        const remaining = (this._browserRefs.get(browser) ?? 1) - 1;
+        const current = this._browserRefs.get(browser);
+        if (current === undefined) {
+            return;
+        }
+        const remaining = current - 1;
         if (remaining > 0) {
             this._browserRefs.set(browser, remaining);
             return;
@@ -663,8 +688,8 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         console.log('[HeadlessBrowserEngine] Closed retired Chromium — RSS reclaimed');
     }
 
-    private async createContext(config: BrowserConfig): Promise<BrowserContext> {
-        return this._browser!.newContext({
+    private async createContext(config: BrowserConfig, browser: Browser): Promise<BrowserContext> {
+        return browser.newContext({
             viewport: {
                 width: config.ViewportWidth,
                 height: config.ViewportHeight,

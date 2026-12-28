@@ -230,6 +230,45 @@ describe('WhiteboardState', () => {
       expect(delta.summary).toContain('2 added');
       expect(delta.summary).toContain('user 1 · agent 1');
     });
+
+    it('should emit a full reset delta when LoadFromJSON loads a board with a smaller saved seq', () => {
+      state.AddItem({ Kind: 'sticky', X: 0, Y: 0, Text: 'live-item' }, 'user');
+      const syncedToken = state.CurrentSeq;
+      expect(syncedToken).toBe(1);
+
+      const savedWithLowerSeq = JSON.stringify({
+        version: 2,
+        seq: 0,
+        idCounter: 1,
+        zCounter: 1,
+        pageCounter: 1,
+        activePageId: 'page-1',
+        pages: [{
+          id: 'page-1',
+          name: 'Page 1',
+          items: [{ ID: 'sticky-1', Kind: 'sticky', X: 20, Y: 30, Text: 'loaded-item', Author: 'user', Z: 1 }]
+        }]
+      });
+
+      expect(state.LoadFromJSON(savedWithLowerSeq)).toBe(true);
+      const delta = state.BuildSceneDelta(syncedToken);
+      expect(delta.reset).toBe(true);
+      expect(delta.seq).toBeGreaterThan(syncedToken);
+      expect(delta.items).toHaveLength(1);
+      expect(delta.items?.[0]).toMatchObject({ id: 'sticky-1', text: 'loaded-item' });
+    });
+
+    it('should emit a full reset delta when sinceToken is ahead of CurrentSeq', () => {
+      const saved = new WhiteboardState();
+      saved.AddItem({ Kind: 'sticky', X: 0, Y: 0, Text: 'only-item' }, 'user');
+      const restored = WhiteboardState.FromJSON(saved.ToJSON());
+
+      const delta = restored.BuildSceneDelta(restored.CurrentSeq + 5);
+      expect(delta.reset).toBe(true);
+      expect(delta.seq).toBe(restored.CurrentSeq);
+      expect(delta.items).toHaveLength(1);
+      expect(delta.items?.[0]).toMatchObject({ text: 'only-item' });
+    });
   });
 
   describe('BuildSceneSummary', () => {

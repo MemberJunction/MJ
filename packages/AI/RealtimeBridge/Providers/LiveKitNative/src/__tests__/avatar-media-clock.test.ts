@@ -110,4 +110,16 @@ describe('AvatarMediaClock', () => {
         expect(clock.EpochFor('video', 2.6)).toBe(audio);
         expect(clock.Timing(before, 2.2, 0).Kind).toBe('synced');
     });
+
+    it('realigns audio and video epochs on NewStream() after a single-track backward timestamp advance', () => {
+        const clock = new AvatarMediaClock();
+        clock.EpochFor('audio', 1);
+        clock.EpochFor('audio', 0); // advances only audio segment
+        clock.NewStream();
+        const audioEpoch = clock.EpochFor('audio', 0);
+        clock.NoteAudio(audioEpoch, 0, 1, 0);
+        const videoEpoch = clock.EpochFor('video', 0);
+        expect(videoEpoch).toBe(audioEpoch);
+        expect(clock.Timing(videoEpoch, 0, 0)).toEqual({ Kind: 'synced', DueAtPlayedMs: 0 });
+    });
 });
