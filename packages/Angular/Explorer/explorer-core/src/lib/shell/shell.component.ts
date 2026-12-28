@@ -6035,6 +6035,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public OnTourOfferDismissed(tourKey: string): void {
+    if (
+      !this.PendingTourOffer ||
+      this.PendingTourOffer.TourKey.trim().toLowerCase() !== tourKey.trim().toLowerCase()
+    ) {
+      return;
+    }
     this.tourHost?.DismissPendingOffer(tourKey);
   }
 

@@ -1679,24 +1679,85 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
 
       const host = new ExplorerTourHost();
       host.SavePreferences({ ...host.GetPreferences(), ShowBeacons: false });
+      host.SavePreferences({ ...host.GetPreferences(), PreferredGuideMode: 'Voice' });
 
       await vi.waitFor(() => {
-        expect(mocks.mockUserInfoEngine.SetSetting).toHaveBeenCalledTimes(1);
+        expect(mocks.mockUserInfoEngine.SetSetting).toHaveBeenCalledTimes(2);
       });
-      expect(JSON.parse(mocks.mockUserInfoEngine.SetSetting.mock.calls[0][1])).toMatchObject({
+      expect(JSON.parse(storedJson!)).toMatchObject({
         OffersEnabled: false,
-        PreferredGuideMode: 'Chat',
+        PreferredGuideMode: 'Voice',
         ShowBeacons: false,
         DismissedTourKeys: ['core.welcome'],
       });
       expect(host.GetPreferences()).toMatchObject({
         OffersEnabled: false,
-        PreferredGuideMode: 'Chat',
+        PreferredGuideMode: 'Voice',
         ShowBeacons: false,
         DismissedTourKeys: ['core.welcome'],
       });
 
       host.ngOnDestroy();
+    });
+
+    it('rejects stale dismissals and refreshes Preferences$ on synchronous user change, and fails closed if readiness drops during GetTours', async () => {
+      const md = Metadata.Provider;
+      const originalUser = md.CurrentUser;
+      const offerTour = makeOfferTour('core.welcome', 'Offer');
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      const host = new ExplorerTourHost();
+      const offerState: { offer: TourPendingOffer | null } = { offer: null };
+      const sub = host.PendingOffer$.subscribe((o) => (offerState.offer = o));
+
+      try {
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true }),
+        );
+        attachStubHost(host);
+        await vi.waitFor(() => {
+          expect(offerState.offer?.TourKey).toBe('core.welcome');
+        });
+        const oldKey = offerState.offer!.TourKey;
+
+        // Switching CurrentUser on the same provider rejects stale dismissal for old user
+        Object.assign(md, { CurrentUser: { ID: 'user-2', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: false, PreferredGuideMode: 'Chat', ShowBeacons: false }),
+        );
+        host.DismissPendingOffer(oldKey);
+        expect(mocks.mockUserInfoEngine.SetSetting).not.toHaveBeenCalled();
+
+        // Synchronous GetPreferences() after another user switch also refreshes Preferences$
+        Object.assign(md, { CurrentUser: { ID: 'user-3', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Voice', ShowBeacons: true }),
+        );
+        expect(host.GetPreferences().PreferredGuideMode).toBe('Voice');
+        let latestEmittedMode: string | undefined;
+        host.Preferences$.subscribe((p) => (latestEmittedMode = p.PreferredGuideMode)).unsubscribe();
+        expect(latestEmittedMode).toBe('Voice');
+
+        // Proactive evaluation fails closed if UserInfoEngine becomes unloaded during GetTours()
+        const hostUnloadMidEval = new ExplorerTourHost();
+        const midState: { offer: TourPendingOffer | null } = { offer: null };
+        const midSub = hostUnloadMidEval.PendingOffer$.subscribe((o) => (midState.offer = o));
+        mocks.mockUserInfoEngine.Loaded = true;
+        mocks.mockTourEngine.GetTours.mockImplementationOnce(async () => {
+          mocks.mockUserInfoEngine.Loaded = false;
+          return [offerTour];
+        });
+        attachStubHost(hostUnloadMidEval);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(midState.offer).toBeNull();
+        midSub.unsubscribe();
+        hostUnloadMidEval.ngOnDestroy();
+      } finally {
+        Object.assign(md, { CurrentUser: originalUser });
+        sub.unsubscribe();
+        host.ngOnDestroy();
+      }
     });
 
     it('resets pending offers and coordinator state on same-provider CurrentUser change and ignores stale user writes', async () => {

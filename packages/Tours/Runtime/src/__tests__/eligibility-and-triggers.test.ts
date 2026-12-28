@@ -657,7 +657,7 @@ describe('Eligibility Policies & Triggers', () => {
         });
         const beaconTour = makeOfferableTour({
             TourKey: 'Core.HomeBeacon',
-            Priority: 90,
+            Priority: 110,
             Triggers: [
                 {
                     TriggerType: 'FirstVisit',
@@ -685,11 +685,11 @@ describe('Eligibility Policies & Triggers', () => {
                 OffersEnabled: true,
                 PreferredGuideMode: 'Visual',
                 ShowBeacons: true,
-                DismissedTourKeys: ['  core.welcome  '],
+                DismissedTourKeys: ['  core.homebeacon  '],
             },
         });
-        expect(afterPersistedDismiss?.Tour.TourKey).toBe('Core.HomeBeacon');
-        expect(afterPersistedDismiss?.Delivery).toBe('Beacon');
+        expect(afterPersistedDismiss?.Tour.TourKey).toBe('Core.Welcome');
+        expect(afterPersistedDismiss?.Delivery).toBe('Offer');
 
         // OffersEnabled: false suppresses Offer triggers while still allowing Beacon triggers when ShowBeacons: true
         const beaconOnly = coordinator.EvaluateForContext({
@@ -707,7 +707,21 @@ describe('Eligibility Policies & Triggers', () => {
         expect(beaconOnly?.Tour.TourKey).toBe('Core.HomeBeacon');
         expect(beaconOnly?.Delivery).toBe('Beacon');
 
-        // ShowBeacons: false suppresses Beacon triggers while still allowing Offer triggers when OffersEnabled: true
+        // ShowBeacons: false suppresses Beacon triggers (even when beacon has higher priority) while still allowing Offer triggers
+        expect(
+            coordinator.EvaluateForContext({
+                Tours: [beaconTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: {
+                    OffersEnabled: true,
+                    PreferredGuideMode: 'Visual',
+                    ShowBeacons: false,
+                },
+            }),
+        ).toBeNull();
         const offerOnly = coordinator.EvaluateForContext({
             Tours: [beaconTour, offerTour],
             Host: host,
