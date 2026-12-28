@@ -2,7 +2,7 @@ import { Component, ChangeDetectionStrategy, HostListener, Input, Output, EventE
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import { CompositeKey, DataSnapshot, LogError, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MentionSuggestion } from '@memberjunction/ng-composer';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UserScopedCacheKey, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ApplyDocumentDesignConfigToMarkdown,
   ArtifactMetadataEngine,
@@ -2296,7 +2296,7 @@ interface DocsInlineToken {
                               } @else if (seg.Descriptor.Mode === 'Frozen' || RefreshGeneration(execResult) || seg.Descriptor.Kind === 'Artifact') {
                                 <mj-artifact-embed-frame
                                   [RefreshTrigger]="RefreshGeneration(execResult)"
-                                  (ViewerCompleted)="OnViewerCompleted(execResult, $event)"
+                                  (LiveDataCompleted)="OnViewerCompleted(execResult, $event)"
                                   [Provider]="Provider"
                                   [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
                                   [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
@@ -2325,6 +2325,8 @@ interface DocsInlineToken {
                                   Source: {{ seg.Descriptor.EntityName || execResult.EntityName || seg.Descriptor.QueryName || seg.Descriptor.Kind }}
                                   @if (refreshed) {
                                     · Refreshed {{ refreshed }} · {{ DisplayedRowCount(execResult) }} rows
+                                  } @else if (LiveRefreshError(execResult); as error) {
+                                    · <span role="alert">{{ error }}</span>
                                   } @else {
                                     · {{ execResult.Success ? 'Awaiting live data' : 'Refresh failed' }}
                                   }
@@ -14447,7 +14449,8 @@ export class MarkdownArtifactViewerComponent
     execResult?: DocumentBlockExecutionResult | null,
   ): EmbedContractSpec {
     const viewTypeOverride = NormalizeBuiltInViewTypeName(
-      desc.ViewTypeOverride ?? execResult?.ViewTypeOverride ?? execResult?.ViewTypeName ?? desc.ViewTypeName ?? null,
+      desc.ViewTypeOverride ?? desc.FrozenSnapshot?.ViewTypeOverride ?? execResult?.ViewTypeOverride ??
+      desc.FrozenSnapshot?.ViewTypeName ?? execResult?.ViewTypeName ?? desc.ViewTypeName ?? null,
     );
     const displayMode: EmbedDisplayMode =
       desc.Mode === 'Frozen' ? 'snapshot' : desc.EmbedDisplayMode ?? 'live';
@@ -14490,6 +14493,14 @@ export class MarkdownArtifactViewerComponent
     return spec;
   }
 
+  // An unrelated Markdown edit may reparse a directive into an equivalent snapshot.
+  private readonly frozenProjections = new Map<string, {
+    source: FrozenBlockSnapshot;
+    key: string;
+    provider: IMetadataProvider | null;
+    projection: ReturnType<DocumentLiveBlockEngine['ProjectFrozenSnapshotForViewer']>;
+  }>();
+
   private projectFrozenBlockForViewer(block: DocumentBlockSpec): {
     Allowed: boolean;
     Snapshot: FrozenBlockSnapshot | null;
@@ -14514,11 +14525,29 @@ export class MarkdownArtifactViewerComponent
         Rows: block.FrozenSnapshot.Rows,
       };
     }
-    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-      block,
-      this.getSafeCurrentUser(),
-      this.getSafeProvider(),
-    );
+    const snap = block.FrozenSnapshot;
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const entityName = snap.EntityName || block.EntityName;
+    const entity = entityName ? provider?.EntityByName?.(entityName) : undefined;
+    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const key = UserScopedCacheKey(user?.ID, JSON.stringify([
+      block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride, block.DisplayState,
+      snap.FrozenAt, snap.SnapshotContentHash, snap.DisplayState, snap.EntityName, snap.ViewID,
+      snap.ViewTypeID, snap.ViewTypeName, snap.ViewTypeOverride, snap.TotalRowCount,
+      entity?.Name, denied,
+    ]));
+    const cached = this.frozenProjections.get(block.BlockID);
+    if (key && cached?.provider === provider && cached.key === key &&
+        (cached.source === snap || JSON.stringify(cached.source) === JSON.stringify(snap))) {
+      cached.source = snap;
+      return cached.projection;
+    }
+
+    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(block, user, provider);
+    if (key && projection.Allowed) this.frozenProjections.set(block.BlockID, { source: snap, key, provider, projection });
+    else this.frozenProjections.delete(block.BlockID);
+    return projection;
   }
 
   public GetFrozenSnapshotForBlock(
@@ -15995,7 +16024,9 @@ export class MarkdownArtifactViewerComponent
       if (!isCurrent()) return;
       if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
       this.frozenBlockDriftMap.set(block.BlockID, {
-        ...pending, ...CompareSnapshotRows(projected.Snapshot, live),
+        ...pending, ...CompareSnapshotRows(
+          projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
+        ),
         Loading: false, CheckedAt: new Date().toLocaleTimeString(),
       });
     } catch (err) {
@@ -16034,6 +16065,10 @@ export class MarkdownArtifactViewerComponent
 
   public DisplayedRowCount(result: DocumentBlockExecutionResult): number {
     return this.displayedResults.get(result)?.RowCount ?? 0;
+  }
+
+  public LiveRefreshError(result: DocumentBlockExecutionResult): string | undefined {
+    return this.displayedResults.get(result)?.ErrorMessage;
   }
 
   public LiveRefreshLabel(result: DocumentBlockExecutionResult): string {
@@ -18577,6 +18612,11 @@ export class MarkdownArtifactViewerComponent
     const previousSegments = this.DocumentSegments;
     const nextSegments = this.collabService.ParseDocumentSegments(this.MarkdownContent);
     this.DocumentSegments = nextSegments;
+    const frozenIds = new Set(nextSegments.filter(segment => segment.Descriptor?.Mode === 'Frozen')
+      .map(segment => segment.Descriptor?.BlockID));
+    for (const id of this.frozenProjections.keys()) {
+      if (!frozenIds.has(id)) this.frozenProjections.delete(id);
+    }
     const liveSources = new Map(nextSegments.flatMap(segment => {
       const desc = segment.Descriptor;
       return desc?.Mode === 'Live' ? [[desc.BlockID, JSON.stringify(desc)] as const] : [];

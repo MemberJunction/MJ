@@ -230,6 +230,37 @@ for (const theme of ['dark', 'light']) {
   }
 }
 
+for (const variant of ['bar', 'line', 'area'] as const) {
+  test(`a 376px Sheets dock keeps closely valued ${variant} labels separate`, async ({ page }) => {
+    await page.evaluate((chartType) => {
+      const host = document.querySelector('main')!;
+      host.style.width = '376px';
+      host.style.height = '264px';
+      new window.MJDisplay.MJChartController({
+        Container: host, AriaLabel: 'Monthly revenue', HideTableToggle: true, HideSummaryVisually: true,
+        Records: Array.from({ length: 12 }, (_, i) => ({
+          Month: 'Month ' + (i + 1), Actual: 1_120_000, Budget: i % 2 ? 1_110_000 : 1_120_000,
+        })),
+        OrderedSeries: [{ Name: 'Actual', Field: 'Actual' }, { Name: 'Budget', Field: 'Budget' }],
+        Config: { chartType, categoryField: 'Month', showDataLabels: true },
+      });
+    }, variant);
+    const svg = page.locator('.mj-chart-svg');
+    await expect(svg.locator('.mj-chart-bar, .mj-chart-point')).toHaveCount(24);
+    const boxes = await svg.locator('text.mj-chart-data-label').evaluateAll(nodes => nodes.map(node => {
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      return { left, right, top, bottom };
+    }));
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const [i, box] of boxes.entries()) {
+      for (const other of boxes.slice(i + 1)) {
+        expect(box.right <= other.left || box.left >= other.right ||
+          box.bottom <= other.top || box.top >= other.bottom).toBe(true);
+      }
+    }
+  });
+}
+
 test('a 376px Sheets dock keeps all 24 grouped values legible and reachable', async ({ page }) => {
   await page.evaluate(() => {
     const host = document.querySelector('main')!;

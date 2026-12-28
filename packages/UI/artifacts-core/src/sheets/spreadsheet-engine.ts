@@ -13762,6 +13762,11 @@ export class SpreadsheetEngine {
         }
     }
 
+    private liveResultColumns(result: DocumentBlockExecutionResult): DocumentBlockColumn[] {
+        if (result.Columns?.length) return result.Columns;
+        return Object.keys(result.Rows[0] ?? {}).map(name => ({ Name: name, DisplayName: name }));
+    }
+
     private populateSheetCellsFromLiveTable(
         sheet: WorksheetSpec,
         table: SpreadsheetLiveTableSpec,
@@ -13785,12 +13790,7 @@ export class SpreadsheetEngine {
         const liveTableStamp = table.TableID;
         const anchor = ParseCellAddress(table.AnchorCell || 'A1') ?? { row: 1, col: 1 };
         const includeHeaders = table.IncludeHeaders !== false;
-        const columns: DocumentBlockColumn[] =
-            result.Columns && result.Columns.length > 0
-                ? result.Columns
-                : result.Rows[0]
-                  ? Object.keys(result.Rows[0]).map((k) => ({ Name: k, DisplayName: k }))
-                  : [];
+        const columns = this.liveResultColumns(result);
         const calcCols = table.CalculatedColumns ?? [];
         table.LastRowCount = result.Rows.length;
         table.LastColumnCount = columns.length + calcCols.length;
@@ -13990,7 +13990,8 @@ export class SpreadsheetEngine {
         sheetIdOrName: string,
         tableId: string,
         recalculate = true,
-        liveResult?: DocumentBlockExecutionResult
+        liveResult?: DocumentBlockExecutionResult,
+        editContext: SpreadsheetCellEditContext = {}
     ): SpreadsheetLiveTableSpec {
         const sheet = this.GetWorksheet(workbook, sheetIdOrName);
         if (!sheet) {
@@ -14003,49 +14004,106 @@ export class SpreadsheetEngine {
         if (liveResult && (!liveResult.Success || liveResult.AccessDenied || liveResult.Mode !== 'Live' || liveResult.BlockID !== tableId)) {
             throw new Error('Cannot unfreeze without a successful live result for the same table.');
         }
-        const prevSnapCols = table.FrozenSnapshot?.Columns?.length ?? 0;
-        const prevSnapRows = table.FrozenSnapshot?.Rows?.length ?? 0;
-        const anchor = ParseCellAddress(table.AnchorCell || 'A1');
-        const colCount = Math.max(
-            1,
-            table.LastColumnCount ??
-                (prevSnapCols + (table.CalculatedColumns?.length ?? 0) ||
-                    (table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0))
-        );
-        const rowCount =
-            (table.IncludeHeaders !== false ? 1 : 0) + Math.max(table.LastRowCount ?? 0, prevSnapRows);
-
-        // Purge every cell tagged with this LiveTableID OR sitting within its frozen footprint
-        this.clearPreviousLiveTableCells(sheet, tableId);
-        if (anchor && rowCount > 0) {
-            for (let r = anchor.row; r < anchor.row + rowCount; r++) {
-                for (let c = anchor.col; c < anchor.col + colCount; c++) {
-                    const addr = FormatCellAddress(r, c);
-                    const cell = sheet.Cells[addr];
-                    if (cell && (!cell.LiveTableID || cell.LiveTableID === tableId)) {
-                        this.removeCellFromVirtualAxisIndex(sheet, cell);
-                        delete sheet.Cells[addr];
-                    }
-                }
-            }
-        }
-
-        table.Mode = 'Live';
-        delete table.FrozenSnapshot;
-        table.LastRowCount = 0;
-        table.LastColumnCount = 0;
+        const removals = this.validateUnfreezeFootprint(sheet, table, liveResult, editContext);
+        // Formula evaluation and promotion of sparse references can edit cells on other
+        // sheets. Otherwise only the target cell map and its growing axes need staging.
+        const isolateCells = recalculate || this.workbooksWithVirtualAxisIds.has(workbook);
+        const draft = this.stageUnfreezeWorkbook(workbook, sheet, isolateCells);
+        const stagedSheet = draft.Worksheets[workbook.Worksheets.indexOf(sheet)];
+        const stagedTable = { ...table, LastRowCount: 0, LastColumnCount: 0 };
+        stagedSheet.LiveTables = sheet.LiveTables.map(item => item === table ? stagedTable : item);
+        for (const address of removals) delete stagedSheet.Cells[address];
         if (liveResult) {
-            table.LastRefreshedAt = new Date().toISOString();
-            table.AccessDenied = false;
-            table.LastError = null;
-            this.populateSheetCellsFromLiveTable(sheet, table, liveResult);
+            stagedTable.LastRefreshedAt = new Date().toISOString();
+            stagedTable.AccessDenied = false;
+            stagedTable.LastError = null;
+            this.populateSheetCellsFromLiveTable(stagedSheet, stagedTable, liveResult);
         }
-        this.workbookDagCache.delete(workbook);
-        if (recalculate) {
-            this.EvaluateWorkbook(workbook);
-        }
+        stagedTable.Mode = 'Live';
+        delete stagedTable.FrozenSnapshot;
+        if (recalculate) this.EvaluateWorkbook(draft, editContext);
+
+        this.commitUnfreezeCells(workbook, draft);
+        Object.assign(table, stagedTable);
+        delete table.FrozenSnapshot;
         workbook.UpdatedAt = new Date().toISOString();
         return table;
+    }
+
+    /** Validate both rectangles and any stale table stamps outside the previous bounds. */
+    private validateUnfreezeFootprint(
+        sheet: WorksheetSpec, table: SpreadsheetLiveTableSpec, live: DocumentBlockExecutionResult | undefined,
+        editContext: SpreadsheetCellEditContext
+    ): string[] {
+        const anchor = ParseCellAddress(table.AnchorCell);
+        if (!anchor) throw new Error('Invalid live table anchor.');
+        const headers = table.IncludeHeaders === false ? 0 : 1;
+        const calculated = table.CalculatedColumns?.length ?? 0;
+        const previousRows = headers + Math.max(table.LastRowCount ?? 0, table.FrozenSnapshot?.Rows.length ?? 0);
+        const previousCols = Math.max(1, table.LastColumnCount ?? 0,
+            (table.FrozenSnapshot?.Columns.length || table.Fields?.length || 0) + calculated);
+        const rows = live ? headers + live.Rows.length : 0;
+        const cols = live ? this.liveResultColumns(live).length + calculated : 0;
+        if (anchor.row + rows - 1 > MAX_DENSE_ROWS || anchor.col + cols - 1 > MAX_DENSE_COLS) {
+            throw new Error('Live table exceeds worksheet capacity.');
+        }
+        const startRow = anchor.row;
+        const startCol = anchor.col;
+        const endRow = startRow + rows - 1;
+        const endCol = startCol + cols - 1;
+        if (rows && cols) {
+            this.assertProtectedRangesAllowStructuralEdit(sheet, { startRow, startCol, endRow, endCol }, 'populate live table', editContext);
+        }
+        const removals: string[] = [];
+        for (const [address, cell] of Object.entries(sheet.Cells)) {
+            const pos = ParseCellAddress(address);
+            const anchored = pos && pos.row >= startRow && pos.col >= startCol;
+            if (cell.LiveTableID && cell.LiveTableID !== table.TableID) {
+                if (anchored && pos.row <= endRow && pos.col <= endCol) throw new Error('Live tables would overlap.');
+                continue;
+            }
+            if (cell.LiveTableID === table.TableID || (anchored && pos.row < startRow + previousRows && pos.col < startCol + previousCols)) {
+                const check = this.CheckCellWritePermission(sheet, address, editContext);
+                if (!check.Allowed) throw new Error(check.Reason);
+                removals.push(address);
+            }
+        }
+        return removals;
+    }
+
+    private stageUnfreezeWorkbook(workbook: WorkbookSpec, target: WorksheetSpec, isolateCells: boolean): WorkbookSpec {
+        const worksheets = workbook.Worksheets.map(sheet => {
+            if (!isolateCells && sheet !== target) return sheet;
+            const cells = { ...sheet.Cells };
+            if (isolateCells) {
+                for (const address of Object.keys(cells)) cells[address] = { ...cells[address] };
+            }
+            return { ...sheet, Rows: [...sheet.Rows], Columns: [...sheet.Columns], Cells: cells };
+        });
+        const draft = { ...workbook, Worksheets: worksheets };
+        if (isolateCells) this.bindSheetsToWorkbook(draft);
+        else this.sheetToWorkbook.set(worksheets[workbook.Worksheets.indexOf(target)], draft);
+        return draft;
+    }
+
+    private commitUnfreezeCells(workbook: WorkbookSpec, draft: WorkbookSpec): void {
+        this.workbookVirtualAxisIndex.delete(workbook);
+        this.workbooksWithVirtualAxisIds.delete(workbook);
+        for (const [index, sheet] of workbook.Worksheets.entries()) {
+            const staged = draft.Worksheets[index];
+            if (sheet === staged) continue;
+            sheet.Rows = staged.Rows;
+            sheet.Columns = staged.Columns;
+            sheet.Cells = staged.Cells;
+            this.sheetLookupCache.delete(sheet);
+            this.sheetAxisIdSets.delete(sheet);
+            this.indexedSheets.delete(sheet);
+            this.sheetsWithVirtualAxisIds.delete(sheet);
+            this.sheetUnboundVirtualAxisIndex.delete(sheet);
+        }
+        this.bindSheetsToWorkbook(workbook);
+        this.workbookCellCountCache.delete(workbook);
+        this.workbookDagCache.delete(workbook);
     }
 
     // -----------------------------------------------------------------------

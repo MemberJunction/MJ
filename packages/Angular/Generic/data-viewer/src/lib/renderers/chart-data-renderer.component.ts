@@ -209,15 +209,15 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartC
   }
 
   public OnCategoryPointClick(event: ChartPointEvent): void {
-    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
+    this.emitCategoryDrilldown(event.Category, event.CategoryIndex);
   }
 
   public OnComboPointClick(event: ComboChartPointEvent): void {
-    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
+    this.emitCategoryDrilldown(event.Category, event.CategoryIndex);
   }
 
   public OnSliceClick(event: ChartSliceEvent): void {
-    this.emitCategoryDrilldown(event.Label, event.SliceIndex ?? 0);
+    this.emitCategoryDrilldown(event.Label, event.SliceIndex);
   }
 
   public OnScatterPointClick(event: ScatterChartPointEvent): void {
@@ -242,7 +242,8 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartC
 
   private emitCategoryDrilldown(rawCategory: unknown, index: number): void {
     const field = this.Model.CategoryField;
-    if (!field) return;
+    // Only a real category can be represented by a single equality predicate.
+    if (!field || this.Model.CategoryIsOverflow[index] !== false) return;
     const scalar = NormalizeDrilldownScalarValue(rawCategory);
     const isBlank = scalar === null || scalar === '(Blank)';
     const enriched = EnrichDrilldownPredicate(

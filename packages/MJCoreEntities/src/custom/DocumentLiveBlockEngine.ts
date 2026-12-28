@@ -1465,6 +1465,13 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, explicitSnapshot);
     }
 
+    /** Compare the whole entity key, including fields fetched solely for record navigation.
+     * Only names are resolved here. Both sets of values must come from viewer-projected rows. */
+    public GetSnapshotPrimaryKeyFields(snapshot: FrozenBlockSnapshot, provider?: IMetadataProvider | null): string[] {
+        const entity = snapshot.EntityName ? provider?.EntityByName(snapshot.EntityName) : undefined;
+        return entity?.PrimaryKeys?.map(field => field.Name) ?? [];
+    }
+
     /**
      * Projects a frozen snapshot's columns and rows through viewer-scoped FLS.
      * Resolves entity metadata exclusively from authenticated snapshot identity (`snap.EntityName`),

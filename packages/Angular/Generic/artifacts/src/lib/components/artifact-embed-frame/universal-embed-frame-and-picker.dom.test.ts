@@ -60,6 +60,8 @@ class StubEntityViewerComponent {
   @Input() AutoSaveView = false;
   @Input() ShowRecycleBin = false;
   @Input() Config: Record<string, unknown> = {};
+  @Output() DataLoadStarted = new EventEmitter<void>();
+  @Output() DataLoadError = new EventEmitter<Error>();
   @Output() DataLoaded = new EventEmitter<{ loadedRowCount: number }>();
   @Output() RecordOpened = new EventEmitter<unknown>();
 }
@@ -94,6 +96,8 @@ class StubQueryViewerComponent {
   @Input() ShowToolbar = true;
   @Input() PersistState = false;
   @Input() PersistParameters = false;
+  @Output() QueryStart = new EventEmitter<void>();
+  @Output() QueryError = new EventEmitter<Error>();
   @Output() QueryComplete = new EventEmitter<{ Results: Array<{ Name: string }> }>();
   @Output() EntityLinkClick = new EventEmitter<unknown>();
 
@@ -253,6 +257,14 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(completed).not.toHaveBeenCalled();
     viewer().DataLoaded.emit({ loadedRowCount: 3 });
     expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 3 }));
+    stale.DataLoadError.emit(new Error('Superseded'));
+    expect(completed).toHaveBeenCalledTimes(1);
+    viewer().DataLoadStarted.emit();
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, Loading: true });
+    viewer().DataLoadError.emit(new Error('Page failed'));
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, ErrorMessage: 'Page failed' });
+    viewer().DataLoaded.emit({ loadedRowCount: 0 });
+    expect(completed).toHaveBeenLastCalledWith(expect.objectContaining({ Generation: 2, RowCount: 0 }));
   });
 
   it.each([true, false])('applies compact defaults without mutating saved view configs (explicit options %s)', async explicit => {
@@ -409,6 +421,26 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(completed).not.toHaveBeenCalled();
     viewer().QueryComplete.emit({ Results: [{ Name: 'West' }] });
     expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 1 }));
+    stale.QueryStart.emit();
+    stale.QueryError.emit(new Error('Superseded'));
+    expect(completed).toHaveBeenCalledTimes(1);
+    viewer().QueryStart.emit();
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, Loading: true });
+
+    const child = f.debugElement.query(By.directive(StubQueryViewerComponent));
+    child.triggerEventHandler('QueryError', new Error('Refresh failed'));
+    f.detectChanges();
+
+    expect(completed).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        Generation: 2,
+        ErrorMessage: 'Refresh failed',
+      }),
+    );
+    viewer().QueryComplete.emit({ Results: [] });
+    expect(completed).toHaveBeenLastCalledWith(expect.objectContaining({ Generation: 2, RowCount: 0 }));
+    child.triggerEventHandler('QueryComplete', { Success: false, ErrorMessage: 'No access', Results: [] });
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, ErrorMessage: 'No access' });
   });
 
   it('blocks circular embeds via MJ_EMBEDDED_ARTIFACT_ANCESTORS and enforces MJ_MAX_EMBED_DEPTH = 3', () => {
@@ -817,8 +849,64 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     f.detectChanges();
     expect(query(f, '.mj-chart-combo-dot[data-category="West"]')?.getAttribute('aria-label')).toContain('50');
     expect(query(f, '.mj-chart-reference-line')).not.toBeNull();
+    const v = f.componentInstance;
+    const combo = v.FrozenSnapshot!;
+
+    v.FrozenSnapshot = {
+      ...combo,
+      ViewTypeID: 'vt-grid',
+      ViewTypeName: 'Grid',
+      ViewTypeOverride: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          { viewTypeId: 'vt-grid', config: {} },
+          {
+            viewTypeId: 'vt-chart',
+            config: {
+              chartType: 'combo',
+              categoryField: 'Region',
+              valueField: 'Sales',
+              op: 'sum',
+              secondaryValueField: 'Margin',
+              secondaryOp: 'avg',
+            },
+          },
+        ],
+      }),
+    };
+    f.detectChanges();
+    expect.soft(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+
+    v.FrozenSnapshot = { ...combo, TotalRowCount: 4 };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-bar')).toBeNull();
+    const warning = () => query(f, '[data-testid="frozen-analytics-incomplete-warning"]');
+    expect(warning()?.textContent).toContain('Snapshot contains 3 of 4 rows');
+    expect(v.FrozenChartBars).toEqual([]);
+    for (const missing of ['Sales', 'Margin', 'Region']) {
+      v.FrozenSnapshot = {
+        ...combo,
+        Columns: combo.Columns.filter(column => column.Name !== missing),
+        Rows: combo.Rows.map(row => {
+          const copy = { ...row };
+          delete copy[missing];
+          return copy;
+        }),
+      };
+      f.detectChanges();
+      expect(query(f, '.mj-chart-bar')).toBeNull();
+      expect(warning()?.textContent).toContain(missing);
+    }
+
+    v.FrozenSnapshot = { ...combo, Columns: combo.Columns.filter(column => column.Name !== 'Sales') };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+    v.FrozenSnapshot = { ...combo, Rows: [{ Region: 'West', Margin: 40 }], TotalRowCount: 1 };
+    f.detectChanges();
+    expect(warning()?.textContent).toContain('Sales');
+
     f.componentInstance.FrozenSnapshot = {
-      ...f.componentInstance.FrozenSnapshot!,
+      ...combo,
       Rows: [...chartSnap.Rows, { OrderName: 'O4', Region: 'North', Sales: 1500, Margin: 90 }],
       TotalRowCount: 4,
     };
@@ -911,6 +999,32 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     const root = f.nativeElement as HTMLElement;
     expect(root.querySelectorAll('tbody .mj-pivot-cell')).toHaveLength(7);
     expect(query(f, '.mj-pivot-row-total')?.textContent?.trim()).toBe('7');
+
+    const host = root.querySelector<HTMLElement>('[data-testid="embed-snapshot-pivot"]')!;
+    const cell = host.querySelector('.mj-pivot-cell');
+    const scroller = host.querySelector<HTMLElement>('.mj-pivot-scroll')!;
+    scroller.scrollTop = 100;
+    v.FrozenSnapshot = { ...pivotSnap, Rows: pivotSnap.Rows.map(row => ({ ...row })) };
+    v.Spec = { ...v.Spec! };
+    f.detectChanges();
+    expect(root.querySelector('[data-testid="embed-snapshot-pivot"]')).toBe(host);
+    expect(root.querySelector('.mj-pivot-cell')).toBe(cell);
+    expect(root.querySelector('.mj-pivot-scroll')).toBe(scroller);
+    expect(scroller.scrollTop).toBe(100);
+
+    v.FrozenSnapshot = {
+      ...pivotSnap, ViewTypeID: 'vt-grid', ViewTypeName: 'Grid', ViewTypeOverride: 'Pivot',
+      DisplayState: JSON.stringify({ viewTypeConfigs: {
+        'vt-grid': {}, 'vt-pivot': { rowFields: ['Region'], values: [{ field: 'Profit', op: 'sum' }] },
+      } }),
+    };
+    f.detectChanges();
+    expect(warning()?.textContent).toContain('Profit');
+    expect(v.FrozenPivotMatrix).toBeNull();
+    v.FrozenSnapshot = { ...pivotSnap, TotalRowCount: 8 };
+    f.detectChanges();
+    expect(query(f, '.mj-pivot-cell')).toBeNull();
+    expect(warning()?.textContent).toContain('7 of 8 rows');
 
     f.componentInstance.FrozenSnapshot = {
       ...pivotSnap,

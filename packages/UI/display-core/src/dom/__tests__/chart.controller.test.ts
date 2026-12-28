@@ -290,7 +290,8 @@ describe('MJChartController responsive layout', () => {
   });
 
   it('keeps coincident peaks at the last category on-screen and clear of one another', () => {
-    mount({ Records: [...months.slice(0, 2), { Month: '2025-03', TotalGross: 400_000, AverageTicket: 400 }] });
+    mount({ Config: { ...combo, showDataLabels: true },
+      Records: [...months.slice(0, 2), { Month: '2025-03', TotalGross: 400_000, AverageTicket: 400 }] });
     const boxes = Array.from(host.querySelectorAll('.mj-chart-peak-callout rect'), (rect) => {
       const { x, y } = position(rect);
       return { x, y, right: x + Number(rect.getAttribute('width')), bottom: y + Number(rect.getAttribute('height')) };
@@ -304,6 +305,12 @@ describe('MJChartController responsive layout', () => {
     const a = boxes[0]!;
     const b = boxes[1]!;
     expect(a.right <= b.x || b.right <= a.x || a.bottom <= b.y || b.bottom <= a.y).toBe(true);
+    for (const label of host.querySelectorAll('.mj-chart-data-label')) {
+      const { x, y } = position(label);
+      for (const box of boxes) {
+        expect(x < box.x || x > box.right || y < box.y || y - 11 > box.bottom).toBe(true);
+      }
+    }
   });
 
   it('reserves room to the right of grouped horizontal bars for direct values at every width', () => {
@@ -336,6 +343,30 @@ describe('MJChartController responsive layout', () => {
 });
 
 describe('MJChartController signed and dense charts', () => {
+  it.each(['bar', 'line', 'area'] as const)('staggers or thins dense %s labels without hiding marks', (chartType) => {
+    const resize = observeResize();
+    mount({
+      Records: Array.from({ length: 12 }, (_, i) => ({
+        Month: 'Month ' + (i + 1), Actual: 1_120_000, Budget: i % 2 ? 1_110_000 : 1_120_000,
+      })),
+      OrderedSeries: [{ Name: 'Actual', Field: 'Actual' }, { Name: 'Budget', Field: 'Budget' }],
+      Config: { chartType, categoryField: 'Month', showDataLabels: true, height: 204 },
+    });
+    resize(376);
+    expect(viewBoxWidth()).toBe(344);
+    expect(host.querySelectorAll('.mj-chart-bar, .mj-chart-point')).toHaveLength(24);
+    const boxes = Array.from(host.querySelectorAll('text.mj-chart-data-label'), (el) => ({
+      ...position(el), halfWidth: el.textContent!.length * 3.4, // Half the estimated 11px glyph advance in jsdom.
+    }));
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const [i, box] of boxes.entries()) {
+      for (const other of boxes.slice(i + 1)) {
+        expect(Math.abs(box.x - other.x) >= box.halfWidth + other.halfWidth ||
+          Math.abs(box.y - other.y) >= 15).toBe(true);
+      }
+    }
+  });
+
   it.each(['vertical', 'horizontal'] as const)('uses independent %s stacks on opposite sides of zero', (orientation) => {
     mount({
       Records: [30, -20, 40, -10].map((value, index) => ({ Region: 'West', Segment: String(index), Delta: value })),

@@ -640,6 +640,78 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       };
     }
 
+    it('preserves frozen state when replacement exceeds capacity', async () => {
+      const v = frozenBudget().componentInstance;
+      const table = v.ActiveSheet.LiveTables[0];
+      table.AnchorCell = 'A9999';
+      const original = table.FrozenSnapshot;
+
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => ({
+          ...liveBudgetResult(spec.BlockID),
+          Rows: [{ Amount: 1 }, { Amount: 2 }],
+          TotalRowCount: 2,
+        }));
+
+      await v.SwitchAllFrozenTablesToLive();
+
+      expect.soft(table.Mode).toBe('Frozen');
+      expect(table.FrozenSnapshot).toEqual(original);
+    });
+
+    it('invalidates comparisons after replacing a snapshot', async () => {
+      const v = frozenBudget().componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => ({
+          ...liveBudgetResult(spec.BlockID),
+          Rows: [{ Amount: 10 }],
+        }));
+
+      await v.CompareFrozenTablesWithLive();
+      expect(v.FrozenDriftComparisonResults[0].SummaryText)
+        .toContain('All visible values match');
+
+      const engine = SpreadsheetEngine.Instance;
+      const next = engine.ParseWorkbook(engine.SerializeWorkbook(v.Workbook));
+      next.Worksheets[0].LiveTables[0].FrozenSnapshot!.Rows = [{ Amount: 60 }];
+      v.SourceJsonText = engine.SerializeWorkbook(next);
+      v.ApplySourceJsonChanges();
+
+      expect(v.FrozenDriftComparisonResults).toHaveLength(0);
+    });
+
+    it('hides stale summaries when snapshot rows or the source change in place', async () => {
+      const f = frozenBudget();
+      const v = f.componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => liveBudgetResult(spec.BlockID));
+      await v.CompareFrozenTablesWithLive();
+      f.detectChanges();
+      const [sales, cost] = v.ActiveSheet.LiveTables;
+      expect(v.FrozenDriftComparisonResults[0]).toMatchObject({
+        WorksheetID: v.ActiveSheet.SheetID, TableID: sales.TableID, SnapshotRevision: expect.stringMatching(/.+/),
+      });
+      expect(query(f, '[data-testid="sheets-drift-row-sales"]')).not.toBeNull();
+      sales.FrozenSnapshot!.Rows[0].Amount = 60;
+      cost.QueryName = 'Different source';
+      expect(v.FrozenDriftComparisonResults.map(result => result.TableID)).toEqual(['fees']);
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { ...v.PreVerifiedFrozenSnapshots });
+      f.detectChanges();
+      expect(query(f, '[data-testid="sheets-drift-row-sales"]')).toBeNull();
+      expect(query(f, '[data-testid="sheets-drift-row-cost"]')).toBeNull();
+      expect(query(f, '[data-testid="sheets-drift-row-fees"]')).not.toBeNull();
+    });
+
+    it('rejects a comparison when a snapshot is revised during the live request', async () => {
+      const v = frozenBudget().componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => liveBudgetResult(spec.BlockID));
+      const pending = v.CompareFrozenTablesWithLive();
+      v.ActiveSheet.LiveTables[0].FrozenSnapshot!.Rows[0].Amount = 60;
+      await pending;
+      expect(v.FrozenDriftComparisonResults.map(result => result.TableID)).toEqual(['cost', 'fees']);
+    });
+
     it('reports a changed amount at unchanged count and distinguishes incomplete or unverified comparisons', async () => {
       const f = frozenBudget();
       const v = f.componentInstance;

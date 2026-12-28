@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { ChartViewConfigSpec, IDatasetSchema } from '@memberjunction/display-core';
 import { MJComboChartComponent } from '@memberjunction/ng-charts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ChartDataRendererComponent } from './chart-data-renderer.component';
 import { SAMPLE_RENDERER_RECORDS, SAMPLE_RENDERER_SCHEMA } from './renderers-smoke-helper';
 
@@ -40,6 +40,40 @@ describe('ChartDataRendererComponent (DOM)', () => {
     fixture.detectChanges();
 
     expect(fixture.componentInstance.Data).toEqual([]);
+  });
+
+  it('drills into literal Other but ignores the identically named synthetic overflow', () => {
+    const fixture = TestBed.createComponent(ChartDataRendererComponent);
+    const config: ChartViewConfigSpec = {
+      chartType: 'bar', categoryField: 'Region', valueField: 'Sales', op: 'sum',
+      maxCategories: 1, sortBy: 'value_desc', groupOther: true,
+    };
+    fixture.componentRef.setInput('Schema', {
+      Name: 'Sales',
+      Fields: [
+        { Name: 'Region', DisplayName: 'Region', DataType: 'string' },
+        { Name: 'Sales', DisplayName: 'Sales', DataType: 'number' },
+      ],
+    } satisfies IDatasetSchema);
+    fixture.componentRef.setInput('Data', [
+      { Region: 'Other', Sales: 500 }, { Region: 'North', Sales: 100 }, { Region: 'South', Sales: 200 },
+    ]);
+    fixture.componentRef.setInput('Config', config);
+    const drill = vi.fn();
+    fixture.componentInstance.DrilldownRequested.subscribe(drill);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const bars = host.querySelectorAll('.mj-chart-bar[data-category="Other"]');
+    expect(bars).toHaveLength(2);
+    expect(bars[0]!.getAttribute('aria-label')).toContain('500');
+    expect(bars[1]!.getAttribute('aria-label')).toContain('300');
+    bars[0]!.dispatchEvent(new MouseEvent('click'));
+    expect(drill).toHaveBeenCalledWith(expect.objectContaining({
+      Filters: [expect.objectContaining({ Field: 'Region', Value: 'Other' })],
+    }));
+    bars[1]!.dispatchEvent(new MouseEvent('click'));
+    expect(drill).toHaveBeenCalledTimes(1);
   });
 
   it('preserves source field formatting and raw identities through the combo projection', () => {

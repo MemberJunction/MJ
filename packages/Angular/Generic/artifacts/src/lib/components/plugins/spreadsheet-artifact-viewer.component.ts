@@ -241,6 +241,8 @@ export interface SpreadsheetCellSuggestionSpec {
 }
 
 export interface SpreadsheetLiveTableDriftSummary {
+  WorksheetID: string;
+  SnapshotRevision: string;
   TableID: string;
   Title: string;
   FrozenRowCount: number;
@@ -1005,20 +1007,21 @@ export interface ResolvedSheetsToolbarItem {
                 }
               </div>
             }
-            @if (FrozenDriftComparisonResults.length > 0) {
+            @let comparisons = FrozenDriftComparisonResults;
+            @if (comparisons.length > 0) {
               <div class="mj-sheets-drift-popover" data-testid="sheets-drift-comparison-popover">
                 <div class="mj-sheets-drift-popover-header">
                   <strong>Live vs. Frozen Drift Delta</strong>
                   <button
                     type="button"
                     class="mj-sheets-banner-close"
-                    (click)="FrozenDriftComparisonResults = []"
+                    (click)="ClearFrozenDriftComparisons()"
                     aria-label="Close comparison"
                   >
                     <i class="fa-solid fa-xmark"></i>
                   </button>
                 </div>
-                @for (d of FrozenDriftComparisonResults; track d.TableID) {
+                @for (d of comparisons; track d.TableID) {
                   <div class="mj-sheets-drift-row" [attr.data-testid]="'sheets-drift-row-' + d.TableID">
                     <strong>{{ d.Title }}</strong>
                     <span>{{ d.SummaryText }}</span>
@@ -5755,7 +5758,18 @@ export class SpreadsheetArtifactViewerComponent
   private _unlistenMoreMenuDocs: Array<() => void> = [];
   private _unlistenResizeDocs: Array<() => void> = [];
 
-  public Workbook: WorkbookSpec = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Workbook');
+  private workbook = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Workbook');
+
+  public get Workbook(): WorkbookSpec {
+    return this.workbook;
+  }
+
+  /** Local loads, imports, source edits and collaboration all replace the workbook here. */
+  public set Workbook(value: WorkbookSpec) {
+    this.ClearFrozenDriftComparisons();
+    this.workbook = value;
+  }
+
   public WorkspaceMode: SpreadsheetWorkspaceMode = 'grid';
   public FallbackXlsxBytes: ArrayBuffer | null = null;
 
@@ -5829,7 +5843,7 @@ export class SpreadsheetArtifactViewerComponent
   public PendingSuggestionRange = '';
   public PendingSuggestionValue = '';
   public PendingSuggestionRationale = '';
-  public FrozenDriftComparisonResults: SpreadsheetLiveTableDriftSummary[] = [];
+  private completedDriftComparisons: SpreadsheetLiveTableDriftSummary[] = [];
 
   public ShowValidationDrawer = false;
   public NewValidationRange = '';
@@ -6134,6 +6148,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public set ActiveSheetID(sheetId: string) {
     if (this.Workbook && sheetId && this.Workbook.Worksheets.some((w) => w.SheetID === sheetId)) {
+      if (this.Workbook.ActiveSheetID !== sheetId) this.ClearFrozenDriftComparisons();
       this.Workbook.ActiveSheetID = sheetId;
       this.syncFormulaBarFromActiveCell();
       this.cdr.markForCheck();
@@ -6505,7 +6520,7 @@ export class SpreadsheetArtifactViewerComponent
     this.panelOpen = undefined;
     this.overlayOpen = false;
     this.freshnessIndex = 0;
-    this.FrozenDriftComparisonResults = [];
+    this.ClearFrozenDriftComparisons();
     this.EditingLiveTableID = null;
     this.PendingDimensionPrompt = null;
     this.AccessRevoked = false;
@@ -9448,7 +9463,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public SelectWorksheet(sheetId: string): void {
     this.freshnessIndex = 0;
-    this.FrozenDriftComparisonResults = [];
+    this.ClearFrozenDriftComparisons();
     if (this.Workbook.ActiveSheetID !== sheetId && this.CanEdit && this.IsFormulaPointingActive()) {
       this.switchWorksheetDuringFormulaPointing(sheetId);
       return;
@@ -9674,6 +9689,7 @@ export class SpreadsheetArtifactViewerComponent
       CalculatedColumns: calcCols,
     };
 
+    this.ClearFrozenDriftComparisons();
     if (existingIdx >= 0) {
       this.ActiveSheet.LiveTables[existingIdx] = tableSpec;
     } else {
@@ -9802,6 +9818,7 @@ export class SpreadsheetArtifactViewerComponent
     }
     const user = this.resolveCurrentUser();
     if (!user) return;
+    this.ClearFrozenDriftComparisons();
     this.IsRefreshingData = true;
     this.cdr.markForCheck();
     const beforeSnapshots = this.snapshotWorkbookCells();
@@ -9836,6 +9853,7 @@ export class SpreadsheetArtifactViewerComponent
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
       this.syncFormulaBarFromActiveCell();
     } finally {
+      this.ClearFrozenDriftComparisons();
       this.IsRefreshingData = false;
       this.cdr.markForCheck();
     }
@@ -10096,6 +10114,7 @@ export class SpreadsheetArtifactViewerComponent
     const beforeSnapshots = this.snapshotWorkbookCells();
     const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
     const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
+    this.ClearFrozenDriftComparisons();
     const results = await SpreadsheetEngine.Instance.RefreshLiveTables(
       this.Workbook,
       user,
@@ -10106,6 +10125,7 @@ export class SpreadsheetArtifactViewerComponent
         VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
       },
     );
+    this.ClearFrozenDriftComparisons();
     this.lastTableResults = { ...this.lastTableResults, ...results };
     this.syncWorkbookCellDiffsToSession(beforeSnapshots, true);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
@@ -10339,6 +10359,7 @@ export class SpreadsheetArtifactViewerComponent
       };
 
       const beforeSnapshots = this.snapshotWorkbookCells();
+      this.ClearFrozenDriftComparisons();
       SpreadsheetEngine.Instance.FreezeLiveTable(
         this.Workbook,
         originSheetId,
@@ -13496,18 +13517,22 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
-  private describeTableDrift(table: SpreadsheetLiveTableSpec, live: DocumentBlockExecutionResult): SpreadsheetLiveTableDriftSummary {
+  private describeTableDrift(
+    table: SpreadsheetLiveTableSpec, live: DocumentBlockExecutionResult, worksheetId: string, revision: string,
+  ): SpreadsheetLiveTableDriftSummary {
     const snapshot = table.FrozenSnapshot;
     const frozenRows = snapshot?.TotalRowCount ?? snapshot?.Rows?.length ?? table.LastRowCount ?? 0;
     const liveRows = live.TotalRowCount ?? live.Rows?.length ?? 0;
     const counts = frozenRows + ' frozen rows, ' + liveRows + ' live rows';
     let text = 'Count only · ' + counts + '. Values unverified.';
     if (snapshot && this.IsLiveTableSnapshotVerified(table) && live.Rows && live.Columns) {
+      const provider = this.getSafeProvider();
       const projected = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-        this.liveTableToBlockSpec(table), this.resolveCurrentUser(), this.getSafeProvider(),
+        this.liveTableToBlockSpec(table), this.resolveCurrentUser(), provider,
       );
       if (projected.Allowed && projected.Snapshot) {
-        const diff = CompareSnapshotRows(projected.Snapshot, live);
+        const primaryKeys = DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider);
+        const diff = CompareSnapshotRows(projected.Snapshot, live, primaryKeys);
         const changes: string[] = [];
         if (diff.SchemaChanged) changes.push('Columns changed');
         if (diff.ModifiedCells) changes.push(diff.ModifiedCells + ' changed cell(s)');
@@ -13518,6 +13543,7 @@ export class SpreadsheetArtifactViewerComponent
       }
     }
     return {
+      WorksheetID: worksheetId, SnapshotRevision: revision,
       TableID: table.TableID, Title: table.Title, FrozenRowCount: frozenRows, LiveRowCount: liveRows,
       RowDelta: liveRows - frozenRows, SummaryText: text,
     };
@@ -13525,23 +13551,49 @@ export class SpreadsheetArtifactViewerComponent
 
   private comparisonGeneration = 0;
 
+  public ClearFrozenDriftComparisons(): void {
+    this.comparisonGeneration++;
+    this.completedDriftComparisons = [];
+  }
+
+  /** Include actual snapshot content, even when an import reuses a timestamp or signature. */
+  private snapshotRevision(table: SpreadsheetLiveTableSpec): string {
+    const snapshotKey = BuildLiveTableFrozenSnapshotCacheKey(table, this.artifactVersion?.ArtifactID);
+    return JSON.stringify([
+      snapshotKey, this.liveTableToBlockSpec(table, 'Live'), this.resolveCurrentUser()?.ID,
+      this.IsLiveTableSnapshotVerified(table),
+    ]);
+  }
+
+  public get FrozenDriftComparisonResults(): SpreadsheetLiveTableDriftSummary[] {
+    if (!this.completedDriftComparisons.length) return this.completedDriftComparisons;
+    const sheet = this.ActiveSheet;
+    return this.completedDriftComparisons.filter(summary => {
+      if (summary.WorksheetID !== sheet.SheetID) return false;
+      const table = sheet.LiveTables.find(item => item.TableID === summary.TableID);
+      return table?.Mode === 'Frozen' && this.snapshotRevision(table) === summary.SnapshotRevision;
+    });
+  }
+
   public async CompareFrozenTablesWithLive(): Promise<void> {
-    const generation = ++this.comparisonGeneration;
+    this.ClearFrozenDriftComparisons();
+    const generation = this.comparisonGeneration;
     const comparedSheet = this.ActiveSheet;
-    this.FrozenDriftComparisonResults = [];
     const summaries = await Promise.all(this.FrozenLiveTablesOnActiveSheet.map(async table => {
       const snapshot = table.FrozenSnapshot;
+      const revision = this.snapshotRevision(table);
       const live = await this.fetchLiveTable(table);
-      return { table, snapshot, live };
+      return { table, snapshot, revision, live };
     }));
     if (generation !== this.comparisonGeneration || this.isComponentDestroyed || this.ActiveSheet !== comparedSheet) return;
-    for (const { table, snapshot, live } of summaries) {
-      if (table.Mode !== 'Frozen' || snapshot !== table.FrozenSnapshot || !comparedSheet.LiveTables.includes(table)) continue;
+    for (const { table, snapshot, revision, live } of summaries) {
+      if (table.Mode !== 'Frozen' || snapshot !== table.FrozenSnapshot || !comparedSheet.LiveTables.includes(table)
+          || revision !== this.snapshotRevision(table)) continue;
       if (!live) {
         this.notifyError('Unable to compare live data for ' + table.Title);
         continue;
       }
-      this.FrozenDriftComparisonResults.push(this.describeTableDrift(table, live));
+      this.completedDriftComparisons.push(this.describeTableDrift(table, live, comparedSheet.SheetID, revision));
     }
     this.cdr.markForCheck();
   }
@@ -13593,6 +13645,7 @@ export class SpreadsheetArtifactViewerComponent
             SnapshotVerified: true,
           },
         };
+        this.ClearFrozenDriftComparisons();
         SpreadsheetEngine.Instance.FreezeLiveTable(
           this.Workbook,
           this.ActiveSheet.SheetID,
@@ -13610,7 +13663,7 @@ export class SpreadsheetArtifactViewerComponent
       this.syncWorkbookCellDiffsToSession(beforeSnapshots, true);
       this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
     });
-    this.FrozenDriftComparisonResults = [];
+    this.ClearFrozenDriftComparisons();
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.StatusBannerMessage = `Re-froze ${updatedCount} live table snapshot(s).`;
     this.cdr.markForCheck();
@@ -13626,7 +13679,8 @@ export class SpreadsheetArtifactViewerComponent
     // A failed refresh can reset LastRowCount. Cover both the footprint to be cleared and the incoming rows.
     const rows = Math.max(live?.Rows.length ?? 0, table.FrozenSnapshot?.Rows.length ?? 0, table.LastRowCount ?? 0)
       + (table.IncludeHeaders === false ? 0 : 1);
-    const cols = Math.max(live?.Columns.length ?? 0, table.FrozenSnapshot?.Columns.length ?? 0)
+    const incomingCols = live?.Columns.length || Object.keys(live?.Rows[0] ?? {}).length;
+    const cols = Math.max(incomingCols, table.FrozenSnapshot?.Columns.length ?? 0)
       + (table.CalculatedColumns?.length ?? 0);
     return Boolean(this.findProtectedReasonInRange(
       sheet, bounds.minR, Math.max(bounds.maxR, bounds.minR + rows - 1),
@@ -13652,14 +13706,14 @@ export class SpreadsheetArtifactViewerComponent
     const before = this.snapshotWorkbookCells();
     let switched = 0;
     for (const { table, snapshot, live } of results) {
-      if (!this.CanManageDocumentLocks || !sheet.LiveTables.includes(table) ||
+      if (!this.CanEdit || !this.CanManageDocumentLocks || !sheet.LiveTables.includes(table) ||
           table.Mode !== 'Frozen' || table.FrozenSnapshot !== snapshot || !live) continue;
       if (this.isTableProtected(sheet, table, live)) {
         skipped++;
         continue;
       }
       try {
-        SpreadsheetEngine.Instance.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live);
+        SpreadsheetEngine.Instance.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live, this.buildCellEditContext());
         this.lastTableResults[table.TableID] = live;
         switched++;
       } catch (error) {
@@ -13667,6 +13721,7 @@ export class SpreadsheetArtifactViewerComponent
       }
     }
     if (switched) {
+      this.ClearFrozenDriftComparisons();
       await SpreadsheetEngine.Instance.EvaluateWorkbookIsolated(workbook);
       if (this.isComponentDestroyed || this.Workbook !== workbook) return;
       this.withLocalSessionSync(() => {
@@ -13674,7 +13729,6 @@ export class SpreadsheetArtifactViewerComponent
         this.CollaborationSession?.UpdateWorkbookMetadata(workbook);
       });
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(workbook);
-      if (this.ActiveSheet === sheet) this.FrozenDriftComparisonResults = [];
     }
     const failed = tables.length - switched - skipped;
     this.StatusBannerMessage = sheet.Name + ' · ' + switched + ' switched to Live · ' + skipped + ' skipped (protected) · ' + failed + ' failed.';
@@ -13715,7 +13769,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public NextBoundTable(): void {
     this.freshnessIndex = this.FreshnessIndex + 1;
-    this.FrozenDriftComparisonResults = [];
+    this.ClearFrozenDriftComparisons();
   }
 
   public GetBoundMode(regions: BoundRegion[], row: number, column: number): SpreadsheetLiveTableSpec['Mode'] | null {
@@ -16067,6 +16121,7 @@ export class SpreadsheetArtifactViewerComponent
 
   private deleteLiveTable(tableId: string): void {
     if (!this.CanEdit || !this.ActiveSheet.LiveTables) return;
+    this.ClearFrozenDriftComparisons();
     this.ActiveSheet.LiveTables = this.ActiveSheet.LiveTables.filter((t) => t.TableID !== tableId);
     this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);

@@ -65,20 +65,53 @@ function readDirective(lines: string[], start: number): DocumentToken {
     };
 }
 
+/** A code span can cross a soft line break, but never a paragraph or block boundary.
+ * Only an exact delimiter run closes it. Unmatched backticks remain ordinary prose. */
+function findCodeEnd(lines: string[], start: number, offset: number, width: number) {
+    const runs = /`+/g;
+    for (let end = start; end < lines.length; end++) {
+        const line = lines[end];
+        if (end > start && (!line.trim() || openingPattern.test(line) || /^\s*(?::::mj-block|#{1,6})(?:\s|$)/.test(line))) break;
+        runs.lastIndex = end === start ? offset : 0;
+        let run: RegExpExecArray | null;
+        while ((run = runs.exec(line))) {
+            if (run[0].length === width) return { end, offset: runs.lastIndex };
+        }
+    }
+    return null;
+}
+
 /** Scan through the last inline or multiline comment on the current line. */
 function readProse(lines: string[], start: number): DocumentToken {
     let end = start;
     let offset = 0;
     let visible = '';
+    // Consume escapes in pairs so an even number of backslashes leaves the marker active.
+    const markers = /\\.|`+|<!--/g;
     while (true) {
         const line = lines[end];
-        const marker = line.indexOf('<!--', offset);
-        if (marker < 0) {
+        markers.lastIndex = offset;
+        const match = markers.exec(line);
+        if (!match) {
             visible += line.slice(offset);
             break;
         }
-        visible += line.slice(offset, marker);
-        let close = line.indexOf('-->', marker + 4);
+        visible += line.slice(offset, match.index);
+        offset = markers.lastIndex;
+        if (match[0] !== '<!--') {
+            visible += match[0];
+            const span = match[0][0] === '`' && findCodeEnd(lines, end, offset, match[0].length);
+            if (span) {
+                while (end < span.end) {
+                    visible += lines[end++].slice(offset) + '\n';
+                    offset = 0;
+                }
+                visible += lines[end].slice(offset, span.offset);
+                offset = span.offset;
+            }
+            continue;
+        }
+        let close = line.indexOf('-->', offset);
         while (close < 0 && end + 1 < lines.length) {
             close = lines[++end].indexOf('-->');
             visible += '\n';

@@ -580,11 +580,44 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     }
   });
 
+  it('clears verified provenance on child reload and failure until the active viewer succeeds again', async () => {
+    const block = { BlockID: 'pages', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects' } as const;
+    const result = { ...block, Success: true, Columns: [], Rows: [{ Name: 'West' }], TotalRowCount: 1 };
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
+    try {
+      const f = await renderDocsViewer([':::mj-block', JSON.stringify(block), ':::'].join('\n'));
+      const frame = f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      const footer = () => (f.nativeElement as HTMLElement).querySelector('[data-testid="live-provenance-banner"]')!.textContent;
+      const Generation = frame.RefreshTrigger;
+      const success = { Generation, RowCount: 7, RefreshedAt: new Date().toISOString() };
+      frame.ViewerCompleted.emit(success);
+      f.detectChanges();
+      expect(footer()).toContain('FLS Verified');
+      frame.ViewerCompleted.emit({ Generation, Loading: true });
+      f.detectChanges();
+      expect(footer()).toContain('Awaiting live data');
+      expect(footer()).not.toMatch(/FLS Verified|Refreshed|7 rows/);
+      frame.ViewerCompleted.emit(success);
+      frame.ViewerCompleted.emit({ Generation, ErrorMessage: 'Refresh failed' });
+      f.detectChanges();
+      expect(footer()).toContain('Refresh failed');
+      expect(footer()).not.toMatch(/FLS Verified|Refreshed|7 rows/);
+      frame.ViewerCompleted.emit({ ...success, RowCount: 0 });
+      frame.ViewerCompleted.emit({ Generation: Generation - 1, ErrorMessage: 'Superseded' });
+      f.detectChanges();
+      expect(footer()).toContain('0 rows');
+      expect(footer()).toContain('FLS Verified');
+      expect(footer()).not.toMatch(/Refresh failed|Superseded/);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
   it('distinguishes successful live refreshes, verified snapshots and checked drift from failed comparisons', async () => {
     const block = { BlockID: 'revenue', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects', Title: 'Revenue' } as const;
     const result = {
       ...block, Success: true, Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
-      Rows: [{ Name: 'North' }], TotalRowCount: 1,
+      Rows: [{ ID: '123', Name: 'North' }], TotalRowCount: 1,
     };
     const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
     try {
@@ -627,6 +660,12 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       await comp.CompareFrozenBlockWithLive(descriptor);
       f.detectChanges();
       expect(footer().textContent).toContain('0 Drift');
+      await comp.CompareFrozenBlockWithLive(descriptor);
+      execute.mockResolvedValueOnce({ ...result, Rows: [{ ID: '456', Name: 'North' }] });
+      await comp.CompareFrozenBlockWithLive(descriptor);
+      f.detectChanges();
+      expect(footer().textContent).not.toContain('0 Drift');
+      expect(comp.GetFrozenDriftComparison('revenue')?.UnchangedRows).toBe(0);
       await comp.CompareFrozenBlockWithLive(descriptor);
       execute.mockResolvedValueOnce({ ...result, Success: false, ErrorMessage: 'Unavailable' });
       await comp.CompareFrozenBlockWithLive(descriptor);
@@ -2823,6 +2862,15 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(Object.prototype.hasOwnProperty.call(execResult.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
 
     const frameSnap = comp.GetFrozenSnapshotForBlock(frozenSpec, execResult);
+    f.detectChanges();
+    expect(comp.GetFrozenSnapshotForBlock(frozenSpec)).toBe(frameSnap);
+    expect(comp.GetFrozenSnapshotForBlock(structuredClone(frozenSpec))).toBe(frameSnap);
+    const revised = { ...frozenSpec, FrozenSnapshot: { ...frozenSpec.FrozenSnapshot, DisplayState: '{}' } };
+    expect(comp.GetFrozenSnapshotForBlock(revised)).not.toBe(frameSnap);
+    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
+    const restricted = comp.GetFrozenSnapshotForBlock(revised);
+    expect(restricted?.Columns.map(column => column.Name)).toEqual(['OrderName']);
+    expect(restricted?.Rows[0]).not.toHaveProperty('TotalAmount');
     expect(frameSnap?.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
     expect(Object.prototype.hasOwnProperty.call(frameSnap?.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
 

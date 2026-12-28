@@ -24,6 +24,7 @@ import type { NavigationRequest } from '../base-artifact-viewer.component';
 export class StubArtifactEmbedFrameComponent {
   @Input() RefreshTrigger = 0;
   @Output() ViewerCompleted = new EventEmitter<EmbedViewerCompletion>();
+  @Output() LiveDataCompleted = this.ViewerCompleted;
   @Input() Provider: IMetadataProvider | null = null;
   @Input() Spec: EmbedContractSpec | null = null;
   @Input() EntityName: string | null = null;

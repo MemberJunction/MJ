@@ -14,7 +14,7 @@ import {
 import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
 import { MJChartController, MJPivotController } from '@memberjunction/display-core/dom';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { CompositeKey, EntityInfo, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type IMetadataProvider, LogError, RunView, UserInfo, type RunQueryResult } from '@memberjunction/core';
 import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ArtifactPermissionEngine,
@@ -61,12 +61,13 @@ import {
 } from '../artifact-type-plugin-viewer.component';
 import type { NavigationRequest } from '../base-artifact-viewer.component';
 
-/** Provenance is reported only by the viewer that actually finished displaying data. */
-export interface EmbedViewerCompletion {
-  Generation: number;
-  RowCount: number;
-  RefreshedAt: string;
-}
+/** Only a successful load carries provenance. Pagination and retries reuse the mounted generation. */
+type ViewerLoadState =
+  | { Loading: true; ErrorMessage?: never; RowCount?: never; RefreshedAt?: never }
+  | { Loading?: never; ErrorMessage: string; RowCount?: never; RefreshedAt?: never }
+  | { Loading?: never; ErrorMessage?: never; RowCount: number; RefreshedAt: string };
+
+export type EmbedViewerCompletion = ViewerLoadState & { Generation: number };
 
 /** Event emitted when a user requests opening the embedded source in its own tab. */
 export interface EmbedOpenInTabEvent {
@@ -178,6 +179,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   private _effectiveQueryParameters: QueryParameterValues | null = null;
   private _effectiveComponentProps: Record<string, unknown> = {};
 
+  private frozenRevision = '';
+  private projectionGeneration = 0;
+  private projectedProvider?: IMetadataProvider;
   private cachedProjectedSnapKey = '';
   private cachedProjectedSnap: FrozenBlockSnapshot | null = null;
   private cachedSnapshotProjectionError: string | null = null;
@@ -211,18 +215,38 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (this.initialized && this.EffectiveDisplayMode === 'live') this.loadTargetIfNeeded(true);
   }
 
-  @Output() public readonly ViewerCompleted = new EventEmitter<EmbedViewerCompletion>();
+  @Output() public readonly LiveDataCompleted = new EventEmitter<EmbedViewerCompletion>();
+  /** Preserve the original output for existing hosts. */
+  @Output() public readonly ViewerCompleted = this.LiveDataCompleted;
 
   /** Remount even when resolution finishes between two change detection passes. */
   public get ViewerGeneration(): number {
     return this.loadGeneration;
   }
 
-  public OnViewerCompleted(generation: number, rowCount: number): void {
+  private emitViewerState(generation: number, state: ViewerLoadState): void {
     if (this.destroyed || generation !== this.loadGeneration || this.EffectiveDisplayMode !== 'live') return;
-    this.ViewerCompleted.emit({
-      Generation: this.refreshTrigger, RowCount: rowCount, RefreshedAt: new Date().toISOString(),
-    });
+    this.LiveDataCompleted.emit({ Generation: this.refreshTrigger, ...state });
+  }
+
+  public OnViewerStarted(generation: number): void {
+    this.emitViewerState(generation, { Loading: true });
+  }
+
+  public OnViewerFailed(generation: number, error: Error): void {
+    this.emitViewerState(generation, { ErrorMessage: error?.message || 'Refresh failed' });
+  }
+
+  public OnQueryCompleted(generation: number, result: RunQueryResult): void {
+    if (result?.Success === false || !Array.isArray(result?.Results)) {
+      this.emitViewerState(generation, { ErrorMessage: result?.ErrorMessage || 'Refresh failed' });
+      return;
+    }
+    this.OnViewerCompleted(generation, result.Results.length);
+  }
+
+  public OnViewerCompleted(generation: number, rowCount: number): void {
+    this.emitViewerState(generation, { RowCount: rowCount, RefreshedAt: new Date().toISOString() });
   }
 
   @Input() public ShowSnapshotBar = true;
@@ -256,7 +280,6 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   set Spec(value: EmbedContractSpec | null) {
     const changed = JSON.stringify(this._spec) !== JSON.stringify(value);
     this._spec = value;
-    this.invalidateSnapshotProjectionCache();
     if (this.initialized && changed) {
       this.loadTargetIfNeeded();
     }
@@ -339,8 +362,12 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this._frozenSnapshot;
   }
   set FrozenSnapshot(value: FrozenBlockSnapshot | null) {
-    if (this._frozenSnapshot !== value) {
-      this._frozenSnapshot = value;
+    // Compare the actual viewer projection once per input change. Its signed hash alone
+    // cannot distinguish two different field projections of the same source snapshot.
+    const revision = JSON.stringify(value);
+    this._frozenSnapshot = value;
+    if (this.frozenRevision !== revision) {
+      this.frozenRevision = revision;
       this.invalidateSnapshotProjectionCache();
       this.cdr.markForCheck();
     }
@@ -654,7 +681,40 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return rows.slice(0, MAX_FROZEN_TABLE_ROWS);
   }
 
+  /** Guard both the mounted controllers and the compact compatibility summaries. */
+  public get FrozenAnalyticsWarning(): string | null {
+    const snap = this.EffectiveFrozenSnapshot;
+    const visual = this.EffectiveVisualTypeName;
+    if (!snap || (visual !== 'Chart' && visual !== 'Pivot')) return null;
+    if (snap.TotalRowCount != null && snap.TotalRowCount > snap.Rows.length) {
+      return `Snapshot contains ${snap.Rows.length} of ${snap.TotalRowCount} rows — partial datasets cannot compute complete chart/pivot totals. Switch to Live or capture a complete snapshot.`;
+    }
+    if (!snap.Rows.length) return null;
+    const required = this.requiredAnalyticsFields(snap, visual);
+    // A projected key can be hidden from Columns. Conversely a stale column header
+    // alone cannot supply a measure if no materialized record contains that key.
+    const missing = required.filter(field => field && field !== '*' &&
+      !snap.Rows.some(row => Object.hasOwn(row, field)));
+    return missing.length
+      ? `Required measure or dimension unavailable in this snapshot (${missing.join(', ')}). Switch to Live or capture a complete snapshot.`
+      : null;
+  }
+
+  private requiredAnalyticsFields(snap: FrozenBlockSnapshot, visual: 'Chart' | 'Pivot'): Array<string | undefined> {
+    if (visual === 'Chart') {
+      const cfg = this.frozenChartConfig(snap);
+      return [cfg.categoryField, cfg.seriesField, cfg.valueField, cfg.secondaryValueField];
+    }
+    const cfg = this.frozenPivotConfig(snap);
+    return [...(cfg.rowFields ?? []), ...(cfg.columnFields ?? []), ...(cfg.values ?? []).map(metric => metric.field)];
+  }
+
   private frozenWidget?: MJChartController | MJPivotController;
+
+  public get FrozenVisualKey(): string {
+    const visual = this.EffectiveVisualTypeName;
+    return visual + ':' + this.projectionGeneration;
+  }
 
   /** The keyed host changes with the projected snapshot, including a change of viewer or visual type. */
   @ViewChild('frozenVisual')
@@ -662,7 +722,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this.frozenWidget?.Destroy();
     this.frozenWidget = undefined;
     const snap = this.EffectiveFrozenSnapshot;
-    if (!host || !snap || this.SnapshotProjectionError) return;
+    if (!host || !snap || this.SnapshotProjectionError || this.FrozenAnalyticsWarning) return;
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
     const options = {
       Container: host.nativeElement,
@@ -699,7 +759,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   /** Compatibility summary for callers that only consume the primary measure. The widget renders all series. */
   public get FrozenChartBars(): FrozenChartBarItem[] {
     const snap = this.EffectiveFrozenSnapshot;
-    if (!snap?.Rows.length) return [];
+    if (!snap?.Rows.length || this.FrozenAnalyticsWarning) return [];
     const cfg = this.frozenChartConfig(snap);
     if (!cfg.categoryField) return [];
     const chartConfig: ChartSeriesConfig = {
@@ -788,7 +848,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
 
   private frozenPivotConfig(snap: FrozenBlockSnapshot): PivotViewConfigSpec {
     const cfg = this.extractSignedDisplayStateConfig<
-      PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
+      PivotViewConfigSpec & { rows?: string[]; columns?: string[]; measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
     >(snap, 'Pivot');
     const dimensions = snap.Columns.filter(c => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
     const measure = cfg?.measureField || snap.Columns.find(c => c.Type === 'number')?.Name ||
@@ -796,8 +856,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return {
       hideToolbarTitle: true,
       ...cfg,
-      rowFields: cfg?.rowFields ?? dimensions.slice(0, 1).map(c => c.Name),
-      columnFields: cfg?.columnFields ?? dimensions.slice(1, 2).map(c => c.Name),
+      rowFields: cfg?.rowFields ?? cfg?.rows ?? dimensions.slice(0, 1).map(c => c.Name),
+      columnFields: cfg?.columnFields ?? cfg?.columns ?? dimensions.slice(1, 2).map(c => c.Name),
       values: cfg?.values?.length ? cfg.values : [{
         field: measure || '*', op: cfg?.op ?? (measure ? 'sum' : 'count'), showAs: cfg?.showAs,
       }],
@@ -807,7 +867,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   /** Compact summary for existing consumers. The Core widget itself has no row or column cap. */
   public get FrozenPivotMatrix(): FrozenPivotPreview | null {
     const snap = this.EffectiveFrozenSnapshot;
-    if (!snap?.Rows.length) return null;
+    if (!snap?.Rows.length || this.FrozenAnalyticsWarning) return null;
     const cfg = this.frozenPivotConfig(snap);
     const rowFields = cfg.rowFields ?? [];
     const pivotConfig: PivotConfig = {
@@ -1072,6 +1132,12 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     } finally {
       if (gen === this.loadGeneration && !this.destroyed) {
         this.IsLoading = false;
+        // Missing metadata or permission failures prevent the data viewer from mounting at all.
+        const missingViewer = (this.IsEntityViewSource && !this.ResolvedEntityInfo) ||
+          (this.IsSavedQuerySource && !this.ResolvedQueryId);
+        if (missingViewer || this.ErrorMessage) {
+          this.emitViewerState(gen, { ErrorMessage: this.ErrorMessage || 'Live data source unavailable.' });
+        }
         this.cdr.markForCheck();
       }
     }
@@ -1428,22 +1494,19 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const snap = this._frozenSnapshot;
     const provider = this.ProviderToUse;
     const user = provider?.CurrentUser;
-    const key = [
-      snap ? snap.FrozenAt : 'null',
-      snap?.SnapshotContentHash ?? '',
-      snap?.EntityName ?? '',
-      snap?.Rows?.length ?? 0,
-      snap?.Columns?.length ?? 0,
-      this._entityName ?? '',
-      this._spec?.SourceKind ?? '',
-      this._spec?.TargetId ?? '',
-      user?.ID ?? '',
-    ].join('|');
+    const entityName = snap?.EntityName || this._entityName;
+    const entity = entityName && snap ? provider?.EntityByName?.(entityName) : undefined;
+    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const key = JSON.stringify([
+      this._entityName, this._spec?.SourceKind, this._spec?.TargetId, user?.ID, entity?.Name, denied,
+    ]);
 
-    if (key === this.cachedProjectedSnapKey) {
+    if (key === this.cachedProjectedSnapKey && provider === this.projectedProvider) {
       return;
     }
+    this.projectedProvider = provider;
     this.cachedProjectedSnapKey = key;
+    this.projectionGeneration++;
 
     if (!snap) {
       this.cachedProjectedSnap = null;
@@ -1507,38 +1570,32 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
 
     const vtc = parsed['viewTypeConfigs'];
+    const entries: DisplayStateEntry[] = [];
     if (Array.isArray(vtc)) {
-      const entries = vtc as DisplayStateEntry[];
-      const matched =
-        (snap.ViewTypeID
-          ? entries.find((e) => e?.viewTypeId && UUIDsEqual(e.viewTypeId, snap.ViewTypeID!))
-          : undefined) ??
-        entries.find(
-          (e) =>
-            typeof e?.viewTypeName === 'string' &&
-            e.viewTypeName.trim().toLowerCase() === viewType.toLowerCase(),
-        ) ??
-        entries.find((e) => this.matchesViewTypeConfigShape(e?.config, viewType));
-      if (matched?.config && typeof matched.config === 'object') {
-        return matched.config as T;
+      for (const entry of vtc) {
+        if (entry && typeof entry === 'object') entries.push(entry as DisplayStateEntry);
       }
     } else if (vtc && typeof vtc === 'object') {
-      const keyed = vtc as Record<string, unknown>;
-      const candidates = [
-        snap.ViewTypeID,
-        snap.ViewTypeID?.toLowerCase(),
-        viewType,
-        viewType.toLowerCase(),
-        `${viewType}ViewType`,
-      ].filter((k): k is string => Boolean(k));
-      for (const key of candidates) {
-        const val = keyed[key];
-        if (val && typeof val === 'object' && !Array.isArray(val)) {
-          const rec = val as DisplayStateEntry;
-          return (rec.config && typeof rec.config === 'object' ? rec.config : rec) as T;
-        }
+      for (const [key, value] of Object.entries(vtc)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const entry = value as DisplayStateEntry;
+        entries.push({
+          viewTypeId: entry.viewTypeId ?? key,
+          viewTypeName: entry.viewTypeName ?? key.replace(/ViewType$/i, ''),
+          config: entry.config ?? (value as RawDisplayStateRecord),
+        });
       }
     }
+
+    // An override retains the original view ID. Only prefer that ID when its
+    // saved type matches, and never let an empty Grid config mask a real metric.
+    const targetId = this.viewTypeIdByName.get(viewType.toLowerCase()) ??
+      (NormalizeBuiltInViewTypeName(snap.ViewTypeName) === viewType ? snap.ViewTypeID : undefined);
+    const candidates = entries.filter(entry => this.matchesViewTypeConfigShape(entry?.config, viewType));
+    const matched = candidates.find(entry => targetId && typeof entry.viewTypeId === 'string' && UUIDsEqual(entry.viewTypeId, targetId)) ??
+      candidates.find(entry => typeof entry.viewTypeName === 'string' && NormalizeBuiltInViewTypeName(entry.viewTypeName) === viewType) ??
+      candidates[0];
+    if (matched?.config) return matched.config as T;
 
     if (this.matchesViewTypeConfigShape(parsed, viewType)) {
       return parsed as T;
@@ -1554,12 +1611,14 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return false;
     }
     if (viewType === 'Chart') {
-      return 'chartType' in obj || 'categoryField' in obj || 'valueField' in obj || 'groupByField' in obj;
+      return 'chartType' in obj || 'categoryField' in obj || 'valueField' in obj || 'secondaryValueField' in obj ||
+        ('groupByField' in obj && 'op' in obj);
     }
     if (viewType === 'Kanban') {
       return 'groupByField' in obj || 'wipLimits' in obj || 'swimlaneField' in obj;
     }
-    return 'rowFields' in obj || 'columnFields' in obj || 'values' in obj || 'measureField' in obj;
+    return Array.isArray(obj['rowFields']) || Array.isArray(obj['columnFields']) || Array.isArray(obj['rows']) ||
+      Array.isArray(obj['values']) || 'measureField' in obj;
   }
 
   private areNormalizedSetsEqual(

@@ -46,6 +46,56 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
     });
 
+    describe('unfreezing a table atomically', () => {
+        function frozenTable(anchor: string) {
+            const workbook = engine.CreateEmptyWorkbook('Budget');
+            const sheet = workbook.Worksheets[0];
+            const table: SpreadsheetLiveTableSpec = {
+                TableID: 'sales', Title: 'Sales', SourceType: 'SavedQuery', QueryName: 'Sales',
+                AnchorCell: anchor, Mode: 'Live'
+            };
+            sheet.LiveTables.push(table);
+            const live: DocumentBlockExecutionResult = {
+                BlockID: table.TableID, Kind: table.SourceType, Mode: 'Live', Success: true,
+                Columns: [{ Name: 'Amount', DisplayName: 'Amount' }], Rows: [{ Amount: 10 }], TotalRowCount: 1
+            };
+            engine.FreezeLiveTable(workbook, sheet.SheetID, table.TableID, live, { ID: 'owner' }, true);
+            live.Rows = [{ Amount: 20 }, { Amount: 30 }];
+            live.TotalRowCount = 2;
+            return { workbook, sheet, table, live };
+        }
+
+        it.each(['row limit', 'column limit', 'protected range', 'formatting failure'])(
+            'leaves the original sheet and snapshot intact on %s', failure => {
+                // SR is the last dense column (512), and 10,000 is the last dense row.
+                const anchor = failure === 'row limit' ? 'A9999' : failure === 'column limit' ? 'SR1' : 'A1';
+                const { workbook, sheet, table, live } = frozenTable(anchor);
+                if (failure === 'column limit') {
+                    live.Columns = [];
+                    live.Rows = [{ Amount: 20, Tax: 2 }];
+                    live.TotalRowCount = 1;
+                }
+                if (failure === 'protected range') {
+                    sheet.ProtectedRanges = [{ RangeID: 'locked', Range: 'A3', LockedByUserID: 'other' }];
+                }
+                const before = structuredClone(sheet);
+                const snapshot = table.FrozenSnapshot;
+                const format = engine.FormatCellValue.bind(engine);
+                const spy = vi.spyOn(engine, 'FormatCellValue').mockImplementation((value, style) => {
+                    if (failure === 'formatting failure' && value === 30) throw new Error('Formatting failed');
+                    return format(value, style);
+                });
+                try {
+                    expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow();
+                } finally {
+                    spy.mockRestore();
+                }
+                expect(table.FrozenSnapshot).toBe(snapshot);
+                expect(sheet).toEqual(before);
+            }
+        );
+    });
+
     it('round-trips accounting, percentages and formulas through stored workbook values', () => {
         const workbook = engine.CreateEmptyWorkbook('Budget');
         const sheet = workbook.Worksheets[0];

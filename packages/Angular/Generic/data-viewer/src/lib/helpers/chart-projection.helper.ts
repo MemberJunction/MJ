@@ -21,6 +21,8 @@ export interface ChartRenderModel {
   /** Actual grouping field, including a smart default absent from the saved config. */
   CategoryField: string | null;
   Categories: string[];
+  /** A synthetic bucket can share its display label with a real field value. */
+  CategoryIsOverflow: boolean[];
   BarSeries: ChartSeries[];
   LineSeries: ChartSeries[];
   DonutSlices: DonutSlice[];
@@ -135,6 +137,7 @@ export function BuildChartRenderModel(
     Variant: chartType,
     CategoryField: categoryField,
     Categories: projection.Categories,
+    CategoryIsOverflow: projection.CategoryIsOverflow,
     BarSeries: barSeries,
     LineSeries: lineSeries,
     DonutSlices: donutSlices,
@@ -159,6 +162,7 @@ function emptyChartModel(variant: ChartRenderModel['Variant'], formatter: ChartV
     Variant: variant,
     CategoryField: null,
     Categories: [],
+    CategoryIsOverflow: [],
     BarSeries: [],
     LineSeries: [],
     DonutSlices: [],

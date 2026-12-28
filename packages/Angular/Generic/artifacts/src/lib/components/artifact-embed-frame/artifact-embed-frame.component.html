@@ -241,13 +241,20 @@
               <span>{{ SnapshotProjectionError }}</span>
             </div>
           </div>
+        } @else if (FrozenAnalyticsWarning; as warning) {
+          <div class="mj-embed-frame__callout mj-embed-frame__callout--warning"
+               data-testid="frozen-analytics-incomplete-warning" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div class="mj-embed-frame__callout-text">
+              <strong>Frozen preview only</strong>
+              <span>{{ warning }}</span>
+            </div>
+          </div>
         } @else if (EffectiveFrozenSnapshot && EffectiveFrozenSnapshot.Columns.length > 0 && EffectiveFrozenSnapshot.Rows.length > 0) {
           @if (EffectiveVisualTypeName === 'Chart' || EffectiveVisualTypeName === 'Pivot') {
-            @for (snapshot of [EffectiveFrozenSnapshot]; track snapshot) {
-              @for (visual of [EffectiveVisualTypeName]; track visual) {
-                <div #frozenVisual class="mj-embed-frame__frozen-visual" [style.height.px]="EffectiveHeightPx"
-                     [attr.data-testid]="visual === 'Chart' ? 'embed-snapshot-chart' : 'embed-snapshot-pivot'"></div>
-              }
+            @for (revision of [FrozenVisualKey]; track revision) {
+              <div #frozenVisual class="mj-embed-frame__frozen-visual" [style.height.px]="EffectiveHeightPx"
+                   [attr.data-testid]="EffectiveVisualTypeName === 'Chart' ? 'embed-snapshot-chart' : 'embed-snapshot-pivot'"></div>
             }
           } @else if (EffectiveVisualTypeName === 'Kanban' && FrozenKanbanColumns.length > 0) {
             <div class="mj-embed-frame__frozen-kanban" data-testid="embed-snapshot-kanban">
@@ -311,6 +318,8 @@
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-entity-viewer-host">
         @for (generation of [ViewerGeneration]; track generation) {
           <mj-entity-viewer
+            (DataLoadStarted)="OnViewerStarted(generation)"
+            (DataLoadError)="OnViewerFailed(generation, $event)"
             (DataLoaded)="OnViewerCompleted(generation, $event.loadedRowCount)"
             [Provider]="Provider"
             [Entity]="ResolvedEntityInfo"
@@ -352,7 +361,9 @@
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-query-viewer-host">
         @for (generation of [ViewerGeneration]; track generation) {
           <mj-query-viewer
-            (QueryComplete)="OnViewerCompleted(generation, $event.Results.length)"
+            (QueryStart)="OnViewerStarted(generation)"
+            (QueryError)="OnViewerFailed(generation, $event)"
+            (QueryComplete)="OnQueryCompleted(generation, $event)"
             [Provider]="Provider"
             [QueryId]="ResolvedQueryId"
             [MappedParameters]="EffectiveQueryParameters"

@@ -98,6 +98,7 @@ interface TooltipRow {
 const DEFAULT_WIDTH = 640; // Fallback SVG width when container has not yet laid out
 const DEFAULT_HEIGHT = 340; // Fallback SVG height when container has not yet laid out
 const LABEL_PITCH = 15; // 11px value text with 2px clearance on each side.
+const LABEL_CLEARANCE = 4; // Separate the 3px text halos and leave a pixel of visible space.
 const MIN_CHART_WIDTH = 260; // Minimum responsive SVG width to prevent collapsed axes
 const MIN_CHART_HEIGHT = 200; // Minimum responsive SVG height to keep plot area legible
 const RESIZE_EPSILON_PX = 1; // Threshold preventing resize loops from sub-pixel jitter
@@ -695,6 +696,7 @@ export class MJChartController extends BaseDisplayController<
     if (this.chartVariant === 'combo') {
       this.drawCombo(g, x, left, right, lines, colors, focusMarks, hasRight, peaks, barPeak);
     }
+    if (this.config.showDataLabels) this.placeValueLabels(g, plotW, plotH);
   }
 
   private drawBarGroups(
@@ -720,18 +722,57 @@ export class MJChartController extends BaseDisplayController<
           { X: start, Y: Math.min(base, end), Width: width, Height: Math.abs(base - end) }, focusMarks);
         if (this.config.showDataLabels) {
           const labelY = stacked ? (base + end) / 2 + 4 : end - 6;
-          this.drawValueLabel(g, center, labelY, text, x.range()[1]!);
+          this.drawValueLabel(g, center, labelY, text);
         }
       });
     });
     return peak;
   }
 
-  private drawValueLabel(g: ChartGroup, x: number, y: number, text: string, plotWidth: number): void {
-    const half = this.labelWidth(text) / 2;
-    const center = Math.max(half, Math.min(plotWidth - half, x));
-    g.append('text').attr('class', 'mj-chart-data-label').attr('x', center)
+  private drawValueLabel(g: ChartGroup, x: number, y: number, text: string): void {
+    g.append('text').attr('class', 'mj-chart-data-label').attr('x', x)
       .attr('y', y).attr('text-anchor', 'middle').text(text);
+  }
+
+  /** Measure in a single pass, sharing the same occupied space across all series and combo axes. */
+  private placeValueLabels(g: ChartGroup, plotWidth: number, plotHeight: number): void {
+    const labels = g.selectAll<SVGTextElement, never>('text.mj-chart-data-label').nodes().map(node => {
+      const x = Number(node.getAttribute('x'));
+      const y = Number(node.getAttribute('y'));
+      // Detached SVGs and headless DOM adapters may have no font metrics.
+      const box = node.getBBox?.();
+      const width = box?.width || this.labelWidth(node.textContent ?? '');
+      const height = box?.height || LABEL_PITCH;
+      const top = box?.height ? box.y : y - 11;
+      return { node, x, y, width, height, top };
+    });
+    // Combo peak callouts have priority over optional values.
+    const placed = g.selectAll<SVGRectElement, never>('.mj-chart-peak-callout rect').nodes().map(rect => {
+      const x1 = Number(rect.getAttribute('x'));
+      const y1 = Number(rect.getAttribute('y'));
+      return { x1, y1, x2: x1 + Number(rect.getAttribute('width')), y2: y1 + PEAK_HEIGHT };
+    });
+    for (const { node, x, y, width, height, top } of labels) {
+      const x1 = Math.max(0, Math.min(plotWidth - width, x - width / 2));
+      const x2 = x1 + width;
+      const pitch = height + LABEL_CLEARANCE;
+      // Prefer the original baseline, then one lane above or just below the mark.
+      const offset = [0, -pitch, pitch + 2 * POINT_RADIUS].find(delta => {
+        const y1 = top + delta;
+        const y2 = y1 + height;
+        if (x2 > plotWidth || y1 < -PAD_TOP || y2 > plotHeight) return false;
+        return !placed.some(b => x1 < b.x2 + LABEL_CLEARANCE && x2 > b.x1 - LABEL_CLEARANCE &&
+          y1 < b.y2 + LABEL_CLEARANCE && y2 > b.y1 - LABEL_CLEARANCE);
+      });
+      if (offset == null) {
+        node.remove();
+        continue;
+      }
+      placed.push({ x1, x2, y1: top + offset, y2: top + offset + height });
+      node.setAttribute('x', String(x1 + width / 2));
+      node.setAttribute('y', String(y + offset));
+      g.node()?.appendChild(node);
+    }
   }
 
   private drawBar(
@@ -889,7 +930,7 @@ export class MJChartController extends BaseDisplayController<
       pts.forEach((p, index) => {
         if (p.Val == null) return;
         const text = this.seriesFormatter(series.Name)(p.Val);
-        if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text, plotW);
+        if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text);
         const dotSel = g
           .append('circle')
           .attr('class', 'mj-chart-mark mj-chart-point')
@@ -911,6 +952,7 @@ export class MJChartController extends BaseDisplayController<
         }
       });
     });
+    if (this.config.showDataLabels) this.placeValueLabels(g, plotW, plotH);
   }
 
   private drawCombo(
@@ -960,7 +1002,7 @@ export class MJChartController extends BaseDisplayController<
     for (const p of points) {
       if (p.Value == null) continue;
       const text = this.seriesFormatter(series.Name)(p.Value);
-      if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text, x.range()[1]!);
+      if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text);
       const mark = g.append('circle').attr('class', 'mj-chart-mark mj-chart-combo-dot')
         .attr('cx', p.X).attr('cy', p.Y).attr('r', POINT_RADIUS - 1)
         .attr('fill', color).attr('stroke', this.markOutline(color))

@@ -26,3 +26,37 @@ it('does not collapse repeated keys, equate null with empty text or certify part
     expect(CompareSnapshotRows(input, { ...live, Columns: live.Columns.slice(1) }).SchemaChanged).toBe(true);
     expect(CompareSnapshotRows(input, { ...live, Rows: [{}, frozen.Rows[0]] }).Complete).toBe(false);
 });
+
+it('detects replacement of a linked record', () => {
+    const data = (ID: string) => ({
+        Columns: [{
+            Name: 'Name',
+            DisplayName: 'Name',
+            IsNameField: true,
+            RecordIDFieldName: 'ID',
+        }],
+        Rows: [{ ID, Name: 'West' }],
+        TotalRowCount: 1,
+    });
+
+    const diff = CompareSnapshotRows(data('123'), data('456'));
+    expect(diff.UnchangedRows).toBe(0);
+});
+
+it('checks hidden composite keys and companion IDs even during positional comparison', () => {
+    const row = { Tenant: 'A', LocalKey: 1, OwnerID: 'x', Owner: 'West', RecordID: 'r' };
+    const data = {
+        Columns: [{ Name: 'Owner', DisplayName: 'Owner', RecordIDFieldName: 'OwnerID' }],
+        Rows: [row, row], TotalRowCount: 2,
+    };
+    for (const change of [{ Tenant: 'B' }, { LocalKey: 2 }, { OwnerID: 'y' }, { RecordID: 's' }]) {
+        const live = { ...data, Rows: [row, { ...row, ...change }] };
+        expect(CompareSnapshotRows(data, live, ['Tenant', 'LocalKey'])).toMatchObject({
+            UnchangedRows: 1, ModifiedCells: 1,
+        });
+    }
+    const missing = { ...data, Rows: [{ Owner: 'West' }, { Owner: 'West' }] };
+    expect(CompareSnapshotRows(missing, missing).Complete).toBe(false);
+    const unavailable = { ...data, Rows: [{ ...row, RecordID: null }, row] };
+    expect(CompareSnapshotRows(unavailable, unavailable).Complete).toBe(false);
+});
