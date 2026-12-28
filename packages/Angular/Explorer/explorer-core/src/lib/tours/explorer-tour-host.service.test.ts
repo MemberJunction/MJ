@@ -1866,5 +1866,62 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
 
       host.ngOnDestroy();
     });
+
+    it('guards unhydrated cache from proactive eval, preserves re-entrant write order, and rejects stale reset after user switch', async () => {
+      const md = Metadata.Provider;
+      const originalUser = md.CurrentUser;
+      const host = new ExplorerTourHost();
+
+      try {
+        // 1. Re-entrant synchronous Preferences$ subscriber serializes strictly AFTER the triggering write
+        const savedOrder: boolean[] = [];
+        mocks.mockUserInfoEngine.Loaded = true;
+        mocks.mockUserInfoEngine.SetSetting.mockImplementation(async (_k: string, val: string) => {
+          savedOrder.push(Boolean(JSON.parse(val).OffersEnabled));
+          return true;
+        });
+        let triggered = false;
+        const sub = host.Preferences$.subscribe((p) => {
+          if (!triggered && p.OffersEnabled === false) {
+            triggered = true;
+            host.SavePreferences({ ...p, OffersEnabled: true });
+          }
+        });
+        host.SavePreferences({ OffersEnabled: false, PreferredGuideMode: 'Visual', ShowBeacons: true });
+        await vi.waitFor(() => expect(savedOrder.length).toBe(2));
+        expect(savedOrder).toEqual([false, true]);
+        sub.unsubscribe();
+
+        // 2. Stale ResetDismissedOffers() after same-provider user change does not clear new user's dismissals
+        mocks.mockUserInfoEngine.SetSetting.mockClear();
+        Object.assign(md, { CurrentUser: { ID: 'user-2', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true, DismissedTourKeys: ['b.tour'] }),
+        );
+        host.ResetDismissedOffers();
+        expect(mocks.mockUserInfoEngine.SetSetting).not.toHaveBeenCalled();
+
+        // 3. Unhydrated pending cold cache reports IsPreferencesLoaded() === false until merge completes
+        let resolveColdConfig!: () => void;
+        mocks.mockUserInfoEngine.Loaded = false;
+        mocks.mockUserInfoEngine.Config.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveColdConfig = () => {
+                mocks.mockUserInfoEngine.Loaded = true;
+                resolve();
+              };
+            }),
+        );
+        host.SavePreferences({ ...host.GetPreferences(), ShowBeacons: false });
+        mocks.mockUserInfoEngine.Loaded = true;
+        expect(host.IsPreferencesLoaded()).toBe(false);
+        resolveColdConfig();
+        await vi.waitFor(() => expect(host.IsPreferencesLoaded()).toBe(true));
+      } finally {
+        Object.assign(md, { CurrentUser: originalUser });
+        host.ngOnDestroy();
+      }
+    });
   });
 });

@@ -1647,6 +1647,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public ExpandedLearningPathIds = new Set<string>();
   public TourPrefs: TourPreferences = { ...DEFAULT_TOUR_PREFERENCES };
   public TourPrefsLoaded = false;
+  private tourPrefsUserId = '';
   public readonly TourGuideModeOptions: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
   public TourVoiceGuideAvailable = false;
   public TourVoiceGuideActive = false;
@@ -1845,13 +1846,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     if (this.tourHost) {
       this.tourHost.SetProvider(md);
-      this.TourPrefs = this.tourHost.GetPreferences();
-      this.TourPrefsLoaded = this.tourHost.IsPreferencesLoaded();
+      this.syncShellTourPrefsState(this.tourHost.GetPreferences());
       this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
       this.subscriptions.push(
         this.tourHost.Preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
-          this.TourPrefs = prefs;
-          this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+          this.syncShellTourPrefsState(prefs);
           this.cdr.markForCheck();
         }),
         this.tourHost.ActiveSessionView$.pipe(takeUntil(this.destroy$)).subscribe((view) => {
@@ -1879,7 +1878,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         }),
       );
       void this.tourHost.EnsurePreferencesLoaded().then(() => {
-        this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+        this.syncShellTourPrefsState(this.tourHost?.GetPreferences() ?? this.TourPrefs);
         this.cdr.markForCheck();
       });
     }
@@ -5874,13 +5873,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
     this.ToursLoading = true;
     this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
-    this.TourPrefs = this.tourHost.GetPreferences();
-    this.TourPrefsLoaded = this.tourHost.IsPreferencesLoaded();
+    this.syncShellTourPrefsState(this.tourHost.GetPreferences());
     this.cdr.markForCheck();
     try {
       const prefsPromise = this.tourHost.EnsurePreferencesLoaded().then(() => {
-        this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
-        this.TourPrefs = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+        this.syncShellTourPrefsState(this.tourHost?.GetPreferences() ?? this.TourPrefs);
         this.cdr.markForCheck();
       });
       const [, suggested, allGroups, paths] = await Promise.all([
@@ -5972,8 +5969,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     void this.tourHost?.StopActiveTour('User stopped from Tours & Help menu');
   }
 
+  private getCurrentTourPrefsUserId(): string {
+    return (this.ProviderToUse?.CurrentUser?.ID ?? '').trim().toLowerCase();
+  }
+
+  private syncShellTourPrefsState(prefs: TourPreferences): void {
+    this.TourPrefs = prefs;
+    this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+    this.tourPrefsUserId = this.getCurrentTourPrefsUserId();
+  }
+
+  private isTourPrefsActionStale(): boolean {
+    if (!this.tourHost) {
+      return false;
+    }
+    const activeUserId = this.getCurrentTourPrefsUserId();
+    if (this.tourPrefsUserId !== activeUserId || !this.TourPrefsLoaded) {
+      this.syncShellTourPrefsState(this.tourHost.GetPreferences());
+      this.cdr.markForCheck();
+      return true;
+    }
+    return false;
+  }
+
   public ToggleTourOffersPref(): void {
-    if (this.tourHost && !this.TourPrefsLoaded) {
+    if (this.isTourPrefsActionStale()) {
       return;
     }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
@@ -5983,7 +6003,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ToggleTourBeaconsPref(): void {
-    if (this.tourHost && !this.TourPrefsLoaded) {
+    if (this.isTourPrefsActionStale()) {
       return;
     }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
@@ -5993,7 +6013,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public SetPreferredGuideMode(mode: TourSessionGuideMode): void {
-    if (this.tourHost && !this.TourPrefsLoaded) {
+    if (this.isTourPrefsActionStale()) {
       return;
     }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
@@ -6003,14 +6023,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ResetDismissedTours(): void {
-    if (this.tourHost && !this.TourPrefsLoaded) {
+    if (this.isTourPrefsActionStale()) {
       return;
     }
     this.tourHost?.ResetDismissedOffers();
-    this.TourPrefs = this.tourHost?.GetPreferences() ?? {
-      ...this.TourPrefs,
-      DismissedTourKeys: undefined,
-    };
+    this.syncShellTourPrefsState(
+      this.tourHost?.GetPreferences() ?? {
+        ...this.TourPrefs,
+        DismissedTourKeys: undefined,
+      },
+    );
     this.cdr.markForCheck();
   }
 

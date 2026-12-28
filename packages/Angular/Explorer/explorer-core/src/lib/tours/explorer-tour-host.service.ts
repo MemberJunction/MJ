@@ -870,10 +870,11 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   /** Clears all dismissed tour offers in memory and in persisted user preferences. */
   public ResetDismissedOffers(): void {
     if (this.syncActiveContext()) {
-      this.preferencesSubject.next(this.GetPreferences());
+      this.preferencesSubject.next(this.readCurrentContextPreferences());
+      return;
     }
     this.triggerCoordinator.ClearDismissedOffers();
-    const currentPrefs = this.GetPreferences();
+    const currentPrefs = this.readCurrentContextPreferences();
     const nextPrefs: TourPreferences = { ...currentPrefs };
     delete nextPrefs.DismissedTourKeys;
     this.savePreferencesInternal(nextPrefs, true);
@@ -1593,14 +1594,19 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return summaries;
   }
 
-  /** Returns `true` when `UserInfoEngine` has finished loading preferences for the active provider. */
+  /** Returns `true` when `UserInfoEngine` has finished loading and any pending cold-boot cache is hydrated. */
   public IsPreferencesLoaded(): boolean {
     const md = this.providerToUse;
     if (!md) {
       return false;
     }
     const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(md, UserInfoEngine) as UserInfoEngine;
-    return Boolean(engine.Loaded);
+    if (!engine.Loaded) {
+      return false;
+    }
+    const userId = (md.CurrentUser?.ID ?? '').trim().toLowerCase();
+    const pending = this.getPendingPrefCache(md, userId);
+    return !pending || pending.Hydrated;
   }
 
   /**
@@ -1690,8 +1696,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       Hydrated: !requiresColdMerge,
       PendingColdPatch: combinedColdPatch,
     });
-    this.preferencesSubject.next(this.clonePreferences(normalized));
 
+    // Enqueue before notifying synchronous subscribers so re-entrant SavePreferences calls
+    // always serialize strictly after this write.
     this.enqueuePreferencePersist(
       ctx.Provider,
       ctx.UserId,
@@ -1700,6 +1707,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       coldPatch,
       writeSeq,
     );
+    this.preferencesSubject.next(this.clonePreferences(normalized));
   }
 
   private syncActiveContext(): boolean {
@@ -1711,6 +1719,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     this.activeContextProvider = md;
     this.activeContextUserId = userId;
     this.toolkit = null;
+    this.pendingProactiveEvalArgs = undefined;
     this.activeUserOfferKeys.clear();
     this.triggerCoordinator.ResetSessionBudget();
     this.pendingOfferSubject.next(null);
@@ -1811,7 +1820,12 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       merged.Locale = patch.Locale ?? undefined;
     }
     if (patch.ClearDismissed) {
-      delete merged.DismissedTourKeys;
+      const addedAfterClear = NormalizeDismissedTourKeys(patch.AddedDismissedKeys);
+      if (addedAfterClear.length > 0) {
+        merged.DismissedTourKeys = addedAfterClear;
+      } else {
+        delete merged.DismissedTourKeys;
+      }
     } else {
       const removed = new Set(patch.RemovedDismissedKeys.map((k) => k.trim().toLowerCase()));
       const kept = (hydrated.DismissedTourKeys ?? []).filter(
@@ -2091,7 +2105,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         return;
       }
 
-      this.retirePrefCache(provider, userId, writeSeq, false);
+      this.retirePrefCache(provider, userId, writeSeq, true);
     } catch (error) {
       LogError(
         `ExplorerTourHost.SavePreferences: Failed to persist tour preferences: ${
