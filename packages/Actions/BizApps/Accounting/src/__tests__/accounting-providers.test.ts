@@ -20,20 +20,20 @@ vi.mock('@memberjunction/actions', () => ({
   OAuth2Manager: class OAuth2Manager {},
 }));
 
-vi.mock('@memberjunction/global', () => ({
-  RegisterClass: () => (target: unknown) => target,
-  UUIDsEqual: (a: string, b: string) => a === b,
-  IsValidUUID: (value: string | null | undefined) =>
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value ?? '').trim()),
-  EscapeSQLString: (value: string | null | undefined) => String(value ?? '').replace(/'/g, "''"),
-  MJGlobal: {
-    Instance: {
-      ClassFactory: {
-        TryCreateInstance: vi.fn(),
+vi.mock('@memberjunction/global', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/global')>('@memberjunction/global');
+  return {
+    ...actual,
+    RegisterClass: () => (target: unknown) => target,
+    MJGlobal: {
+      Instance: {
+        ClassFactory: {
+          TryCreateInstance: vi.fn(),
+        },
       },
     },
-  },
-}));
+  };
+});
 
 vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
@@ -95,6 +95,7 @@ import { CreateBusinessCentralJournalEntryAction } from '../providers/business-c
 import { GetBusinessCentralAccountBalancesAction } from '../providers/business-central/actions/get-account-balances.action';
 import { GetBusinessCentralDimensionsAction } from '../providers/business-central/actions/get-dimensions.action';
 import { CreateJournalEntryAction } from '../verbs/create-journal-entry.action';
+import { GetGLEntriesAction } from '../verbs/get-gl-entries.action';
 import { BusinessCentralBaseAction } from '../providers/business-central/business-central-base.action';
 import {
   BC_DEFAULT_AUTHORITY_HOST,
@@ -621,82 +622,333 @@ describe('GetBusinessCentralGeneralLedgerEntriesAction', () => {
     expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
   });
 
-  // #5020: single-account lookup must hit accounts({id}), never generalLedgerAccounts({id}).
-  it('should resolve missing accountName via accounts({id}) and never generalLedgerAccounts', async () => {
-    const entryWithAccountId = {
-      ...bcEntry('e1', 150, 0),
-      accountId: 'a2a5738a-44e3-ea11-bb43-000d3a2feca1',
-      accountNumber: '10100',
-    };
-    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
-      if (endpoint.startsWith('generalLedgerEntries')) {
-        return { value: [entryWithAccountId] };
-      }
-      if (endpoint === 'accounts(a2a5738a-44e3-ea11-bb43-000d3a2feca1)') {
-        return { id: 'a2a5738a-44e3-ea11-bb43-000d3a2feca1', number: '10100', displayName: 'Bank Account - Operating' };
-      }
-      throw new Error(`Unexpected endpoint: ${endpoint}`);
-    }) as never);
-    const params = inputs({ CompanyID: 'comp-1' });
+  // #4950 & #5020: Deduplicate and batch account name lookups against BC API v2.0 `accounts` (never `generalLedgerAccounts`).
+  type BCRequestSpyTarget = { makeBCRequest: (endpoint: string) => Promise<unknown> };
+  const spyMakeBCRequest = (target: BusinessCentralBaseAction) =>
+    vi.spyOn(target as unknown as BCRequestSpyTarget, 'makeBCRequest');
 
-    const result = await run(action, params);
+  it('should accept numeric epoch timestamps for StartDate and EndDate', async () => {
+    const spy = spyMakeBCRequest(action).mockResolvedValue({ value: [] });
+    const startMs = Date.UTC(2026, 0, 15);
+    const endMs = Date.UTC(2026, 0, 31);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', StartDate: startMs, EndDate: endMs }));
 
     expect(result.Success).toBe(true);
-    const requestedEndpoints = spy.mock.calls.map((c) => String(c[0]));
-    expect(requestedEndpoints).toContain('accounts(a2a5738a-44e3-ea11-bb43-000d3a2feca1)');
-    expect(requestedEndpoints.some((e) => e.includes('generalLedgerAccounts'))).toBe(false);
-    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
-    expect(entries).toHaveLength(1);
-    expect(entries[0].accountName).toBe('Bank Account - Operating');
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toContain('postingDate ge 2026-01-15');
+    expect(endpoint).toContain('postingDate le 2026-01-31');
   });
 
-  it('should fall back to accountNumber when accounts({id}) lookup fails', async () => {
-    const entryWithAccountId = {
-      ...bcEntry('e1', 150, 0),
-      accountId: 'missing-acct-id',
-      accountNumber: '10100',
-    };
-    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+  it('should batch account name lookups once for 20 entries sharing 2 distinct accountIds', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const acct2 = 'b2c3d4e5-2222-4222-8222-fedcba654321';
+    const twentyEntries = Array.from({ length: 20 }, (_, idx) => {
+      const isFirst = idx % 2 === 0;
+      return {
+        ...bcEntry(`e-${idx}`, isFirst ? 100 : 0, isFirst ? 0 : 100),
+        // Mix uppercase hex letters on every fourth entry to verify genuine case-insensitive UUID deduplication
+        accountId: idx % 4 === 0 ? acct1.toUpperCase() : isFirst ? acct1 : acct2,
+        accountNumber: isFirst ? '1010' : '2010',
+      };
+    });
+
+    const spy = spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
       if (endpoint.startsWith('generalLedgerEntries')) {
-        return { value: [entryWithAccountId] };
+        return { value: twentyEntries };
       }
-      throw new Error('Not found');
-    }) as never);
-    const params = inputs({ CompanyID: 'comp-1' });
-
-    const result = await run(action, params);
-
-    expect(result.Success).toBe(true);
-    expect(String(spy.mock.calls[1][0])).toBe('accounts(missing-acct-id)');
-    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
-    expect(entries[0].accountName).toBe('10100');
-  });
-
-  it('should cache accounts({id}) lookups across entries sharing an accountId within a single run', async () => {
-    const sharedAccountId = 'a2a5738a-44e3-ea11-bb43-000d3a2feca1';
-    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
-      if (endpoint.startsWith('generalLedgerEntries')) {
+      if (endpoint.startsWith('accounts?')) {
         return {
           value: [
-            { ...bcEntry('e1', 100, 0), accountId: sharedAccountId, accountNumber: '10100' },
-            { ...bcEntry('e2', 200, 0), accountId: sharedAccountId.toUpperCase(), accountNumber: '10100' },
+            { id: acct1, displayName: 'Cash' },
+            { id: acct2, displayName: 'Accounts Payable' },
           ],
         };
       }
-      if (endpoint === `accounts(${sharedAccountId})`) {
-        return { id: sharedAccountId, number: '10100', displayName: 'Operating Cash' };
-      }
       throw new Error(`Unexpected endpoint: ${endpoint}`);
-    }) as never);
-    const params = inputs({ CompanyID: 'comp-1' });
+    });
 
+    const params = inputs({ CompanyID: 'comp-1' });
     const result = await run(action, params);
 
     expect(result.Success).toBe(true);
-    const accountCalls = spy.mock.calls.map((c) => String(c[0])).filter((e) => e.startsWith('accounts('));
-    expect(accountCalls).toEqual([`accounts(${sharedAccountId})`]);
+    // 1 call for generalLedgerEntries + 1 batched call for accounts (never 20 per-entry calls)
+    expect(spy).toHaveBeenCalledTimes(2);
+    const accountCalls = spy.mock.calls.map((c) => String(c[0])).filter((ep) => ep.startsWith('accounts'));
+    expect(accountCalls).toHaveLength(1);
+    expect(accountCalls[0]).not.toContain('generalLedgerAccounts');
+    // Assert exact deduplicated OData `or` filter and $select (catches disabled dedup or `and` regressions)
+    expect(accountCalls[0]).toBe(
+      `accounts?$filter=id eq ${acct1.toUpperCase()} or id eq ${acct2}&$select=id,displayName`
+    );
+
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountNumber: string; accountName: string }>;
+    expect(entries).toHaveLength(20);
+    for (let i = 0; i < entries.length; i++) {
+      expect(entries[i].accountName).toBe(i % 2 === 0 ? 'Cash' : 'Accounts Payable');
+    }
+  });
+
+  it('should chunk batched account lookups when distinct accountIds exceed batch size', async () => {
+    const ids = Array.from({ length: 25 }, (_, idx) => {
+      const hex = (idx + 1).toString(16).padStart(12, '0');
+      return `33333333-3333-4333-8333-${hex}`;
+    });
+    const rawEntries = ids.map((accountId, idx) => ({
+      ...bcEntry(`e-${idx}`, 10, 0),
+      accountId,
+      accountNumber: String(1000 + idx),
+    }));
+
+    const spy = spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return { value: rawEntries };
+      }
+      if (endpoint.startsWith('accounts?')) {
+        const matched = ids
+          .filter((id) => endpoint.toLowerCase().includes(id))
+          .map((id) => ({ id, displayName: `Account ${id.slice(-4)}` }));
+        return { value: matched };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const accountCalls = spy.mock.calls.map((c) => String(c[0])).filter((ep) => ep.startsWith('accounts'));
+    expect(accountCalls).toHaveLength(2);
+    expect(accountCalls[0]).toBe(
+      `accounts?$filter=${ids.slice(0, 20).map((id) => `id eq ${id}`).join(' or ')}&$select=id,displayName`
+    );
+    expect(accountCalls[1]).toBe(
+      `accounts?$filter=${ids.slice(20).map((id) => `id eq ${id}`).join(' or ')}&$select=id,displayName`
+    );
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountId: string; accountName: string }>;
+    expect(entries).toHaveLength(25);
+    expect(entries.every((e) => e.accountName === `Account ${e.accountId.slice(-4)}`)).toBe(true);
+  });
+
+  it('should trigger 0 extra requests when entries already include accountName', async () => {
+    const spy = spyMakeBCRequest(action).mockResolvedValue({
+      value: [
+        { ...bcEntry('e1', 100, 0), accountId: 'a1b2c3d4-1111-4111-8111-abcdef123456', accountNumber: '1010', accountName: 'Cash' },
+        { ...bcEntry('e2', 0, 100), accountId: 'b2c3d4e5-2222-4222-8222-fedcba654321', accountNumber: '2010', accountName: 'AP' },
+      ],
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
     const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
-    expect(entries.map((e) => e.accountName)).toEqual(['Operating Cash', 'Operating Cash']);
+    expect(entries.map((e) => e.accountName)).toEqual(['Cash', 'AP']);
+  });
+
+  it('should only resolve accountIds for entries kept after MinAmount/MaxAmount filtering', async () => {
+    const keptId = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const droppedId = 'b2c3d4e5-2222-4222-8222-fedcba654321';
+    const spy = spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [
+            { ...bcEntry('kept', 100, 0), accountId: keptId, accountNumber: '1010' },
+            { ...bcEntry('dropped', 900, 0), accountId: droppedId, accountNumber: '9010' },
+          ],
+        };
+      }
+      return { value: [{ id: keptId, displayName: 'Cash' }] };
+    });
+
+    const params = inputs({ CompanyID: 'comp-1', MinAmount: 50, MaxAmount: 200 });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const accountsEndpoint = String(spy.mock.calls[1][0]);
+    expect(accountsEndpoint).toBe(`accounts?$filter=id eq ${keptId}&$select=id,displayName`);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries.map((e) => e.accountName)).toEqual(['Cash']);
+  });
+
+  it('should isolate batch lookup failures so other chunks still resolve account names', async () => {
+    const ids = Array.from({ length: 22 }, (_, idx) => {
+      const hex = (idx + 1).toString(16).padStart(12, '0');
+      return `44444444-4444-4444-8444-${hex}`;
+    });
+    const rawEntries = ids.map((accountId, idx) => ({
+      ...bcEntry(`e-${idx}`, 10, 0),
+      accountId,
+      accountNumber: String(2000 + idx),
+    }));
+
+    let accountsCallCount = 0;
+    spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return { value: rawEntries };
+      }
+      accountsCallCount += 1;
+      if (accountsCallCount === 1) {
+        throw new Error('Transient batch 1 error');
+      }
+      return {
+        value: ids.slice(20).map((id) => ({ id, displayName: `Resolved ${id.slice(-2)}` })),
+      };
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(accountsCallCount).toBe(2);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountNumber: string; accountName: string }>;
+    expect(entries.slice(0, 20).every((e) => e.accountName === e.accountNumber)).toBe(true);
+    expect(entries.slice(20).map((e) => e.accountName)).toEqual(['Resolved 15', 'Resolved 16']);
+  });
+
+  it('should fall back gracefully to accountNumber when account lookup fails without failing the action', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const acct2 = 'b2c3d4e5-2222-4222-8222-fedcba654321';
+    const spy = spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [
+            { ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' },
+            { ...bcEntry('e2', 50, 0), accountId: acct1, accountNumber: '1010' },
+            { ...bcEntry('e3', 0, 150), accountId: acct2, accountNumber: '2010' },
+          ],
+        };
+      }
+      throw new Error('Business Central API error: 429 Too Many Requests');
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(result.ResultCode).toBe('SUCCESS');
+    // Only 1 batched lookup attempted — no per-entry retry fan-out on failure
+    expect(spy).toHaveBeenCalledTimes(2);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries.map((e) => e.accountName)).toEqual(['1010', '1010', '2010']);
+  });
+
+  it('should fall back to accountNumber when a specific accountId is missing from the BC accounts response', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const missingAcct = 'b2c3d4e5-2222-4222-8222-fedcba654321';
+    spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [
+            { ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' },
+            { ...bcEntry('e2', 0, 100), accountId: missingAcct, accountNumber: '9999' },
+          ],
+        };
+      }
+      return { value: [{ id: acct1, displayName: 'Cash' }] };
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries.map((e) => e.accountName)).toEqual(['Cash', '9999']);
+  });
+
+  it('should skip account name resolution when ResolveAccountNames is false', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const spy = spyMakeBCRequest(action).mockResolvedValue({
+      value: [
+        { ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' },
+        { ...bcEntry('e2', 0, 100), accountId: acct1, accountNumber: '1010', accountName: 'Already Named' },
+      ],
+    });
+
+    const params = inputs({ CompanyID: 'comp-1', ResolveAccountNames: false });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries.map((e) => e.accountName)).toEqual(['', 'Already Named']);
+  });
+
+  it('should skip account name resolution when ResolveAccountNames is string "false"', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const spy = spyMakeBCRequest(action).mockResolvedValue({
+      value: [{ ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' }],
+    });
+
+    const params = inputs({ CompanyID: 'comp-1', ResolveAccountNames: 'false' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('should escape non-UUID accountIds safely in the OData accounts filter', async () => {
+    const nonUuidId = "acct'1";
+    const spy = spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [{ ...bcEntry('e1', 100, 0), accountId: nonUuidId, accountNumber: '1010' }],
+        };
+      }
+      return { value: [{ id: nonUuidId, displayName: 'Quoted Account' }] };
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(String(spy.mock.calls[1][0])).toBe("accounts?$filter=id eq 'acct''1'&$select=id,displayName");
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries[0].accountName).toBe('Quoted Account');
+  });
+
+  it('should fall back to accountNumber when BC returns a whitespace-only displayName', async () => {
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    spyMakeBCRequest(action).mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [{ ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' }],
+        };
+      }
+      return { value: [{ id: acct1, displayName: '   ' }] };
+    });
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries[0].accountName).toBe('1010');
+  });
+
+  it('should honor code-only ResolveAccountNames=false when dispatched through GetGLEntriesAction', async () => {
+    mockRunViewResults([connectionRow(CI_PROD, 'BC Production', 'business-central')]);
+    const plugin = new GetBusinessCentralGeneralLedgerEntriesAction();
+    const acct1 = 'a1b2c3d4-1111-4111-8111-abcdef123456';
+    const spy = spyMakeBCRequest(plugin).mockResolvedValue({
+      value: [{ ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' }],
+    });
+    vi.mocked(MJGlobal.Instance.ClassFactory.TryCreateInstance).mockReturnValue({
+      Resolved: true,
+      Instance: plugin,
+    });
+
+    const dispatcher = new GetGLEntriesAction();
+    const params = inputs({ CompanyID: COMPANY_ID, ResolveAccountNames: false });
+    const result = await run(dispatcher, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(String(spy.mock.calls[0][0])).toContain('generalLedgerEntries');
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries[0].accountName).toBe('');
   });
 });
 
