@@ -4,6 +4,7 @@ import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import {
     AgentSpecToWorkflowDraft,
     ComputeWorkflowLiveFingerprint,
+    ValidateSafeTriggerFilter,
     type AgentSpec,
     type WorkflowNotifications,
     type WorkflowTrigger,
@@ -35,6 +36,20 @@ export interface WorkflowState {
     Draft: WorkflowDraftDocument;
     Fingerprint: string;
 }
+
+/** Live imports remain editable. Only a candidate that still contains an event is blocked. */
+export function WorkflowEventTriggerDiagnostics(
+    severity: WorkflowValidationIssue['Severity'], ...drafts: (WorkflowDraftDocument | undefined)[]
+): WorkflowValidationIssue[] {
+    if (!drafts.some(draft => draft && Object.values(draft.TriggersByID).some(trigger => trigger.Type === 'EntityEvent'))) return [];
+    return [{
+        Code: 'EntityEventPreviewOnly',
+        Severity: severity,
+        Message: 'Workflow Studio cannot publish record-change (EntityEvent) triggers yet because events cannot run as the workflow owner. ' +
+            'Replace them with a Schedule or remove them to publish On-Demand.',
+    }];
+}
+
 type TriggerState = { triggers: WorkflowTrigger[]; ids: string[]; notifications?: WorkflowNotifications };
 type ActionConfig = FlowStepSettings & {
     /** Old live rows may still carry this before import normalizes them. */
@@ -221,12 +236,20 @@ export class WorkflowReader {
         for (const link of links) {
             const row = byID[NormalizeUUID(link.ActionFilterID)];
             const key = NormalizeUUID(link.EntityActionID);
-            if (expressions[key] || !row?.UserDescription || BuildChangeFilterCode(row.UserDescription) !== row.Code) {
+            if (expressions[key] || !row?.UserDescription || !this.matchesFilterCode(row.UserDescription, row.Code)) {
                 throw new Error('Cannot safely import a custom or composite event filter.');
             }
             expressions[key] = row.UserDescription;
         }
         return expressions;
+    }
+
+    private matchesFilterCode(description: string, code: string): boolean {
+        const parsed = ValidateSafeTriggerFilter(description);
+        if (parsed.Valid && BuildChangeFilterCode(parsed.Expression) === code) return true;
+        // Legacy rows wrapped the original text. Compare as inert strings so authors can
+        // open and remove these triggers even if the predicate would now be rejected.
+        return BuildChangeFilterCode(description) === code;
     }
 }
 
@@ -316,9 +339,9 @@ export class WorkflowCatalog {
     }
 
     /** Opening a live workflow for repair gives no authority to publish its bindings. */
-    public async LiveBindingDiagnostics(spec: AgentSpec): Promise<{ Diagnostics?: WorkflowValidationIssue[] }> {
-        const Diagnostics: WorkflowValidationIssue[] = [];
-        for (const { Code, Check } of this.bindingChecks(spec)) {
+    public async LiveBindingDiagnostics(live: WorkflowState, draft?: WorkflowDraftDocument): Promise<{ Diagnostics?: WorkflowValidationIssue[] }> {
+        const Diagnostics = WorkflowEventTriggerDiagnostics('warning', live.Draft, draft);
+        for (const { Code, Check } of this.bindingChecks(live.Spec)) {
             try {
                 await Check();
             } catch (error) {

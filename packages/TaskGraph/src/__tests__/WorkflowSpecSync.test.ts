@@ -11,8 +11,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { WorkflowSpecSync, RUN_WORKFLOW_JOB_TYPE, WORKFLOW_OWNER_KEY, EXECUTE_AGENT_ACTION, GroupEntityEventTriggers, type WorkflowAgentWriter } from '../WorkflowSpecSync';
-import type { WorkflowEntityEventTrigger } from '@memberjunction/ai-core-plus';
-import type { WorkflowSpec } from '@memberjunction/ai-core-plus';
+import { ValidateSafeTriggerFilter, ValidateWorkflowSpec, type WorkflowEntityEventTrigger, type WorkflowSpec } from '@memberjunction/ai-core-plus';
 import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 
 const spec = (over: Partial<WorkflowSpec> = {}): WorkflowSpec => ({
@@ -44,6 +43,22 @@ function writerSpy(agentID = 'agent-1'): WorkflowAgentWriter & { calls: number }
 }
 
 describe('WorkflowSpecSync.Persist — guards run before anything is written', () => {
+    it.each([
+        'process.env', 'globalThis', "({}).constructor.constructor('return process')()",
+        '(() => true)()', 'ActionFilterContext.params.ContextUser',
+    ])('refuses %s before the agent write, with or without a schedule writer', async filter => {
+        const workflow = spec({ triggers: [{ type: 'EntityEvent', entityName: 'Invoices', invocationType: 'Update', filter }] });
+        const writer = writerSpy();
+        const sync = new WorkflowSpecSync(writer);
+        expect(ValidateWorkflowSpec(workflow).Errors).toContainEqual(expect.objectContaining({ Code: 'InvalidFilter' }));
+        expect(ValidateSafeTriggerFilter(filter).Valid).toBe(false);
+        expect((await sync.Persist(workflow, context())).ErrorMessage).toContain('InvalidFilter');
+        await expect(sync.Persist(workflow, context(), {
+            ThrowOnReconcileError: true, TriggerWriter: { ID: 'system' } as UserInfo,
+        })).rejects.toThrow('InvalidFilter');
+        expect(writer.calls).toBe(0);
+    });
+
     it('refuses an invalid workflow WITHOUT calling the agent writer', () => {
         // The order matters: persisting the agent first and validating after would leave an orphan
         // agent behind every rejected save.

@@ -24,7 +24,9 @@ import {
     type WorkflowSpecValidationError,
     type WorkflowSpecValidationResult,
 } from './workflow-spec';
-import { IsChangeFilterParseable } from '@memberjunction/actions-base';
+import { ValidateSafeTriggerFilter } from './workflow-trigger-filter';
+
+export { ValidateSafeTriggerFilter } from './workflow-trigger-filter';
 
 /**
  * Validates a workflow's structure and its triggers.
@@ -71,7 +73,7 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
 
     triggers.forEach((trigger, index) => {
         switch (trigger.type) {
-            case 'EntityEvent':
+            case 'EntityEvent': {
                 if (!trigger.entityName?.trim()) {
                     errors.push({
                         Code: 'MissingEntityName',
@@ -110,21 +112,9 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
                         });
                     }
                 }
-                if (trigger.filter?.trim()) {
-                    // Checked here rather than at persist time on purpose. Filters fail closed at
-                    // runtime, so an expression that does not parse becomes a trigger that silently
-                    // never fires — indistinguishable, from the author's seat, from a workflow that
-                    // simply has nothing to do.
-                    const parse = IsChangeFilterParseable(trigger.filter);
-                    if (!parse.Parseable) {
-                        errors.push({
-                            Code: 'InvalidFilter',
-                            Message:
-                                `The trigger's filter is not a valid expression (${parse.Message}). It must be a JavaScript ` +
-                                `boolean expression — for example: DidFieldChangeToValue('Status', 'Approved').`,
-                            TriggerIndex: index,
-                        });
-                    }
+                const filter = ValidateSafeTriggerFilter(trigger.filter);
+                if (filter.Valid === false) {
+                    errors.push({ Code: 'InvalidFilter', Message: filter.Message, TriggerIndex: index });
                 }
                 if (trigger.scopeRecordID && !trigger.scopeEntityName) {
                     // A record ID without its entity is unresolvable — IDs are only unique within an
@@ -136,6 +126,7 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
                     });
                 }
                 break;
+            }
 
             case 'Schedule':
                 if (!trigger.cron?.trim()) {

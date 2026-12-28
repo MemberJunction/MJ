@@ -33,9 +33,14 @@
           <button mjButton variant="primary" size="sm" [disabled]="!CanWrite" (click)="Prepare()">Publish</button>
         </div>
       }
+      @if (HasEventTrigger || (TriggerEditor && !ReadOnly)) {
+        <div class="ws-notice" role="status">
+          Event triggers are preview only. Replace them with a schedule or remove them for On-Demand runs before publishing.
+        </div>
+      }
       @if (TriggerEditor && !ReadOnly) {
         <fieldset class="ws-triggers" [disabled]="!CanWrite">
-          <legend>After publishing</legend>
+          <legend>Workflow triggers</legend>
           <label><input type="checkbox" [checked]="draft.Agent.Status === 'Active'" (change)="ToggleActive($event.target.checked)" /> Activate this workflow</label>
           @for (entry of Entries(draft.TriggersByID); track entry[0]) {
             <div>{{ TriggerLabel(entry[1]) }} <button mjButton variant="flat" size="sm" (click)="RemoveTrigger(entry[0])">Remove</button></div>

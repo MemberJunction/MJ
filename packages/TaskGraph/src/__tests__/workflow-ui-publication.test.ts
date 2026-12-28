@@ -10,8 +10,10 @@ import {
 import { ArtifactPermissionEngine, type MJAIAgentStepEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { FLOW_AGENT_TYPE_ID, FLOW_WORKFLOW_BASE_TEMPLATE_ID } from '@memberjunction/ai-agent-manager';
-import type { WorkflowOpenDraftOutput } from '@memberjunction/ai-core-plus';
+import type { WorkflowOpenDraftOutput, WorkflowSpec } from '@memberjunction/ai-core-plus';
 import type { WorkflowDraftDocument, WorkflowDraftTrigger } from '@memberjunction/workflow-studio-core';
+import { BuildChangeFilterCode } from '@memberjunction/actions-base';
+import { WorkflowSpecSync } from '../WorkflowSpecSync';
 import { WorkflowDraftStore } from '../operations/workflow-draft-store';
 import {
     WorkflowOpenDraftServerOperation,
@@ -38,7 +40,8 @@ const invocations = 'MJ: Entity Action Invocations';
 const params = 'MJ: Entity Action Params';
 const filters = 'MJ: Action Filters';
 const filterLinks = 'MJ: Entity Action Filters';
-const triggerRows = new Set([jobs, bindings, invocations, params, filters, filterLinks]);
+const eventRows = new Set([bindings, invocations, params, filters, filterLinks]);
+const triggerRows = new Set([jobs, ...eventRows]);
 const protectedRows = new Set([links, steps, paths, 'MJ: AI Prompts', 'MJ: AI Agent Actions', ...triggerRows]);
 const executeAgent = randomUUID();
 const watched = 'Invoices';
@@ -65,6 +68,8 @@ type Row = {
     ActionParamID?: string;
     ActionParam?: string;
     ActionFilterID?: string;
+    UserDescription?: string;
+    Code?: string;
     EntityActionID?: string;
     Entity?: string;
     ScopeEntity?: string;
@@ -114,12 +119,17 @@ function storage() {
     ]);
     const rows = (name: string) => tables.get(name) ?? [];
     const events: string[] = [];
+    const writes: string[] = [];
+    const elevatedEventAccess: string[] = [];
+    const elevatedJobReads: string[] = [];
+    const eventWriteGrants = new Set<string>();
     let hidden = false;
     let canWatch = true;
     let canReadScope = true;
     const watchedID = randomUUID();
     const scopeID = randomUUID();
     function entity(name: string, actor: UserInfo, loaded?: Row) {
+        if (eventRows.has(name) && actor !== caller) elevatedEventAccess.push(name);
         let privilege = false;
         const record = {
             ID: '',
@@ -143,12 +153,15 @@ function storage() {
                 }
             },
             Delete: async () => {
+                writes.push(name);
                 expect(actor).toBe(system);
                 tables.set(name, rows(name).filter((item) => !UUIDsEqual(item.ID, record.ID)));
                 return true;
             },
             Save: async () => {
-                if (protectedRows.has(name) && actor !== system) throw new Error('UI is read-only on ' + name);
+                writes.push(name);
+                if (protectedRows.has(name) && actor !== system && !eventWriteGrants.has(name))
+                    throw new Error('UI is read-only on ' + name);
                 if (name === links && !privilege) throw new Error('Reserved role');
                 if (
                     name === agents &&
@@ -191,10 +204,12 @@ function storage() {
                           )
                           .map((row) => entity(name, actor, row));
         } else if (triggerRows.has(name)) {
+            if (eventRows.has(name) && actor !== caller) elevatedEventAccess.push(name);
+            if (name === jobs && actor === system) elevatedJobReads.push(filter);
             if (args.filterID) results = results.filter(row => UUIDsEqual(row.ActionFilterID, String(args.filterID)));
             if (filter.includes('EntityActionID IN') || filter.includes("EntityActionID='"))
                 results = results.filter(row => filter.includes(row.EntityActionID));
-            if (filter.startsWith('ID IN')) results = results.filter(row => filter.includes(row.ID));
+            if (filter.startsWith('ID IN') || filter.includes(' AND ID IN')) results = results.filter(row => filter.includes(row.ID));
             if (filter.includes("ActionParam='AgentID'")) results = results.filter(row => row.ActionParam === 'AgentID');
             if (filter.includes('ActionParamID=')) results = results.filter(row => filter.includes(row.ActionParamID));
             if (filter.includes("Status='Active'")) results = results.filter(row => row.Status === 'Active');
@@ -294,6 +309,10 @@ function storage() {
     return {
         rows,
         events,
+        writes,
+        elevatedEventAccess,
+        elevatedJobReads,
+        grantEventWrites: (names = eventRows) => { for (const name of names) eventWriteGrants.add(name); },
         context,
         save,
         denyWatch: () => { canWatch = false; },
@@ -338,6 +357,41 @@ async function withTrigger(db: ReturnType<typeof storage>, trigger: WorkflowDraf
     });
 }
 
+// Exercise the lower-level reconciler independently of Studio's publication policy.
+function syncEvent(db: ReturnType<typeof storage>, agentID: string, status: WorkflowSpec['status'], filter?: string) {
+    const sync = new WorkflowSpecSync({ PersistFlowAgent: async () => agentID });
+    return sync.Persist({
+        name: 'Review invoices', status,
+        graph: { workflowName: 'Review invoices', tasks: [
+            { tempId: 'review', name: 'Review', description: 'Review invoice', kind: 'Agent',
+                configuration: { agentName: 'Review' }, dependsOn: [] },
+        ] },
+        triggers: filter === undefined ? [] : [{
+            type: 'EntityEvent', entityName: watched, invocationType: 'Update', filter,
+            scopeEntityName: scope, scopeRecordID: customer,
+        }],
+    }, { Provider: db.context.provider, ContextUser: caller }, { ThrowOnReconcileError: true, TriggerWriter: system });
+}
+
+async function expectBlockedEvent(db: ReturnType<typeof storage>, draft: WorkflowOpenDraftOutput, unsafe = false) {
+    db.writes.length = 0;
+    const review = await new WorkflowPreparePublishServerOperation().ExecuteServer(draft, db.context);
+    expect(review.Success, review.ErrorMessage).toBe(true);
+    expect(review.Output.CanPublish).toBe(false);
+    const message = /EntityEvent.*Schedule.*On-Demand/i;
+    expect(review.Output.Diagnostics).toContainEqual(expect.objectContaining({ Severity: 'error', Message: expect.stringMatching(message) }));
+    if (unsafe) expect(review.Output.Diagnostics).toContainEqual(expect.objectContaining({ Code: 'InvalidFilter', Severity: 'error' }));
+    // Even a client claiming approval must pass the locked review of the stored draft.
+    const claimedApproval = { ...review.Output, CanPublish: true };
+    const result = await new WorkflowPublishServerOperation().ExecuteServer(claimedApproval, db.context);
+    expect(result.Success).toBe(false);
+    expect(result.ErrorMessage).toMatch(message);
+    if (unsafe) expect(result.ErrorMessage).toMatch(/filter/i);
+    expect(db.writes).toEqual([]);
+    expect(db.elevatedEventAccess).toEqual([]);
+    expect(db.events.at(-1)).toBe('rollback');
+}
+
 describe('UI-only workflow author', () => {
     afterEach(() => vi.restoreAllMocks());
     it('creates, republishes, pauses and removes a caller-owned schedule without UI write access', async () => {
@@ -356,70 +410,129 @@ describe('UI-only workflow author', () => {
         const removed = await publish(db, await db.save(paused, draft => { draft.TriggersByID = {}; }));
         expect(JSON.parse(db.rows(jobs)[0].Configuration)).toMatchObject({ Removed: true });
         expect(Object.values(removed.Draft.TriggersByID)).toEqual([{ Type: 'OnDemand' }]);
+        expect(db.elevatedEventAccess).toEqual([]);
+        expect(db.elevatedJobReads).toEqual(Array(3).fill(expect.stringContaining(job.ID)));
     });
 
-    it('creates, republishes, pauses and retires an owned event, including its invocation, parameters and filter', async () => {
+    it.each([
+        'process.env', 'globalThis', "({}).constructor.constructor('return process')()",
+        '(() => true)()', 'ActionFilterContext.params.ContextUser',
+    ])('refuses the unsafe filter %s in both publication operations without writing', async Filter => {
         const db = storage();
-        const first = await publish(db, await withTrigger(db, scopedTrigger));
-        const binding = db.rows(bindings)[0];
-        const invocation = db.rows(invocations)[0];
-        expect(binding).toMatchObject({ ActionID: executeAgent, ScopeRecordID: customer, Status: 'Active' });
-        expect(db.rows(params)).toMatchObject([
-            { EntityActionID: binding.ID, ActionParam: 'AgentID', Value: first.AgentID },
-            { EntityActionID: binding.ID, ActionParam: 'Data', ValueType: 'Entity Object Data' },
-        ]);
-        const filter = db.rows(filters)[0];
-        expect(db.rows(filterLinks)).toMatchObject([{ EntityActionID: binding.ID, ActionFilterID: filter.ID }]);
-        expect(db.events.filter(event => event === 'read-scope')).toHaveLength(2);
-        const changed = "DidFieldChange('Total')";
-        const again = await publish(db, await db.save(first, draft => {
-            const event = draft.TriggersByID[invocation.ID];
-            if (event.Type === 'EntityEvent') event.Filter = changed;
-        }));
-        expect(db.rows(filters)).toMatchObject([{ ID: filter.ID, UserDescription: changed }]);
-        expect(db.rows(params)).toHaveLength(2);
-        const paused = await publish(db, await db.save(again, draft => { draft.Agent.Status = 'Disabled'; }));
-        expect(db.rows(bindings)).toMatchObject([{ ID: binding.ID, Status: 'Disabled' }]);
-        expect(db.rows(invocations)).toMatchObject([{ ID: invocation.ID, Status: 'Active' }]);
-        expect(paused.Draft.TriggersByID[invocation.ID]).toMatchObject({ Type: 'EntityEvent', Filter: changed });
-        const removed = await publish(db, await db.save(paused, draft => { draft.TriggersByID = {}; }));
-        expect(db.rows(invocations)).toMatchObject([{ ID: invocation.ID, Status: 'Disabled' }]);
-        expect(Object.values(removed.Draft.TriggersByID)).toEqual([{ Type: 'OnDemand' }]);
+        await expectBlockedEvent(db, await withTrigger(db, { ...scopedTrigger, Filter }), true);
     });
 
-    it.each(['watched entity', 'scope record'])('rechecks read access to the %s before any writes', async target => {
+    it('blocks even unfiltered events and allows replacing them with On-Demand', async () => {
+        const db = storage();
+        const draft = await withTrigger(db, { Type: 'EntityEvent', EntityName: watched, InvocationType: 'Update' });
+        await expectBlockedEvent(db, draft);
+        const repaired = await publish(db, await db.save(draft, doc => { doc.TriggersByID = { start: { Type: 'OnDemand' } }; }));
+        expect(Object.values(repaired.Draft.TriggersByID)).toEqual([{ Type: 'OnDemand' }]);
+        expect(db.rows(jobs)).toHaveLength(0);
+        expect(db.elevatedJobReads).toEqual([]);
+        expect(db.elevatedEventAccess).toEqual([]);
+    });
+
+    it('blocks a paused draft with both an event and a schedule before writing either', async () => {
         const db = storage();
         const draft = await withTrigger(db, scopedTrigger);
-        const prepare = () => new WorkflowPreparePublishServerOperation().ExecuteServer(draft, db.context);
-        const approved = await prepare();
-        expect(approved.Output.CanPublish).toBe(true);
+        await expectBlockedEvent(db, await db.save(draft, doc => {
+            doc.Agent.Status = 'Disabled';
+            doc.TriggersByID.daily = { Type: 'Schedule', Cron: '0 8 * * *' };
+        }));
+    });
+
+    it.each(['watched entity', 'scope record'])('retains the caller read checks for the %s', async target => {
+        const db = storage();
+        const draft = await withTrigger(db, scopedTrigger);
         if (target === 'watched entity') db.denyWatch();
         else db.hideScope();
-        const denied = await prepare();
-        expect(denied.Output.CanPublish).toBe(false);
+        await expectBlockedEvent(db, draft);
+        const denied = await new WorkflowPreparePublishServerOperation().ExecuteServer(draft, db.context);
         expect(denied.Output.Diagnostics.map(i => i.Message).join(' ')).toContain(target);
-        const refused = await new WorkflowPublishServerOperation().ExecuteServer(approved.Output, db.context);
-        expect(refused.ErrorMessage).toContain(target);
-        expect(db.rows(agents)).toHaveLength(1);
+    });
+
+    it('does not elevate UI callers even for direct, transactional event sync', async () => {
+        const db = storage();
+        await expect(syncEvent(db, randomUUID(), 'Active', scopedTrigger.Filter)).rejects.toThrow('UI is read-only on ' + bindings);
+        expect(db.elevatedEventAccess).toEqual([]);
         expect(db.rows(bindings)).toHaveLength(0);
         expect(db.events.at(-1)).toBe('rollback');
     });
 
-    it('isolates filter changes when another binding uses the same filter', async () => {
+    it('rolls back caller-created bindings when the caller cannot write Action Filters', async () => {
         const db = storage();
-        const first = await publish(db, await withTrigger(db, scopedTrigger));
+        db.grantEventWrites(new Set([bindings, invocations, params]));
+        await expect(syncEvent(db, randomUUID(), 'Active', scopedTrigger.Filter)).rejects.toThrow('UI is read-only on ' + filters);
+        expect(db.writes).toContain(filters);
+        expect(db.elevatedEventAccess).toEqual([]);
+        for (const name of eventRows) expect(db.rows(name)).toEqual([]);
+        expect(db.events.at(-1)).toBe('rollback');
+    });
+
+    it('uses only the authorized caller for event creation, edits, shared filters, pausing and retirement', async () => {
+        const db = storage();
+        db.grantEventWrites();
+        const id = randomUUID();
+        await syncEvent(db, id, 'Active', scopedTrigger.Filter);
+        const binding = db.rows(bindings)[0];
+        const invocation = db.rows(invocations)[0];
+        expect(binding).toMatchObject({ ActionID: executeAgent, ScopeRecordID: customer, Status: 'Active' });
+        expect(db.rows(params)).toMatchObject([
+            { EntityActionID: binding.ID, ActionParam: 'AgentID', Value: id },
+            { EntityActionID: binding.ID, ActionParam: 'Data', ValueType: 'Entity Object Data' },
+        ]);
+        const filter = db.rows(filters)[0];
+        expect(db.rows(filterLinks)).toMatchObject([{ EntityActionID: binding.ID, ActionFilterID: filter.ID }]);
+        await syncEvent(db, id, 'Active', "DidFieldChange('Total')");
+        expect(db.rows(filters)).toMatchObject([{ ID: filter.ID }]);
         const shared = structuredClone(db.rows(filters)[0]);
+        expect(shared.UserDescription).toBe("DidFieldChange('Total')");
+        expect(shared.Code).toBe(BuildChangeFilterCode('DidFieldChange("Total")'));
         const other = { ID: randomUUID(), EntityActionID: randomUUID(), ActionFilterID: shared.ID, Status: 'Active' };
         db.rows(filterLinks).push(other);
-        const changed = "DidFieldChange('Balance')";
-        const published = await publish(db, await db.save(first, draft => {
-            const event = Object.values(draft.TriggersByID)[0];
-            if (event.Type === 'EntityEvent') event.Filter = changed;
-        }));
+        await syncEvent(db, id, 'Paused', "DidFieldChange('Balance')");
         expect(db.rows(filters)).toContainEqual(shared);
         expect(db.rows(filterLinks)).toContainEqual(other);
         expect(db.rows(filters)).toHaveLength(2);
-        expect(Object.values(published.Draft.TriggersByID)).toMatchObject([{ Filter: changed }]);
+        expect(db.rows(params)).toHaveLength(2);
+        expect(db.rows(bindings)).toMatchObject([{ ID: binding.ID, Status: 'Disabled' }]);
+        expect(db.rows(invocations)).toMatchObject([{ ID: invocation.ID, Status: 'Active' }]);
+        await syncEvent(db, id, 'Active');
+        expect(db.rows(invocations)).toMatchObject([{ ID: invocation.ID, Status: 'Disabled' }]);
+        expect(db.elevatedEventAccess).toEqual([]);
+    });
+
+    it.each([false, true])('opens and rebases events with a warning (unsafe legacy filter: %s)', async unsafe => {
+        const db = storage();
+        const { AgentID } = await firstPublish(db);
+        db.unlink();
+        db.grantEventWrites();
+        await syncEvent(db, AgentID, 'Active', scopedTrigger.Filter);
+        const filter = db.rows(filters)[0];
+        if (unsafe) {
+            filter.UserDescription = 'ActionFilterContext.params.ContextUser';
+            filter.Code = BuildChangeFilterCode(filter.UserDescription);
+        }
+        const open = () => new WorkflowOpenDraftServerOperation().ExecuteServer({ AgentID }, db.context);
+        const opened = await open();
+        expect(opened.Success, opened.ErrorMessage).toBe(true);
+        const warning = expect.objectContaining({ Severity: 'warning', Message: expect.stringMatching(/EntityEvent.*Schedule.*On-Demand/i) });
+        expect(opened.Output.Diagnostics).toContainEqual(warning);
+        expect((await open()).Output.Diagnostics).toContainEqual(warning);
+        await expectBlockedEvent(db, opened.Output, unsafe);
+        db.rows(agents)[1].Description = 'Live change';
+        const drift = await new WorkflowPreparePublishServerOperation().ExecuteServer(opened.Output, db.context);
+        const rebase = new WorkflowRebaseDraftServerOperation();
+        expect((await rebase.ExecuteServer(drift.Output, db.context)).Output.Diagnostics).toContainEqual(warning);
+        const merged = await rebase.ExecuteServer({ ...drift.Output, Confirm: true }, db.context);
+        expect(merged.Success, merged.ErrorMessage).toBe(true);
+        expect(merged.Output.Diagnostics).toContainEqual(warning);
+        expect(Object.values(merged.Output.Rebased.Draft.TriggersByID)).toMatchObject([{ Type: 'EntityEvent', Filter: filter.UserDescription }]);
+        const replacement = await db.save(merged.Output.Rebased, draft => { draft.TriggersByID = {}; });
+        expect((await publish(db, replacement)).AgentID).toBe(AgentID);
+        expect(db.rows(bindings)[0].Status).toBe('Disabled');
+        expect(db.elevatedEventAccess).toEqual([]);
     });
 
     it('publishes inline instructions, reopens the receipt and edits the same prompt as a UI user', async () => {

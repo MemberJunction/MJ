@@ -261,6 +261,9 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.mount();
         this.ContextChanged.emit(this.Context);
     }
+    public get HasEventTrigger(): boolean {
+        return Object.values(this.Document?.TriggersByID ?? {}).some(trigger => trigger.Type === 'EntityEvent');
+    }
     public AddTrigger(cron:string, entity?:string, invocation?:string): void {
         if (!this.CanWrite || (!cron.trim() && !entity?.trim())) return;
         this.apply({Type:'set_trigger',TriggerID:'trigger_'+crypto.randomUUID(),Trigger: entity

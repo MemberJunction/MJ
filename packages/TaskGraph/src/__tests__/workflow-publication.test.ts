@@ -80,9 +80,8 @@ function harness() {
         },
         RunView: {
             value: async (p: RunViewParams, actor: UserInfo) => {
-                if (p.EntityName === 'MJ: Scheduled Jobs' || p.EntityName === 'MJ: Entity Action Params')
-                    expect(actor).toBe(systemWriter);
-                else expect(actor).toBe(user);
+                // With no owned jobs, all trigger discovery stays under the caller.
+                expect(actor).toBe(user);
                 const Results = p.EntityName === 'MJ: Scheduled Job Types' ? [{ ID: action }] : [];
                 return { Success: true, Results };
             },

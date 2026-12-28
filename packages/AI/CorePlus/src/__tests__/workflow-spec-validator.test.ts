@@ -7,7 +7,7 @@
  * never fire, which is the failure mode a user cannot debug from the UI.
  */
 import { describe, it, expect } from 'vitest';
-import { ValidateWorkflowSpec, FormatWorkflowValidationErrors } from '../task-graph/workflow-spec-validator';
+import { ValidateSafeTriggerFilter, ValidateWorkflowSpec, FormatWorkflowValidationErrors } from '../task-graph/workflow-spec-validator';
 import {
     ENTITY_INVOCATION_TYPES,
     IsAfterInvocationType,
@@ -313,6 +313,34 @@ describe('filter is honored, and checked while it can still be fixed', () => {
 
     it('accepts an expression over the raw before/after bags', () => {
         expect(ValidateWorkflowSpec(withFilter('NewValues.Amount > 100 && OldValues.Amount <= 100')).Valid).toBe(true);
+    });
+
+    it.each([
+        "DidFieldChange('Status') && (!DidFieldChangeToValue('Status', 'New') || NewValues.Amount > -1.25)",
+        'OldValues.Amount !== NewValues.Amount && NewValues.Owner == null',
+        "DidFieldChangeToValue('Active', true) || DidFieldChangeToValue('Count', 3)",
+        "DidFieldChangeToValue('Name', 'O\\'Brien')",
+        'NewValues.Status === "A \\"quoted\\" value"',
+        'false',
+    ])('accepts a restricted change predicate and can read its generated form again (%s)', filter => {
+        const result = ValidateSafeTriggerFilter(filter);
+        expect(result.Valid).toBe(true);
+        if (result.Valid) expect(ValidateSafeTriggerFilter(result.Expression)).toEqual(result);
+    });
+
+    it.each([
+        'window', 'global', 'Function("return 1")', 'eval("true")', 'import("x")', 'require("x")',
+        'NewValues.constructor === null', 'OldValues.__proto__ === null', 'NewValues.prototype === null',
+        'NewValues.process === 1', 'NewValues.ActionFilterContext === true', 'NewValues.Amount = 1',
+        'NewValues.Amount++', 'NewValues.Amount.toString()', 'OldValues.Status.length > 0',
+        'NewValues[key] === 1', 'NewValues["constructor"] === null', 'NewValues.constr\\u0075ctor === null',
+        "DidFieldChange('__proto__')", 'DidFieldChange(NewValues.Status)', 'DidFieldChange()', 'DidFieldChange("a", 1)',
+        'DidFieldChangeToValue("a")', 'DidFieldChangeToValue("a", getValue())', 'DidFieldChange?.("a")',
+        'DidFieldChange("Status")()', 'other("Status")', 'true, false', 'true; false', 'true // ignored',
+        'true /* comment */', 'true ? true : false', 'true + 1', 'true ?? false', '/abc/', '`template`', '[]', '{}',
+        'NewValues.', 'NewValues.Status ==', 'DidFieldChange(', 'true &&', '()',
+    ])('rejects syntax outside the trigger grammar (%s)', filter => {
+        expect(codes(withFilter(filter))).toContain('InvalidFilter');
     });
 
     it('REJECTS an expression that does not parse', () => {

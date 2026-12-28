@@ -3,6 +3,7 @@ import { BaseRemotableOperation, type IMetadataProvider, type UserInfo } from '@
 import { AgentSpecSync, ComputeAgentSpecDiff, DiagnoseAgentSpec, FLOW_AGENT_TYPE_ID } from '@memberjunction/ai-agent-manager';
 import {
     CompileWorkflowSpec,
+    ValidateSafeTriggerFilter,
     ValidateWorkflowSpec,
     WorkflowDraftToAgentSpec,
     type MaterializedWorkflow,
@@ -26,7 +27,7 @@ import {
 import { RebaseWorkflowDraft } from './workflow-rebase';
 import { WorkflowSpecSync } from '../WorkflowSpecSync';
 import { WorkflowDraftStore, type StoredWorkflowDraft } from './workflow-draft-store';
-import type { WorkflowState, WorkflowCatalog } from './workflow-live-state';
+import { WorkflowEventTriggerDiagnostics, type WorkflowState, type WorkflowCatalog } from './workflow-live-state';
 
 type Review = {
     approval: WorkflowPreparePublishOutput;
@@ -71,7 +72,7 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
             const link = await store.Link('RecordID', agent.ID);
             const existing = link && await store.Read(link.ArtifactID, 'Edit');
             const live = await store.Live(agent.ID);
-            const warnings = await current.LiveBindingDiagnostics(live.Spec);
+            const warnings = await current.LiveBindingDiagnostics(live, existing?.Draft);
             if (existing) return { ...existing, ...warnings };
             const version = await store.Create(live.Draft);
             await store.Pin(agent.ID, version);
@@ -119,6 +120,18 @@ function compile(result: MaterializedWorkflow, catalog: WorkflowCatalog): Workfl
     return workflow;
 }
 
+function triggerFilterIssues(draft: WorkflowDraftDocument): WorkflowValidationIssue[] {
+    const issues: WorkflowValidationIssue[] = [];
+    for (const [Key, trigger] of Object.entries(draft.TriggersByID)) {
+        if (trigger.Type !== 'EntityEvent') continue;
+        const filter = ValidateSafeTriggerFilter(trigger.Filter);
+        if (filter.Valid === false) {
+            issues.push({ Severity: 'error', Code: 'InvalidFilter', Message: filter.Message, Key });
+        }
+    }
+    return issues;
+}
+
 async function review(store: WorkflowDraftStore, artifactID: string): Promise<Review> {
     const candidate = await store.Read(artifactID, 'Publish');
     const catalog = await store.Catalog();
@@ -138,7 +151,7 @@ async function review(store: WorkflowDraftStore, artifactID: string): Promise<Re
         LiveFingerprint: live?.Fingerprint ?? null,
         Diff: ComputeWorkflowDraftDiff(live?.Draft ?? CreateWorkflowDraft(), candidate.Draft),
         Drift: [],
-        Diagnostics: ValidateWorkflowDraftStructure(candidate.Draft),
+        Diagnostics: [...ValidateWorkflowDraftStructure(candidate.Draft), ...triggerFilterIssues(candidate.Draft)],
         CanPublish: false,
     };
     if (live && baseline?.Base?.LiveFingerprint !== live.Fingerprint) {
@@ -157,7 +170,11 @@ async function review(store: WorkflowDraftStore, artifactID: string): Promise<Re
         });
     }
     const result: Review = { approval, candidate, catalog, link };
-    if (!approval.Diagnostics.some((i) => i.Severity === 'error')) await validate(result, live);
+    if (!approval.Diagnostics.some(i => i.Severity === 'error')) await validate(result, live);
+    // Prepare and locked Publish both re-read the candidate. Report the event restriction
+    // alongside scope/permission errors, even when a stale or unsafe draft could not compile.
+    approval.Diagnostics.push(...WorkflowEventTriggerDiagnostics('error', candidate.Draft));
+    approval.CanPublish = !!result.workflow && !approval.Diagnostics.some(i => i.Severity === 'error');
     return result;
 }
 
@@ -182,7 +199,6 @@ async function validate(reviewed: Review, live?: WorkflowState): Promise<void> {
         await catalog.AuthorizeBindings(result.Spec);
         await catalog.AuthorizeTriggers(result.Triggers);
         reviewed.workflow = compile(result, catalog);
-        approval.CanPublish = !approval.Diagnostics.some((i) => i.Severity === 'error');
     } catch (error) {
         const issue: WorkflowValidationIssue = {
             Severity: 'error',
@@ -255,7 +271,7 @@ export class WorkflowRebaseDraftServerOperation extends BaseRemotableOperation<W
                 throw new Error('The draft or live workflow changed. Review again before rebasing.');
             }
             const { Draft, Conflicts } = RebaseWorkflowDraft(baseline.Draft, candidate.Draft, live.Draft, Resolution);
-            const warnings = await catalog.LiveBindingDiagnostics(live.Spec);
+            const warnings = await catalog.LiveBindingDiagnostics(live, Draft);
             if (input.Confirm !== true || (Conflicts.length && !Resolution)) return { Conflicts, ...warnings };
 
             const head = await store.Version(ArtifactID);

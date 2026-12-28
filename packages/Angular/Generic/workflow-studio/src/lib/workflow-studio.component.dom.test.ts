@@ -38,7 +38,7 @@ function setup() {
 }
 
 describe('Workflow Studio', () => {
-    it('shows a neutral entity example when editing event triggers', async () => {
+    it('labels record changes as preview-only before adding one and with the editor closed', async () => {
         const { fixture, component, root, click } = setup();
         await vi.waitFor(() => expect(component.Busy).toBe(''));
         await fixture.whenStable();
@@ -46,6 +46,20 @@ describe('Workflow Studio', () => {
         fixture.detectChanges();
         const entityLabel = Array.from(root.querySelectorAll('label')).find(label => label.textContent.trim() === 'Entity');
         expect(entityLabel?.querySelector('input')?.placeholder).toBe('Grant Proposals');
+        expect(root.textContent).toMatch(/event triggers are preview only/i);
+        const entity = entityLabel!.querySelector('input')!;
+        entity.value = 'Grant Proposals';
+        click('Add event');
+        click('Triggers');
+        fixture.detectChanges();
+        expect(root.textContent).toMatch(/event triggers are preview only/i);
+        expect(root.textContent).toMatch(/schedule.*on-demand.*publish/i);
+        click('Triggers');
+        fixture.detectChanges();
+        click('Remove');
+        click('Triggers');
+        fixture.detectChanges();
+        expect(root.textContent).not.toMatch(/event triggers are preview only/i);
     });
 
     it('mounts both DOM widgets, updates a step and switches modes', async () => {
