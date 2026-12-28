@@ -4756,6 +4756,25 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
+     * Captures this entity's IS-A chain pre-save state so a server subclass that wraps
+     * `super.Save()` inside an enclosing transaction can restore `IsSaved`, `Dirty`, and field
+     * baselines if a subsequent in-transaction operation rolls back.
+     */
+    protected CaptureSaveRollbackSnapshot(): RecordSnapshot[] {
+        return BaseEntity.captureChains([this]);
+    }
+
+    /**
+     * Restores the pre-save state captured by {@link CaptureSaveRollbackSnapshot} after a
+     * rolled-back enclosing transaction so retries on the same entity perform a fresh write.
+     */
+    protected RestoreSaveRollbackSnapshot(snapshots: RecordSnapshot[] | null | undefined): void {
+        if (snapshots && snapshots.length > 0) {
+            BaseEntity.restoreChains(snapshots);
+        }
+    }
+
+    /**
      * Puts back, after a rollback, what the unit of work changed in memory. See {@link restoreSnapshot}.
      */
     private static restoreChains(snapshots: RecordSnapshot[]): void {
@@ -7141,8 +7160,20 @@ export abstract class BaseEntity<T = unknown> {
                                 });
                             }
                             // we are part of a transaction group, so we return true and subscribe to the transaction groups' events and do the finalization work then
-                            this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
-                                const transItem = success && results ? results.find(r => r.Transaction.BaseEntity === this) : undefined;
+                            const latestQueuedSaveItem = this.TransactionGroup
+                                .GetPendingItemsForEntity(this)
+                                .filter((t) => t.OperationType !== 'Delete')
+                                .at(-1);
+                            const saveNotifSub = this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
+                                if (success) {
+                                    // Unsubscribe only upon terminal commit so Submit(true) retries still finalize (R10-H5).
+                                    saveNotifSub.unsubscribe();
+                                }
+                                const transItem = success && results
+                                    ? (latestQueuedSaveItem
+                                          ? results.find(r => r.Transaction === latestQueuedSaveItem)
+                                          : results.find(r => r.Transaction.BaseEntity === this))
+                                    : undefined;
                                 if (transItem) {
                                     const finalized = finalizedInAfterSaveHook || this.finalizeSave(transItem.Result, saveSubType, _options); // we get the resulting data from the transaction result, not data above as that will be blank when in a TG
                                     if (finalized && !_options.ReplayOnly && !_options.IsParentEntitySave) {
@@ -7178,6 +7209,10 @@ export abstract class BaseEntity<T = unknown> {
                                     }
                                 }
                             });
+                            if (latestQueuedSaveItem) {
+                                // Unsubscribe immediately if this queued Save is later cancelled/coalesced (R9-M1, R9-M2).
+                                latestQueuedSaveItem.AddCancelHook(() => saveNotifSub.unsubscribe());
+                            }
                             return true;
                         }
                     }
@@ -10614,9 +10649,26 @@ export abstract class BaseEntity<T = unknown> {
                         }
                     }
                     else {
+                        // part of a transaction, wait for the transaction to submit successfully and then
+                        // raise the event
                         const enclosingUnit = unit;
-                        this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
+                        const latestQueuedDeleteItem = this.TransactionGroup
+                            .GetPendingItemsForEntity(this)
+                            .filter((t) => t.OperationType === 'Delete')
+                            .at(-1);
+                        const deleteNotifSub = this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
                             if (success) {
+                                // Unsubscribe only upon terminal commit so Submit(true) retries still finalize (R10-H5).
+                                deleteNotifSub.unsubscribe();
+                                // Only finalize if this entity's Delete actually executed (not cancelled/pruned — R9-M1).
+                                if (results) {
+                                    const matchedDelete = latestQueuedDeleteItem
+                                        ? results.some((r) => r.Transaction === latestQueuedDeleteItem)
+                                        : results.some((r) => r.Transaction.BaseEntity === this && r.Transaction.OperationType === 'Delete');
+                                    if (!matchedDelete) {
+                                        return;
+                                    }
+                                }
                                 if (enclosingUnit) {
                                     enclosingUnit.DeferredDeleteEvents.push({ record: this, oldValues: oldVals });
                                     enclosingUnit.DeletedRecords.push(this);
@@ -10646,6 +10698,10 @@ export abstract class BaseEntity<T = unknown> {
                                 }
                             }
                         });
+                        if (latestQueuedDeleteItem) {
+                            // Unsubscribe immediately if this queued Delete is later cancelled/pruned (R9-M1).
+                            latestQueuedDeleteItem.AddCancelHook(() => deleteNotifSub.unsubscribe());
+                        }
                     }
                     return true;
                 }

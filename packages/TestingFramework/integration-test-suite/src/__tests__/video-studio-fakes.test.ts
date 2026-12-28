@@ -8,6 +8,8 @@ import { MJGlobal } from '@memberjunction/global';
 import { FileStorageBase, FileStorageEngine } from '@memberjunction/storage';
 import { IntegrationCheckRegistry, ResolveNoTeardown } from '@memberjunction/testing-integration';
 import {
+    DeleteTrackedFixtureFiles,
+    MemoryFileStorageDriver,
     RegisterFakeAPIKeys,
     RegisterFakeImageGenerator,
     RegisterFakeVideoGenerator,
@@ -530,6 +532,92 @@ describe('video-studio-fakes', () => {
             await lifecycle!.Teardown!(ctx);
             expect(activeAccounts.size).toBe(0);
             expect(deleteOrder).toEqual(['account', 'provider']);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('DeleteTrackedFixtureFiles deletes dependent MJ: File Entity Record Links before MJ: Files across tracked IDs and fixture provider rows', async () => {
+        const deleteOrder: string[] = [];
+        const trackedFileId = '00000000-0000-0000-0000-000000000701';
+        const providerOnlyFileId = '00000000-0000-0000-0000-000000000702';
+        const fixtureProviderId = '00000000-0000-0000-0000-000000000799';
+
+        const linkFilterSeen: string[] = [];
+        const fileDeleteFilterSeen: string[] = [];
+
+        const makeRunViewResult = <T>(results: T[]): Awaited<ReturnType<RunView['RunView']>> => ({
+            Success: true,
+            Results: results,
+            UserViewRunID: '',
+            RowCount: results.length,
+            TotalRowCount: results.length,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        });
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Files' && params.ResultType === 'simple') {
+                return makeRunViewResult([{ ID: trackedFileId }, { ID: providerOnlyFileId }]);
+            }
+            if (params.EntityName === 'MJ: File Entity Record Links') {
+                linkFilterSeen.push(params.ExtraFilter ?? '');
+                return makeRunViewResult([
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('link:1');
+                            return true;
+                        }),
+                    },
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('link:2');
+                            return true;
+                        }),
+                    },
+                ]);
+            }
+            if (params.EntityName === 'MJ: Files' && params.ResultType === 'entity_object') {
+                fileDeleteFilterSeen.push(params.ExtraFilter ?? '');
+                return makeRunViewResult([
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('file:1');
+                            return true;
+                        }),
+                    },
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('file:2');
+                            return true;
+                        }),
+                    },
+                ]);
+            }
+            return makeRunViewResult([]);
+        });
+
+        const ctx = {
+            User: { ID: '00000000-0000-0000-0000-000000000999' },
+            Provider: {},
+        } as Parameters<typeof DeleteTrackedFixtureFiles>[0];
+
+        const providerStub = {
+            ID: fixtureProviderId,
+        } as NonNullable<Parameters<typeof DeleteTrackedFixtureFiles>[2]>['Provider'];
+
+        try {
+            await DeleteTrackedFixtureFiles(ctx, [trackedFileId, trackedFileId.toUpperCase()], {
+                Driver: new MemoryFileStorageDriver(),
+                Provider: providerStub,
+            });
+
+            expect(deleteOrder).toEqual(['link:1', 'link:2', 'file:1', 'file:2']);
+            expect(linkFilterSeen).toHaveLength(1);
+            expect(linkFilterSeen[0].toLowerCase()).toContain(trackedFileId);
+            expect(linkFilterSeen[0].toLowerCase()).toContain(providerOnlyFileId);
+            expect(fileDeleteFilterSeen).toHaveLength(1);
+            expect(fileDeleteFilterSeen[0]).toContain(`ProviderID='${fixtureProviderId}'`);
         } finally {
             vi.restoreAllMocks();
         }
