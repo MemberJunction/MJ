@@ -19,8 +19,13 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { type EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError } from '@memberjunction/core';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import {
+    IsEngineBoundToProvider,
+    ResolveProviderScopedEffectiveAgentProperties,
+} from '../learning/CanonLearningPromptUtils';
+import type { ProviderScopedEffectiveAgentProperties } from '../learning/CanonProviderModelBinding';
 import {
     CODE_ONLY_HELPER_SEAMS,
     type AgentHelperPluginConfig,
@@ -198,12 +203,28 @@ export class AgentHelperCache {
  */
 export function SafeResolveEffectiveAgentProperties(
     agent: MJAIAgentEntityExtended | null | undefined,
-    failClosedOnUnexpectedError: boolean = false
-): EffectiveAgentProperties | null {
+    failClosedOnUnexpectedError?: boolean,
+): EffectiveAgentProperties | null;
+export function SafeResolveEffectiveAgentProperties(
+    agent: MJAIAgentEntityExtended | null | undefined,
+    failClosedOnUnexpectedError: boolean,
+    provider: IMetadataProvider | undefined,
+    contextUser?: UserInfo,
+): ProviderScopedEffectiveAgentProperties | null;
+export function SafeResolveEffectiveAgentProperties(
+    agent: MJAIAgentEntityExtended | null | undefined,
+    failClosedOnUnexpectedError: boolean = false,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): EffectiveAgentProperties | ProviderScopedEffectiveAgentProperties | null {
     if (!agent) {
         return null;
     }
     try {
+        // Astra R9-M2 / R10-H5: Never inherit defaults from global AIEngine.Instance when executing on a different provider.
+        if (provider && !IsEngineBoundToProvider(AIEngine.Instance, provider)) {
+            return ResolveProviderScopedEffectiveAgentProperties(agent, provider, contextUser);
+        }
         if (typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function') {
             return AIEngine.Instance.ResolveEffectiveAgentProperties(agent);
         }
@@ -228,9 +249,11 @@ export function SafeResolveEffectiveAgentProperties(
  */
 export function ResolveAgentHelperPluginsForRun(
     agent: MJAIAgentEntityExtended | null | undefined,
-    runtimePlugins?: ReadonlyArray<AgentHelperPluginConfig | AgentHelperPluginEntry>
+    runtimePlugins?: ReadonlyArray<AgentHelperPluginConfig | AgentHelperPluginEntry>,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
 ): Array<AgentHelperPluginConfig | AgentHelperPluginEntry> {
-    const effective = SafeResolveEffectiveAgentProperties(agent);
+    const effective = SafeResolveEffectiveAgentProperties(agent, false, provider, contextUser);
     const cascaded = effective?.HelperPlugins ?? [];
     const metadataPlugins: AgentHelperPluginEntry[] =
         cascaded.length > 0
@@ -253,6 +276,10 @@ export interface AgentMemoryEligibilityOptions {
      * while retaining shared base and org-derived agents that inherit effective memory settings (M7 / R2-M6).
      */
     readonly ExcludePersonalInstances?: boolean;
+    /** Executing provider used to evaluate provider-scoped inheritance and defaults (Astra R9-M2). */
+    readonly Provider?: IMetadataProvider;
+    /** Calling principal for principal-scoped secondary provider catalog lookup (Astra R10-H5). */
+    readonly ContextUser?: UserInfo;
 }
 
 const SYSTEM_LEARNING_AGENT_NAMES = new Set<string>([
@@ -284,7 +311,7 @@ export function IsAgentMemoryEligible(
     if (options?.ExcludePersonalInstances && Boolean(agent.BaseAgentID) && agent.InstantiationMode === 'None') {
         return false;
     }
-    const effective = SafeResolveEffectiveAgentProperties(agent);
+    const effective = SafeResolveEffectiveAgentProperties(agent, false, options?.Provider, options?.ContextUser);
     const notesEnabled = effective?.InjectNotes ?? Boolean(agent.InjectNotes);
     const examplesEnabled = effective?.InjectExamples ?? Boolean(agent.InjectExamples);
     return notesEnabled || examplesEnabled;

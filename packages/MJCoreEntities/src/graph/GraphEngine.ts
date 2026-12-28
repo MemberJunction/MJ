@@ -2,6 +2,7 @@ import {
     AuthorizationInfo,
     BaseEngine,
     BaseEnginePropertyConfig,
+    BaseEntity,
     BaseEntityEvent,
     CompositeKey,
     EmitConsolidatedVisibilityAuditEvent,
@@ -14,6 +15,7 @@ import {
     LogError,
     LogStatus,
     PermissionAction,
+    type QueryInfo,
     ResolveVisibility,
     RunView,
     RunViewParams,
@@ -30,8 +32,13 @@ import {
     ResolveStaleMemberPolicy,
     type BaseCanonMemberAdapter,
     type CanonMemberEvaluation,
+    type CanonMemberEvaluationContext,
+    type CanonMemberFieldBag,
+    type CanonMemberFieldValue,
+    type CanonMemberRecord,
     type StaleMemberPolicy,
 } from './canon-members/BaseCanonMemberAdapter';
+import type { QueryDefinitionRows } from '../custom/approvals';
 import { CanonFingerprintRecording } from './canon-members/CanonFingerprintRecording';
 import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
@@ -625,6 +632,16 @@ type MetadataNodeKindName = 'MJ: Entities' | 'MJ: Entity Fields' | 'MJ: Entity A
  * entity permissions and row-level security apply), and cached stored edges are used only for a
  * principal who could read every one of them anyway.
  */
+/** Provider-scoped graph metadata collections isolated per database connection (Astra R13-H6). */
+export interface ProviderGraphMetadataBundle {
+    readonly Graphs: MJGraphEntity[];
+    readonly GraphTypes: MJGraphTypeEntity[];
+    readonly EdgeTypes: MJGraphEdgeTypeEntity[];
+    readonly EdgeTypeEndpoints: MJGraphEdgeTypeEndpointEntity[];
+    readonly AuthorityTiers: MJGraphAuthorityTierEntity[];
+    readonly EdgeProviders: MJGraphEdgeProviderEntity[];
+}
+
 export class GraphEngine extends BaseEngine<GraphEngine> {
     public static get Instance(): GraphEngine {
         return super.getInstance<GraphEngine>();
@@ -645,6 +662,29 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private preloadedConcepts = new UUIDMap<MJGraphConceptEntity[]>();
     /** In-flight per-graph concept reads so concurrent requests share one read per graph. */
     private conceptLoadReads = new UUIDMap<Promise<MJGraphConceptEntity[]>>();
+    /** Provider-isolated secondary concept caches (Astra R11-H4 / R13-M4: never alias across distinct DBs or survive eviction). */
+    private secondaryPreloadedConceptsByConn = new Map<string, UUIDMap<MJGraphConceptEntity[]>>();
+    private secondaryPreloadedConceptsByRef = new WeakMap<
+        IMetadataProvider,
+        UUIDMap<{ readonly Rows: MJGraphConceptEntity[]; readonly GlobalGen: number; readonly GraphGen: number }>
+    >();
+    private secondaryConceptLoadReadsByConn = new Map<string, UUIDMap<Promise<MJGraphConceptEntity[]>>>();
+    private secondaryConceptLoadReadsByRef = new WeakMap<
+        IMetadataProvider,
+        UUIDMap<{ readonly Read: Promise<MJGraphConceptEntity[]>; readonly GlobalGen: number; readonly GraphGen: number }>
+    >();
+    /** Generation counters invalidating WeakMap-held reference-keyed secondary caches (Astra R13-M4). */
+    private globalConceptInvalidationVersion = 0;
+    private perGraphConceptInvalidationVersion = new UUIDMap<number>();
+    /** Provider-isolated graph metadata bundles (Graphs, GraphTypes, EdgeTypes, EdgeTypeEndpoints, AuthorityTiers — Astra R13-H6). */
+    private secondaryGraphMetadataByConn = new Map<string, { readonly Gen: number; readonly Bundle: ProviderGraphMetadataBundle }>();
+    private secondaryGraphMetadataByRef = new WeakMap<
+        IMetadataProvider,
+        { readonly Gen: number; readonly Bundle: ProviderGraphMetadataBundle }
+    >();
+    private secondaryGraphMetadataInFlightByConn = new Map<string, { readonly Gen: number; readonly Promise: Promise<ProviderGraphMetadataBundle> }>();
+    private secondaryGraphMetadataInFlightByRef = new WeakMap<IMetadataProvider, { readonly Gen: number; readonly Promise: Promise<ProviderGraphMetadataBundle> }>();
+    private secondaryGraphMetadataGeneration = 0;
     /** Bumped on every concept invalidation so an in-flight read started before a change is not cached. */
     private conceptLoadGeneration = 0;
     /** Cached flattened view of `Concepts`, rebuilt lazily only when loaded graphs change. */
@@ -1047,6 +1087,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             this.invalidateActiveCanonGraphCache();
             this.InvalidateComponentReadIndex();
             this.InvalidateFlowAgentTypeCache();
+            // Opus R14-L5: Forced refresh must also drop cached secondary-provider graph metadata.
+            this.secondaryGraphMetadataGeneration++;
+            this.secondaryGraphMetadataByConn.clear();
+            this.secondaryGraphMetadataInFlightByConn.clear();
             this.conceptsByIdCache = null;
             this.flattenedConceptsCache = null;
             this.conceptsCacheVersion++;
@@ -1072,38 +1116,391 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     protected override async HandleIndividualBaseEntityEvent(event: BaseEntityEvent): Promise<boolean> {
         const entityName = (event.baseEntity?.EntityInfo?.Name ?? event.entityName ?? '').trim().toLowerCase();
         const changed = event.type === 'save' || event.type === 'delete' || event.type === 'remote-invalidate';
-        if (changed && entityName === GRAPH_EDGES_ENTITY.toLowerCase()) {
-            const edge = event.baseEntity instanceof MJGraphEdgeEntity ? event.baseEntity : null;
-            this.invalidatePreloadedEdges(edge ? (graph) => UUIDsEqual(graph, edge.GraphID) || this.preloadHoldsEdge(graph, edge.ID) : null);
-        } else if (changed && entityName === GRAPHS_ENTITY.toLowerCase()) {
-            const graphRow = event.baseEntity instanceof MJGraphEntity ? event.baseEntity : null;
-            this.invalidatePreloadedConcepts(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
-            this.invalidatePreloadedEdges(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
-            this.invalidateActiveCanonGraphCache();
-        } else if (changed && entityName === GRAPH_TYPES_ENTITY.toLowerCase()) {
-            this.invalidateActiveCanonGraphCache();
-        } else if (changed && entityName === COMPONENTS_ENTITY.toLowerCase()) {
-            this.InvalidateComponentReadIndex();
-        } else if (changed && entityName === AGENT_TYPES_ENTITY.toLowerCase()) {
-            this.InvalidateFlowAgentTypeCache();
-        }
+        const runPreSuperInvalidation = (): void => {
+            if (changed && entityName === GRAPH_EDGES_ENTITY.toLowerCase()) {
+                const edge = event.baseEntity instanceof MJGraphEdgeEntity ? event.baseEntity : null;
+                this.invalidatePreloadedEdges(edge ? (graph) => UUIDsEqual(graph, edge.GraphID) || this.preloadHoldsEdge(graph, edge.ID) : null);
+            } else if (changed && entityName === GRAPHS_ENTITY.toLowerCase()) {
+                const graphRow = event.baseEntity instanceof MJGraphEntity ? event.baseEntity : null;
+                this.invalidatePreloadedConcepts(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null, graphRow?.ID);
+                this.invalidatePreloadedEdges(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
+                this.invalidateSecondaryGraphMetadata();
+                this.invalidateActiveCanonGraphCache();
+            } else if (
+                changed &&
+                (entityName === GRAPH_TYPES_ENTITY.toLowerCase() ||
+                    entityName === 'mj: graph edge types' ||
+                    entityName === 'mj: graph edge type endpoints' ||
+                    entityName === 'mj: graph edge providers' ||
+                    entityName === 'mj: graph authority tiers')
+            ) {
+                this.invalidateSecondaryGraphMetadata();
+                this.invalidateActiveCanonGraphCache();
+            } else if (changed && entityName === COMPONENTS_ENTITY.toLowerCase()) {
+                this.InvalidateComponentReadIndex();
+            } else if (changed && entityName === AGENT_TYPES_ENTITY.toLowerCase()) {
+                this.InvalidateFlowAgentTypeCache();
+            }
+        };
+        const runPostConceptInvalidation = (): void => {
+            if (changed && entityName === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
+                // Finding 312 & D38: invalidate ONLY the affected graph's lazy concept cache (or all on
+                // remote-invalidate/unknown graph) AFTER super finishes so concurrent readers never cache stale rows.
+                const conceptRow = event.baseEntity instanceof MJGraphConceptEntity ? event.baseEntity : null;
+                this.invalidatePreloadedConcepts(
+                    conceptRow?.GraphID ? (gid) => UUIDsEqual(gid, conceptRow.GraphID) : null,
+                    conceptRow?.GraphID ?? undefined,
+                );
+                this.conceptsByIdCache = null;
+                this.flattenedConceptsCache = null;
+                this.conceptsCacheVersion++;
+            }
+        };
+        // Opus R15-M7: Capture open-transaction post-commit hook synchronously before awaiting super so
+        // readers racing between Save() and COMMIT can never pin pre-commit rows in graph caches.
+        const eventProvider = event.baseEntity?.ProviderToUse as
+            | {
+                  readonly TransactionDepth?: number;
+                  CapturePostCommitToken?: () => unknown;
+                  RunAfterCommit?: (task: () => void, description?: string, token?: unknown) => void;
+              }
+            | undefined;
+        const inTx = Boolean(changed && eventProvider && (eventProvider.TransactionDepth ?? 0) > 0 && typeof eventProvider.RunAfterCommit === 'function');
+        const postCommitToken = inTx ? eventProvider?.CapturePostCommitToken?.() : undefined;
+        runPreSuperInvalidation();
         const handled = await super.HandleIndividualBaseEntityEvent(event);
-        if (changed && entityName === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
-            // Finding 312 & D38: invalidate ONLY the affected graph's lazy concept cache (or all on
-            // remote-invalidate/unknown graph) AFTER super finishes so concurrent readers never cache stale rows.
-            const conceptRow = event.baseEntity instanceof MJGraphConceptEntity ? event.baseEntity : null;
-            this.invalidatePreloadedConcepts(conceptRow?.GraphID ? (gid) => UUIDsEqual(gid, conceptRow.GraphID) : null);
-            this.conceptsByIdCache = null;
-            this.flattenedConceptsCache = null;
-            this.conceptsCacheVersion++;
+        runPostConceptInvalidation();
+        if (inTx && eventProvider?.RunAfterCommit) {
+            eventProvider.RunAfterCommit(
+                () => {
+                    runPreSuperInvalidation();
+                    runPostConceptInvalidation();
+                },
+                `GraphEngine post-commit invalidation for ${entityName}`,
+                postCommitToken,
+            );
         }
         return handled;
     }
 
+    /** True when `provider` targets a different database connection than this engine singleton (Opus R15-H7). */
+    public IsSecondaryGraphProvider(provider?: IMetadataProvider): boolean {
+        return !this.isPrimaryConceptProvider(provider);
+    }
+
+    /**
+     * Opus R16-M5: Resolves a `MJ: Queries` record and its SQL/parameter rows strictly from a
+     * secondary database provider so approval-fingerprint checks evaluate the target database's
+     * real `ApprovedFingerprint`, `SQL`, `MJ: Query SQLs`, and `MJ: Query Parameters` (never
+     * leaking primary `QueryEngine.Instance` AND never synthesizing a null `ApprovedFingerprint`
+     * key that would falsely mark an edited query `Approved`). When `MJ: Queries` cannot be loaded
+     * and the in-memory `QueryInfo` does not carry `'ApprovedFingerprint'`, the key is omitted so
+     * `QueryCanonMemberAdapter` fails closed as `'Stale'`.
+     */
+    public async LoadSecondaryQueryEvaluationInput(
+        query: QueryInfo | BaseEntity,
+        provider: GraphDataProvider,
+        user: UserInfo,
+        requiredFields?: readonly string[],
+    ): Promise<{ readonly Record: CanonMemberRecord; readonly QueryRows: QueryDefinitionRows }> {
+        const providerParams = (provider.QueryParameters ?? [])
+            .filter((p) => UUIDsEqual(p.QueryID, (query as { ID: string }).ID))
+            .map((p) => ({
+                Name: p.Name,
+                Type: p.Type,
+                IsRequired: p.IsRequired,
+                ValidationFilters: p.ValidationFilters,
+                IsServerSet: Boolean(p.IsServerSet),
+            }));
+        if (query instanceof BaseEntity) {
+            return {
+                Record: query,
+                QueryRows: { SQLs: [], Parameters: providerParams },
+            };
+        }
+        const queryId = query.ID;
+        const escapedId = EscapeSQLString(queryId);
+        let loadedRow: Record<string, CanonMemberFieldValue> | null = null;
+        let loadedSqls: Array<{ SQLDialectID: string; SQL: string }> = [];
+        let loadedParams = providerParams;
+        const hasQueriesMeta = Boolean(provider.EntityByName?.('MJ: Queries'));
+        if (hasQueriesMeta) {
+            try {
+                const rv = RunView.FromMetadataProvider(provider);
+                const fields = requiredFields && requiredFields.length > 0
+                    ? [...requiredFields]
+                    : ['ID', 'Name', 'Status', 'ApprovedFingerprint', 'ApprovedAt', 'ApprovedByUserID', 'SQL', 'UsesTemplate', 'ExternalDataSourceID'];
+                const queryPromise = rv.RunView<Record<string, CanonMemberFieldValue>>(
+                    {
+                        EntityName: 'MJ: Queries',
+                        Fields: fields,
+                        ExtraFilter: `[ID] = '${escapedId}'`,
+                        MaxRows: 1,
+                        SkipTotalRowCount: true,
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                const sqlPromise = provider.EntityByName?.('MJ: Query SQLs')
+                    ? rv.RunView<{ SQLDialectID: string; SQL: string }>(
+                          {
+                              EntityName: 'MJ: Query SQLs',
+                              Fields: ['SQLDialectID', 'SQL'],
+                              ExtraFilter: `[QueryID] = '${escapedId}'`,
+                              IgnoreMaxRows: true,
+                              SkipTotalRowCount: true,
+                              ResultType: 'simple',
+                          },
+                          user,
+                      )
+                    : Promise.resolve(null);
+                const paramPromise = provider.EntityByName?.('MJ: Query Parameters')
+                    ? rv.RunView<{ Name: string; Type: string; IsRequired: boolean; ValidationFilters: string | null; IsServerSet: boolean }>(
+                          {
+                              EntityName: 'MJ: Query Parameters',
+                              Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'],
+                              ExtraFilter: `[QueryID] = '${escapedId}'`,
+                              IgnoreMaxRows: true,
+                              SkipTotalRowCount: true,
+                              ResultType: 'simple',
+                          },
+                          user,
+                      )
+                    : Promise.resolve(null);
+                const [qRes, sqlRes, paramRes] = await Promise.all([queryPromise, sqlPromise, paramPromise]);
+                if (qRes?.Success && Array.isArray(qRes.Results) && qRes.Results.length > 0) {
+                    loadedRow = qRes.Results[0];
+                }
+                if (sqlRes?.Success && Array.isArray(sqlRes.Results)) {
+                    loadedSqls = sqlRes.Results.map((s) => ({
+                        SQLDialectID: s.SQLDialectID,
+                        SQL: s.SQL,
+                    }));
+                }
+                if (paramRes?.Success && Array.isArray(paramRes.Results) && paramRes.Results.length > 0) {
+                    loadedParams = paramRes.Results.map((p) => ({
+                        Name: p.Name,
+                        Type: p.Type,
+                        IsRequired: Boolean(p.IsRequired),
+                        ValidationFilters: p.ValidationFilters ?? null,
+                        IsServerSet: Boolean(p.IsServerSet),
+                    }));
+                }
+            } catch {
+                // Mock or non-SQL provider without RunView support falls through to fail-closed QueryInfo bag below.
+            }
+        }
+        if (loadedRow) {
+            return {
+                Record: loadedRow as CanonMemberFieldBag,
+                QueryRows: { SQLs: loadedSqls, Parameters: loadedParams },
+            };
+        }
+        // Fail-closed stopgap when MJ: Queries row could not be loaded: include ApprovedFingerprint
+        // ONLY if the QueryInfo object itself carries that key; omitting the key makes
+        // QueryCanonMemberAdapter treat an Approved query as 'Stale' instead of falsely 'Approved'.
+        const rawQuery = query as QueryInfo & {
+            ApprovedFingerprint?: string | null;
+            ApprovedAt?: Date | null;
+            ApprovedByUserID?: string | null;
+            ExternalDataSourceID?: string | null;
+        };
+        const recordBag: Record<string, CanonMemberFieldValue> = {
+            ID: query.ID,
+            Name: query.Name,
+            Status: query.Status,
+            SQL: query.SQL,
+            UsesTemplate: query.UsesTemplate,
+            ApprovedAt: rawQuery.ApprovedAt ?? null,
+            ApprovedByUserID: rawQuery.ApprovedByUserID ?? null,
+            ExternalDataSourceID: rawQuery.ExternalDataSourceID ?? null,
+        };
+        if ('ApprovedFingerprint' in rawQuery) {
+            recordBag['ApprovedFingerprint'] = rawQuery.ApprovedFingerprint ?? null;
+        }
+        return {
+            Record: recordBag as CanonMemberFieldBag,
+            QueryRows: { SQLs: loadedSqls, Parameters: loadedParams },
+        };
+    }
+
+    /**
+     * Returns true when `provider` targets a different database than `QueryEngine.Instance` (Opus R15-H7),
+     * preventing primary `QueryEngine.Instance` rows from leaking into secondary-database traversals while
+     * preserving direct in-memory `QueryEngine` test harnesses whose mock providers have no connection string.
+     */
+    public IsSecondaryQueryProvider(provider?: IMetadataProvider): boolean {
+        if (!provider) {
+            return false;
+        }
+        const qeBound = (QueryEngine.Instance as unknown as { ProviderToUse?: IMetadataProvider | null }).ProviderToUse ?? null;
+        if (qeBound) {
+            if (qeBound === provider) {
+                return false;
+            }
+            const qeConn = qeBound.InstanceConnectionString?.trim();
+            const reqConn = provider.InstanceConnectionString?.trim();
+            if (qeConn && reqConn) {
+                return qeConn !== reqConn;
+            }
+            return true;
+        }
+        if (!this.ProviderToUse) {
+            return false;
+        }
+        return this.IsSecondaryGraphProvider(provider);
+    }
+
+    private isPrimaryConceptProvider(provider?: IMetadataProvider): boolean {
+        if (!provider) {
+            return true;
+        }
+        const bound = this.ProviderToUse;
+        if (!bound) {
+            return !provider.InstanceConnectionString?.trim();
+        }
+        if (bound === provider) {
+            return true;
+        }
+        const boundConn = bound.InstanceConnectionString?.trim();
+        const reqConn = provider.InstanceConnectionString?.trim();
+        if (boundConn && reqConn) {
+            return boundConn === reqConn;
+        }
+        return false;
+    }
+
+    private invalidateSecondaryGraphMetadata(): void {
+        this.secondaryGraphMetadataGeneration++;
+        this.secondaryGraphMetadataByConn.clear();
+        this.secondaryGraphMetadataInFlightByConn.clear();
+    }
+
+    private isSecondaryRefEntryFresh(entry: { readonly GlobalGen: number; readonly GraphGen: number }, graphId: string): boolean {
+        return (
+            entry.GlobalGen === this.globalConceptInvalidationVersion &&
+            entry.GraphGen === (this.perGraphConceptInvalidationVersion.Get(graphId) ?? 0)
+        );
+    }
+
+    private getSecondaryConceptBuckets(provider: IMetadataProvider): {
+        readonly GetLoaded: (graphId: string) => MJGraphConceptEntity[] | undefined;
+        readonly SetLoaded: (graphId: string, rows: MJGraphConceptEntity[]) => void;
+        readonly AllLoadedRows: () => MJGraphConceptEntity[];
+        readonly GetInFlight: (graphId: string) => Promise<MJGraphConceptEntity[]> | undefined;
+        readonly SetInFlight: (graphId: string, read: Promise<MJGraphConceptEntity[]>) => void;
+        readonly ClearInFlight: (graphId: string, read: Promise<MJGraphConceptEntity[]>) => void;
+    } {
+        const connKey = provider.InstanceConnectionString?.trim();
+        if (connKey) {
+            let loaded = this.secondaryPreloadedConceptsByConn.get(connKey);
+            if (!loaded) {
+                loaded = new UUIDMap<MJGraphConceptEntity[]>();
+                this.secondaryPreloadedConceptsByConn.set(connKey, loaded);
+            }
+            let inFlight = this.secondaryConceptLoadReadsByConn.get(connKey);
+            if (!inFlight) {
+                inFlight = new UUIDMap<Promise<MJGraphConceptEntity[]>>();
+                this.secondaryConceptLoadReadsByConn.set(connKey, inFlight);
+            }
+            return {
+                GetLoaded: (gid) => loaded!.Get(gid),
+                SetLoaded: (gid, rows) => loaded!.Set(gid, rows),
+                AllLoadedRows: () => {
+                    const out: MJGraphConceptEntity[] = [];
+                    for (const rows of loaded!.Values()) {
+                        for (const row of rows) out.push(row);
+                    }
+                    return out;
+                },
+                GetInFlight: (gid) => inFlight!.Get(gid),
+                SetInFlight: (gid, read) => inFlight!.Set(gid, read),
+                ClearInFlight: (gid, read) => {
+                    if (inFlight!.Get(gid) === read) inFlight!.Delete(gid);
+                },
+            };
+        }
+        let loaded = this.secondaryPreloadedConceptsByRef.get(provider);
+        if (!loaded) {
+            loaded = new UUIDMap<{ readonly Rows: MJGraphConceptEntity[]; readonly GlobalGen: number; readonly GraphGen: number }>();
+            this.secondaryPreloadedConceptsByRef.set(provider, loaded);
+        }
+        let inFlight = this.secondaryConceptLoadReadsByRef.get(provider);
+        if (!inFlight) {
+            inFlight = new UUIDMap<{ readonly Read: Promise<MJGraphConceptEntity[]>; readonly GlobalGen: number; readonly GraphGen: number }>();
+            this.secondaryConceptLoadReadsByRef.set(provider, inFlight);
+        }
+        return {
+            GetLoaded: (gid) => {
+                const entry = loaded!.Get(gid);
+                if (!entry) return undefined;
+                if (!this.isSecondaryRefEntryFresh(entry, gid)) {
+                    loaded!.Delete(gid);
+                    return undefined;
+                }
+                return entry.Rows;
+            },
+            SetLoaded: (gid, rows) => {
+                loaded!.Set(gid, {
+                    Rows: rows,
+                    GlobalGen: this.globalConceptInvalidationVersion,
+                    GraphGen: this.perGraphConceptInvalidationVersion.Get(gid) ?? 0,
+                });
+            },
+            AllLoadedRows: () => {
+                const out: MJGraphConceptEntity[] = [];
+                for (const gid of Array.from(loaded!.Keys())) {
+                    const entry = loaded!.Get(gid);
+                    if (!entry || !this.isSecondaryRefEntryFresh(entry, gid)) {
+                        loaded!.Delete(gid);
+                        continue;
+                    }
+                    for (const row of entry.Rows) out.push(row);
+                }
+                return out;
+            },
+            GetInFlight: (gid) => {
+                const entry = inFlight!.Get(gid);
+                if (!entry) return undefined;
+                if (!this.isSecondaryRefEntryFresh(entry, gid)) {
+                    inFlight!.Delete(gid);
+                    return undefined;
+                }
+                return entry.Read;
+            },
+            SetInFlight: (gid, read) => {
+                inFlight!.Set(gid, {
+                    Read: read,
+                    GlobalGen: this.globalConceptInvalidationVersion,
+                    GraphGen: this.perGraphConceptInvalidationVersion.Get(gid) ?? 0,
+                });
+            },
+            ClearInFlight: (gid, read) => {
+                if (inFlight!.Get(gid)?.Read === read) inFlight!.Delete(gid);
+            },
+        };
+    }
+
     /** Drops cached concepts for graphs matching `affects` (every graph when `null`). */
-    private invalidatePreloadedConcepts(affects: ((graphId: string) => boolean) | null): void {
+    private invalidatePreloadedConcepts(affects: ((graphId: string) => boolean) | null, singleGraphId?: string): void {
         this.conceptLoadGeneration++;
+        // Astra R13-M4: Bump generation counters so WeakMap reference-keyed secondary caches also evict cleanly.
+        if (affects === null) {
+            this.globalConceptInvalidationVersion++;
+        } else if (singleGraphId?.trim()) {
+            const prev = this.perGraphConceptInvalidationVersion.Get(singleGraphId) ?? 0;
+            this.perGraphConceptInvalidationVersion.Set(singleGraphId, prev + 1);
+        } else {
+            this.globalConceptInvalidationVersion++;
+        }
         for (const map of [this.preloadedConcepts, this.conceptLoadReads]) {
+            for (const graphId of Array.from(map.Keys())) {
+                if (affects === null || affects(graphId)) {
+                    map.Delete(graphId);
+                }
+            }
+        }
+        for (const map of [...this.secondaryPreloadedConceptsByConn.values(), ...this.secondaryConceptLoadReadsByConn.values()]) {
             for (const graphId of Array.from(map.Keys())) {
                 if (affects === null || affects(graphId)) {
                     map.Delete(graphId);
@@ -1130,19 +1527,185 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     /** Evicts one graph's cached concepts and edges from memory without affecting other graphs (D38). */
     public UnloadGraph(graphId: string): void {
-        this.invalidatePreloadedConcepts((gid) => UUIDsEqual(gid, graphId));
+        this.invalidatePreloadedConcepts((gid) => UUIDsEqual(gid, graphId), graphId);
         this.invalidatePreloadedEdges((gid) => UUIDsEqual(gid, graphId));
     }
 
-    /** Returns concepts currently loaded in memory for `graphId`. */
-    public ConceptsForGraph(graphId: string): MJGraphConceptEntity[] {
+    /** Returns concepts currently loaded in memory for `graphId` (isolated per executing provider when secondary). */
+    public ConceptsForGraph(graphId: string, provider?: IMetadataProvider): MJGraphConceptEntity[] {
+        if (provider && !this.isPrimaryConceptProvider(provider)) {
+            return this.getSecondaryConceptBuckets(provider).GetLoaded(graphId) ?? [];
+        }
         return this.preloadedConcepts.Get(graphId) ?? [];
+    }
+
+    /**
+     * Returns all concepts loaded for `provider` (isolated from the primary singleton cache when
+     * `provider` targets a secondary database — Astra R11-H4).
+     */
+    public GetConceptsForProvider(provider?: IMetadataProvider): MJGraphConceptEntity[] {
+        if (!provider || this.isPrimaryConceptProvider(provider)) {
+            return this.Concepts;
+        }
+        return this.getSecondaryConceptBuckets(provider).AllLoadedRows();
+    }
+
+    /**
+     * Returns a `UUIDMap` of concepts loaded for `provider`, strictly isolated from the primary
+     * singleton's `ConceptsByID` when `provider` targets a secondary database (Astra R11-H4).
+     */
+    public GetConceptsByIDForProvider(provider?: IMetadataProvider): UUIDMap<MJGraphConceptEntity> {
+        if (!provider || this.isPrimaryConceptProvider(provider)) {
+            return this.ConceptsByID;
+        }
+        return IndexByUUID(this.GetConceptsForProvider(provider));
+    }
+
+    /**
+     * Returns provider-scoped graph metadata (`Graphs`, `GraphTypes`, `EdgeTypes`,
+     * `EdgeTypeEndpoints`, `AuthorityTiers`) without leaking primary singleton rows on secondary
+     * database providers (Astra R13-H6 / Opus R13-L7).
+     */
+    public GetGraphMetadataForProvider(provider?: IMetadataProvider): ProviderGraphMetadataBundle {
+        if (!provider || this.isPrimaryConceptProvider(provider)) {
+            return {
+                Graphs: this.Graphs,
+                GraphTypes: this.GraphTypes,
+                EdgeTypes: this.EdgeTypes,
+                EdgeTypeEndpoints: this.EdgeTypeEndpoints,
+                AuthorityTiers: this.AuthorityTiers,
+                EdgeProviders: this.EdgeProviders,
+            };
+        }
+        const connKey = provider.InstanceConnectionString?.trim();
+        const cached = connKey
+            ? this.secondaryGraphMetadataByConn.get(connKey)
+            : this.secondaryGraphMetadataByRef.get(provider);
+        if (cached && cached.Gen === this.secondaryGraphMetadataGeneration) {
+            return cached.Bundle;
+        }
+        return { Graphs: [], GraphTypes: [], EdgeTypes: [], EdgeTypeEndpoints: [], AuthorityTiers: [], EdgeProviders: [] };
+    }
+
+    /**
+     * Loads and caches provider-scoped graph metadata (`Graphs`, `GraphTypes`, `EdgeTypes`,
+     * `EdgeTypeEndpoints`, `AuthorityTiers`) strictly from `provider` when secondary (Astra R13-H6).
+     */
+    public async EnsureProviderGraphMetadataLoaded(
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<ProviderGraphMetadataBundle> {
+        if (!provider || this.isPrimaryConceptProvider(provider)) {
+            return this.GetGraphMetadataForProvider(provider);
+        }
+        const connKey = provider.InstanceConnectionString?.trim();
+        const cached = connKey
+            ? this.secondaryGraphMetadataByConn.get(connKey)
+            : this.secondaryGraphMetadataByRef.get(provider);
+        if (cached && cached.Gen === this.secondaryGraphMetadataGeneration) {
+            return cached.Bundle;
+        }
+        const pending = connKey
+            ? this.secondaryGraphMetadataInFlightByConn.get(connKey)
+            : this.secondaryGraphMetadataInFlightByRef.get(provider);
+        // Astra R15-M8: Generation-gate BOTH conn-keyed and ref-keyed in-flight promises so a forced
+        // refresh or metadata invalidation never joins a pre-invalidation load.
+        if (pending && pending.Gen === this.secondaryGraphMetadataGeneration) {
+            return pending.Promise;
+        }
+        const generation = this.secondaryGraphMetadataGeneration;
+        const load = (async (): Promise<ProviderGraphMetadataBundle> => {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            const loadUser = systemUser ?? contextUser;
+            const rv = RunView.FromMetadataProvider(provider);
+            let failed = false;
+            const loadTable = async <T>(entityName: string): Promise<T[]> => {
+                if (!provider.EntityByName?.(entityName)) {
+                    return [];
+                }
+                const res = await rv.RunView<T>(
+                    {
+                        EntityName: entityName,
+                        ResultType: 'simple',
+                        IgnoreMaxRows: true,
+                        SkipTotalRowCount: true,
+                        BypassCache: true,
+                    },
+                    loadUser,
+                );
+                if (!res.Success) {
+                    failed = true;
+                    LogError(`GraphEngine: secondary metadata load failed for '${entityName}': ${res.ErrorMessage ?? 'unknown error'}`);
+                    return [];
+                }
+                return Array.isArray(res.Results) ? res.Results : [];
+            };
+            const [graphs, graphTypes, edgeTypes, edgeTypeEndpoints, authorityTiers, edgeProviders] = await Promise.all([
+                loadTable<MJGraphEntity>(GRAPHS_ENTITY),
+                loadTable<MJGraphTypeEntity>(GRAPH_TYPES_ENTITY),
+                loadTable<MJGraphEdgeTypeEntity>('MJ: Graph Edge Types'),
+                loadTable<MJGraphEdgeTypeEndpointEntity>('MJ: Graph Edge Type Endpoints'),
+                loadTable<MJGraphAuthorityTierEntity>('MJ: Graph Authority Tiers'),
+                loadTable<MJGraphEdgeProviderEntity>('MJ: Graph Edge Providers'),
+            ]);
+            const bundle: ProviderGraphMetadataBundle = {
+                Graphs: graphs,
+                GraphTypes: graphTypes,
+                EdgeTypes: edgeTypes,
+                EdgeTypeEndpoints: edgeTypeEndpoints,
+                AuthorityTiers: authorityTiers,
+                EdgeProviders: edgeProviders,
+            };
+            // Opus R15-L9: Only publish to the shared connection cache when loaded as System user (or unauthenticated test stub);
+            // never cache a restricted caller's RLS-filtered bundle under the shared connection key.
+            const canShareBundle = Boolean(systemUser) || !contextUser;
+            if (!failed && canShareBundle && generation === this.secondaryGraphMetadataGeneration) {
+                const entry = { Gen: generation, Bundle: bundle };
+                if (connKey) {
+                    this.secondaryGraphMetadataByConn.set(connKey, entry);
+                } else {
+                    this.secondaryGraphMetadataByRef.set(provider, entry);
+                }
+            }
+            return bundle;
+        })().finally(() => {
+            if (connKey) {
+                if (this.secondaryGraphMetadataInFlightByConn.get(connKey)?.Promise === load) {
+                    this.secondaryGraphMetadataInFlightByConn.delete(connKey);
+                }
+            } else if (this.secondaryGraphMetadataInFlightByRef.get(provider)?.Promise === load) {
+                this.secondaryGraphMetadataInFlightByRef.delete(provider);
+            }
+        });
+        const inFlightEntry = { Gen: generation, Promise: load };
+        if (connKey) {
+            this.secondaryGraphMetadataInFlightByConn.set(connKey, inFlightEntry);
+        } else {
+            this.secondaryGraphMetadataInFlightByRef.set(provider, inFlightEntry);
+        }
+        return load;
+    }
+
+    /** Finds an active `MJ: Graphs` row by ID or case-insensitive Name strictly from `provider`'s metadata (Astra R13-H6). */
+    public GetGraphForProvider(graphNameOrId: string, provider?: IMetadataProvider): MJGraphEntity | undefined {
+        const trimmed = graphNameOrId?.trim();
+        if (!trimmed) {
+            return undefined;
+        }
+        const graphs = this.GetGraphMetadataForProvider(provider).Graphs;
+        const byId = graphs.find((g) => g.Status === 'Active' && UUIDsEqual(g.ID, trimmed));
+        if (byId) {
+            return byId;
+        }
+        const lower = trimmed.toLowerCase();
+        return graphs.find((g) => g.Status === 'Active' && g.Name.trim().toLowerCase() === lower);
     }
 
     /**
      * Lazily loads ONLY `graphId`'s `MJ: Graph Concepts` rows into memory on first request
      * (Decision D38: no process holds a whole graph it was not asked for; zero hardcoded size cap).
-     * Concurrent callers for the same graph share one in-flight read.
+     * Concurrent callers for the same graph share one in-flight read; secondary database providers
+     * maintain isolated loaded & in-flight maps (Astra R11-H4).
      */
     public async EnsureGraphConceptsLoaded(
         graphId: string,
@@ -1152,28 +1715,44 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!graphId || graphId.trim().length === 0) {
             return [];
         }
-        const cached = this.preloadedConcepts.Get(graphId);
+        const isSecondary = Boolean(provider && !this.isPrimaryConceptProvider(provider));
+        const secondaryBuckets = isSecondary ? this.getSecondaryConceptBuckets(provider!) : null;
+        const cached = secondaryBuckets ? secondaryBuckets.GetLoaded(graphId) : this.preloadedConcepts.Get(graphId);
         if (cached) {
             return cached;
         }
-        const inFlight = this.conceptLoadReads.Get(graphId);
+        const inFlight = secondaryBuckets ? secondaryBuckets.GetInFlight(graphId) : this.conceptLoadReads.Get(graphId);
         if (inFlight) {
             return inFlight;
         }
         const generation = this.conceptLoadGeneration;
-        const read = this.readGraphConcepts(graphId, contextUser, provider).then((rows) => {
-            if (this.conceptLoadReads.Get(graphId) === read) {
-                this.conceptLoadReads.Delete(graphId);
-            }
-            if (rows !== null && generation === this.conceptLoadGeneration) {
-                this.preloadedConcepts.Set(graphId, rows);
-                this.flattenedConceptsCache = null;
-                this.conceptsByIdCache = null;
-                this.conceptsCacheVersion++;
-            }
-            return rows ?? [];
-        });
-        this.conceptLoadReads.Set(graphId, read);
+        const read = this.readGraphConcepts(graphId, contextUser, provider)
+            .then((rows) => {
+                if (rows !== null && generation === this.conceptLoadGeneration) {
+                    if (secondaryBuckets) {
+                        secondaryBuckets.SetLoaded(graphId, rows);
+                    } else {
+                        this.preloadedConcepts.Set(graphId, rows);
+                        this.flattenedConceptsCache = null;
+                        this.conceptsByIdCache = null;
+                        this.conceptsCacheVersion++;
+                    }
+                }
+                return rows ?? [];
+            })
+            .finally(() => {
+                // Opus R12-M10: Always clear in-flight entry on rejection as well as resolution.
+                if (secondaryBuckets) {
+                    secondaryBuckets.ClearInFlight(graphId, read);
+                } else if (this.conceptLoadReads.Get(graphId) === read) {
+                    this.conceptLoadReads.Delete(graphId);
+                }
+            });
+        if (secondaryBuckets) {
+            secondaryBuckets.SetInFlight(graphId, read);
+        } else {
+            this.conceptLoadReads.Set(graphId, read);
+        }
         return read;
     }
 
@@ -1508,11 +2087,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!user) {
             return undefined;
         }
-        const graph = this.GetGraph(graphNameOrId);
+        const resolvedProvider = this.graphProvider(provider);
+        if (provider && !this.isPrimaryConceptProvider(provider)) {
+            await this.EnsureProviderGraphMetadataLoaded(provider, user);
+        }
+        const graph = provider && !this.isPrimaryConceptProvider(provider)
+            ? this.GetGraphForProvider(graphNameOrId, provider)
+            : this.GetGraph(graphNameOrId);
         if (!graph) {
             return undefined;
         }
-        const resolvedProvider = this.graphProvider(provider);
         const graphsEntity = resolvedProvider.EntityByName(GRAPHS_ENTITY);
         const principals = this.principals(user, audienceReaders);
         for (const principal of principals) {
@@ -1581,8 +2165,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * according to `MJ: Graph Edge Type Endpoints`. When no endpoint rows exist for `(edgeTypeId, side)`,
      * any entity is permitted.
      */
-    public ValidateEdgeEndpoint(edgeTypeId: string, side: 'Source' | 'Target', entityId: string): boolean {
-        return GraphEdgeEndpointAllows(this.EdgeTypeEndpoints, edgeTypeId, side, entityId);
+    public ValidateEdgeEndpoint(
+        edgeTypeId: string,
+        side: 'Source' | 'Target',
+        entityId: string,
+        provider?: IMetadataProvider,
+    ): boolean {
+        return GraphEdgeEndpointAllows(this.GetGraphMetadataForProvider(provider).EdgeTypeEndpoints, edgeTypeId, side, entityId);
     }
 
     /**
@@ -1609,7 +2198,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return new Map<string, GraphNodeView>();
         }
         const provider = this.graphProvider(options.Provider);
-        const graphCeiling = this.resolveFilterGraphPolicy(options.Graph);
+        if (typeof options.Graph === 'string' && !this.isPrimaryConceptProvider(provider)) {
+            await this.EnsureProviderGraphMetadataLoaded(provider, user);
+        }
+        const graphCeiling = this.resolveFilterGraphPolicy(options.Graph, provider);
         const stalePolicy = ResolveStaleMemberPolicy(graphCeiling, options.StaleMemberPolicy);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         return this.resolveVisibleNodes(
@@ -1624,12 +2216,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         );
     }
 
-    private resolveFilterGraphPolicy(graphOrName: MJGraphEntity | string | undefined): StaleMemberPolicy | undefined {
+    private resolveFilterGraphPolicy(
+        graphOrName: MJGraphEntity | string | undefined,
+        provider?: IMetadataProvider,
+    ): StaleMemberPolicy | undefined {
         if (!graphOrName) {
             return undefined;
         }
         if (typeof graphOrName === 'string') {
-            return this.GetGraph(graphOrName)?.StaleMemberPolicy;
+            return this.GetGraphForProvider(graphOrName, provider)?.StaleMemberPolicy;
         }
         return graphOrName.StaleMemberPolicy;
     }
@@ -1649,9 +2244,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return [];
         }
         const provider = this.graphProvider(options.Provider);
+        if (typeof options.Graph === 'string' && !this.isPrimaryConceptProvider(provider)) {
+            await this.EnsureProviderGraphMetadataLoaded(provider, user);
+        }
         const principals = this.principals(user, audienceReaders);
         const includeProposed = options.IncludeProposed === true;
-        const stalePolicy = ResolveStaleMemberPolicy(this.resolveFilterGraphPolicy(options.Graph), options.StaleMemberPolicy);
+        const stalePolicy = ResolveStaleMemberPolicy(this.resolveFilterGraphPolicy(options.Graph, provider), options.StaleMemberPolicy);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const allowed = await this.applyEdgePolicies(edges, principals, provider, includeProposed, stalePolicy, effectiveAsOf);
         if (allowed.length === 0) {
@@ -1808,7 +2406,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     ): Promise<void> {
         const conceptsPromise = this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
         let preloadEdgesPromise: Promise<PreloadedGraphEdges | null> | null = null;
-        if (graph.LoadMode === 'Preload' && options.IncludeProposed !== true && !this.preloadedEdges.Get(graph.ID)) {
+        // Opus R12-H5: Only preload/serve the primary edge cache when executing against the primary provider.
+        if (
+            this.isPrimaryConceptProvider(dataProvider) &&
+            graph.LoadMode === 'Preload' &&
+            options.IncludeProposed !== true &&
+            !this.preloadedEdges.Get(graph.ID)
+        ) {
             const edgeEntity = dataProvider.EntityByName(GRAPH_EDGES_ENTITY);
             if (edgeEntity && CanPrincipalsReadEntity(edgeEntity, principals) && (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, dataProvider))) {
                 preloadEdgesPromise = this.preloadedEdgesOf(graph);
@@ -2027,7 +2631,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             MaxPaths: maxPaths,
             MinWeight: minWeight,
             Direction: options.Direction ?? 'Both',
-            IsCanonGraph: this.isCanonGraphID(graph.ID),
+            IsCanonGraph: this.isCanonGraphID(graph.ID, dataProvider),
             NodeKey: (ref) => this.nodeKey(this.normalizeNodeRef(ref, dataProvider), dataProvider),
             GetEdgesForFrontier: (frontier) =>
                 this.getEdgesForFrontier(graph, frontier, effectiveOptions, principals, dataProvider),
@@ -2510,8 +3114,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const results = new Map<string, GraphEdgeView>();
 
         const storedRows = await this.loadStoredEdges(graph, normalizedFrontier, frontierKeys, options, principals, provider);
-        const edgeTypesById = IndexByUUID(this.EdgeTypes);
-        const activeAuthorityTiersById = IndexByUUID(this.AuthorityTiers.filter((t) => t.Status === 'Active'));
+        const providerMeta = this.isPrimaryConceptProvider(provider)
+            ? this.GetGraphMetadataForProvider(provider)
+            : await this.EnsureProviderGraphMetadataLoaded(provider, principals[0]);
+        const edgeTypesById = IndexByUUID(providerMeta.EdgeTypes);
+        const activeAuthorityTiersById = IndexByUUID(providerMeta.AuthorityTiers.filter((t) => t.Status === 'Active'));
         const textReadable = this.storedEdgeTextReadable(principals, provider);
         for (const row of storedRows) {
             const view = this.toStoredEdgeView(
@@ -2523,13 +3130,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 edgeTypesById,
                 activeAuthorityTiersById,
                 textReadable,
+                providerMeta.EdgeTypeEndpoints,
             );
             if (view) {
                 results.set(view.ID, view);
             }
         }
 
-        const derived = await this.derivedEdgesForEveryPrincipal(graph, normalizedFrontier, options, principals, provider);
+        const derived = await this.derivedEdgesForEveryPrincipal(graph, normalizedFrontier, options, principals, provider, providerMeta);
         for (const edge of derived) {
             if (edge.Weight < minWeight || !MatchesEdgeTypeFilter(edge.TypeName, options.EdgeTypes)) {
                 continue;
@@ -2626,6 +3234,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         edgeTypesById: UUIDMap<MJGraphEdgeTypeEntity>,
         activeAuthorityTiersById: UUIDMap<MJGraphAuthorityTierEntity>,
         textReadable: StoredEdgeTextReadability,
+        edgeTypeEndpoints?: readonly MJGraphEdgeTypeEndpointEntity[],
     ): GraphEdgeView | null {
         if (!UUIDsEqual(row.GraphID, graph.ID) || row.Status === 'Rejected') {
             return null;
@@ -2639,10 +3248,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!MatchesEdgeTypeFilter(typeName, options.EdgeTypes) || weight < (options.MinWeight ?? 0)) {
             return null;
         }
+        const endpoints = edgeTypeEndpoints ?? this.EdgeTypeEndpoints;
         if (
             edgeType &&
-            (!this.ValidateEdgeEndpoint(edgeType.ID, 'Source', row.SourceEntityID) ||
-                !this.ValidateEdgeEndpoint(edgeType.ID, 'Target', row.TargetEntityID))
+            (!GraphEdgeEndpointAllows(endpoints, edgeType.ID, 'Source', row.SourceEntityID) ||
+                !GraphEdgeEndpointAllows(endpoints, edgeType.ID, 'Target', row.TargetEntityID))
         ) {
             return null;
         }
@@ -2739,7 +3349,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return [];
         }
         const includeProposed = options.IncludeProposed === true;
-        if (graph.LoadMode === 'Preload' && !includeProposed && (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, provider))) {
+        // Opus R12-H5: Never serve primary-provider preloaded edges to a secondary database provider.
+        if (
+            this.isPrimaryConceptProvider(provider) &&
+            graph.LoadMode === 'Preload' &&
+            !includeProposed &&
+            (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, provider))
+        ) {
             const preloaded = await this.preloadedEdgesOf(graph);
             if (preloaded) {
                 return this.preloadEdgesFor(preloaded, frontierKeys);
@@ -2765,7 +3381,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principals: UserInfo[],
         provider: GraphDataProvider,
     ): Promise<StoredEdgeRow[]> {
-        const baseParams = this.buildStoredEdgeParams(graph, frontier, options, provider);
+        const providerMeta = await this.EnsureProviderGraphMetadataLoaded(provider, principals[0]);
+        const baseParams = this.buildStoredEdgeParams(graph, frontier, options, provider, providerMeta.EdgeTypes);
         if (!baseParams) {
             return [];
         }
@@ -2867,8 +3484,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (storedRows.length === 0) {
             return [];
         }
-        const edgeTypesById = IndexByUUID(this.EdgeTypes);
-        const activeAuthorityTiersById = IndexByUUID(this.AuthorityTiers.filter((t) => t.Status === 'Active'));
+        const providerMeta = await this.EnsureProviderGraphMetadataLoaded(provider, principals[0]);
+        const edgeTypesById = IndexByUUID(providerMeta.EdgeTypes);
+        const activeAuthorityTiersById = IndexByUUID(providerMeta.AuthorityTiers.filter((t) => t.Status === 'Active'));
         const textReadable = this.storedEdgeTextReadable(principals, provider);
         const views: GraphEdgeView[] = [];
         for (const row of storedRows) {
@@ -2881,6 +3499,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 edgeTypesById,
                 activeAuthorityTiersById,
                 textReadable,
+                providerMeta.EdgeTypeEndpoints,
             );
             if (view && view.Status === 'Approved') {
                 views.push(view);
@@ -2894,6 +3513,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         frontier: GraphNodeRef[],
         options: GraphTraversalOptions,
         provider: GraphDataProvider,
+        scopedEdgeTypes?: readonly MJGraphEdgeTypeEntity[],
     ): RunViewParams | null {
         const idsByEntityId = new UUIDMap<Set<string>>();
         for (const node of frontier) {
@@ -2909,11 +3529,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (idsByEntityId.Size === 0) {
             return null;
         }
-        // Finding 311: push EdgeTypes into the SQL WHERE predicate so unrelated edges cannot crowd out
-        // requested edge types during batched frontier reads.
+        // Finding 311 / Opus R14-M2 / Astra R14-H5: push EdgeTypes into the SQL WHERE predicate
+        // using provider-scoped EdgeTypes so secondary-only or re-ID'd edge types filter accurately.
+        const effectiveEdgeTypes = scopedEdgeTypes ?? this.GetGraphMetadataForProvider(provider).EdgeTypes;
         let edgeTypeFilterClause = '';
-        if (options.EdgeTypes && options.EdgeTypes.length > 0 && this.EdgeTypes.length > 0) {
-            const matchedEdgeTypeIds = this.EdgeTypes
+        if (options.EdgeTypes && options.EdgeTypes.length > 0 && effectiveEdgeTypes.length > 0) {
+            const matchedEdgeTypeIds = effectiveEdgeTypes
                 .filter((et) => MatchesEdgeTypeFilter(et.Name, options.EdgeTypes))
                 .map((et) => et.ID);
             if (matchedEdgeTypeIds.length === 0) {
@@ -2963,15 +3584,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return inFlight;
         }
         const generation = this.preloadGeneration;
-        const read = this.readPreloadedEdges(graph).then((loaded) => {
-            if (this.preloadReads.Get(graph.ID) === read) {
-                this.preloadReads.Delete(graph.ID);
-            }
-            if (loaded && generation === this.preloadGeneration) {
-                this.preloadedEdges.Set(graph.ID, loaded); // not cached if a change arrived mid-read
-            }
-            return loaded;
-        });
+        const read = this.readPreloadedEdges(graph)
+            .then((loaded) => {
+                if (loaded && generation === this.preloadGeneration) {
+                    this.preloadedEdges.Set(graph.ID, loaded); // not cached if a change arrived mid-read
+                }
+                return loaded;
+            })
+            .finally(() => {
+                // Opus R12-M10: Always clear in-flight entry on rejection as well as resolution.
+                if (this.preloadReads.Get(graph.ID) === read) {
+                    this.preloadReads.Delete(graph.ID);
+                }
+            });
         this.preloadReads.Set(graph.ID, read);
         return read;
     }
@@ -3102,8 +3727,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         options: GraphTraversalOptions,
         principals: UserInfo[],
         provider: GraphDataProvider,
+        providerMeta?: ProviderGraphMetadataBundle,
     ): Promise<GraphEdgeView[]> {
-        const perPrincipal = await Promise.all(principals.map((p) => this.runDerivedProviders(graph, frontier, options, p, provider)));
+        const effectiveMeta = providerMeta ?? (await this.EnsureProviderGraphMetadataLoaded(provider, principals[0]));
+        const perPrincipal = await Promise.all(
+            principals.map((p) => this.runDerivedProviders(graph, frontier, options, p, provider, effectiveMeta.EdgeProviders)),
+        );
         const [callerEdges, ...others] = perPrincipal;
         if (others.length === 0) {
             return callerEdges;
@@ -3126,8 +3755,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         options: GraphTraversalOptions,
         caller: UserInfo,
         provider: GraphDataProvider,
+        scopedEdgeProviders?: readonly MJGraphEdgeProviderEntity[],
     ): Promise<GraphEdgeView[]> {
-        const active = this.EdgeProviders.filter((ep) => ep.IsActive && UUIDsEqual(ep.GraphID, graph.ID)).sort(
+        // Astra R14-H5: Use provider-scoped EdgeProviders so secondary traversals NEVER invoke
+        // primary-only derived edge drivers.
+        const allEdgeProviders = scopedEdgeProviders ?? this.GetGraphMetadataForProvider(provider).EdgeProviders;
+        const active = allEdgeProviders.filter((ep) => ep.IsActive && UUIDsEqual(ep.GraphID, graph.ID)).sort(
             (a, b) => a.Sequence - b.Sequence || compareStrings(a.ID, b.ID),
         );
         const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
@@ -3416,7 +4049,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             Provider: provider,
             IncludeProposed: includeProposed,
             NodeKey: (node) => this.nodeKey(node, provider),
-            IsCanonGraph: (graphID) => this.isCanonGraphID(graphID),
+            IsCanonGraph: (graphID) => this.isCanonGraphID(graphID, provider),
             ResolveVisibleKeys: async (refs) => {
                 const normalized = refs.map((r) => this.normalizeNodeRef(r, provider));
                 const found = await this.resolveNodesForPrincipal(normalized, principal, provider, includeProposed, stalePolicy, policyDepth + 1, asOfDate);
@@ -3518,13 +4151,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
     }
 
-    /** `true` when `graphID` is an active graph whose graph type has `IsCanon = 1`. */
-    private isCanonGraphID(graphID: string): boolean {
-        const graph = this.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
+    /** `true` when `graphID` is an active graph whose graph type has `IsCanon = 1` on `provider`. */
+    private isCanonGraphID(graphID: string, provider?: IMetadataProvider): boolean {
+        const meta = this.GetGraphMetadataForProvider(provider);
+        const graph = meta.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
         if (!graph || graph.Status !== 'Active') {
             return false;
         }
-        const graphType = this.GraphTypes.find((t) => UUIDsEqual(t.ID, graph.GraphTypeID));
+        const graphType = meta.GraphTypes.find((t) => UUIDsEqual(t.ID, graph.GraphTypeID));
         return graphType?.IsCanon === true;
     }
 
@@ -3580,12 +4214,39 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ...(evaluation ? { CanonState: evaluation.State } : {}),
             };
         }
-        const query = QueryEngine.Instance.FindQueryByID(node.RecordID);
-        // UserCanRun returns { canRun, deniedEntities }; the object itself is always truthy.
-        if (!query || !query.UserCanRun(principal).canRun) {
+        // Opus R15-H7: On a secondary database provider, resolve MJ: Queries strictly from provider.Queries
+        // instead of primary QueryEngine.Instance so primary query names/descriptions never leak into DB B.
+        const isSecondaryQueryProvider = this.IsSecondaryQueryProvider(provider);
+        const query = isSecondaryQueryProvider
+            ? (provider.Queries ?? []).find((q) => UUIDsEqual(q.ID, node.RecordID))
+            : QueryEngine.Instance.FindQueryByID(node.RecordID);
+        // QueryInfo.UserCanRun returns boolean; MJQueryEntityExtended.UserCanRun returns { canRun, deniedEntities }.
+        const canRunQuery = query
+            ? (() => {
+                  const res = query.UserCanRun(principal) as boolean | { canRun: boolean };
+                  return typeof res === 'boolean' ? res : res?.canRun === true;
+              })()
+            : false;
+        if (!query || !canRunQuery) {
             return null;
         }
-        const evaluation = await this.evaluateWithAdapter(kind, query, provider);
+        const queryAdapter = CanonMemberAdapterRegistry.Instance.GetAdapter(kind);
+        let queryRecord: CanonMemberRecord;
+        let queryEvalContext: CanonMemberEvaluationContext | undefined;
+        if (isSecondaryQueryProvider) {
+            const secondaryInput = await this.LoadSecondaryQueryEvaluationInput(
+                query,
+                provider,
+                principal,
+                queryAdapter?.RequiredFields,
+            );
+            queryRecord = secondaryInput.Record;
+            queryEvalContext = { Provider: provider, QueryRows: secondaryInput.QueryRows };
+        } else {
+            queryRecord = query as CanonMemberRecord;
+            queryEvalContext = { Provider: provider };
+        }
+        const evaluation = queryAdapter ? await queryAdapter.Evaluate(queryRecord, queryEvalContext) : null;
         CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, kind, query.ID, provider);
         if (evaluation && !IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
             return null;
@@ -3830,7 +4491,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 await this.EnsureGraphsConceptsLoaded(Array.from(neededGraphIds), principal, provider);
             }
         }
-        const cachedConceptsById = isConcept ? this.ConceptsByID : null;
+        const cachedConceptsById = isConcept ? this.GetConceptsByIDForProvider(provider) : null;
         // Adapter-required fields (including approval fingerprints and definition columns).
         // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
         // the returned row omits that field, the recomputed fingerprint will not match

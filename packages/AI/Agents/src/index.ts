@@ -89,6 +89,7 @@ export * from './MemoryToolManager';
 export * from './hooks/BaseAgentMiddlewareHook.js';
 export * from './hooks/PIIAfterActionHook.js';
 export * from './hooks/CanonD46GoverningPolicyHook';
+export * from './canon/CanonGraphClassification';
 export * from './learning/CanonVerificationRouter';
 export * from './learning/CanonLearningPromptUtils';
 export * from './learning/CanonDreamingCycleService';
@@ -244,6 +245,7 @@ export * from './notetaker';
 export * from './work-surfaces';
 export { CompileAndValidateFlowAgent } from './agent-types/flow-graph-executor';
 export * from './agent-types/flow-definition-digest';
+export * from './learning/CanonProviderModelBinding';
 export * from './ConfiguredWorkflowResolver';
 
 export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';

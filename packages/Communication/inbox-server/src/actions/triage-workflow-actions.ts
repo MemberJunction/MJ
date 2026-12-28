@@ -37,6 +37,7 @@ import {
   EvaluateInboxFastDecisionEscalation,
   FastDecisionToTriageResult,
   type InboxDecisionEscalationReason,
+  type InboxFastDecisionInput,
   type InboxFastDecisionResult,
 } from '../ai/inbox-decision-service.js';
 import {
@@ -48,6 +49,7 @@ import type { InboxAgentBindingDenial } from '../engine/inbox-agent-binding-gate
 import { EvaluateDeterministicRules } from '../rules/deterministic-rule-engine.js';
 import {
   BuildTriageSmartOverrideOptions,
+  FromRuleEvaluationSnapshot,
   ToRuleEvaluationSnapshot,
   type InboxAppliedTriageOutcome,
   type InboxLoadedTriageContext,
@@ -59,6 +61,7 @@ import {
   type InboxUrgentEscalationOutcome,
   type InboxUrgentEscalationSummary,
 } from '../engine/inbox-triage-workflow-types.js';
+import { IntersectCommittedRuleAutomationsWithLiveRules } from '../engine/inbox-triage-workflow-helpers.js';
 import {
   GetActiveInboxTriageWorkflowScope,
   MatchActiveInboxTriageWorkflowScope,
@@ -258,17 +261,27 @@ export function ResolveAuthoritativeTriageSkipPolicy(
   triggerSource: InboxTriageTriggerSource,
   triageContext: InboxLoadedTriageContext,
   ruleOutcome: InboxRuleEvaluationSnapshot | null | undefined,
-): { readonly SkipAI: boolean; readonly SkipForRule: boolean; readonly SkipForPolicy: boolean } {
+): {
+  readonly SkipAI: boolean;
+  readonly SkipForRule: boolean;
+  readonly SkipForPolicy: boolean;
+  readonly SkipForCommittedCore: boolean;
+} {
   if (triggerSource === 'ManualReTriage') {
-    return { SkipAI: false, SkipForRule: false, SkipForPolicy: false };
+    return { SkipAI: false, SkipForRule: false, SkipForPolicy: false, SkipForCommittedCore: false };
   }
+  // Astra R12-M13 / R13-M12: Retries after `triageCoreAppliedAt` already committed MUST skip paid AI tiers
+  // independently of whether `triageCommittedState` is present (preserving legacy marker-only retries)
+  // and resume only remaining automations/escalation without overwriting original classification.
+  const skipForCommittedCore = Boolean(triageContext.CoreAlreadyApplied || triageContext.CommittedTriageState);
   const matchedDeterministic = (ruleOutcome?.MatchedRuleIDs.length ?? 0) > 0;
   const skipForRule = matchedDeterministic && ruleOutcome?.SkipAITriage === true;
   const skipForPolicy = !triageContext.ResolvedPolicy.EffectivePolicy.EnableAITriage;
   return {
-    SkipAI: skipForRule || skipForPolicy,
+    SkipAI: skipForCommittedCore || skipForRule || skipForPolicy,
     SkipForRule: skipForRule,
     SkipForPolicy: skipForPolicy,
+    SkipForCommittedCore: skipForCommittedCore,
   };
 }
 
@@ -321,6 +334,8 @@ function resolveEffectiveRoutingContextForTier2(
   };
 }
 
+export const ResolveEffectiveRoutingContextForTier2 = resolveEffectiveRoutingContextForTier2;
+
 function isPrimaryTriageUnusableForIngestion(primary: InboxTriageResult | null): boolean {
   if (!primary) return true;
   if (primary.ErrorMessage) return true;
@@ -332,13 +347,179 @@ function isPrimaryTriageUnusableForIngestion(primary: InboxTriageResult | null):
     !primary.CategoryID &&
     !primary.Priority &&
     !primary.Summary &&
-    primary.NeedsReply === undefined
+    typeof primary.NeedsReply !== 'boolean'
   );
 }
 
 function stripDispositionFromTriageResult(result: InboxTriageResult): InboxTriageResult {
   const { Disposition: _dropped, ...rest } = result;
   return rest;
+}
+
+/**
+ * Shared Tier 2/Tier 3 persistence selection rule used identically by BOTH production Step 5
+ * (`InboxApplyTriageOutcomesAction`) and dry-run `InboxService.SimulateTriagePlan` (Astra R5-M6).
+ *
+ * On `Ingestion`, if Tier 3 General LLM failed, timed out, returned empty/unusable output, or
+ * skipped for a non-policy reason after Tier 2 Fast Decision succeeded, falls back to the
+ * succeeded `fastBaseline` WITH `Disposition` stripped (preserving category/priority/needsReply
+ * without ever auto-archiving on fallback).
+ */
+export function SelectEffectiveTriageResultForPersistence(params: {
+  Primary: InboxTriageResult | null;
+  FastDecisionBaseline: InboxTriageResult | null;
+  TriggerSource: InboxTriageTriggerSource;
+}): InboxTriageResult | null {
+  const primary = params.Primary;
+  const decisionFallback = params.FastDecisionBaseline;
+  const primaryWasDirectTier2 = primary !== null && primary === decisionFallback;
+  if (
+    params.TriggerSource === 'Ingestion' &&
+    decisionFallback &&
+    !primaryWasDirectTier2 &&
+    isPrimaryTriageUnusableForIngestion(primary)
+  ) {
+    return stripDispositionFromTriageResult(decisionFallback);
+  }
+  // Opus R8-L1 / Astra R8-M9: If Tier 3 returned a valid partial reply (e.g. summary-only or unrecognized
+  // priority string) without a valid priority after Tier 2 succeeded, inherit Tier 2's priority so an
+  // Urgent decision is never silently dropped or downgraded.
+  if (
+    decisionFallback &&
+    !primaryWasDirectTier2 &&
+    primary &&
+    !primary.Skipped &&
+    !primary.ErrorMessage &&
+    !primary.Priority &&
+    decisionFallback.Priority
+  ) {
+    return { ...primary, Priority: decisionFallback.Priority };
+  }
+  return primary;
+}
+
+/**
+ * Shared Tier 2 Fast Decision input builder used identically by BOTH production Step 3
+ * (`InboxFastDecisionTriageAction`) and dry-run `InboxService.SimulateTriagePlan` (Astra R5-M6).
+ */
+export function BuildTier2FastDecisionInput(params: {
+  TriageContext: InboxLoadedTriageContext;
+  RuleOutcome: InboxRuleEvaluationSnapshot;
+  TriggerSource: InboxTriageTriggerSource;
+  ShadowMode: boolean;
+  ConfidenceThreshold?: number;
+  CancellationToken?: AbortSignal;
+}): InboxFastDecisionInput {
+  const routingCtx = resolveEffectiveRoutingContextForTier2(params.TriageContext, params.RuleOutcome);
+  return {
+    ChannelKind: params.TriageContext.ChannelKind,
+    IsExternalAudience: params.TriageContext.IsExternalAudience,
+    SenderName: params.TriageContext.SenderName,
+    SenderAddress: params.TriageContext.SenderAddress,
+    Subject: params.TriageContext.Subject,
+    BodyText: params.TriageContext.BodyText,
+    OrgOnly: params.TriageContext.IsOrgShared,
+    IsVIP: routingCtx.EffectiveIsVIP,
+    RulePriority: routingCtx.RulePriority,
+    RuleCategoryName: routingCtx.RuleCategoryName,
+    RuleTags: routingCtx.RuleTags,
+    UserTriagePreferences: params.TriageContext.UserTriageSteering,
+    HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
+    HasUserSmartOverride: routingCtx.HasUserSmartOverride,
+    HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
+    HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
+    ShadowMode: params.ShadowMode,
+    IsManualReTriage: params.TriggerSource === 'ManualReTriage',
+    ResolvedEntityContext: params.TriageContext.ResolvedEntityContext,
+    ...(params.ConfidenceThreshold !== undefined ? { ConfidenceThreshold: params.ConfidenceThreshold } : {}),
+    ...(params.CancellationToken ? { CancellationToken: params.CancellationToken } : {}),
+  };
+}
+
+/**
+ * Shared Tier 2 escalation evaluator used identically by BOTH production Step 3
+ * (`InboxFastDecisionTriageAction.EvaluateEscalation`) and dry-run `InboxService.SimulateTriagePlan`
+ * so locked-priority / locked-category suppression never drifts between live triage and simulation
+ * (Opus R6-L1).
+ */
+export function EvaluateTier2FastDecisionEscalationForContext(params: {
+  readonly TriageContext: InboxLoadedTriageContext;
+  readonly RuleOutcome: InboxRuleEvaluationSnapshot | null;
+  readonly Decision: InboxFastDecisionResult;
+  readonly TriggerSource: InboxTriageTriggerSource;
+  readonly FastDecisionMode: InboxFastDecisionMode;
+  readonly ConfidenceThreshold?: number | null;
+}): { readonly NeedsDeepLLM: boolean; readonly EscalationReasons: InboxDecisionEscalationReason[] } {
+  const routingCtx = resolveEffectiveRoutingContextForTier2(params.TriageContext, params.RuleOutcome);
+  const effectivePriority =
+    params.RuleOutcome?.PriorityLocked && params.RuleOutcome.Priority
+      ? params.RuleOutcome.Priority
+      : (params.Decision.Priority ?? params.RuleOutcome?.Priority ?? null);
+  const effectiveCategoryName =
+    params.RuleOutcome?.CategoryLocked && params.RuleOutcome.CategoryName
+      ? params.RuleOutcome.CategoryName
+      : (params.Decision.CategoryName ?? params.RuleOutcome?.CategoryName ?? null);
+  const exceededLimit = params.Decision.EscalationReasons.includes('TooManyCategories');
+  return EvaluateInboxFastDecisionEscalation({
+    Succeeded: params.Decision.Succeeded,
+    Priority: effectivePriority,
+    RulePriority: routingCtx.RulePriority,
+    CategoryName: effectiveCategoryName,
+    RuleCategoryName: routingCtx.RuleCategoryName,
+    RuleTags: routingCtx.RuleTags,
+    Disposition: params.Decision.Disposition ?? null,
+    Confidence: params.Decision.Confidence,
+    IsComplexOrAmbiguous: Boolean(params.Decision.IsComplexOrAmbiguous),
+    ExceededCategoryLimit: exceededLimit,
+    IsVIP: routingCtx.EffectiveIsVIP,
+    HasPersonalSteering: routingCtx.HasPersonalSteering,
+    HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
+    HasUserSmartOverride: routingCtx.HasUserSmartOverride,
+    HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
+    HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
+    ShadowMode: params.FastDecisionMode === 'Shadow',
+    IsManualReTriage: params.TriggerSource === 'ManualReTriage',
+    ConfidenceThreshold: params.ConfidenceThreshold ?? null,
+  });
+}
+
+/**
+ * Per-(database, threadId) mutex serializing Step 6 Urgent/VIP escalation checks across distinct
+ * per-request providers sharing the same DB connection (Opus R6-M3 / Astra R6-M12).
+ */
+const urgentEscalationProviderIds = new WeakMap<IMetadataProvider, number>();
+let nextUrgentEscalationProviderId = 1;
+const urgentEscalationThreadLocks = new Map<string, Promise<unknown>>();
+
+function resolveEscalationProviderLockKey(provider: IMetadataProvider): string {
+  const conn = (provider as { InstanceConnectionString?: string | null }).InstanceConnectionString?.trim();
+  if (conn && conn.length > 0) {
+    return `conn:${conn}`;
+  }
+  let id = urgentEscalationProviderIds.get(provider);
+  if (!id) {
+    id = nextUrgentEscalationProviderId++;
+    urgentEscalationProviderIds.set(provider, id);
+  }
+  return `prov:${id}`;
+}
+
+async function withUrgentEscalationThreadLock<T>(
+  provider: IMetadataProvider,
+  threadId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = `${resolveEscalationProviderLockKey(provider)}::${threadId.trim().toLowerCase()}`;
+  const prev = urgentEscalationThreadLocks.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => work());
+  urgentEscalationThreadLocks.set(key, next);
+  try {
+    return await next;
+  } finally {
+    if (urgentEscalationThreadLocks.get(key) === next) {
+      urgentEscalationThreadLocks.delete(key);
+    }
+  }
 }
 
 function evaluateRulesFromContext(context: InboxLoadedTriageContext): InboxRuleEvaluationSnapshot {
@@ -453,6 +634,16 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
       Boolean(trustedAgentId) && Boolean(ambientAgentId) && !UUIDsEqual(trustedAgentId, ambientAgentId);
     const activeAgentId = ambientAgentId ?? trustedAgentId;
 
+    // Opus R6-C2 + Astra R5-H4: Treat ONLY params.Provider as an explicit caller-specified provider!
+    // In MJAPI, ContextUser.OwningProvider is always the global provider (sessionUserClone.ts),
+    // while AgentActionExecutionHelper forwards the per-request provider in params.Provider and
+    // ambientScope holds that same per-request provider. Falling back to ambientScope.Provider
+    // before ContextUser.OwningProvider guarantees MJAPI per-request triage runs work cleanly while
+    // any explicit mismatched params.Provider is STILL rejected fail-closed!
+    const explicitProvider = params.Provider ?? null;
+    const ambientScope = GetActiveInboxTriageWorkflowScope();
+    const providerForScopeMatch = explicitProvider ?? ambientScope?.Provider ?? params.ContextUser.OwningProvider ?? null;
+
     const matchedWorkflowScope = agentsDisagree
       ? null
       : activeAgentId
@@ -460,8 +651,9 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
             AgentID: activeAgentId,
             UserID: params.ContextUser.ID,
             ThreadID: cleanThreadId,
-          }) ?? this.matchUnseededFallbackScope(params.ContextUser.ID, cleanThreadId, activeAgentId))
-        : this.matchUnseededFallbackScope(params.ContextUser.ID, cleanThreadId, null);
+            Provider: providerForScopeMatch,
+          }) ?? this.matchUnseededFallbackScope(params.ContextUser.ID, cleanThreadId, activeAgentId, providerForScopeMatch))
+        : this.matchUnseededFallbackScope(params.ContextUser.ID, cleanThreadId, null, providerForScopeMatch);
 
     if (matchedWorkflowScope) {
       const isUnseededWithAgent =
@@ -539,9 +731,13 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
     userId: string,
     threadId: string,
     activeAgentId: string | null,
+    provider: IMetadataProvider | null,
   ): InboxTriageWorkflowScopeFrame | null {
     const scope = GetActiveInboxTriageWorkflowScope();
     if (!scope || scope.WorkflowAgentID !== UNSEEDED_INBOX_TRIAGE_SCOPE_ID) {
+      return null;
+    }
+    if (!provider || scope.Provider !== provider) {
       return null;
     }
     if (!UUIDsEqual(scope.UserID, userId) || !UUIDsEqual(scope.ThreadID, threadId)) {
@@ -592,6 +788,12 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
     }
     if (loaded.Status === 'not_found') {
       return { Ok: false, Result: this.Fail('NOT_FOUND', 'Thread not found or access denied.') };
+    }
+    if (loaded.Status === 'error') {
+      if (ctx.ScopeState) {
+        ctx.ScopeState.Step1ErrorCode = loaded.ErrorCode;
+      }
+      return { Ok: false, Result: this.Fail(loaded.ErrorCode, loaded.ErrorMessage) };
     }
     if (ctx.InsideAuthorizedWorkflowScope && ctx.ScopeState) {
       ctx.ScopeState.LoadedContext = loaded.Context;
@@ -665,6 +867,12 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
     if (loadOutcome.Status === 'not_found') {
       return this.Fail('NOT_FOUND', 'Thread not found or access denied.');
     }
+    if (loadOutcome.Status === 'error') {
+      if (resolved.Context.ScopeState) {
+        resolved.Context.ScopeState.Step1ErrorCode = loadOutcome.ErrorCode;
+      }
+      return this.Fail(loadOutcome.ErrorCode, loadOutcome.ErrorMessage);
+    }
 
     if (resolved.Context.ScopeState) {
       resolved.Context.ScopeState.LoadedContext = loadOutcome.Context;
@@ -692,6 +900,7 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
   ): Promise<
     | { Status: 'not_found' }
     | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+    | { Status: 'error'; ErrorCode: 'RULE_LOAD_FAILED'; ErrorMessage: string }
     | { Status: 'ok'; Context: InboxLoadedTriageContext }
   > {
     const res = await ctx.Service.LoadTriageThreadContext(ctx.Provider, ctx.ContextUser, {
@@ -791,7 +1000,20 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
     _ctx: InboxTriageStepExecutionContext,
     input: InboxEvaluateRulesInput,
   ): Promise<InboxEvaluateRulesOutput> {
-    const snapshot = evaluateRulesFromContext(input.TriageContext);
+    // Astra R12-M13 / R13-H12: On an Ingestion retry whose core mutation already committed, preserve
+    // the committed classification & historical rule provenance while intersecting executable automations
+    // against live `ActiveRules` so withdrawn/disabled/edited rules never execute!
+    const liveSnapshot = evaluateRulesFromContext(input.TriageContext);
+    const committedRuleOutcome =
+      input.TriggerSource === 'Ingestion' ? (input.TriageContext.CommittedTriageState?.RuleOutcome ?? null) : null;
+    const snapshot = committedRuleOutcome
+      ? ToRuleEvaluationSnapshot(
+          IntersectCommittedRuleAutomationsWithLiveRules(
+            FromRuleEvaluationSnapshot(committedRuleOutcome),
+            FromRuleEvaluationSnapshot(liveSnapshot),
+          ),
+        )
+      : liveSnapshot;
     const matchedDeterministic = snapshot.MatchedRuleIDs.length > 0;
     const skipPolicy = ResolveAuthoritativeTriageSkipPolicy(
       input.TriggerSource,
@@ -856,9 +1078,11 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     if (skipPolicy.SkipAI) {
       const skippedDecision: InboxFastDecisionResult = {
         Skipped: true,
-        SkipReason: skipPolicy.SkipForRule
-          ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
-          : 'EnableAITriage is disabled by effective governance policy.',
+        SkipReason: skipPolicy.SkipForCommittedCore
+          ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
+          : skipPolicy.SkipForRule
+            ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+            : 'EnableAITriage is disabled by effective governance policy.',
         Succeeded: false,
         NeedsDeepLLM: false,
         EscalationReasons: [],
@@ -1062,29 +1286,19 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     const shadowMode = this.GetFastDecisionMode(input) === 'Shadow';
 
     try {
-      return await ctx.Service.AIService.EvaluateFastDecision(ctx.Provider, ctx.ContextUser, effectivePolicy, {
-        ChannelKind: input.TriageContext.ChannelKind,
-        IsExternalAudience: input.TriageContext.IsExternalAudience,
-        SenderName: input.TriageContext.SenderName,
-        SenderAddress: input.TriageContext.SenderAddress,
-        Subject: input.TriageContext.Subject,
-        BodyText: input.TriageContext.BodyText,
-        OrgOnly: input.TriageContext.IsOrgShared,
-        IsVIP: routingCtx.EffectiveIsVIP,
-        RulePriority: routingCtx.RulePriority,
-        RuleCategoryName: routingCtx.RuleCategoryName,
-        RuleTags: routingCtx.RuleTags,
-        UserTriagePreferences: input.TriageContext.UserTriageSteering,
-        HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
-        HasUserSmartOverride: routingCtx.HasUserSmartOverride,
-        HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
-        HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
-        ShadowMode: shadowMode,
-        IsManualReTriage: input.TriggerSource === 'ManualReTriage',
-        ResolvedEntityContext: input.TriageContext.ResolvedEntityContext,
-        ConfidenceThreshold: configuredThreshold,
-        CancellationToken: ctx.AbortSignal,
-      });
+      return await ctx.Service.AIService.EvaluateFastDecision(
+        ctx.Provider,
+        ctx.ContextUser,
+        effectivePolicy,
+        BuildTier2FastDecisionInput({
+          TriageContext: input.TriageContext,
+          RuleOutcome: input.RuleOutcome,
+          TriggerSource: input.TriggerSource,
+          ShadowMode: shadowMode,
+          ConfidenceThreshold: configuredThreshold,
+          CancellationToken: ctx.AbortSignal,
+        }),
+      );
     } catch (err: unknown) {
       const escalation = EvaluateInboxFastDecisionEscalation({
         Succeeded: false,
@@ -1127,36 +1341,12 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     input: InboxFastDecisionStepInput,
     decision: InboxFastDecisionResult,
   ): { readonly NeedsDeepLLM: boolean; readonly EscalationReasons: InboxDecisionEscalationReason[] } {
-    const routingCtx = resolveEffectiveRoutingContextForTier2(input.TriageContext, input.RuleOutcome);
-    const effectivePriority =
-      input.RuleOutcome?.PriorityLocked && input.RuleOutcome.Priority
-        ? input.RuleOutcome.Priority
-        : (decision.Priority ?? input.RuleOutcome?.Priority ?? null);
-    const effectiveCategoryName =
-      input.RuleOutcome?.CategoryLocked && input.RuleOutcome.CategoryName
-        ? input.RuleOutcome.CategoryName
-        : (decision.CategoryName ?? input.RuleOutcome?.CategoryName ?? null);
-    const exceededLimit = decision.EscalationReasons.includes('TooManyCategories');
-    const shadowMode = this.GetFastDecisionMode(input) === 'Shadow';
-    return EvaluateInboxFastDecisionEscalation({
-      Succeeded: decision.Succeeded,
-      Priority: effectivePriority,
-      RulePriority: routingCtx.RulePriority,
-      CategoryName: effectiveCategoryName,
-      RuleCategoryName: routingCtx.RuleCategoryName,
-      RuleTags: routingCtx.RuleTags,
-      Disposition: decision.Disposition ?? null,
-      Confidence: decision.Confidence,
-      IsComplexOrAmbiguous: Boolean(decision.IsComplexOrAmbiguous),
-      ExceededCategoryLimit: exceededLimit,
-      IsVIP: routingCtx.EffectiveIsVIP,
-      HasPersonalSteering: routingCtx.HasPersonalSteering,
-      HasRuleSmartOverride: routingCtx.HasRuleSmartOverride,
-      HasUserSmartOverride: routingCtx.HasUserSmartOverride,
-      HasCustomTriagePrompt: routingCtx.HasCustomTriagePrompt,
-      HasExistingThreadSummary: routingCtx.HasExistingThreadSummary,
-      ShadowMode: shadowMode,
-      IsManualReTriage: input.TriggerSource === 'ManualReTriage',
+    return EvaluateTier2FastDecisionEscalationForContext({
+      TriageContext: input.TriageContext,
+      RuleOutcome: input.RuleOutcome,
+      Decision: decision,
+      TriggerSource: input.TriggerSource,
+      FastDecisionMode: this.GetFastDecisionMode(input),
       ConfidenceThreshold: this.GetDecisionConfidenceThreshold(input),
     });
   }
@@ -1225,9 +1415,11 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
       const skippedResult: InboxTriageResult = {
         Skipped: true,
         SkipCode: 'PolicyDisabled',
-        SkipReason: skipPolicy.SkipForRule
-          ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
-          : 'EnableAITriage is disabled by effective governance policy.',
+        SkipReason: skipPolicy.SkipForCommittedCore
+          ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
+          : skipPolicy.SkipForRule
+            ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+            : 'EnableAITriage is disabled by effective governance policy.',
         SuggestedTags: [],
       };
       if (resolved.Context.ScopeState && !resolved.Context.ScopeState.Step5Started) {
@@ -1256,15 +1448,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
       FastDecision: fastDecision,
     });
 
-    if (resolved.Context.ScopeState && !resolved.Context.ScopeState.Step5Started) {
-      // Preserve a finished baseline already stored by OnBaselineCompleted if the action timed out during Smart Override.
-      if (!resolved.Context.AbortSignal?.aborted || !resolved.Context.ScopeState.AIClassification) {
-        resolved.Context.ScopeState.AIClassification = classification;
-      }
-      if (classification.ErrorMessage) {
-        resolved.Context.ScopeState.Step3ErrorMessage = classification.ErrorMessage;
-      }
-    }
+    this.tryPublishClassification(resolved.Context, classification, false);
 
     const aiClassified = !classification.Skipped && !classification.ErrorMessage;
     this.SetOutputParam(params, 'AIClassified', aiClassified);
@@ -1287,6 +1471,30 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
           ? `AI triage failed for thread '${threadId}'${promptRunSuffix}.`
           : `Classified thread '${threadId}' with priority '${classification.Priority ?? 'Normal'}'${promptRunSuffix}.`,
     };
+  }
+
+  /**
+   * Single guarded publication point for BOTH Tier 3 `OnBaselineCompleted` and final classification
+   * writes (Astra R4-M10 / Opus R4-L6): rejects writes after cancellation or once Step 5 starts, so a
+   * late/timed-out Tier 3 runner can never replace a pre-timeout baseline or mutate Step 5's snapshot.
+   */
+  private tryPublishClassification(
+    ctx: InboxTriageStepExecutionContext,
+    classification: InboxTriageResult,
+    isBaseline: boolean,
+  ): void {
+    const state = ctx.ScopeState;
+    if (!state || state.Step5Started || ctx.AbortSignal?.aborted) {
+      return;
+    }
+    const frozen: InboxTriageResult = Object.freeze({
+      ...classification,
+      SuggestedTags: [...(classification.SuggestedTags ?? [])],
+    });
+    state.AIClassification = frozen;
+    if (!isBaseline && classification.ErrorMessage) {
+      state.Step3ErrorMessage = classification.ErrorMessage;
+    }
   }
 
   /**
@@ -1331,9 +1539,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
         FastDecisionBaseline: input.FastDecision ?? null,
         CancellationToken: ctx.AbortSignal,
         OnBaselineCompleted: (baseline) => {
-          if (ctx.ScopeState) {
-            ctx.ScopeState.AIClassification = baseline;
-          }
+          this.tryPublishClassification(ctx, baseline, true);
         },
       });
     } catch (err) {
@@ -1398,19 +1604,15 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
     // preserves category/priority/needsReply without ever auto-archiving!
     let aiClassification: InboxTriageResult | null = null;
     if (resolved.Context.InsideAuthorizedWorkflowScope) {
-      const primary = resolved.Context.ScopeState?.AIClassification ?? null;
-      const decisionFallback = resolved.Context.ScopeState?.FastDecisionBaseline ?? null;
-      const primaryWasDirectTier2 = primary !== null && primary === decisionFallback;
-      if (
-        triggerSource === 'Ingestion' &&
-        decisionFallback &&
-        !primaryWasDirectTier2 &&
-        isPrimaryTriageUnusableForIngestion(primary)
-      ) {
-        aiClassification = stripDispositionFromTriageResult(decisionFallback);
-      } else {
-        aiClassification = primary;
-      }
+      const chosen = SelectEffectiveTriageResultForPersistence({
+        Primary: resolved.Context.ScopeState?.AIClassification ?? null,
+        FastDecisionBaseline: resolved.Context.ScopeState?.FastDecisionBaseline ?? null,
+        TriggerSource: triggerSource,
+      });
+      // Astra R4-M10: Freeze an immutable snapshot before persistence so no delayed async write can mutate it.
+      aiClassification = chosen
+        ? Object.freeze({ ...chosen, SuggestedTags: [...(chosen.SuggestedTags ?? [])] })
+        : null;
     }
 
     const outcome = await this.ApplyOutcomes(resolved.Context, {
@@ -1426,6 +1628,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
 
     if (resolved.Context.ScopeState) {
       resolved.Context.ScopeState.AppliedOutcome = outcome;
+      resolved.Context.ScopeState.Step5Completed = true;
     }
 
     this.SetOutputParam(params, 'OutcomesApplied', outcome.Success);
@@ -1474,6 +1677,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
       RuleOutcome: input.RuleOutcome,
       AIClassification: input.AIClassification,
       TrustedAgentID: ctx.EffectiveAgentID,
+      AbortSignal: ctx.AbortSignal,
     });
 
     if (res.Status === 'not_bound') {
@@ -1628,47 +1832,247 @@ export class InboxHandleUrgentEscalationAction extends InboxTriageWorkflowBaseAc
     const targetMessageId = resolved.Context.InsideAuthorizedWorkflowScope
       ? (this.GetParamValue<string>(params, 'MessageID') ?? appliedOutcome?.MessageID ?? null)
       : null;
-
-    const outcome = await this.HandleUrgentEscalation(resolved.Context, {
-      ThreadID: threadId,
-      MessageID: targetMessageId,
-      TriggerSource: resolveEffectiveTriggerSource(
-        this.GetParamValue<string>(params, 'TriggerSource'),
-        resolved.Context,
-      ),
-      Priority: priority,
-      IsVIP: isVip,
-      CategoryName: appliedOutcome?.CategoryName ?? null,
-      Summary: appliedOutcome?.Summary ?? null,
-      NeedsReply: needsReply,
-      TriageContext: triageContext,
-      AppliedOutcome: appliedOutcome,
-    });
-
-    // M1 + Low 1: Persist durable triageEscalation marker strictly AFTER escalation succeeds.
-    await resolved.Context.Service.RecordUrgentEscalationHandled(
-      resolved.Context.Provider,
-      resolved.Context.ContextUser,
-      {
-        ThreadID: threadId,
-        MessageID: targetMessageId,
-        HandledBy: outcome.HandledBy,
-        Priority: priority,
-        IsVIP: isVip,
-        TrustedAgentID: resolved.Context.EffectiveAgentID,
-      },
+    const triggerSource = resolveEffectiveTriggerSource(
+      this.GetParamValue<string>(params, 'TriggerSource'),
+      resolved.Context,
     );
 
-    if (resolved.Context.ScopeState) {
-      resolved.Context.ScopeState.EscalationOutcome = outcome;
+    // Astra R12-M14: Abort before reserving escalation claims or invoking external alert hooks.
+    if (resolved.Context.AbortSignal?.aborted) {
+      return this.Fail('CANCELLED', `Urgent escalation cancelled by AbortSignal for thread '${threadId}'.`);
     }
 
-    this.SetOutputParam(params, 'EscalationSummary', buildEscalationSummary(outcome));
-    return {
-      Success: true,
-      ResultCode: 'SUCCESS',
-      Message: `Escalation hook '${outcome.HandledBy}' completed for thread '${outcome.ThreadID}' (Escalated=${outcome.Escalated}).`,
-    };
+    // Astra R5-M4, R6-M12 / Opus R6-M3: Serialize Step 6 per (database, threadId) AND reserve a
+    // durable row-locked escalation claim BEFORE invoking custom escalation hooks so concurrent
+    // MJAPI requests and multi-worker ingestion runs cannot emit duplicate Slack/Teams alerts,
+    // and read/lock errors fail closed rather than looking like an absent marker.
+    return withUrgentEscalationThreadLock(resolved.Context.Provider, threadId, async () => {
+      // Astra R13-H11: Recheck AbortSignal after acquiring the escalation thread lock before reserving claims.
+      if (resolved.Context.AbortSignal?.aborted) {
+        return this.Fail('CANCELLED', `Urgent escalation cancelled by AbortSignal for thread '${threadId}'.`);
+      }
+      let activeClaim: { ClaimToken: string; TargetMessageID: string } | null = null;
+      if (triggerSource === 'Ingestion') {
+        if (typeof resolved.Context.Service.ReserveUrgentEscalationClaim === 'function') {
+          const claimRes = await resolved.Context.Service.ReserveUrgentEscalationClaim(
+            resolved.Context.Provider,
+            resolved.Context.ContextUser,
+            {
+              ThreadID: threadId,
+              MessageID: targetMessageId,
+              Priority: priority,
+              IsVIP: isVip,
+              TrustedAgentID: resolved.Context.EffectiveAgentID,
+            },
+          );
+          if (claimRes.Status === 'already_handled' || claimRes.Status === 'claimed_by_other') {
+            const dedupOutcome: InboxUrgentEscalationOutcome = {
+              Escalated: false,
+              HandledBy: 'SkippedAlreadyEscalated',
+              Reason:
+                claimRes.Status === 'claimed_by_other'
+                  ? `Urgent/VIP escalation is actively claimed by another concurrent worker on thread '${threadId}'.`
+                  : `Urgent/VIP escalation already durably recorded for thread '${threadId}'.`,
+              ThreadID: threadId,
+              MessageID: targetMessageId,
+              Priority: priority,
+              IsVIP: isVip,
+              CategoryName: appliedOutcome?.CategoryName ?? null,
+              Summary: appliedOutcome?.Summary ?? null,
+            };
+            if (resolved.Context.ScopeState) {
+              resolved.Context.ScopeState.EscalationOutcome = dedupOutcome;
+            }
+            this.SetOutputParam(params, 'EscalationSummary', buildEscalationSummary(dedupOutcome));
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Message: dedupOutcome.Reason,
+            };
+          }
+          if (claimRes.Status === 'claim_conflict_uncovered') {
+            if (resolved.Context.ScopeState) {
+              resolved.Context.ScopeState.EscalationRetryableConflict = true;
+            }
+            return this.Fail(
+              'RETRYABLE_CONFLICT',
+              `Thread '${threadId}' currently holds a concurrent escalation claim that does not cover [${claimRes.UncoveredReasons.join(', ')}]; retry after the active claim finishes.`,
+            );
+          }
+          if (claimRes.Status === 'error') {
+            return this.Fail(
+              'ERROR',
+              `Could not verify or reserve durable escalation claim for thread '${threadId}': ${claimRes.ErrorMessage}`,
+            );
+          }
+          if (claimRes.Status === 'reserved') {
+            activeClaim = { ClaimToken: claimRes.ClaimToken, TargetMessageID: claimRes.TargetMessageID };
+          }
+        } else if (typeof resolved.Context.Service.IsUrgentEscalationAlreadyRecorded === 'function') {
+          let alreadyRecorded: boolean;
+          try {
+            alreadyRecorded = await resolved.Context.Service.IsUrgentEscalationAlreadyRecorded(
+              resolved.Context.Provider,
+              resolved.Context.ContextUser,
+              {
+                ThreadID: threadId,
+                Priority: priority,
+                IsVIP: isVip,
+                TrustedAgentID: resolved.Context.EffectiveAgentID,
+              },
+            );
+          } catch (readErr: unknown) {
+            return this.Fail(
+              'ERROR',
+              `Failed checking durable escalation markers for thread '${threadId}': ${readErr instanceof Error ? readErr.message : String(readErr)}`,
+            );
+          }
+          if (alreadyRecorded) {
+            const dedupOutcome: InboxUrgentEscalationOutcome = {
+              Escalated: false,
+              HandledBy: 'SkippedAlreadyEscalated',
+              Reason: `Urgent/VIP escalation already durably recorded for thread '${threadId}'.`,
+              ThreadID: threadId,
+              MessageID: targetMessageId,
+              Priority: priority,
+              IsVIP: isVip,
+              CategoryName: appliedOutcome?.CategoryName ?? null,
+              Summary: appliedOutcome?.Summary ?? null,
+            };
+            if (resolved.Context.ScopeState) {
+              resolved.Context.ScopeState.EscalationOutcome = dedupOutcome;
+            }
+            this.SetOutputParam(params, 'EscalationSummary', buildEscalationSummary(dedupOutcome));
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Message: `Escalation already recorded for thread '${threadId}'; skipped duplicate alert.`,
+            };
+          }
+        }
+      }
+
+      // Astra R13-H11: Recheck AbortSignal after awaiting claim/dedup persistence and strictly BEFORE
+      // dispatching the external escalation hook; release any unstarted durable claim on cancellation!
+      if (resolved.Context.AbortSignal?.aborted) {
+        if (activeClaim && typeof resolved.Context.Service.ReleaseUrgentEscalationClaim === 'function') {
+          await resolved.Context.Service.ReleaseUrgentEscalationClaim(
+            resolved.Context.Provider,
+            resolved.Context.ContextUser,
+            {
+              ThreadID: threadId,
+              MessageID: activeClaim.TargetMessageID,
+              ClaimToken: activeClaim.ClaimToken,
+              TrustedAgentID: resolved.Context.EffectiveAgentID,
+            },
+          );
+        }
+        return this.Fail('CANCELLED', `Urgent escalation cancelled before dispatch for thread '${threadId}'.`);
+      }
+
+      let outcome: InboxUrgentEscalationOutcome;
+      try {
+        outcome = await this.HandleUrgentEscalation(resolved.Context, {
+          ThreadID: threadId,
+          MessageID: targetMessageId,
+          TriggerSource: triggerSource,
+          Priority: priority,
+          IsVIP: isVip,
+          CategoryName: appliedOutcome?.CategoryName ?? null,
+          Summary: appliedOutcome?.Summary ?? null,
+          NeedsReply: needsReply,
+          TriageContext: triageContext,
+          AppliedOutcome: appliedOutcome,
+        });
+      } catch (hookErr: unknown) {
+        if (activeClaim && typeof resolved.Context.Service.ReleaseUrgentEscalationClaim === 'function') {
+          await resolved.Context.Service.ReleaseUrgentEscalationClaim(
+            resolved.Context.Provider,
+            resolved.Context.ContextUser,
+            {
+              ThreadID: threadId,
+              MessageID: activeClaim.TargetMessageID,
+              ClaimToken: activeClaim.ClaimToken,
+              TrustedAgentID: resolved.Context.EffectiveAgentID,
+            },
+          );
+        }
+        throw hookErr;
+      }
+
+      // M1 + Low 1 + Opus R4-L7, R6-M3 + Astra R5-M4, R6-M12: Finalize durable triageEscalation
+      // strictly AFTER an actual escalation hook succeeds (`outcome.Escalated === true`); release
+      // the temporary claim when the hook returned `Escalated: false` (e.g. default no-op telemetry).
+      let markerSaved = true;
+      if (outcome.Escalated) {
+        if (activeClaim && typeof resolved.Context.Service.FinalizeUrgentEscalationClaim === 'function') {
+          markerSaved = await resolved.Context.Service.FinalizeUrgentEscalationClaim(
+            resolved.Context.Provider,
+            resolved.Context.ContextUser,
+            {
+              ThreadID: threadId,
+              MessageID: activeClaim.TargetMessageID,
+              ClaimToken: activeClaim.ClaimToken,
+              HandledBy: outcome.HandledBy,
+              Priority: priority,
+              IsVIP: isVip,
+              TrustedAgentID: resolved.Context.EffectiveAgentID,
+            },
+          );
+        } else {
+          markerSaved = await resolved.Context.Service.RecordUrgentEscalationHandled(
+            resolved.Context.Provider,
+            resolved.Context.ContextUser,
+            {
+              ThreadID: threadId,
+              MessageID: targetMessageId,
+              HandledBy: outcome.HandledBy,
+              Priority: priority,
+              IsVIP: isVip,
+              TrustedAgentID: resolved.Context.EffectiveAgentID,
+            },
+          );
+        }
+      } else if (activeClaim && typeof resolved.Context.Service.ReleaseUrgentEscalationClaim === 'function') {
+        await resolved.Context.Service.ReleaseUrgentEscalationClaim(
+          resolved.Context.Provider,
+          resolved.Context.ContextUser,
+          {
+            ThreadID: threadId,
+            MessageID: activeClaim.TargetMessageID,
+            ClaimToken: activeClaim.ClaimToken,
+            TrustedAgentID: resolved.Context.EffectiveAgentID,
+          },
+        );
+      }
+
+      if (resolved.Context.ScopeState) {
+        resolved.Context.ScopeState.EscalationOutcome = outcome;
+        if (!markerSaved) {
+          resolved.Context.ScopeState.Step6MarkerSaveFailed = true;
+          resolved.Context.ScopeState.Step5ErrorMessage = `Escalation hook '${outcome.HandledBy}' ran on thread '${outcome.ThreadID}', but persisting the durable triageEscalation marker failed.`;
+        }
+      }
+
+      const summary = buildEscalationSummary(outcome);
+      this.SetOutputParam(
+        params,
+        'EscalationSummary',
+        markerSaved ? summary : { ...summary, MarkerSaved: false },
+      );
+      if (!markerSaved) {
+        return this.Fail(
+          'MARKER_SAVE_FAILED',
+          `Escalation hook '${outcome.HandledBy}' ran for thread '${outcome.ThreadID}', but persisting its durable deduplication marker failed.`,
+        );
+      }
+
+      return {
+        Success: true,
+        ResultCode: 'SUCCESS',
+        Message: `Escalation hook '${outcome.HandledBy}' completed for thread '${outcome.ThreadID}' (Escalated=${outcome.Escalated}).`,
+      };
+    });
   }
 
   /**

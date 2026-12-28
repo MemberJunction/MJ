@@ -46,9 +46,19 @@ export const INBOX_TRIAGE_WORKFLOW_SETTING_NAME = 'Inbox.TriageWorkflow';
 /** Canonical shipped Flow workflow agent name used when `Inbox.TriageWorkflow` is unset or blank. */
 export const DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME = 'Inbox: Message Triage Workflow';
 
+const INBOX_APPLICATION_NAME = 'Inbox';
 const GENERIC_AI_TRIAGE_COULD_NOT_RUN = 'AI triage could not run.';
 const FALLBACK_FAST_DECISION_TIMEOUT_MS = 45_000; // matches MaxExecutionTimeMS on Inbox: Fast Decision Triage metadata
 const FALLBACK_AI_CLASSIFY_TIMEOUT_MS = 180_000; // matches MaxExecutionTimeMS on Inbox: AI Classify Thread metadata
+
+function resolveInboxApplicationId(provider: IMetadataProvider): string | null {
+  const apps = (provider as { Applications?: readonly { readonly ID?: string; readonly Name?: string }[] }).Applications;
+  if (!Array.isArray(apps)) {
+    return null;
+  }
+  const match = apps.find((a) => (a.Name ?? '').trim().toLowerCase() === INBOX_APPLICATION_NAME.toLowerCase());
+  return match?.ID?.trim() || null;
+}
 
 /** Optional overrides accepted by {@link ResolveInboxTriageWorkflow}. */
 export interface ResolveInboxTriageWorkflowOptions {
@@ -67,11 +77,14 @@ export async function ResolveInboxTriageWorkflow(
   contextUser: UserInfo,
   options?: ResolveInboxTriageWorkflowOptions,
 ): Promise<ResolveConfiguredWorkflowResult> {
+  // Opus R4-M10: Auto-resolve the Inbox ApplicationID when callers omit it so app-scoped
+  // Inbox.TriageWorkflow overrides (including 'disabled') work in production.
+  const resolvedApplicationId = options?.ApplicationID?.trim() || resolveInboxApplicationId(provider);
   return ResolveConfiguredWorkflow({
     Provider: provider,
     ContextUser: contextUser,
     SettingName: INBOX_TRIAGE_WORKFLOW_SETTING_NAME,
-    ApplicationID: options?.ApplicationID ?? null,
+    ApplicationID: resolvedApplicationId,
     DefaultWorkflowName: DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME,
     RequiredAgentTypeName: 'Flow',
     AllowExplicitDisable: true,
@@ -230,6 +243,8 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         IsMisconfigured: true,
         ErrorCode: resolution.ErrorCode,
         ErrorMessage: msg,
+        // Opus R15-M16: Stamp retryable workflow resolution outage so messages recover automatically once config is fixed.
+        RetryablePendingReason: 'WORKFLOW_RESOLUTION_FAILED',
         Errors: [msg],
       };
     }
@@ -256,6 +271,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         ExecutedViaWorkflow: false,
         ErrorCode: resolution.ErrorCode,
         ErrorMessage: msg,
+        RetryablePendingReason: 'WORKFLOW_RESOLUTION_FAILED',
         Errors: [msg],
       };
     }
@@ -268,6 +284,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         ExecutedViaWorkflow: false,
         ErrorCode: resolution.ErrorCode ?? 'CANONICAL_WORKFLOW_NOT_FOUND',
         ErrorMessage: msg,
+        RetryablePendingReason: 'WORKFLOW_RESOLUTION_FAILED',
         Errors: [msg],
       };
     }
@@ -339,13 +356,38 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     return this.finalizeWorkflowResult(agent, source, initialPayload, state, agentResult);
   }
 
-  private finalizeWorkflowResult(
+  private async markFailedAgentRunIfCompleted(
+    agentRun: Awaited<ReturnType<AgentRunner['RunAgent']>>['agentRun'],
+    errorMessage: string,
+  ): Promise<void> {
+    // Opus R4-L12: Reconcile failed/blocked Inbox workflow runs so Explorer does not display them as Completed.
+    if (!agentRun) {
+      return;
+    }
+    if (agentRun.Status === 'Completed' || agentRun.Success === true) {
+      agentRun.Status = 'Failed';
+      agentRun.Success = false;
+      agentRun.ErrorMessage = errorMessage;
+      try {
+        const saved = await agentRun.Save();
+        if (!saved) {
+          const detail = agentRun.LatestResult?.CompleteMessage ?? 'unknown error';
+          LogError(`InboxTriageWorkflowRunner: Save() returned false updating failed AgentRun '${agentRun.ID}': ${detail}`);
+        }
+      } catch (saveErr: unknown) {
+        const detail = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        LogError(`InboxTriageWorkflowRunner: failed updating failed AgentRun status: ${detail}`);
+      }
+    }
+  }
+
+  private async finalizeWorkflowResult(
     agent: MJAIAgentEntityExtended,
     source: ResolveConfiguredWorkflowResult['Source'],
     initialPayload: InboxTriageWorkflowPayload,
     state: InboxTriageWorkflowRuntimeState,
     agentResult: Awaited<ReturnType<AgentRunner['RunAgent']>>,
-  ): InboxTriageWorkflowRunResult {
+  ): Promise<InboxTriageWorkflowRunResult> {
     const finalPayload = (agentResult.payload ?? initialPayload) as InboxTriageWorkflowPayload;
     const appliedOutcome = state.AppliedOutcome ?? finalPayload.AppliedOutcome;
     const escalationOutcome = state.EscalationOutcome;
@@ -360,23 +402,49 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     pushUniqueError(errors, state.Step3ErrorMessage);
     pushUniqueError(errors, state.Step5ErrorMessage);
 
-    // M2: A workflow that finishes without producing an AppliedOutcome MUST fail closed.
-    if (!appliedOutcome) {
+    // M2 + Astra R5-H15: A workflow that finishes without completing Step 5 ('Inbox: Apply Triage
+    // Outcomes') — including when Step 5 threw or timed out mid-execution — MUST fail closed and
+    // reconcile AgentRun to Failed. Non-fatal recovery applies ONLY after Step 5 completed cleanly.
+    const step5Incomplete = state.Step5Started === true && state.Step5Completed !== true;
+    if (!appliedOutcome || step5Incomplete) {
       const errMsg =
         failedActionSteps[0]?.ErrorMessage ||
         agentResult.errorMessage ||
-        `Workflow '${agent.Name}' completed without producing an AppliedOutcome (ensure '${INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes}' runs and populates AppliedOutcome).`;
+        `Workflow '${agent.Name}' did not complete '${INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes}' cleanly (ensure Step 5 completes and populates AppliedOutcome).`;
       pushUniqueError(errors, errMsg);
+      // H1 privacy invariant + Opus R4-L12: Persist only a fixed non-content failure message on AgentRun.
+      await this.markFailedAgentRunIfCompleted(
+        agentResult.agentRun,
+        `Workflow '${agent.Name}' did not complete applying triage outcomes (check server logs for details).`,
+      );
+      // Astra R13-M13: Incomplete application-stage failures (e.g. first-attempt Step 5 timeout
+      // returning without AppliedOutcome) MUST default to CORE_SAVE_FAILED so retries queue cleanly.
+      const retryablePendingReason =
+        appliedOutcome?.RetryablePendingReason ??
+        (step5Incomplete || !state.Step1ErrorCode ? 'CORE_SAVE_FAILED' : undefined);
       return {
         Success: false,
         ExecutedViaWorkflow: true,
         WorkflowAgentID: agent.ID,
         WorkflowAgentName: agent.Name,
         ResolutionSource: source,
-        ErrorCode: 'WORKFLOW_EXECUTION_FAILED',
+        ErrorCode: (state.Step1ErrorCode as InboxTriageWorkflowRunResult['ErrorCode']) ?? 'WORKFLOW_EXECUTION_FAILED',
         ErrorMessage: errMsg,
         Payload: finalPayload,
+        ...(appliedOutcome ? { AppliedOutcome: appliedOutcome } : {}),
         EscalationOutcome: escalationOutcome,
+        ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
+        ...(appliedOutcome?.PendingReleaseAutomationKeys && appliedOutcome.PendingReleaseAutomationKeys.length > 0
+          ? {
+              PendingReleaseAutomationKeys: [...appliedOutcome.PendingReleaseAutomationKeys],
+              ...(appliedOutcome.PendingReleaseAutomationTokens
+                ? { PendingReleaseAutomationTokens: { ...appliedOutcome.PendingReleaseAutomationTokens } }
+                : {}),
+            }
+          : {}),
+        ...(appliedOutcome?.CompletedAutomationKeys && appliedOutcome.CompletedAutomationKeys.length > 0
+          ? { CompletedAutomationKeys: [...appliedOutcome.CompletedAutomationKeys] }
+          : {}),
         Errors: errors,
       };
     }
@@ -392,6 +460,11 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         agentResult.errorMessage ||
         `Workflow '${agent.Name}' failed to apply triage outcomes.`;
       pushUniqueError(errors, errMsg);
+      // H1 privacy invariant + Opus R4-L12: Persist only a fixed non-content failure message on AgentRun.
+      await this.markFailedAgentRunIfCompleted(
+        agentResult.agentRun,
+        `Workflow '${agent.Name}' failed to apply triage outcomes (check server logs for details).`,
+      );
       return {
         Success: false,
         ExecutedViaWorkflow: true,
@@ -403,6 +476,20 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
         Payload: finalPayload,
         AppliedOutcome: appliedOutcome,
         EscalationOutcome: escalationOutcome,
+        ...(appliedOutcome.RetryablePendingReason
+          ? { RetryablePendingReason: appliedOutcome.RetryablePendingReason }
+          : {}),
+        ...(appliedOutcome.PendingReleaseAutomationKeys && appliedOutcome.PendingReleaseAutomationKeys.length > 0
+          ? {
+              PendingReleaseAutomationKeys: [...appliedOutcome.PendingReleaseAutomationKeys],
+              ...(appliedOutcome.PendingReleaseAutomationTokens
+                ? { PendingReleaseAutomationTokens: { ...appliedOutcome.PendingReleaseAutomationTokens } }
+                : {}),
+            }
+          : {}),
+        ...(appliedOutcome.CompletedAutomationKeys && appliedOutcome.CompletedAutomationKeys.length > 0
+          ? { CompletedAutomationKeys: [...appliedOutcome.CompletedAutomationKeys] }
+          : {}),
         Errors: errors,
       };
     }
@@ -414,6 +501,10 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       pushUniqueError(errors, agentResult.errorMessage);
     }
 
+    const retryablePendingReason = state.EscalationRetryableConflict
+      ? 'ESCALATION_RETRYABLE_CONFLICT'
+      : appliedOutcome.RetryablePendingReason;
+
     return {
       Success: true,
       ExecutedViaWorkflow: true,
@@ -423,6 +514,18 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       Payload: finalPayload,
       AppliedOutcome: appliedOutcome,
       EscalationOutcome: escalationOutcome,
+      ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
+      ...(appliedOutcome.PendingReleaseAutomationKeys && appliedOutcome.PendingReleaseAutomationKeys.length > 0
+        ? {
+            PendingReleaseAutomationKeys: [...appliedOutcome.PendingReleaseAutomationKeys],
+            ...(appliedOutcome.PendingReleaseAutomationTokens
+              ? { PendingReleaseAutomationTokens: { ...appliedOutcome.PendingReleaseAutomationTokens } }
+              : {}),
+          }
+        : {}),
+      ...(appliedOutcome.CompletedAutomationKeys && appliedOutcome.CompletedAutomationKeys.length > 0
+        ? { CompletedAutomationKeys: [...appliedOutcome.CompletedAutomationKeys] }
+        : {}),
       Errors: errors,
     };
   }
@@ -491,10 +594,10 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     }
 
     const step5Err = await this.runFallbackApplyOutcomes(input, payload, state);
-    if (step5Err || !state.AppliedOutcome) {
+    if (step5Err || !state.AppliedOutcome || state.Step5Completed !== true) {
       const missingMsg =
         step5Err ??
-        "Unseeded triage workflow completed without producing an AppliedOutcome in Step 5 ('Inbox: Apply Triage Outcomes').";
+        "Unseeded triage workflow did not complete Step 5 ('Inbox: Apply Triage Outcomes') cleanly.";
       return this.failFallback(missingMsg, payload, state);
     }
 
@@ -510,12 +613,28 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     pushUniqueError(errors, state.Step3ErrorMessage);
     pushUniqueError(errors, state.Step5ErrorMessage);
 
+    const retryablePendingReason = state.EscalationRetryableConflict
+      ? 'ESCALATION_RETRYABLE_CONFLICT'
+      : state.AppliedOutcome.RetryablePendingReason;
+
     return {
       Success: true,
       ExecutedViaWorkflow: false,
       Payload: payload,
       AppliedOutcome: state.AppliedOutcome,
       EscalationOutcome: state.EscalationOutcome,
+      ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
+      ...(state.AppliedOutcome.PendingReleaseAutomationKeys && state.AppliedOutcome.PendingReleaseAutomationKeys.length > 0
+        ? {
+            PendingReleaseAutomationKeys: [...state.AppliedOutcome.PendingReleaseAutomationKeys],
+            ...(state.AppliedOutcome.PendingReleaseAutomationTokens
+              ? { PendingReleaseAutomationTokens: { ...state.AppliedOutcome.PendingReleaseAutomationTokens } }
+              : {}),
+          }
+        : {}),
+      ...(state.AppliedOutcome.CompletedAutomationKeys && state.AppliedOutcome.CompletedAutomationKeys.length > 0
+        ? { CompletedAutomationKeys: [...state.AppliedOutcome.CompletedAutomationKeys] }
+        : {}),
       Errors: errors,
     };
   }
@@ -688,14 +807,32 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
     pushUniqueError(errors, state.Step3ErrorMessage);
     pushUniqueError(errors, state.Step5ErrorMessage);
     pushUniqueError(errors, errorMessage);
+    const step5Incomplete = state.Step5Started === true && state.Step5Completed !== true;
+    // Astra R13-M13: Default incomplete Step 5 / unapplied fallback failures without a Step 1
+    // terminal error to CORE_SAVE_FAILED so first-attempt timeouts queue cleanly for retry.
+    const retryablePendingReason =
+      state.AppliedOutcome?.RetryablePendingReason ??
+      (step5Incomplete || !state.Step1ErrorCode ? 'CORE_SAVE_FAILED' : undefined);
     return {
       Success: false,
       ExecutedViaWorkflow: false,
-      ErrorCode: 'WORKFLOW_EXECUTION_FAILED',
+      ErrorCode: (state.Step1ErrorCode as InboxTriageWorkflowRunResult['ErrorCode']) ?? 'WORKFLOW_EXECUTION_FAILED',
       ErrorMessage: errorMessage,
       Payload: payload,
       AppliedOutcome: state.AppliedOutcome,
       EscalationOutcome: state.EscalationOutcome,
+      ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
+      ...(state.AppliedOutcome?.PendingReleaseAutomationKeys && state.AppliedOutcome.PendingReleaseAutomationKeys.length > 0
+        ? {
+            PendingReleaseAutomationKeys: [...state.AppliedOutcome.PendingReleaseAutomationKeys],
+            ...(state.AppliedOutcome.PendingReleaseAutomationTokens
+              ? { PendingReleaseAutomationTokens: { ...state.AppliedOutcome.PendingReleaseAutomationTokens } }
+              : {}),
+          }
+        : {}),
+      ...(state.AppliedOutcome?.CompletedAutomationKeys && state.AppliedOutcome.CompletedAutomationKeys.length > 0
+        ? { CompletedAutomationKeys: [...state.AppliedOutcome.CompletedAutomationKeys] }
+        : {}),
       Errors: errors,
     };
   }

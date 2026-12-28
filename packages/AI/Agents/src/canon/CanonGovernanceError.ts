@@ -18,6 +18,7 @@ export type CanonGovernanceErrorCode =
     | 'MODEL_SEPARATION_VIOLATION'
     | 'INVALID_PROPOSAL_STATE'
     | 'INVALID_CONFIGURATION'
+    | 'PROVIDER_MODEL_BINDING_UNSUPPORTED'
     | 'NOT_FOUND'
     | 'CANCELLED';
 
@@ -31,12 +32,15 @@ export class CanonGovernanceError extends Error {
     public readonly SafeMessage: string;
     /** Optional USD cost already incurred before the governance refusal fired (Opus R3-L1). */
     public readonly AccruedCostUSD?: number;
+    /** True when a paid call prior to cancellation/refusal had indeterminate billing (Astra R5-H11 / Opus R5-L2). */
+    public readonly HasUnknownCost?: boolean;
 
     constructor(
         code: CanonGovernanceErrorCode,
         message: string,
         safeMessage?: string,
         accruedCostUSD?: number,
+        hasUnknownCost?: boolean,
     ) {
         super(message);
         this.name = 'CanonGovernanceError';
@@ -44,6 +48,9 @@ export class CanonGovernanceError extends Error {
         this.SafeMessage = safeMessage ?? defaultSafeMessageForCode(code);
         if (typeof accruedCostUSD === 'number' && Number.isFinite(accruedCostUSD) && accruedCostUSD >= 0) {
             this.AccruedCostUSD = accruedCostUSD;
+        }
+        if (hasUnknownCost === true) {
+            this.HasUnknownCost = true;
         }
         Object.setPrototypeOf(this, new.target.prototype);
     }
@@ -63,6 +70,8 @@ function defaultSafeMessageForCode(code: CanonGovernanceErrorCode): string {
             return 'Operation refused: target proposal is not in an eligible status or review state.';
         case 'INVALID_CONFIGURATION':
             return 'Operation refused: invalid or out-of-range configuration parameter.';
+        case 'PROVIDER_MODEL_BINDING_UNSUPPORTED':
+            return 'Operation refused: executing provider model/vendor binding cannot be isolated on the current AI engine.';
         case 'NOT_FOUND':
             return 'Target Canon proposal or graph was not found or is not accessible.';
         case 'CANCELLED':

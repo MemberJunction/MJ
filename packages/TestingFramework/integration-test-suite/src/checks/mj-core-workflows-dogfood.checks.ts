@@ -1,5 +1,5 @@
 /**
- * @fileoverview Integration check bundle `'mj-core-workflows-dogfood'` (`IT250`) — Real-database
+ * @fileoverview Integration check bundle `'mj-core-workflows-dogfood'` (`IT251`) — Real-database
  * (SQL Server + PostgreSQL) deterministic (`$0`) verification for the MJ Core Workflows Dogfood
  * Initiative:
  *
@@ -28,15 +28,21 @@
  *   - `mj-core-workflows-dogfood.WF5` — Smart-ON Dreaming `$0` no-op guard (zero notes/failed runs
  *     produces `Executed: false`, `$0.00`, zero cycle rows), real-DB note content-fingerprint stability vs
  *     substantive change, and D33 explicit duplicate-model `CanonGovernanceError('MODEL_SEPARATION_VIOLATION')`.
+ *   - `mj-core-workflows-dogfood.WF6` — Live-DB Inbox Message Triage Flow execution & action metadata
+ *     ResultCode contract verification (`LoadInboxServer()` loads real `@memberjunction/inbox-server`
+ *     step actions, runs `'Inbox: Message Triage Workflow'` through `AgentRunner` + `FlowAgentType`,
+ *     and positively asserts Step 1 `'Inbox: Load Triage Context'` executed and failed closed with
+ *     `NOT_FOUND` or `AGENT_NOT_BOUND`).
  *
  * @module @memberjunction/integration-test-suite
  */
 
 import { randomUUID } from 'node:crypto';
-import { RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import '@memberjunction/core-actions';
+import { LoadInboxServer } from '@memberjunction/inbox-server';
 import {
     CompileFlowToTaskGraph,
     ValidateTaskGraphSpec,
@@ -47,6 +53,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import {
     AGENT_LEARNING_CYCLE_ACTION_NAMES,
     AGENT_LEARNING_CYCLE_WORKFLOW_SETTING_NAME,
+    AgentRunner,
     CanonDreamingCycleService,
     CanonGovernanceError,
     ComputeDreamingSampleFingerprint,
@@ -54,7 +61,10 @@ import {
     ResolveAgentLearningCycleWorkflow,
     ResolveCanonContextConfig,
     ResolveConfiguredWorkflow,
+    SampleDreamingCandidatesFromDatabase,
+    type FlowAgentExecuteParams,
 } from '@memberjunction/ai-agents';
+import type { ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     ApplicationSettingEngine,
     type MJAIAgentEntity,
@@ -492,19 +502,163 @@ async function runWF2ConfiguredWorkflowResolver(ctx: IntegrationCheckContext): P
         'CONFIGURED_WORKFLOW_WRONG_TYPE',
         'WF2 (M4): non-Flow agent must return CONFIGURED_WORKFLOW_WRONG_TYPE',
     );
+
+    // 7. Opus R4-M15: Prove live-DB MJ: Application Settings row lookup (WITHOUT ExplicitSettingValue!)
+    //    by seeding a temporary Active Flow workflow + temporary MJ: Application Settings row pointing
+    //    to its UUID, resolving from DB, and deleting both with checked Delete() in finally.
+    const suffix = randomUUID().slice(0, 8);
+    const tracker = CreateWave5TeardownTracker();
+    let failed = false;
+    try {
+        const flowType = (AIEngine.Instance.AgentTypes ?? []).find(
+            (t) => (t.Name ?? '').trim().toLowerCase() === 'flow',
+        );
+        Assert(Boolean(flowType?.ID), 'WF2: Flow agent type must exist in AIEngine');
+
+        const tempFlow = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+        tempFlow.NewRecord();
+        tempFlow.Name = `ICF: WF2 Custom Resolution Flow ${suffix}`;
+        tempFlow.Description = 'Disposable Flow workflow verifying live DB MJ: Application Settings resolution';
+        tempFlow.TypeID = flowType!.ID;
+        tempFlow.Status = 'Active';
+        Assert(await tempFlow.Save(), `WF2: failed creating disposable Flow agent: ${tempFlow.LatestResult?.CompleteMessage}`);
+        const tempFlowId = tempFlow.ID;
+        tracker.Cleanups.push(async () => {
+            await deleteEntityRecordChecked(ctx, 'MJ: AI Agents', tempFlowId, 'WF2 disposable Flow agent');
+            await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        });
+
+        const tempSettingName = `IT251.CustomWorkflow.${suffix}`;
+        const tempSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+        tempSetting.NewRecord();
+        tempSetting.ApplicationID = null;
+        tempSetting.Name = tempSettingName;
+        tempSetting.Value = tempFlowId;
+        tempSetting.Comments = 'Disposable IT251 WF2 DB setting test row';
+        Assert(
+            await tempSetting.Save(),
+            `WF2: failed creating disposable MJ: Application Settings row: ${tempSetting.LatestResult?.CompleteMessage}`,
+        );
+        const tempSettingId = tempSetting.ID;
+        tracker.Cleanups.push(async () => {
+            await deleteEntityRecordChecked(ctx, 'MJ: Application Settings', tempSettingId, 'WF2 disposable setting');
+            await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        });
+
+        await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+        const fromDb = await ResolveConfiguredWorkflow({
+            Provider: ctx.Provider,
+            ContextUser: ctx.User,
+            SettingName: tempSettingName,
+            DefaultWorkflowName: DEFAULT_AGENT_LEARNING_CYCLE_WORKFLOW_NAME,
+            RequiredAgentTypeName: 'Flow',
+        });
+        AssertEqual(fromDb.Found, true, 'WF2 (Opus M15): live DB setting must resolve disposable Flow workflow');
+        AssertEqual(fromDb.Source, 'application-setting-id', 'WF2 (Opus M15): live DB setting source must be application-setting-id');
+        Assert(
+            Boolean(fromDb.Agent?.ID) && UUIDsEqual(fromDb.Agent!.ID, tempFlowId),
+            'WF2 (Opus M15): live DB setting must resolve the exact disposable Flow agent UUID',
+        );
+    } catch (err: unknown) {
+        failed = true;
+        throw err;
+    } finally {
+        await CleanupWave5Fixtures(`${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF2`, ctx, tracker, failed);
+    }
 }
 
-async function countEntityRows(
+async function deleteEntityRecordChecked(
     ctx: IntegrationCheckContext,
     entityName: string,
+    recordId: string,
+    label: string,
+): Promise<void> {
+    // Astra R4-M12 / Opus R4-M11: Distinguish already-absent rows from failed loads, assert Delete()
+    // boolean return value, and verify post-delete absence via RunView!
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const existsBefore = await rv.RunView(
+        {
+            EntityName: entityName,
+            ExtraFilter: `[ID] = '${EscapeSQLString(recordId)}'`,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(
+        existsBefore.Success,
+        `IT251 cleanup (${label}): failed checking existence of '${entityName}' (${recordId}): ${existsBefore.ErrorMessage}`,
+    );
+    if ((existsBefore.TotalRowCount ?? 0) === 0) {
+        return;
+    }
+    const entity = await ctx.Provider.GetEntityObject(entityName, ctx.User);
+    const loaded = await entity.InnerLoad(CompositeKey.FromID(recordId)); // first-pk-ok: single-PK ID cleanup helper
+    Assert(
+        loaded,
+        `IT251 cleanup (${label}): row '${recordId}' exists in '${entityName}' but InnerLoad() returned false`,
+    );
+    const deleted = await entity.Delete();
+    Assert(
+        deleted,
+        `IT251 cleanup (${label}): Delete() returned false on '${entityName}' (${recordId}): ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
+    const existsAfter = await rv.RunView(
+        {
+            EntityName: entityName,
+            ExtraFilter: `[ID] = '${EscapeSQLString(recordId)}'`,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(
+        existsAfter.Success && (existsAfter.TotalRowCount ?? 0) === 0,
+        `IT251 cleanup (${label}): row '${recordId}' still exists in '${entityName}' after Delete()`,
+    );
+}
+
+async function countEntityRowsWithFilter(
+    ctx: IntegrationCheckContext,
+    entityName: string,
+    extraFilter: string,
 ): Promise<number> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const res = await rv.RunView(
-        { EntityName: entityName, ResultType: 'count_only', BypassCache: true },
+        { EntityName: entityName, ExtraFilter: extraFilter, ResultType: 'count_only', BypassCache: true },
         ctx.User,
     );
-    Assert(res.Success, `Failed counting rows for '${entityName}': ${res.ErrorMessage}`);
+    Assert(res.Success, `Failed counting rows for '${entityName}' (${extraFilter}): ${res.ErrorMessage}`);
     return res.TotalRowCount ?? 0;
+}
+
+async function deleteEntityRowsMatchingFilterChecked(
+    ctx: IntegrationCheckContext,
+    entityName: string,
+    extraFilter: string,
+    label: string,
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const res = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: entityName,
+            Fields: ['ID'],
+            ExtraFilter: extraFilter,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(res.Success, `IT251 cleanup (${label}): failed querying '${entityName}': ${res.ErrorMessage}`);
+    for (const row of res.Results ?? []) {
+        await DeleteRecordChangesForEntityRecord(ctx, entityName, row.ID);
+        await deleteEntityRecordChecked(ctx, entityName, row.ID, `${label} (${row.ID})`);
+    }
+    const remaining = await countEntityRowsWithFilter(ctx, entityName, extraFilter);
+    AssertEqual(remaining, 0, `IT251 cleanup (${label}): expected 0 remaining rows in '${entityName}' after delete`);
 }
 
 async function createDisposableTestPrincipal(
@@ -518,13 +672,13 @@ async function createDisposableTestPrincipal(
 ): Promise<UserInfo> {
     const userRec = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
     userRec.NewRecord();
-    userRec.Name = `it250-${opts.tag}`;
+    userRec.Name = `it251-${opts.tag}`;
     userRec.FirstName = 'ICF';
     userRec.LastName = opts.tag.slice(0, 40);
-    userRec.Email = `it250-${opts.tag.toLowerCase()}@cheese-federation.invalid`;
+    userRec.Email = `it251-${opts.tag.toLowerCase()}@cheese-federation.invalid`;
     userRec.Type = opts.type;
     userRec.IsActive = true;
-    Assert(await userRec.Save(), `IT250: failed creating disposable principal '${userRec.Name}': ${userRec.LatestResult?.CompleteMessage}`);
+    Assert(await userRec.Save(), `IT251: failed creating disposable principal '${userRec.Name}': ${userRec.LatestResult?.CompleteMessage}`);
     const userId = userRec.ID;
     tracker.Cleanups.push(async () => {
         await ExecDialectSQL(
@@ -533,28 +687,22 @@ async function createDisposableTestPrincipal(
         );
         await DeleteRecordChangesForUser(ctx, userId);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userId);
-        const reloadUser = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
-        if (await reloadUser.Load(userId).catch(() => false)) {
-            await reloadUser.Delete();
-        }
+        await deleteEntityRecordChecked(ctx, 'MJ: Users', userId, `disposable user ${userRec.Name}`);
     });
 
     const userRoles: UserRoleInfo[] = [];
     for (const roleName of opts.roleNames) {
         const role = (ctx.Provider.Roles ?? []).find((r) => r.Name?.trim().toLowerCase() === roleName.toLowerCase());
-        Assert(role != null, `IT250: seeded role '${roleName}' not found in provider metadata`);
+        Assert(role != null, `IT251: seeded role '${roleName}' not found in provider metadata`);
         const ur = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
         ur.NewRecord();
         ur.UserID = userId;
         ur.RoleID = role!.ID;
-        Assert(await ur.Save(), `IT250: failed assigning role '${roleName}' to '${userRec.Name}': ${ur.LatestResult?.CompleteMessage}`);
+        Assert(await ur.Save(), `IT251: failed assigning role '${roleName}' to '${userRec.Name}': ${ur.LatestResult?.CompleteMessage}`);
         const urId = ur.ID;
         tracker.Cleanups.push(async () => {
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', urId);
-            const reloadUr = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
-            if (await reloadUr.Load(urId).catch(() => false)) {
-                await reloadUr.Delete();
-            }
+            await deleteEntityRecordChecked(ctx, 'MJ: User Roles', urId, `disposable user role ${roleName}`);
         });
         userRoles.push(new UserRoleInfo({ UserID: userId, RoleID: role!.ID, Role: roleName }));
     }
@@ -609,8 +757,8 @@ async function cleanupWorkflowRunsAndLogsForDisposablePrincipals(
                 ctx.User,
             ),
         ]);
-        Assert(runsRes.Success, `IT250 teardown: failed querying disposable principal runs: ${runsRes.ErrorMessage}`);
-        Assert(logsRes.Success, `IT250 teardown: failed querying disposable principal action logs: ${logsRes.ErrorMessage}`);
+        Assert(runsRes.Success, `IT251 teardown: failed querying disposable principal runs: ${runsRes.ErrorMessage}`);
+        Assert(logsRes.Success, `IT251 teardown: failed querying disposable principal action logs: ${logsRes.ErrorMessage}`);
         for (const r of runsRes.Results ?? []) {
             runIdSet.Add(r.ID);
         }
@@ -640,6 +788,7 @@ async function cleanupWorkflowRunsAndLogsForDisposablePrincipals(
 
 async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<void> {
     const suffix = randomUUID().slice(0, 8);
+    const lookups = await ResolveWave5Lookups(ctx);
     const tracker = CreateWave5TeardownTracker();
     let failed = false;
 
@@ -650,6 +799,33 @@ async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<
             (a) => a.Name === AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle,
         );
         Assert(Boolean(orchAction), 'WF3: Run Agent Learning Cycle action must exist');
+
+        // Astra R4-H9 / Opus R4-M11: Create a dedicated disposable idle agent (0 notes, 0 runs) and
+        // pin WF3 to it via AgentID so deterministic WF3 is 100% insulated from existing deployment
+        // agents and guaranteed $0.00 even when live LLM API keys are configured in the environment!
+        const wf3IdleAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+        wf3IdleAgent.NewRecord();
+        wf3IdleAgent.Name = `ICF: WF3 Idle DryRun Agent ${suffix}`;
+        wf3IdleAgent.Description = 'Disposable zero-note/zero-run agent insulating IT251 WF3 from live deployment data';
+        wf3IdleAgent.TypeID = lookups.AgentTypeID;
+        wf3IdleAgent.Status = 'Active';
+        Assert(
+            await wf3IdleAgent.Save(),
+            `WF3: failed creating disposable idle agent: ${wf3IdleAgent.LatestResult?.CompleteMessage}`,
+        );
+        const wf3AgentId = wf3IdleAgent.ID;
+        tracker.Cleanups.push(async () => {
+            await deleteEntityRowsMatchingFilterChecked(
+                ctx,
+                'MJ: AI Agent Learning Cycles',
+                `[AgentID] = '${EscapeSQLString(wf3AgentId)}'`,
+                'WF3 disposable agent learning cycles',
+            );
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agents', wf3AgentId);
+            await deleteEntityRecordChecked(ctx, 'MJ: AI Agents', wf3AgentId, 'WF3 disposable idle agent');
+            await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        });
+        await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
         // Astra R3-C2 / Opus R3-M2: Run WF3 under a dedicated disposable Owner principal so every
         // generated AgentRun and ActionExecutionLog is positively owned by this test alone.
@@ -663,17 +839,21 @@ async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<
             await cleanupWorkflowRunsAndLogsForDisposablePrincipals(ctx, [wf3Owner.ID], [], explicitLogIds);
         });
 
-        // M10 / R2-M9: Snapshot pre-run table counts to prove zero durable domain mutations on DryRun.
+        // Astra R5-M8: Scope DryRun mutation assertions strictly to the isolated disposable agent
+        // and disposable principal — never assert DB-wide row counts that break under concurrent tests!
+        const wf3AgentFilter = `[AgentID] = '${EscapeSQLString(wf3AgentId)}'`;
+        const wf3OwnerFilter = `[UserID] = '${EscapeSQLString(wf3Owner.ID)}'`;
         const [cyclesBefore, proposalsBefore, notesBefore] = await Promise.all([
-            countEntityRows(ctx, 'MJ: AI Agent Learning Cycles'),
-            countEntityRows(ctx, 'MJ: AI Agent Learning Cycle Proposals'),
-            countEntityRows(ctx, 'MJ: AI Agent Notes'),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Learning Cycles', wf3AgentFilter),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Learning Cycle Proposals', wf3OwnerFilter),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Notes', wf3AgentFilter),
         ]);
 
-        // Opus R3-L10: Exercise Dreaming DryRun=true WITHOUT forcing MaxCostUSD=0 so DryRun itself
-        // proves zero mutations & $0.00 spend rather than short-circuiting on MaxCostUSD=0.
+        // Opus R3-L10 + Astra R4-H9: Exercise Dreaming DryRun=true targeting the disposable idle agent
+        // WITHOUT forcing MaxCostUSD=0 so DryRun itself proves zero mutations & $0.00 spend!
         const runParams: ActionParam[] = [
             Object.assign(new ActionParam(), { Name: 'TriggerSource', Type: 'Input', Value: 'OnDemand' }),
+            Object.assign(new ActionParam(), { Name: 'AgentID', Type: 'Input', Value: wf3AgentId }),
             Object.assign(new ActionParam(), { Name: 'DryRun', Type: 'Input', Value: true }),
             Object.assign(new ActionParam(), { Name: 'RunMemoryConsolidation', Type: 'Input', Value: true }),
             Object.assign(new ActionParam(), { Name: 'RunDreaming', Type: 'Input', Value: true }),
@@ -726,15 +906,15 @@ async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<
         AssertEqual(cycleSummaryEntry!['Logged'], false, 'WF3: CycleSummary must be redacted via LogValue=false');
         AssertEqual(cycleSummaryEntry!['Value'], undefined, 'WF3: CycleSummary value must not be logged in ResultParams');
 
-        // Verify zero durable domain mutations across learning cycles, proposals, and agent notes.
+        // Verify zero durable domain mutations for the isolated disposable agent/principal.
         const [cyclesAfter, proposalsAfter, notesAfter] = await Promise.all([
-            countEntityRows(ctx, 'MJ: AI Agent Learning Cycles'),
-            countEntityRows(ctx, 'MJ: AI Agent Learning Cycle Proposals'),
-            countEntityRows(ctx, 'MJ: AI Agent Notes'),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Learning Cycles', wf3AgentFilter),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Learning Cycle Proposals', wf3OwnerFilter),
+            countEntityRowsWithFilter(ctx, 'MJ: AI Agent Notes', wf3AgentFilter),
         ]);
-        AssertEqual(cyclesAfter, cyclesBefore, 'WF3: DryRun must create 0 learning cycle rows');
-        AssertEqual(proposalsAfter, proposalsBefore, 'WF3: DryRun must create 0 proposal rows');
-        AssertEqual(notesAfter, notesBefore, 'WF3: DryRun must create 0 agent note rows');
+        AssertEqual(cyclesAfter, cyclesBefore, 'WF3: DryRun must create 0 learning cycle rows for disposable agent');
+        AssertEqual(proposalsAfter, proposalsBefore, 'WF3: DryRun must create 0 proposal rows for disposable principal');
+        AssertEqual(notesAfter, notesBefore, 'WF3: DryRun must create 0 agent note rows for disposable agent');
     } catch (err: unknown) {
         failed = true;
         throw err;
@@ -1015,23 +1195,28 @@ async function runWF5DreamingNoOpAndD33Invariant(ctx: IntegrationCheckContext): 
         testAgent.Status = 'Active';
         Assert(await testAgent.Save(), `WF5: failed creating test agent: ${testAgent.LatestResult?.CompleteMessage}`);
         const agentId = testAgent.ID;
+        const createdNoteIds: string[] = [];
         tracker.Cleanups.push(async () => {
-            await ExecDialectSQL(
-                ctx,
-                `DELETE FROM ${QuoteTable(ctx, 'AIAgentNote')} WHERE ${QuoteIdent(ctx, 'AgentID')} = '${EscapeSQLString(agentId)}'`,
-            );
-            await ExecDialectSQL(
-                ctx,
-                `DELETE FROM ${QuoteTable(ctx, 'AIAgentLearningCycle')} WHERE ${QuoteIdent(ctx, 'AgentID')} = '${EscapeSQLString(agentId)}'`,
-            );
-            // R2-M10 / Opus LOW-11: Delete through entity Delete(), verify return value, and refresh AIEngine cache.
-            const reloaded = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
-            if (await reloaded.Load(agentId)) {
-                Assert(
-                    await reloaded.Delete(),
-                    `WF5: failed deleting throwaway test agent '${agentId}': ${reloaded.LatestResult?.CompleteMessage}`,
-                );
+            // Astra R5-M8: Checked entity deletes with post-delete absence verification for EVERY
+            // fixture type — never raw unchecked SQL or silently skipped agent reloads!
+            for (const nid of createdNoteIds) {
+                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agent Notes', nid);
+                await deleteEntityRecordChecked(ctx, 'MJ: AI Agent Notes', nid, `WF5 note ${nid}`);
             }
+            await deleteEntityRowsMatchingFilterChecked(
+                ctx,
+                'MJ: AI Agent Notes',
+                `[AgentID] = '${EscapeSQLString(agentId)}'`,
+                'WF5 remaining agent notes',
+            );
+            await deleteEntityRowsMatchingFilterChecked(
+                ctx,
+                'MJ: AI Agent Learning Cycles',
+                `[AgentID] = '${EscapeSQLString(agentId)}'`,
+                'WF5 agent learning cycles',
+            );
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agents', agentId);
+            await deleteEntityRecordChecked(ctx, 'MJ: AI Agents', agentId, 'WF5 throwaway test agent');
             await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
         });
 
@@ -1090,6 +1275,7 @@ async function runWF5DreamingNoOpAndD33Invariant(ctx: IntegrationCheckContext): 
         realNote.IsAutoGenerated = true;
         Assert(await realNote.Save(), `WF5: failed creating real note fixture: ${realNote.LatestResult?.CompleteMessage}`);
         const noteId = realNote.ID;
+        createdNoteIds.push(noteId);
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const loadPersistedNote = async () => {
             const res = await rv.RunView<
@@ -1123,6 +1309,36 @@ async function runWF5DreamingNoOpAndD33Invariant(ctx: IntegrationCheckContext): 
         const fpAfterContentEdit = ComputeDreamingSampleFingerprint([rowAfterContentEdit], []);
         Assert(fpAfterContentEdit !== fpBase, 'WF5 (R2-H1): substantive note change must change fingerprint');
 
+        // 4. Opus R4-H2 & M15: Add a 2nd System/auto-generated note (same non-human author) and prove
+        //    deterministically (even without live LLM keys!) that SampleDreamingCandidatesFromDatabase
+        //    filters the System-authored note pair at $0 BEFORE any synthesizer call via D61 pre-screening!
+        const secondSysNote = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+        secondSysNote.NewRecord();
+        secondSysNote.AgentID = agentId;
+        secondSysNote.Type = 'Context';
+        secondSysNote.Status = 'Active';
+        secondSysNote.Note = `ICF Camembert humidity target is 88% (${suffix}).`;
+        secondSysNote.IsAutoGenerated = true;
+        Assert(
+            await secondSysNote.Save(),
+            `WF5: failed creating second note fixture: ${secondSysNote.LatestResult?.CompleteMessage}`,
+        );
+        createdNoteIds.push(secondSysNote.ID);
+        const sampledSysOnly = await SampleDreamingCandidatesFromDatabase({
+            AgentID: agentId,
+            MaxSamples: 5,
+            MaxScanRows: 40,
+            ScopedUserID: null,
+            ScopedCompanyID: null,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
+        AssertEqual(
+            sampledSysOnly.Samples.length,
+            0,
+            'WF5 (Opus H2/M15): D61 pre-synthesis screening must filter single-author/system note pairs at $0 before synthesis',
+        );
+
         const cycleRes = await rv.RunView<Pick<MJAIAgentLearningCycleEntity, 'ID'>>(
             {
                 EntityName: 'MJ: AI Agent Learning Cycles',
@@ -1142,6 +1358,168 @@ async function runWF5DreamingNoOpAndD33Invariant(ctx: IntegrationCheckContext): 
     }
 }
 
+async function runWF6InboxTriageWorkflowExecutionAndContracts(ctx: IntegrationCheckContext): Promise<void> {
+    const suffix = randomUUID().slice(0, 8);
+    const tracker = CreateWave5TeardownTracker();
+    let failed = false;
+
+    try {
+        await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
+        await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
+
+        // 1. Verify live-DB Inbox.TriageWorkflow resolution & all 6 step action result-code contracts
+        //    (Astra R5-M7 / Opus R5-M12).
+        // Opus R6-M2: Register real @memberjunction/inbox-server BaseAction drivers & entity guards
+        // explicitly so WF6 executes real Inbox action code even when the integration driver boots
+        // under server-bootstrap-lite!
+        LoadInboxServer();
+        const resolved = await ResolveConfiguredWorkflow({
+            Provider: ctx.Provider,
+            ContextUser: ctx.User,
+            SettingName: INBOX_TRIAGE_WORKFLOW_SETTING_NAME,
+            DefaultWorkflowName: INBOX_TRIAGE_WORKFLOW_NAME,
+            RequiredAgentTypeName: 'Flow',
+        });
+        Assert(resolved.Found && Boolean(resolved.Agent), `WF6: '${INBOX_TRIAGE_WORKFLOW_NAME}' must resolve as Active Flow`);
+        const workflowAgent = resolved.Agent as MJAIAgentEntityExtended;
+        AssertEqual(workflowAgent.Name, INBOX_TRIAGE_WORKFLOW_NAME, 'WF6: resolved Inbox workflow name');
+
+        let loadContextActionId: string | null = null;
+        for (const actionName of INBOX_TRIAGE_ACTION_NAMES) {
+            const action = ActionEngineServer.Instance.Actions.find((a) => a.Name === actionName);
+            Assert(Boolean(action), `WF6: Inbox workflow action '${actionName}' must exist in ActionEngineServer`);
+            if (actionName === 'Inbox: Load Triage Context') {
+                loadContextActionId = action!.ID;
+            }
+            const codes = new Set(Array.from(action!.ResultCodes ?? []).map((rc) => rc.ResultCode));
+            Assert(codes.has('SUCCESS'), `WF6: '${actionName}' must declare SUCCESS result code`);
+            Assert(codes.has('AGENT_NOT_BOUND'), `WF6: '${actionName}' must declare AGENT_NOT_BOUND result code`);
+            Assert(codes.has('ERROR'), `WF6: '${actionName}' must declare ERROR result code`);
+            if (actionName === 'Inbox: Handle Urgent Escalation') {
+                Assert(
+                    codes.has('MARKER_SAVE_FAILED'),
+                    `WF6: '${actionName}' must declare MARKER_SAVE_FAILED result code`,
+                );
+            } else {
+                Assert(
+                    codes.has('RULE_LOAD_FAILED'),
+                    `WF6: '${actionName}' must declare RULE_LOAD_FAILED result code`,
+                );
+            }
+        }
+        Assert(Boolean(loadContextActionId), 'WF6: could not resolve Inbox: Load Triage Context action ID');
+
+        // 2. Execute the real compiled 'Inbox: Message Triage Workflow' Flow agent through AgentRunner +
+        //    FlowAgentType under a disposable UI principal targeting a nonexistent synthetic ThreadID,
+        //    and POSITIVELY verify that Step 1 ('Inbox: Load Triage Context') actually ran real Inbox
+        //    code and returned NOT_FOUND or AGENT_NOT_BOUND (Astra R6-M15 / Opus R6-M2).
+        const wf6User = await createDisposableTestPrincipal(ctx, tracker, {
+            tag: `wf6-inbox-${suffix}`,
+            type: 'User',
+            roleNames: ['UI'],
+        });
+        const trackedRunIds: string[] = [];
+        tracker.Cleanups.push(async () => {
+            await cleanupWorkflowRunsAndLogsForDisposablePrincipals(ctx, [wf6User.ID], trackedRunIds, []);
+        });
+
+        const syntheticThreadId = randomUUID();
+        const runner = new AgentRunner(ctx.Provider);
+        const flowParams: FlowAgentExecuteParams = { executionMode: 'inRun' };
+        const execParams: ExecuteAgentParams<Record<string, unknown>> = {
+            agent: workflowAgent,
+            contextUser: wf6User,
+            provider: ctx.Provider,
+            conversationMessages: [
+                {
+                    role: 'user',
+                    content: `IT251 WF6 fail-closed probe for thread '${syntheticThreadId}' (Ingestion).`,
+                },
+            ],
+            payload: {
+                ThreadID: syntheticThreadId,
+                MessageID: null,
+                TriggerSource: 'Ingestion',
+            },
+            disableDataPreloading: true,
+            agentTypeParams: flowParams,
+            fastConvergenceJudgeEvaluator: async () => ({
+                Converging: true,
+                Reason: 'Deterministic Flow workflow (IT251 WF6 $0 judge).',
+                LatencyMs: 0,
+                TimedOut: false,
+                UsedFallback: false,
+                Source: 'Fallback',
+                TokensUsed: 0,
+                CostUsd: 0,
+            }),
+        };
+        const runResult = await runner.RunAgent<Record<string, unknown>, Record<string, unknown>>(execParams);
+        Assert(Boolean(runResult.agentRun?.ID), 'WF6: AgentRunner must persist an MJ: AI Agent Runs record');
+        trackedRunIds.push(runResult.agentRun!.ID);
+
+        // Positive Step 1 execution verification (Astra R7-M17 / Opus R7-L10): ActionEngineServer writes
+        // MJ: Action Execution Logs asynchronously, so perform a bounded cache-bypassing poll until the
+        // completed Step 1 log row for wf6User lands with a populated ResultCode.
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const MAX_LOG_POLL_ATTEMPTS = 40; // Up to 6s total (40 x 150ms) for async action-log persistence
+        const LOG_POLL_INTERVAL_MS = 150;
+        let step1Log: { ID: string; ResultCode: string | null; Message: string | null } | null = null;
+        let lastLogErr: string | undefined;
+        let lastLogCount = 0;
+        for (let attempt = 0; attempt < MAX_LOG_POLL_ATTEMPTS; attempt++) {
+            const actionLogsRes = await rv.RunView<{ ID: string; ResultCode: string | null; Message: string | null }>(
+                {
+                    EntityName: 'MJ: Action Execution Logs',
+                    Fields: ['ID', 'ResultCode', 'Message'],
+                    ExtraFilter: `[ActionID] = '${EscapeSQLString(loadContextActionId!)}' AND [UserID] = '${EscapeSQLString(wf6User.ID)}'`,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: 5,
+                    BypassCache: true,
+                    ResultType: 'simple',
+                },
+                ctx.User,
+            );
+            lastLogErr = actionLogsRes.ErrorMessage;
+            lastLogCount = actionLogsRes.Results?.length ?? 0;
+            const settled = actionLogsRes.Success
+                ? (actionLogsRes.Results ?? []).find((row) => (row.ResultCode ?? '').trim().length > 0) ?? null
+                : null;
+            if (settled) {
+                step1Log = settled;
+                break;
+            }
+            if (attempt < MAX_LOG_POLL_ATTEMPTS - 1) {
+                await new Promise((resolve) => setTimeout(resolve, LOG_POLL_INTERVAL_MS));
+            }
+        }
+        Assert(
+            step1Log !== null,
+            `WF6: expected Step 1 ('Inbox: Load Triage Context') to persist a completed MJ: Action Execution Logs row with ResultCode (lastCount=${lastLogCount}, err=${lastLogErr ?? 'none'})`,
+        );
+        const step1Code = (step1Log!.ResultCode ?? '').trim();
+        Assert(
+            step1Code === 'NOT_FOUND' || step1Code === 'AGENT_NOT_BOUND',
+            `WF6: Step 1 ('Inbox: Load Triage Context') must fail closed with NOT_FOUND or AGENT_NOT_BOUND on synthetic thread (got ResultCode='${step1Code}', Message='${step1Log!.Message ?? ''}')`,
+        );
+
+        const finalPayload = (runResult.payload ?? {}) as Record<string, unknown>;
+        Assert(
+            finalPayload['OutcomesApplied'] !== true,
+            'WF6: Inbox triage workflow must fail closed on nonexistent/unauthorized thread and never report OutcomesApplied=true',
+        );
+        Assert(
+            finalPayload['ContextLoaded'] !== true,
+            'WF6: Step 1 must not report ContextLoaded=true for nonexistent thread',
+        );
+    } catch (err: unknown) {
+        failed = true;
+        throw err;
+    } finally {
+        await CleanupWave5Fixtures(`${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF6`, ctx, tracker, failed);
+    }
+}
+
 export const MJCoreWorkflowsDogfoodChecks: NamedCheck[] = [
     {
         Id: `${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF1`,
@@ -1155,7 +1533,7 @@ export const MJCoreWorkflowsDogfoodChecks: NamedCheck[] = [
     },
     {
         Id: `${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF3`,
-        Name: 'WF3: Real ActionEngineServer + AgentRunner DryRun execution of Run Agent Learning Cycle with zero mutations and LogValue:false redaction',
+        Name: 'WF3: Real ActionEngineServer + AgentRunner DryRun execution of Run Agent Learning Cycle with isolated zero-mutation assertions and LogValue:false redaction',
         Fn: runWF3RealDryRunExecution,
     },
     {
@@ -1165,8 +1543,13 @@ export const MJCoreWorkflowsDogfoodChecks: NamedCheck[] = [
     },
     {
         Id: `${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF5`,
-        Name: 'WF5: Smart-ON Dreaming $0 no-op guard (zero empty cycle rows) and D33 duplicate-model CanonGovernanceError enforcement',
+        Name: 'WF5: Smart-ON Dreaming $0 no-op guard (zero empty cycle rows), D61 pre-screening, checked teardown, and D33 duplicate-model CanonGovernanceError enforcement',
         Fn: runWF5DreamingNoOpAndD33Invariant,
+    },
+    {
+        Id: `${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF6`,
+        Name: 'WF6: Real AgentRunner + FlowAgentType execution of Inbox: Message Triage Workflow (fail-closed probe + result-code metadata contracts)',
+        Fn: runWF6InboxTriageWorkflowExecutionAndContracts,
     },
 ];
 

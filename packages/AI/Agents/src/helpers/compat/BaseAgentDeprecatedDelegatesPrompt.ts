@@ -41,6 +41,7 @@ import type {
 import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
 import type { ChatMessage, ChatToolChoice, DecisionQuestion } from '@memberjunction/ai';
 import type { AIEngine } from '@memberjunction/aiengine';
+import type { AgentBaseCatalogEngine } from '../../learning/CanonLearningPromptUtils';
 import type { AIDecisionRunResult } from '@memberjunction/ai-prompts';
 import type { UserInfo } from '@memberjunction/core';
 import type {
@@ -492,12 +493,12 @@ export abstract class BaseAgentDeprecatedDelegatesPrompt extends BaseAgentDeprec
     }
 
     /** @deprecated Use `BaseAgentPromptHelper.BuildAgentBaseCatalog` instead (slated for v7.0 removal). */
-    protected buildAgentBaseCatalog(agent: MJAIAgentEntityExtended, engine: AIEngine): AgentBaseCatalog {
+    protected buildAgentBaseCatalog(agent: MJAIAgentEntityExtended, engine: AgentBaseCatalogEngine): AgentBaseCatalog {
         return this.getPromptHelper().BuildAgentBaseCatalog(this.getRunContext(), agent, engine);
     }
 
     /** @deprecated Use `BaseAgentPromptHelper.ApplySubAgentChanges` instead (slated for v7.0 removal). */
-    protected applySubAgentChanges(baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AIEngine): MJAIAgentEntityExtended[] {
+    protected applySubAgentChanges(baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AgentBaseCatalogEngine): MJAIAgentEntityExtended[] {
         return this.getPromptHelper().ApplySubAgentChanges(this.getRunContext(), baseSubAgents, subAgentChanges, agentId, isRoot, engine);
     }
 

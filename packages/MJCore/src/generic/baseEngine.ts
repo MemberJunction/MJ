@@ -1365,6 +1365,16 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             }
 
             if (event.type === 'delete' || event.type === 'save') {
+                // Opus R15-H6: Ignore save/delete events emitted on a different database connection so
+                // secondary-database mutations never leak rows into this engine singleton's primary cache.
+                const eventProv = event.baseEntity?.ProviderToUse as { InstanceConnectionString?: string | null } | null | undefined;
+                const engineProv = this.ProviderToUse as { InstanceConnectionString?: string | null } | null | undefined;
+                const eventConn = typeof eventProv?.InstanceConnectionString === 'string' ? eventProv.InstanceConnectionString.trim() : '';
+                const engineConn = typeof engineProv?.InstanceConnectionString === 'string' ? engineProv.InstanceConnectionString.trim() : '';
+                if (eventConn && engineConn && eventConn !== engineConn) {
+                    return true;
+                }
+
                 const eName = event.baseEntity.EntityInfo.Name.toLowerCase().trim();
                 const matchingConfigs = this._metadataConfigs.filter((config: BaseEnginePropertyConfig) => {
                     return config.AutoRefresh && config.EntityName && config.EntityName.trim().toLowerCase() === eName;

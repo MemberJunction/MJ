@@ -1,43 +1,17 @@
 /**
- * @fileoverview Canon Dreaming Cycle Service (Wave 6 / Slice 6.3, MJ 6213 Phase 2 & D27;
- * Slice 2 managed-prompt execution, D33 separation, and prompt-run cost attribution).
- *
- * Implements offline dreaming cycles over distant note pairs, graph bridge walks, and failed-run
- * clusters with:
- * - **Smart ON with `$0` no-op guards:** checks `canon.learning.dreamingEnabled` (`true` by
- *   default, explicit `'false'` opt-out) via {@link ResolveCanonContextConfig}, and skips cleanly
- *   at `$0.00` without errors when (a) fewer than 2 distinct usable LLM models are available for
- *   D33 proposer/falsifier separation or (b) there are zero eligible samples or zero new/changed
- *   agent notes/runs since the last completed dreaming cycle.
- * - **Managed prompts through `AIPromptRunner`:** executes `'Canon Dreaming Synthesizer'` and
- *   `'Canon Dreaming Cold Falsifier'` so every model call records a real `MJ: AI Prompt Runs` row.
- * - **Single cost & model computation function:** {@link ComputeDreamingPromptRunMetrics} derives
- *   USD spend, model IDs, and prompt run IDs strictly from the executed prompt runs.
- * - **D33 strict model separation:** enforces that the cold falsifier model differs from the
- *   synthesizing model (refusing the run before and after execution if they match).
- * - **Hard cost cap (Q6) + A2 unknown-cost fail-closed:** checks `MaxDreamCycleCostUSD` before
- *   each model call (an already-started call may overshoot by one call) and stops fail-closed on
- *   any missing/non-finite/negative prompt-run cost.
- * - **Monotonic trust ceiling:** computes `EnforceMonotonicSourceTrustCeiling` across every
- *   backing source so anything sourced from `'Untrusted External'` can NEVER rise above
- *   `'Provisional'`.
+ * @fileoverview Canon Dreaming Cycle Service (Wave 6 / Slice 6.3, MJ 6213 Phase 2 & D27).
+ * Smart-ON offline dreaming over distant note pairs with `$0` no-op guards, D33 proposer/falsifier
+ * separation, A2 unknown-cost fail-closed, hard USD ceiling, and monotonic trust ceilings.
  *
  * @module @memberjunction/ai-agents
  */
 
 import crypto from 'node:crypto';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
-    LogError,
-    type IMetadataProvider,
-    type UserInfo,
-} from '@memberjunction/core';
-import {
-    ComputeCanonProposalClaimHash,
-    HasOpenProposalWithClaimHash,
-    HasRejectedProposalWithClaimHash,
-    type CanonProposalSourceInput,
-    type MJAIAgentLearningCycleEntity,
-    type MJAIAgentLearningCycleProposalEntity,
+    BuildCanonProposalClaimHashScope, CanonicalizeCanonProposalProblemKey, ComputeCanonProposalClaimHash,
+    HasOpenProposalWithClaimHash, HasProposalLedgerEntity, HasRejectedProposalWithClaimHash,
+    type CanonProposalSourceInput, type MJAIAgentLearningCycleEntity, type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { NormalizeUUID } from '@memberjunction/global';
@@ -45,62 +19,34 @@ import { CANON_CONTEXT_SETTING_KEYS, ResolveCanonContextConfig } from '../canon/
 import { AssertCanonOperationNotAborted, CanonGovernanceError } from '../canon/CanonGovernanceError';
 import { EnforceMonotonicSourceTrustCeiling } from './CanonVerificationRouter';
 import {
-    AssertDistinctLearningJudgeModel,
-    EscapeLearningPromptUntrustedText,
-    ExecuteLearningManagedPrompt,
-    FindLearningManagedPrompt,
-    HasSufficientDistinctLearningModels,
-    LearningPromptExecutionError,
-    SelectDistinctLearningJudgeModelID,
+    AssertDistinctLearningJudgeModel, EnsureProviderScopedAICatalog, EscapeLearningPromptUntrustedText,
+    ExecuteLearningManagedPrompt, FindLearningManagedPrompt, HasSufficientDistinctLearningModels,
+    LearningPromptExecutionError, RunInProviderCatalogExecutionScope, SelectDistinctLearningJudgeModelSelection,
     type LearningPromptRunSnapshot,
 } from './CanonLearningPromptUtils';
+import { AcquireDreamingScopeLease, ValidateDreamingNoteEvidenceScope, type DreamingScopeLeaseHandle } from './CanonDreamingScopeAndLease';
+import { BuildDreamingPartialFailureTag, MAX_DREAMING_SAMPLE_ATTEMPTS } from './CanonDreamingD61Screener';
 import {
-    CheckDreamingCandidateD61Eligibility,
-    CreateDreamingCycleRow,
-    PersistDreamingProposalToLedger,
-    SampleDreamingCandidatesFromDatabase,
+    CheckDreamingCandidateD61Eligibility, CreateDreamingCycleRow, MAX_DREAMING_PAGE_SCAN_ROWS,
+    PersistDreamingProposalToLedger, SampleDreamingCandidatesFromDatabase,
 } from './CanonDreamingCycleHelpers';
 import {
-    AssertAuthorizedDreamingUserScope,
-    BuildDistantNotePairs,
-    BuildFailedRunClusters,
-    BuildSkippedDreamingCycleResult,
-    CANON_DREAMING_FALSIFIER_PROMPT_NAME,
-    CANON_DREAMING_SYNTHESIZER_PROMPT_NAME,
-    ComputeDreamingPromptRunMetrics,
-    ComputeDreamingSampleFingerprint,
-    DEFAULT_DREAMING_MAX_SAMPLES,
-    DreamingCycleExecutionError,
-    FormatDreamingCheckpointTag,
-    HashDreamingSampleSignature,
-    NormalizeDreamingSynthesizerCandidates,
-    ParseDreamingFalsifierVerdict,
-    type CanonDreamingSkippedCode,
-    type DreamSynthesizedCandidate,
-    type DreamingCandidateOutcome,
-    type DreamingPromptRunMetrics,
-    type DreamingProposalType,
-    type DreamingSamplePair,
-    type RunDreamingCycleInput,
-    type RunDreamingCycleResult,
+    AssertAuthorizedDreamingUserScope, BuildDistantNotePairs, BuildFailedRunClusters, BuildSkippedDreamingCycleResult,
+    CANON_DREAMING_FALSIFIER_PROMPT_NAME, CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, ComputeDreamingPromptRunMetrics,
+    ComputeDreamingSampleFingerprint, ComputeDreamingUserScopeTag, DEFAULT_DREAMING_MAX_SAMPLES,
+    DreamingCycleExecutionError, FormatDreamingCheckpointTag, HashDreamingSampleSignature,
+    NormalizeDreamingSynthesizerCandidates, ParseDreamingFalsifierVerdict, type CanonDreamingSkippedCode,
+    type DreamSynthesizedCandidate, type DreamingCandidateOutcome, type DreamingPromptRunMetrics,
+    type DreamingProposalType, type DreamingSamplePair, type RunDreamingCycleInput, type RunDreamingCycleResult,
 } from './CanonDreamingCycleTypes';
 
+export { SampleDreamingCandidatesFromDatabase } from './CanonDreamingCycleHelpers';
 export {
-    BuildDistantNotePairs,
-    BuildFailedRunClusters,
-    CANON_DREAMING_FALSIFIER_PROMPT_NAME,
-    CANON_DREAMING_SYNTHESIZER_PROMPT_NAME,
-    ComputeDreamingPromptRunMetrics,
-    ComputeDreamingSampleFingerprint,
-    DreamingCycleExecutionError,
-    type CanonDreamingSkippedCode,
-    type DreamSynthesizedCandidate,
-    type DreamingCandidateOutcome,
-    type DreamingPromptRunMetrics,
-    type DreamingProposalType,
-    type DreamingSamplePair,
-    type RunDreamingCycleInput,
-    type RunDreamingCycleResult,
+    BuildDistantNotePairs, BuildFailedRunClusters, CANON_DREAMING_FALSIFIER_PROMPT_NAME,
+    CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, ComputeDreamingPromptRunMetrics, ComputeDreamingSampleFingerprint,
+    DreamingCycleExecutionError, type CanonDreamingSkippedCode, type DreamSynthesizedCandidate,
+    type DreamingCandidateOutcome, type DreamingPromptRunMetrics, type DreamingProposalType,
+    type DreamingSamplePair, type RunDreamingCycleInput, type RunDreamingCycleResult,
 };
 
 const DEFAULT_MIN_GATE_PROBABILITY = 0.6; // Matches MEMORY_NOTE_MIN_PROBABILITY calibrated threshold
@@ -179,10 +125,12 @@ export class CanonDreamingCycleService {
         );
 
         const maxSamples = input.MaxSamples ?? DEFAULT_DREAMING_MAX_SAMPLES;
-        const effectiveScanLimit =
+        // Astra R7-L3: Centralize MAX_DREAMING_PAGE_SCAN_ROWS clamp so reported MaxSampleScanRows matches actual DB scan page size.
+        const requestedScanLimit =
             input.MaxSampleScanRows !== undefined
                 ? Math.min(config.MaxDreamSampleScanRows, input.MaxSampleScanRows)
                 : config.MaxDreamSampleScanRows;
+        const effectiveScanLimit = Math.max(1, Math.min(requestedScanLimit, MAX_DREAMING_PAGE_SCAN_ROWS));
 
         const buildSkippedResult = (
             skippedCode: CanonDreamingSkippedCode,
@@ -223,6 +171,8 @@ export class CanonDreamingCycleService {
             );
         }
 
+        // Astra R5-H3: Ensure provider-isolated AI catalog is populated before model readiness checks.
+        await EnsureProviderScopedAICatalog(provider, contextUser);
         const readinessRunner = input.PromptRunnerFactory
             ? input.PromptRunnerFactory()
             : new AIPromptRunner();
@@ -234,6 +184,8 @@ export class CanonDreamingCycleService {
             ExplicitFalsifierModelID: input.FalsifierModelID,
             ConfigurationID: input.AIConfigurationID ?? null,
             Runner: readinessRunner,
+            Provider: provider,
+            ContextUser: contextUser,
         });
         if (!hasDistinctModels) {
             return buildSkippedResult(
@@ -245,8 +197,26 @@ export class CanonDreamingCycleService {
         }
 
         const minGateProb = input.MinGateProbability ?? DEFAULT_MIN_GATE_PROBABILITY;
-        // H5 / R2-M4: Capture StartedAt BEFORE sampling DB rows so any note/run saved during sampling is never missed!
         const cycleStartedAt = new Date();
+        // Astra R11-M8: Serialize automatic dreaming per (Database, Agent, Company, User) from
+        // checkpoint selection through checkpoint persistence regardless of GraphName partitioning.
+        const scopedUserTagForLease = ComputeDreamingUserScopeTag(input.UserID?.trim() || null);
+        const lease: DreamingScopeLeaseHandle = !input.Samples && !input.DryRun
+            ? await AcquireDreamingScopeLease({
+                  AgentID: input.AgentID, CompanyID: input.CompanyID ?? null, UserID: input.UserID?.trim() || null,
+                  ExecutedByAgentRunID: input.ExecutedByAgentRunID ?? null,
+                  ScopedUserTag: scopedUserTagForLease, ContextUser: contextUser, Provider: provider,
+              })
+            : { Acquired: true, ClaimCycleEntity: null, MarkPromoted: () => undefined, Release: async () => undefined };
+        if (!lease.Acquired) {
+            return BuildSkippedDreamingCycleResult(
+                lease.InfrastructureError ? 'INFRASTRUCTURE_ERROR' : 'NO_NEW_ACTIVITY',
+                (lease.InfrastructureError && lease.FailureReason) || 'Overlapping automatic dreaming cycle already active for this (Agent, Company, User) scope ($0 no-op).',
+                effectiveCap, effectiveScanLimit, false,
+            );
+        }
+        try {
+        return await RunInProviderCatalogExecutionScope(async () => {
         const sampledFromDb = input.Samples
             ? null
             : await SampleDreamingCandidatesFromDatabase({
@@ -259,7 +229,8 @@ export class CanonDreamingCycleService {
                   Provider: provider,
               });
         const sampleScanLimitHit = Boolean(
-            sampledFromDb && (sampledFromDb.NotesLimitHit || sampledFromDb.FailedRunsLimitHit),
+            sampledFromDb &&
+                (sampledFromDb.NotesLimitHit || sampledFromDb.FailedRunsLimitHit || sampledFromDb.MutationsLimitHit),
         );
         // Smart $0 no-op guard #2: skip cleanly before creating a cycle row when all eligible samples
         // have already completed or when there are zero eligible samples (reporting scan limit hit!).
@@ -272,15 +243,99 @@ export class CanonDreamingCycleService {
                 sampleScanLimitHit,
             );
         }
-        const samples = input.Samples ? input.Samples.slice(0, maxSamples) : sampledFromDb!.Samples;
-        if (samples.length === 0) {
+        let samples = input.Samples ? input.Samples.slice(0, maxSamples) : sampledFromDb!.Samples;
+        // Astra R5-H6: Refuse synthesis cleanly at $0 when proposal-ledger metadata is absent
+        // (no production-accessible bypass!), and ALWAYS pre-screen explicit samples for D61
+        // regardless of SkipFalsifier.
+        if (!HasProposalLedgerEntity(provider)) {
             return BuildSkippedDreamingCycleResult(
                 'NO_ELIGIBLE_SAMPLES',
-                'No eligible agent notes or failed runs to sample ($0 no-op).',
+                "Proposal ledger entity metadata ('MJ: AI Agent Learning Cycle Proposals') is unavailable ($0 fail-closed).",
                 effectiveCap,
                 effectiveScanLimit,
                 sampleScanLimitHit,
             );
+        }
+        let hadTransientScopeFailure = false;
+        let transientScopeFailureReason = '';
+        if (samples.length > 0) {
+            const eligibleSamples: typeof samples = [];
+            for (const s of samples) {
+                AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
+                const scopeCheck = await ValidateDreamingNoteEvidenceScope({
+                    Sources: s.Sources, TargetAgentID: input.AgentID, TargetCompanyID: input.CompanyID ?? null,
+                    TargetUserID: input.UserID?.trim() || null, ContextUser: contextUser, Provider: provider,
+                });
+                if (!scopeCheck.Eligible) {
+                    if (scopeCheck.TransientReadFailure) {
+                        hadTransientScopeFailure = true;
+                        transientScopeFailureReason = scopeCheck.Reason;
+                    }
+                    continue;
+                }
+                if (input.Samples) {
+                    const check = await CheckDreamingCandidateD61Eligibility({
+                        Candidate: { ProposalType: 'Create Note', ProposedPayload: {} },
+                        Sources: s.Sources, ContextUser: contextUser, Provider: provider,
+                    });
+                    if (!check.Eligible) continue;
+                }
+                eligibleSamples.push(s);
+            }
+            samples = eligibleSamples;
+        }
+        if (samples.length === 0) {
+            if (hadTransientScopeFailure) {
+                return BuildSkippedDreamingCycleResult('INFRASTRUCTURE_ERROR', transientScopeFailureReason || 'Transient note scope-read failure prevented dreaming eligibility verification; cursor preserved.', effectiveCap, effectiveScanLimit, sampleScanLimitHit);
+            }
+            if (sampledFromDb?.WatermarkAdvanced && !input.DryRun) {
+                AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
+                if (lease.ClaimCycleEntity && input.ExecutedByAgentRunID && !lease.ClaimCycleEntity.ExecutedByAgentRunID) {
+                    lease.ClaimCycleEntity.ExecutedByAgentRunID = input.ExecutedByAgentRunID;
+                }
+                const cpCycle =
+                    lease.ClaimCycleEntity ??
+                    (await CreateDreamingCycleRow({ Input: input, StartedAt: cycleStartedAt, ContextUser: contextUser, Provider: provider }));
+                const cpTag = FormatDreamingCheckpointTag({
+                    ScopedUserTag: sampledFromDb.ScopedUserTag, ContentFingerprint: sampledFromDb.ContentFingerprint,
+                    CompletedSignatures: sampledFromDb.PriorCompletedSignatures, NoteScanCursor: sampledFromDb.NextNoteScanCursor,
+                    RunScanCursor: sampledFromDb.NextRunScanCursor, MutationScanCursor: sampledFromDb.NextMutationScanCursor,
+                    CompletedNoteWatermark: sampledFromDb.PriorCompletedNoteWatermark, CompletedRunWatermark: sampledFromDb.PriorCompletedRunWatermark,
+                    CompletedMutationWatermark: sampledFromDb.PriorCompletedMutationWatermark,
+                    MutationPassStartIso: sampledFromDb.IsMutationPass && sampledFromDb.MutationsLimitHit ? sampledFromDb.MutationPassStartIso : null,
+                    NoteContentHashes: sampledFromDb.NoteContentHashes, AllWindowCompleted: !sampleScanLimitHit && !sampledFromDb.MutationsLimitHit,
+                    Capped: false, Partial: sampleScanLimitHit || sampledFromDb.MutationsLimitHit,
+                });
+                cpCycle.Status = 'Complete';
+                cpCycle.EndedAt = new Date();
+                cpCycle.ProposalsGenerated = 0;
+                cpCycle.TotalCostUSD = 0;
+                cpCycle.AgentSummary = `Advanced dreaming scan watermark past D61-ineligible window ($0 no-op).${cpTag}`;
+                AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
+                if (await cpCycle.Save()) {
+                    if (lease.ClaimCycleEntity) lease.MarkPromoted?.();
+                } else {
+                    // Opus R16-L1: Failed watermark save must restore claim status so lease.Release()
+                    // cleans up the DB claim row instead of leaving it In-Progress for 55 minutes,
+                    // and surface InfrastructureError instead of a false $0 skip.
+                    if (lease.ClaimCycleEntity && cpCycle === lease.ClaimCycleEntity) {
+                        cpCycle.Status = 'In-Progress';
+                    }
+                    const saveErr = cpCycle.LatestResult?.CompleteMessage ?? 'unknown error';
+                    LogError(`CanonDreamingCycleService.RunCycle: failed saving $0 watermark checkpoint '${cpCycle.ID}': ${saveErr}`);
+                    return {
+                        ...BuildSkippedDreamingCycleResult(
+                            'INFRASTRUCTURE_ERROR',
+                            `Failed saving dreaming scan watermark checkpoint: ${saveErr}`,
+                            effectiveCap,
+                            effectiveScanLimit,
+                            sampleScanLimitHit,
+                        ),
+                        InfrastructureError: true,
+                    };
+                }
+            }
+            return BuildSkippedDreamingCycleResult('NO_ELIGIBLE_SAMPLES', 'No D61-eligible agent notes or failed runs to sample ($0 no-op).', effectiveCap, effectiveScanLimit, sampleScanLimitHit);
         }
         // Astra M4: Recheck cancellation after DB sampling BEFORE creating a new cycle row!
         AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
@@ -292,12 +347,20 @@ export class CanonDreamingCycleService {
 
         let cycleEntity: MJAIAgentLearningCycleEntity | null = null;
         if (!input.DryRun) {
-            cycleEntity = await CreateDreamingCycleRow({
-                Input: input,
-                StartedAt: cycleStartedAt,
-                ContextUser: contextUser,
-                Provider: provider,
-            });
+            if (lease.ClaimCycleEntity) {
+                lease.MarkPromoted?.();
+                if (input.ExecutedByAgentRunID && !lease.ClaimCycleEntity.ExecutedByAgentRunID) {
+                    lease.ClaimCycleEntity.ExecutedByAgentRunID = input.ExecutedByAgentRunID;
+                }
+            }
+            cycleEntity =
+                lease.ClaimCycleEntity ??
+                (await CreateDreamingCycleRow({
+                    Input: input,
+                    StartedAt: cycleStartedAt,
+                    ContextUser: contextUser,
+                    Provider: provider,
+                }));
         }
 
         const executedRuns: Array<{
@@ -305,6 +368,14 @@ export class CanonDreamingCycleService {
             readonly PromptRun: LearningPromptRunSnapshot | undefined;
         }> = [];
         const completedSampleHashes: string[] = [];
+        const failedSampleAttempts = new Map<string, number>(sampledFromDb?.PriorFailedSampleAttempts ?? []);
+        const recordSampleFailureAttempt = (sampleSig: string): void => {
+            const nextCount = (failedSampleAttempts.get(sampleSig) ?? 0) + 1;
+            failedSampleAttempts.set(sampleSig, nextCount);
+            if (nextCount >= MAX_DREAMING_SAMPLE_ATTEMPTS) {
+                completedSampleHashes.push(sampleSig);
+            }
+        };
         let samplesProcessed = 0;
         let proposalsGenerated = 0;
         let proposalsAwaitingApproval = 0;
@@ -344,31 +415,26 @@ export class CanonDreamingCycleService {
                 } catch (sampleErr: unknown) {
                     if (sampleErr instanceof LearningPromptExecutionError) {
                         executedRuns.push({ Role: 'Synthesizer', PromptRun: sampleErr.PromptRun });
+                        const failedMetrics = ComputeDreamingPromptRunMetrics([{ Role: 'Synthesizer', PromptRun: sampleErr.PromptRun }]);
+                        if (failedMetrics.HasUnknownCost || sampleErr.HasUnknownCost) {
+                            stoppedForUnknownCost = true;
+                        }
                         if (input.AbortSignal?.aborted) {
                             AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
                         }
-                        const failedMetrics = ComputeDreamingPromptRunMetrics([
-                            { Role: 'Synthesizer', PromptRun: sampleErr.PromptRun },
-                        ]);
                         partialFailureCount++;
-                        LogError(
-                            `CanonDreamingCycleService.Synthesize failed on sample '${sample.Key}': ${sampleErr.message}`,
-                        );
-                        if (failedMetrics.HasUnknownCost) {
-                            stoppedForUnknownCost = true;
-                            break;
-                        }
-                        if (ComputeDreamingPromptRunMetrics(executedRuns).TotalCostUSD >= effectiveCap) {
-                            stoppedAtCostCap = true;
-                            break;
-                        }
+                        recordSampleFailureAttempt(HashDreamingSampleSignature(sample));
+                        LogError(`CanonDreamingCycleService.Synthesize failed on sample '${sample.Key}': ${sampleErr.message}`);
+                        if (failedMetrics.HasUnknownCost || sampleErr.HasUnknownCost) { break; }
+                        if (ComputeDreamingPromptRunMetrics(executedRuns).TotalCostUSD >= effectiveCap) { stoppedAtCostCap = true; break; }
                         continue;
                     }
                     if (sampleErr instanceof CanonGovernanceError || input.AbortSignal?.aborted) {
                         throw sampleErr;
                     }
-                    // Astra R3-H3: Non-typed exception during paid prompt call has indeterminate billing -> A2 stop.
+                    // Astra R3-H3 / Opus R8-M2: Non-typed exception during paid prompt call has indeterminate billing -> A2 stop & count attempt.
                     partialFailureCount++;
+                    recordSampleFailureAttempt(HashDreamingSampleSignature(sample));
                     stoppedForUnknownCost = true;
                     LogError(
                         `CanonDreamingCycleService.Synthesize failed with indeterminate cost on sample '${sample.Key}': ${sampleErr instanceof Error ? sampleErr.message : String(sampleErr)}`,
@@ -382,12 +448,15 @@ export class CanonDreamingCycleService {
                     { Role: 'Synthesizer', PromptRun: synthRun.PromptRun },
                 ]);
                 if (synthMetrics.HasUnknownCost) {
+                    // Astra R9-M3: Executed response with unusable cost counts once toward quarantine cap.
+                    recordSampleFailureAttempt(HashDreamingSampleSignature(sample));
                     stoppedForUnknownCost = true;
                     break;
                 }
 
                 const candidates = NormalizeDreamingSynthesizerCandidates(synthRun.Parsed, sample.Key);
-                let sampleHadFailureOrInterrupt = false;
+                let sampleFailed = false;
+                let sampleInterrupted = false;
                 for (const candidate of candidates) {
                     AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
                     const mergedSources: CanonProposalSourceInput[] = [
@@ -399,18 +468,27 @@ export class CanonDreamingCycleService {
                         mergedSources,
                     );
                     const normalizedUserScope = input.UserID?.trim() ? NormalizeUUID(input.UserID) : '';
-                    const scopedProblemKey = normalizedUserScope
-                        ? `user:${normalizedUserScope}:${candidate.ProblemKey}`
-                        : candidate.ProblemKey;
+                    // Astra R5-M9: Canonicalize ProblemKey ONCE using the exact ledger clamp (200 chars)
+                    // BEFORE duplicate checks, paid falsification, and ledger persistence so pre-check
+                    // identity and persisted ClaimHash can never diverge on long keys!
+                    const scopedProblemKey = CanonicalizeCanonProposalProblemKey(
+                        normalizedUserScope
+                            ? `user:${normalizedUserScope}:${candidate.ProblemKey}`
+                            : candidate.ProblemKey,
+                    );
+                    const usersEntityId = normalizedUserScope ? (provider.EntityByName?.('MJ: Users')?.ID ?? null) : null;
+                    const claimHashScope = BuildCanonProposalClaimHashScope({
+                        GraphID: null,
+                        TargetAgentID: input.AgentID,
+                        CompanyID: input.CompanyID ?? null,
+                        PrimaryScopeEntityID: usersEntityId,
+                        PrimaryScopeRecordID: normalizedUserScope || null,
+                    });
                     const claimHash = await ComputeCanonProposalClaimHash(
                         candidate.ProposalType,
                         null,
                         `${scopedProblemKey}|${candidate.Claim}`,
-                        {
-                            TargetAgentID: input.AgentID,
-                            UserID: input.UserID?.trim() || contextUser.ID,
-                            CompanyID: input.CompanyID ?? null,
-                        },
+                        claimHashScope,
                     );
 
                     // ADV-5, R2-H1 & Opus R3-H3: Skip D68 rejected, already-open duplicate, AND D61-ineligible
@@ -482,7 +560,7 @@ export class CanonDreamingCycleService {
                         const preFalsifierMetrics = ComputeDreamingPromptRunMetrics(executedRuns);
                         if (preFalsifierMetrics.TotalCostUSD >= effectiveCap) {
                             stoppedAtCostCap = true;
-                            sampleHadFailureOrInterrupt = true;
+                            sampleInterrupted = true;
                             break;
                         }
 
@@ -490,13 +568,9 @@ export class CanonDreamingCycleService {
                         const selectionRunner = input.PromptRunnerFactory
                             ? input.PromptRunnerFactory()
                             : new AIPromptRunner();
-                        const falsifierModelId = SelectDistinctLearningJudgeModelID(
-                            falsifierPrompt,
-                            proposingModelId,
-                            input.FalsifierModelID,
-                            selectionRunner,
-                            'CanonDreamingCycleService.Falsifier',
-                            input.AIConfigurationID ?? null,
+                        const falsifierSel = SelectDistinctLearningJudgeModelSelection(
+                            falsifierPrompt, proposingModelId, input.FalsifierModelID, selectionRunner,
+                            'CanonDreamingCycleService.Falsifier', input.AIConfigurationID ?? null, true, provider, contextUser,
                         );
 
                         let falsifierExec: Awaited<ReturnType<typeof ExecuteLearningManagedPrompt<Record<string, unknown>>>>;
@@ -519,7 +593,8 @@ export class CanonDreamingCycleService {
                                 },
                                 ContextUser: contextUser,
                                 Provider: provider,
-                                ModelID: falsifierModelId,
+                                ModelID: falsifierSel.ModelID,
+                                VendorID: falsifierSel.VendorID,
                                 ConfigurationID: input.AIConfigurationID ?? null,
                                 RunnerFactory: input.PromptRunnerFactory,
                                 AbortSignal: input.AbortSignal,
@@ -528,44 +603,25 @@ export class CanonDreamingCycleService {
                         } catch (falsifierErr: unknown) {
                             if (falsifierErr instanceof LearningPromptExecutionError) {
                                 executedRuns.push({ Role: 'Falsifier', PromptRun: falsifierErr.PromptRun });
-                                if (falsifierErr.PromptRunID) {
-                                    candidatePromptRunIds.push(falsifierErr.PromptRunID);
-                                }
+                                if (falsifierErr.PromptRunID) { candidatePromptRunIds.push(falsifierErr.PromptRunID); }
+                                const fMetrics = ComputeDreamingPromptRunMetrics([{ Role: 'Falsifier', PromptRun: falsifierErr.PromptRun }]);
+                                if (fMetrics.HasUnknownCost || falsifierErr.HasUnknownCost) { stoppedForUnknownCost = true; }
                                 if (input.AbortSignal?.aborted) {
                                     AssertCanonOperationNotAborted(input.AbortSignal, 'CanonDreamingCycleService');
                                 }
-                                sampleHadFailureOrInterrupt = true;
+                                sampleFailed = true;
                                 partialFailureCount++;
                                 proposalsFilteredOut++;
-                                LogError(
-                                    `CanonDreamingCycleService.Falsifier failed on candidate '${scopedProblemKey}': ${falsifierErr.message}`,
-                                );
-                                outcomes.push({
-                                    Title: candidate.Title,
-                                    ProblemKey: scopedProblemKey,
-                                    Kept: false,
-                                    FilterReason: 'Falsifier execution failed (isolated candidate failure).',
-                                    TrustCeiling: trustVerdict,
-                                    ProposalID: null,
-                                    PromptRunIDs: candidatePromptRunIds,
-                                });
-                                const fMetrics = ComputeDreamingPromptRunMetrics([
-                                    { Role: 'Falsifier', PromptRun: falsifierErr.PromptRun },
-                                ]);
-                                if (fMetrics.HasUnknownCost) {
-                                    stoppedForUnknownCost = true;
-                                    break;
-                                }
-                                if (ComputeDreamingPromptRunMetrics(executedRuns).TotalCostUSD >= effectiveCap) {
-                                    stoppedAtCostCap = true;
-                                    break;
-                                }
+                                LogError(`CanonDreamingCycleService.Falsifier failed on candidate '${scopedProblemKey}': ${falsifierErr.message}`);
+                                outcomes.push({ Title: candidate.Title, ProblemKey: scopedProblemKey, Kept: false, FilterReason: 'Falsifier execution failed (isolated candidate failure).', TrustCeiling: trustVerdict, ProposalID: null, PromptRunIDs: candidatePromptRunIds });
+                                if (fMetrics.HasUnknownCost || falsifierErr.HasUnknownCost) { break; }
+                                if (ComputeDreamingPromptRunMetrics(executedRuns).TotalCostUSD >= effectiveCap) { stoppedAtCostCap = true; break; }
                                 continue;
                             }
                             if (falsifierErr instanceof CanonGovernanceError || input.AbortSignal?.aborted) {
                                 throw falsifierErr;
                             }
-                            sampleHadFailureOrInterrupt = true;
+                            sampleFailed = true;
                             partialFailureCount++;
                             proposalsFilteredOut++;
                             stoppedForUnknownCost = true;
@@ -592,8 +648,9 @@ export class CanonDreamingCycleService {
                             { Role: 'Falsifier', PromptRun: falsifierExec.PromptRun },
                         ]);
                         if (falsifierMetrics.HasUnknownCost) {
+                            // Astra R9-M3: Executed falsifier response with unusable cost counts once toward quarantine cap.
                             stoppedForUnknownCost = true;
-                            sampleHadFailureOrInterrupt = true;
+                            sampleFailed = true;
                             break;
                         }
 
@@ -682,7 +739,7 @@ export class CanonDreamingCycleService {
                             if (persistErr instanceof CanonGovernanceError || input.AbortSignal?.aborted) {
                                 throw persistErr;
                             }
-                            sampleHadFailureOrInterrupt = true;
+                            sampleFailed = true;
                             partialFailureCount++;
                             proposalsFilteredOut++;
                             LogError(
@@ -731,8 +788,14 @@ export class CanonDreamingCycleService {
                     });
                 }
 
-                if (!sampleHadFailureOrInterrupt && !stoppedForUnknownCost) {
-                    completedSampleHashes.push(HashDreamingSampleSignature(sample));
+                const sampleSig = HashDreamingSampleSignature(sample);
+                // Opus R8-M2 / Astra R8-M5: Count real execution failures (even with unknown cost) toward
+                // the 3-attempt quarantine cap, while NEVER penalizing clean budget-cap deferrals!
+                if (!sampleFailed && !sampleInterrupted && !stoppedForUnknownCost) {
+                    completedSampleHashes.push(sampleSig);
+                    failedSampleAttempts.delete(sampleSig);
+                } else if (sampleFailed) {
+                    recordSampleFailureAttempt(sampleSig);
                 }
                 if (stoppedForUnknownCost) {
                     break;
@@ -754,34 +817,46 @@ export class CanonDreamingCycleService {
                 !isCustomSamples &&
                 !stoppedAtCostCap &&
                 !stoppedForUnknownCost &&
-                partialFailureCount === 0 &&
                 !remainingEligibleUnscheduled &&
                 completedSampleHashes.length === samples.length;
-            // Opus R3-H1,H2 / Astra R3-H7,M1: Carry cumulative per-sample signatures forward across cycles
-            // (surviving >25 cycles and newly added notes) and advance keyset cursor when current window finishes.
             const cumulativeSet = new Set<string>(sampledFromDb?.PriorCompletedSignatures ?? []);
-            for (const sig of completedSampleHashes) {
-                cumulativeSet.add(sig);
-            }
-            const persistedNoteCursor =
-                allWindowSamplesDone && sampledFromDb?.NotesLimitHit ? sampledFromDb.NextNoteScanCursor : null;
-            const persistedRunCursor =
-                allWindowSamplesDone && sampledFromDb?.FailedRunsLimitHit ? sampledFromDb.NextRunScanCursor : null;
+            for (const sig of completedSampleHashes) cumulativeSet.add(sig);
+            const isMut = Boolean(sampledFromDb?.IsMutationPass);
+            const adv = Boolean(allWindowSamplesDone && sampledFromDb && (isMut ? sampledFromDb.MutationsLimitHit : sampledFromDb.NotesLimitHit || sampledFromDb.FailedRunsLimitHit));
+            const persistedNoteCursor = isMut ? null : adv ? sampledFromDb!.NextNoteScanCursor : allWindowSamplesDone ? null : (sampledFromDb?.CurrentNoteWindowCursor ?? null);
+            const persistedRunCursor = isMut ? null : adv ? sampledFromDb!.NextRunScanCursor : allWindowSamplesDone ? null : (sampledFromDb?.CurrentRunWindowCursor ?? null);
+            const persistedMutationCursor = !isMut ? null : adv ? sampledFromDb!.NextMutationScanCursor : allWindowSamplesDone ? null : (sampledFromDb?.CurrentMutationWindowCursor ?? null);
+            const persistedNoteWatermark = isMut ? (sampledFromDb?.PriorCompletedNoteWatermark ?? null) : allWindowSamplesDone ? (sampledFromDb?.WindowEndNoteCursor ?? sampledFromDb?.PriorCompletedNoteWatermark ?? null) : (sampledFromDb?.PriorCompletedNoteWatermark ?? null);
+            const persistedRunWatermark = isMut ? (sampledFromDb?.PriorCompletedRunWatermark ?? null) : allWindowSamplesDone ? (sampledFromDb?.WindowEndRunCursor ?? sampledFromDb?.PriorCompletedRunWatermark ?? null) : (sampledFromDb?.PriorCompletedRunWatermark ?? null);
+            const mutPassCompleted = isMut && allWindowSamplesDone && !sampledFromDb?.MutationsLimitHit;
+            const persistedMutationWatermark = !isMut
+                ? (allWindowSamplesDone ? (sampledFromDb?.WindowEndMutationCursor ?? sampledFromDb?.PriorCompletedMutationWatermark ?? null) : (sampledFromDb?.PriorCompletedMutationWatermark ?? null))
+                : mutPassCompleted
+                  ? (sampledFromDb?.WindowEndMutationCursor ?? sampledFromDb?.PriorCompletedMutationWatermark ?? null)
+                  : (sampledFromDb?.PriorCompletedMutationWatermark ?? null);
+            const persistedMutationPassStartIso = isMut && !mutPassCompleted ? (sampledFromDb?.MutationPassStartIso ?? null) : null;
+            const persistedDoneSignatures = adv ? [] : Array.from(cumulativeSet);
+            const persistedNoteHashes = allWindowSamplesDone ? sampledFromDb?.NoteContentHashes : sampledFromDb?.PriorNoteContentHashes;
             const checkpointTag =
                 contentFingerprint && sampledFromDb
                     ? FormatDreamingCheckpointTag({
                           ScopedUserTag: sampledFromDb.ScopedUserTag,
                           ContentFingerprint: contentFingerprint,
-                          CompletedSignatures: Array.from(cumulativeSet),
+                          CompletedSignatures: persistedDoneSignatures,
                           NoteScanCursor: persistedNoteCursor,
                           RunScanCursor: persistedRunCursor,
-                          AllWindowCompleted: allWindowSamplesDone && !sampleScanLimitHit,
+                          MutationScanCursor: persistedMutationCursor,
+                          CompletedNoteWatermark: persistedNoteWatermark,
+                          CompletedRunWatermark: persistedRunWatermark,
+                          CompletedMutationWatermark: persistedMutationWatermark,
+                          MutationPassStartIso: persistedMutationPassStartIso,
+                          NoteContentHashes: persistedNoteHashes,
+                          FailedSampleAttempts: failedSampleAttempts,
+                          AllWindowCompleted: allWindowSamplesDone && !sampleScanLimitHit && !sampledFromDb.MutationsLimitHit,
                           Capped: stoppedAtCostCap,
                           Partial: partialFailureCount > 0 || remainingEligibleUnscheduled,
                       })
-                    : isCustomSamples
-                      ? ' [custom:1]'
-                      : '';
+                    : isCustomSamples ? ' [custom:1]' : '';
 
             const totalFailureCycle = stoppedForUnknownCost || (samplesProcessed === 0 && partialFailureCount > 0);
             if (cycleEntity) {
@@ -845,8 +920,26 @@ export class CanonDreamingCycleService {
                 cycleEntity.Status = 'Failed';
                 cycleEntity.EndedAt = new Date();
                 cycleEntity.TotalCostUSD = failureMetrics.TotalCostUSD;
-                // Astra H8: Never persist raw exception details into durable AgentSummary.
-                cycleEntity.AgentSummary = `Failed (ref: ${refId}).`;
+                const partialFailureTag = sampledFromDb
+                    ? BuildDreamingPartialFailureTag({
+                          ContentFingerprint: contentFingerprint,
+                          ScopedUserTag: sampledFromDb.ScopedUserTag,
+                          PriorCompletedSignatures: sampledFromDb.PriorCompletedSignatures,
+                          CompletedSampleHashes: completedSampleHashes,
+                          CurrentNoteWindowCursor: sampledFromDb.CurrentNoteWindowCursor,
+                          CurrentRunWindowCursor: sampledFromDb.CurrentRunWindowCursor,
+                          CurrentMutationWindowCursor: sampledFromDb.CurrentMutationWindowCursor,
+                          PriorCompletedNoteWatermark: sampledFromDb.PriorCompletedNoteWatermark,
+                          PriorCompletedRunWatermark: sampledFromDb.PriorCompletedRunWatermark,
+                          PriorCompletedMutationWatermark: sampledFromDb.PriorCompletedMutationWatermark,
+                          MutationPassStartIso: sampledFromDb.IsMutationPass ? sampledFromDb.MutationPassStartIso : null,
+                          NoteContentHashes: sampledFromDb.PriorNoteContentHashes,
+                          FailedSampleAttempts: failedSampleAttempts,
+                          StoppedAtCostCap: stoppedAtCostCap,
+                          FormatTag: FormatDreamingCheckpointTag,
+                      })
+                    : '';
+                cycleEntity.AgentSummary = `Failed (ref: ${refId}).${partialFailureTag}`;
                 if (!(await cycleEntity.Save())) {
                     LogError(
                         `[ref:${refId}] CanonDreamingCycleService.RunCycle: failed saving failed cycle '${cycleEntity.ID}': ${cycleEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -854,12 +947,20 @@ export class CanonDreamingCycleService {
                 }
             }
             if (err instanceof CanonGovernanceError) {
-                if (failureMetrics.TotalCostUSD > 0 && err.AccruedCostUSD === undefined) {
+                const combinedUnknown = stoppedForUnknownCost || failureMetrics.HasUnknownCost || err.HasUnknownCost === true;
+                const combinedCost =
+                    err.AccruedCostUSD !== undefined
+                        ? err.AccruedCostUSD
+                        : failureMetrics.TotalCostUSD > 0
+                          ? failureMetrics.TotalCostUSD
+                          : undefined;
+                if (combinedCost !== err.AccruedCostUSD || combinedUnknown !== (err.HasUnknownCost === true)) {
                     throw new CanonGovernanceError(
                         err.Code,
                         err.message,
                         err.SafeMessage,
-                        failureMetrics.TotalCostUSD,
+                        combinedCost,
+                        combinedUnknown || undefined,
                     );
                 }
                 throw err;
@@ -875,6 +976,10 @@ export class CanonDreamingCycleService {
                 });
             }
             throw err;
+        }
+        });
+        } finally {
+            await lease.Release();
         }
     }
 }

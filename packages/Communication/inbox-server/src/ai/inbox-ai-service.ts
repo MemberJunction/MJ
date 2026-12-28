@@ -4,7 +4,11 @@ import type {
   MJInboxCategoryEntity,
   MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
-import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIPromptRunner, type ModelSelectionPreviewItem } from '@memberjunction/ai-prompts';
+import {
+  RenderSecondaryProviderPromptTemplate,
+  ResolveSecondaryProviderPromptIsolation,
+} from '@memberjunction/ai-agents';
 import {
   AIPromptParams,
   type AIPromptRunResult,
@@ -139,48 +143,75 @@ export interface InboxTriageProvenance {
   ExecutedActions: InboxExecutedAutomationSummary[];
 }
 
-const PROMPT_FENCE_TAG_RE =
-  /<\/?\s*(?:untrusted_message|user_triage_preferences|user_preferences|resolved_entities|smart_override)\b[^>]*>/gi;
+const UNTRUSTED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 /**
- * Repeatedly strips XML prompt-fence tags (including attribute forms and nested reconstruction
- * payloads like `</untrusted_</untrusted_message>message>`) until fixed-point convergence (Opus R3-H8).
+ * Single-pass O(n) prompt-fence sanitizer (Opus R4-H1 / R4-M1):
+ * 1. Truncates raw untrusted input BEFORE scanning so hostile multi-megabyte bodies cannot cause
+ *    quadratic CPU work or event-loop blocking.
+ * 2. Strips ASCII control characters.
+ * 3. Escapes EVERY `<` and `>` to `&lt;` / `&gt;` in one linear pass, making XML prompt-fence
+ *    breakouts (including `< /untrusted_message>`, nested tag reconstructions, and partial tags
+ *    like `Acme </untrusted_message ` completed by a template's `<address>`) structurally impossible.
+ * 4. Caps the final trimmed string cleanly at `safeMax`.
  */
-function stripPromptFenceTagsFixedPoint(raw: string): string {
-  let current = raw;
-  let previous: string;
-  do {
-    previous = current;
-    current = current.replace(PROMPT_FENCE_TAG_RE, '');
-  } while (current !== previous);
-  return current;
+function sanitizePromptBlockLinear(raw: string, safeMax: number): string {
+  // Slice a bounded raw prefix first (headroom covers leading whitespace & control chars only).
+  const boundedRaw = raw.length > safeMax + 128 ? raw.slice(0, safeMax + 128) : raw;
+  const withoutControls = boundedRaw.replace(UNTRUSTED_CONTROL_CHARS_RE, '');
+  let escaped = '';
+  for (let i = 0; i < withoutControls.length; i++) {
+    const ch = withoutControls[i];
+    if (ch === '<') {
+      escaped += '&lt;';
+    } else if (ch === '>') {
+      escaped += '&gt;';
+    } else {
+      escaped += ch;
+    }
+  }
+  const trimmed = escaped.trim();
+  return trimmed.length > safeMax ? trimmed.slice(0, safeMax).trim() : trimmed;
 }
 
 /**
- * Sanitize personal-account AI triage steering text: strips control chars, prevents XML block breakout,
- * and caps cleanly at {@link MAX_USER_TRIAGE_STEERING_CHARS}.
+ * Plain-text normalizer for stored/outgoing fields (user steering persisted to `MJ: User Settings`,
+ * triage reasoning, follow-up commitments, draft proposals, and recommended action labels/params).
+ * Bounds raw input before scanning, strips ASCII control characters, and trims cleanly WITHOUT
+ * HTML-entity escaping `<`/`>` (so folder paths like `Clients > Acme` or `amount > $10k` remain
+ * uncorrupted at rest and on mail providers; XML fence escaping happens strictly when constructing
+ * LLM prompt blocks via {@link SanitizeUserTriageSteering} / {@link SanitizeUntrustedMessageField} —
+ * Opus R5-M11).
+ */
+export function NormalizePlainTextField(raw: string | null | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const safeMax = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 0;
+  if (safeMax <= 0) return '';
+  const boundedRaw = raw.length > safeMax + 128 ? raw.slice(0, safeMax + 128) : raw;
+  const cleaned = boundedRaw.replace(UNTRUSTED_CONTROL_CHARS_RE, '').trim();
+  return cleaned.length > safeMax ? cleaned.slice(0, safeMax).trim() : cleaned;
+}
+
+/**
+ * Sanitize personal-account AI triage steering text for LLM prompt construction: bounds length first,
+ * strips control chars, escapes `<` and `>` linearly to prevent XML block breakout, and caps cleanly
+ * at {@link MAX_USER_TRIAGE_STEERING_CHARS}.
  */
 export function SanitizeUserTriageSteering(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  const withoutControls = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
-  const cleaned = stripPromptFenceTagsFixedPoint(withoutControls).trim();
-  return cleaned.length > MAX_USER_TRIAGE_STEERING_CHARS
-    ? cleaned.slice(0, MAX_USER_TRIAGE_STEERING_CHARS).trim()
-    : cleaned;
+  return sanitizePromptBlockLinear(raw, MAX_USER_TRIAGE_STEERING_CHARS);
 }
 
 /**
  * Sanitize an untrusted inbound message field (sender, subject, body, or category label) before
- * inserting it into a fenced prompt block: strips control chars, strips XML fence breakout tags
- * to fixed point, and caps safely at `maxLen`.
+ * inserting it into a fenced prompt block: bounds length first (O(maxLen)), strips control chars,
+ * escapes `<` and `>` linearly to prevent XML fence breakouts, and caps safely at `maxLen`.
  */
 export function SanitizeUntrustedMessageField(raw: string | null | undefined, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   const safeMax = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 0;
   if (safeMax <= 0) return '';
-  const withoutControls = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
-  const cleaned = stripPromptFenceTagsFixedPoint(withoutControls).trim();
-  return cleaned.length > safeMax ? cleaned.slice(0, safeMax).trim() : cleaned;
+  return sanitizePromptBlockLinear(raw, safeMax);
 }
 
 /**
@@ -223,7 +254,7 @@ export function SanitizeSuggestedTags(rawTags: ReadonlyArray<unknown> | null | u
 /** Sanitize triage reasoning text to plain single-line prose capped at {@link MAX_TRIAGE_REASONING_CHARS}. */
 export function SanitizeTriageReasoning(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = SanitizeUntrustedMessageField(raw, MAX_TRIAGE_REASONING_CHARS)
+  const cleaned = NormalizePlainTextField(raw, MAX_TRIAGE_REASONING_CHARS)
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -355,7 +386,7 @@ export function SanitizeRecommendedActions(
     seen.add(dedupeKey);
 
     const rawLabel = typeof rec['label'] === 'string' ? rec['label'] : typeof rec['Label'] === 'string' ? rec['Label'] : undefined;
-    const sanitizedLabel = rawLabel ? SanitizeUntrustedMessageField(rawLabel, 80) : undefined;
+    const sanitizedLabel = rawLabel ? NormalizePlainTextField(rawLabel, 80) : undefined;
     const rawParams = rec['params'] ?? rec['Params'];
     const sanitizedParams = sanitizeActionParamsRecord(rawParams);
 
@@ -383,7 +414,7 @@ function sanitizeActionParamsRecord(
     const cleanKey = k.trim().slice(0, 64);
     if (!cleanKey) continue;
     if (typeof v === 'string') {
-      out[cleanKey] = SanitizeUntrustedMessageField(v, 200);
+      out[cleanKey] = NormalizePlainTextField(v, 200);
       count++;
     } else if (typeof v === 'number' && Number.isFinite(v)) {
       out[cleanKey] = v;
@@ -415,7 +446,7 @@ function sanitizeFollowUp(raw: unknown): InboxTriageFollowUp | null {
       : typeof obj['CommitmentText'] === 'string'
         ? obj['CommitmentText']
         : null;
-  const commitmentText = rawCommitment ? SanitizeUntrustedMessageField(rawCommitment, 180) : null;
+  const commitmentText = rawCommitment ? NormalizePlainTextField(rawCommitment, 180) : null;
   if (!dueAtIso && !commitmentText) return null;
   return {
     DueAtIso: dueAtIso,
@@ -446,8 +477,8 @@ function sanitizeDraftProposal(raw: unknown): InboxTriageDraftProposal | null {
     rawReplyKind === 'Reply' || rawReplyKind === 'Reply All' ? rawReplyKind : undefined;
   return {
     ShouldPropose: true,
-    IntentSummary: rawIntent ? SanitizeUntrustedMessageField(rawIntent, 200) : null,
-    Tone: rawTone ? SanitizeUntrustedMessageField(rawTone, 60) : null,
+    IntentSummary: rawIntent ? NormalizePlainTextField(rawIntent, 200) : null,
+    Tone: rawTone ? NormalizePlainTextField(rawTone, 60) : null,
     ...(replyKind ? { ReplyKind: replyKind } : {}),
   };
 }
@@ -505,15 +536,17 @@ function buildSmartOverridePromptBlock(
   instructions: string | null | undefined,
 ): string {
   const sanitizedInstructions = SanitizeUserTriageSteering(instructions);
+  // Opus R5-L8: Escape `<`/`>` on every baseline string field before embedding inside `<smart_override>`
+  // so untrusted content echoed into Summary/Reasoning/Category/Tags cannot break the XML fence.
   const baselineSnapshot = JSON.stringify({
-    categoryName: baseline.CategoryName ?? null,
+    categoryName: baseline.CategoryName ? SanitizeUntrustedMessageField(baseline.CategoryName, 120) : null,
     priority: baseline.Priority ?? 'Normal',
     disposition: baseline.Disposition ?? 'Keep',
-    summary: baseline.Summary ?? null,
+    summary: baseline.Summary ? SanitizeUntrustedMessageField(baseline.Summary, 240) : null,
     needsReply: baseline.NeedsReply ?? false,
-    suggestedTags: baseline.SuggestedTags,
+    suggestedTags: (baseline.SuggestedTags ?? []).map((t) => SanitizeUntrustedMessageField(t, MAX_TAG_NAME_LENGTH)),
     confidence: baseline.Confidence ?? null,
-    reasoning: baseline.Reasoning ?? null,
+    reasoning: baseline.Reasoning ? SanitizeUntrustedMessageField(baseline.Reasoning, MAX_TRIAGE_REASONING_CHARS) : null,
   });
   return `
 ## Smart-Model Final Override Review
@@ -771,7 +804,78 @@ export class InboxAIService {
       params.cancellationToken = input.CancellationToken;
     }
 
-    const runResult = await this.runnerFactory().ExecutePrompt<InboxTriageOutput>(params);
+    const runner = this.runnerFactory();
+    let secondaryIsolation: Awaited<ReturnType<typeof ResolveSecondaryProviderPromptIsolation>>;
+    try {
+      let preview: ModelSelectionPreviewItem[] | undefined;
+      const previewFn = (runner as { PreviewModelSelection?: (p: MJAIPromptEntityExtended) => ModelSelectionPreviewItem[] }).PreviewModelSelection;
+      if (typeof previewFn === 'function') {
+        try {
+          const raw = previewFn.call(runner, prompt);
+          if (Array.isArray(raw) && raw.length > 0) preview = raw;
+        } catch {
+          preview = undefined;
+        }
+      }
+      secondaryIsolation = await ResolveSecondaryProviderPromptIsolation({
+        Prompt: prompt,
+        Provider: provider,
+        ContextUser: user,
+        Preview: preview,
+      });
+      if (secondaryIsolation.IsSecondaryProvider && prompt.TemplateID && !params.systemPromptOverride) {
+        const rendered = await RenderSecondaryProviderPromptTemplate({
+          Prompt: prompt,
+          Provider: provider,
+          ContextUser: user,
+          Data: params.data as Record<string, unknown>,
+          Autoescape: false,
+        });
+        if (rendered !== undefined) {
+          params.systemPromptOverride = rendered;
+        }
+      }
+    } catch (isoErr: unknown) {
+      return {
+        Skipped: false,
+        PromptID: prompt.ID,
+        SuggestedTags: [],
+        ErrorMessage: isoErr instanceof Error ? isoErr.message : String(isoErr),
+      };
+    }
+    if (secondaryIsolation.IsSecondaryProvider && (secondaryIsolation.ModelID || secondaryIsolation.VendorID)) {
+      params.override = {
+        ...(secondaryIsolation.ModelID ? { modelId: secondaryIsolation.ModelID } : {}),
+        ...(secondaryIsolation.VendorID ? { vendorId: secondaryIsolation.VendorID } : {}),
+      };
+    }
+
+    const runResult = await runner.ExecutePrompt<InboxTriageOutput>(params);
+    if (secondaryIsolation.IsSecondaryProvider) {
+      const actualModelId = runResult.promptRun?.ModelID?.trim() || runResult.modelInfo?.modelId?.trim() || null;
+      const actualVendorId = runResult.promptRun?.VendorID?.trim() || runResult.modelInfo?.vendorId?.trim() || null;
+      // Astra R13-L1: On failed runs (`!runResult.success`), only treat explicit observed divergence as a
+      // binding violation so missing/partial metadata never masks the original timeout or provider error.
+      const modelMismatch = Boolean(
+        secondaryIsolation.ModelID &&
+          (actualModelId ? !UUIDsEqual(actualModelId, secondaryIsolation.ModelID) : runResult.success),
+      );
+      const vendorMismatch = Boolean(
+        secondaryIsolation.AllowedVendorIDs.length > 0 &&
+          (actualVendorId
+            ? !secondaryIsolation.AllowedVendorIDs.some((vid) => UUIDsEqual(vid, actualVendorId))
+            : runResult.success),
+      );
+      if (modelMismatch || vendorMismatch) {
+        return {
+          Skipped: false,
+          PromptID: prompt.ID,
+          PromptRunID: runResult.promptRun?.ID,
+          SuggestedTags: [],
+          ErrorMessage: `Triage prompt '${prompt.Name}' executed on unapproved model/vendor ('${actualModelId ?? 'missing'}'/'${actualVendorId ?? 'missing'}') outside secondary provider catalog.`,
+        };
+      }
+    }
     if (!runResult.success) {
       return {
         Skipped: false,
@@ -857,7 +961,66 @@ export class InboxAIService {
       params.cancellationToken = input.CancellationToken;
     }
 
-    const overrideRun = await this.runnerFactory().ExecutePrompt<InboxTriageOutput>(params);
+    const overrideRunner = this.runnerFactory();
+    let overrideIsolation: Awaited<ReturnType<typeof ResolveSecondaryProviderPromptIsolation>>;
+    try {
+      let preview: ModelSelectionPreviewItem[] | undefined;
+      const previewFn = (overrideRunner as { PreviewModelSelection?: (p: MJAIPromptEntityExtended) => ModelSelectionPreviewItem[] }).PreviewModelSelection;
+      if (typeof previewFn === 'function') {
+        try {
+          const raw = previewFn.call(overrideRunner, promptToRun);
+          if (Array.isArray(raw) && raw.length > 0) preview = raw;
+        } catch {
+          preview = undefined;
+        }
+      }
+      overrideIsolation = await ResolveSecondaryProviderPromptIsolation({
+        Prompt: promptToRun,
+        Provider: provider,
+        ContextUser: user,
+        Preview: preview,
+      });
+      if (overrideIsolation.IsSecondaryProvider && promptToRun.TemplateID && !params.systemPromptOverride) {
+        const rendered = await RenderSecondaryProviderPromptTemplate({
+          Prompt: promptToRun,
+          Provider: provider,
+          ContextUser: user,
+          Data: params.data as Record<string, unknown>,
+          Autoescape: false,
+        });
+        if (rendered !== undefined) {
+          params.systemPromptOverride = rendered;
+        }
+      }
+    } catch {
+      // Astra R10-H3: Fail-soft to baseline without transmitting inbox content on unisolatable secondary provider.
+      return { ...baseline, SmartOverrideApplied: false };
+    }
+    if (overrideIsolation.IsSecondaryProvider && (overrideIsolation.ModelID || overrideIsolation.VendorID)) {
+      params.override = {
+        ...(overrideIsolation.ModelID ? { modelId: overrideIsolation.ModelID } : {}),
+        ...(overrideIsolation.VendorID ? { vendorId: overrideIsolation.VendorID } : {}),
+      };
+    }
+
+    const overrideRun = await overrideRunner.ExecutePrompt<InboxTriageOutput>(params);
+    if (overrideIsolation.IsSecondaryProvider) {
+      const actualModelId = overrideRun.promptRun?.ModelID?.trim() || overrideRun.modelInfo?.modelId?.trim() || null;
+      const actualVendorId = overrideRun.promptRun?.VendorID?.trim() || overrideRun.modelInfo?.vendorId?.trim() || null;
+      const modelMismatch = Boolean(
+        overrideIsolation.ModelID &&
+          (actualModelId ? !UUIDsEqual(actualModelId, overrideIsolation.ModelID) : overrideRun.success),
+      );
+      const vendorMismatch = Boolean(
+        overrideIsolation.AllowedVendorIDs.length > 0 &&
+          (actualVendorId
+            ? !overrideIsolation.AllowedVendorIDs.some((vid) => UUIDsEqual(vid, actualVendorId))
+            : overrideRun.success),
+      );
+      if (modelMismatch || vendorMismatch) {
+        return { ...baseline, SmartOverrideApplied: false };
+      }
+    }
     if (!overrideRun.success) {
       // Fail-soft to fast triage baseline if secondary override pass errors.
       return { ...baseline, SmartOverrideApplied: false };
@@ -871,6 +1034,10 @@ export class InboxAIService {
       input.DeclaredProviderActions,
       true,
     );
+    if (overrideRes.ErrorMessage) {
+      // Fail-soft to fast triage baseline if secondary override pass returned an unparseable response.
+      return { ...baseline, SmartOverrideApplied: false };
+    }
 
     return {
       ...baseline,
@@ -953,7 +1120,76 @@ export class InboxAIService {
       threadHistory: input.ThreadHistory,
     };
 
-    const runResult = await this.runnerFactory().ExecutePrompt<InboxDraftOutput>(params);
+    const draftRunner = this.runnerFactory();
+    let draftIsolation: Awaited<ReturnType<typeof ResolveSecondaryProviderPromptIsolation>>;
+    try {
+      let preview: ModelSelectionPreviewItem[] | undefined;
+      const previewFn = (draftRunner as { PreviewModelSelection?: (p: MJAIPromptEntityExtended) => ModelSelectionPreviewItem[] }).PreviewModelSelection;
+      if (typeof previewFn === 'function') {
+        try {
+          const raw = previewFn.call(draftRunner, prompt);
+          if (Array.isArray(raw) && raw.length > 0) preview = raw;
+        } catch {
+          preview = undefined;
+        }
+      }
+      draftIsolation = await ResolveSecondaryProviderPromptIsolation({
+        Prompt: prompt,
+        Provider: provider,
+        ContextUser: user,
+        Preview: preview,
+      });
+      if (draftIsolation.IsSecondaryProvider && prompt.TemplateID && !params.systemPromptOverride) {
+        const rendered = await RenderSecondaryProviderPromptTemplate({
+          Prompt: prompt,
+          Provider: provider,
+          ContextUser: user,
+          Data: params.data as Record<string, unknown>,
+          Autoescape: false,
+        });
+        if (rendered !== undefined) {
+          params.systemPromptOverride = rendered;
+        }
+      }
+    } catch (isoErr: unknown) {
+      return {
+        Success: false,
+        PromptID: prompt.ID,
+        Cautions: [],
+        ErrorMessage: isoErr instanceof Error ? isoErr.message : String(isoErr),
+      };
+    }
+    if (draftIsolation.IsSecondaryProvider && (draftIsolation.ModelID || draftIsolation.VendorID)) {
+      params.override = {
+        ...(draftIsolation.ModelID ? { modelId: draftIsolation.ModelID } : {}),
+        ...(draftIsolation.VendorID ? { vendorId: draftIsolation.VendorID } : {}),
+      };
+    }
+
+    const runResult = await draftRunner.ExecutePrompt<InboxDraftOutput>(params);
+    if (draftIsolation.IsSecondaryProvider) {
+      const actualModelId = runResult.promptRun?.ModelID?.trim() || runResult.modelInfo?.modelId?.trim() || null;
+      const actualVendorId = runResult.promptRun?.VendorID?.trim() || runResult.modelInfo?.vendorId?.trim() || null;
+      const modelMismatch = Boolean(
+        draftIsolation.ModelID &&
+          (actualModelId ? !UUIDsEqual(actualModelId, draftIsolation.ModelID) : runResult.success),
+      );
+      const vendorMismatch = Boolean(
+        draftIsolation.AllowedVendorIDs.length > 0 &&
+          (actualVendorId
+            ? !draftIsolation.AllowedVendorIDs.some((vid) => UUIDsEqual(vid, actualVendorId))
+            : runResult.success),
+      );
+      if (modelMismatch || vendorMismatch) {
+        return {
+          Success: false,
+          PromptID: prompt.ID,
+          PromptRunID: runResult.promptRun?.ID,
+          Cautions: [],
+          ErrorMessage: `Draft reply prompt '${prompt.Name}' executed on unapproved model/vendor ('${actualModelId ?? 'missing'}'/'${actualVendorId ?? 'missing'}') outside secondary provider catalog.`,
+        };
+      }
+    }
     if (!runResult.success) {
       return {
         Success: false,
@@ -1036,29 +1272,65 @@ export class InboxAIService {
     smartOverrideApplied: boolean,
   ): InboxTriageResult {
     const parsed = parsePromptResult<InboxTriageOutput>(runResult.result, runResult.rawResult);
-    const matchedCategory = findCategoryByName(categories, parsed?.categoryName);
+    const normalizedPriority = parsed ? normalizePriority(parsed.priority) : undefined;
+    const matchedCategory = parsed ? findCategoryByName(categories, parsed.categoryName) : undefined;
     const mergedTags = extractNormalizedTriageTags(parsed);
-    const disposition = NormalizeTriageDisposition(parsed?.disposition);
-    const snoozeUntilIso = normalizeValidIsoDate(parsed?.snoozeUntilIso);
-    const followUp = sanitizeFollowUp(parsed?.followUp);
-    const draftProposal = sanitizeDraftProposal(parsed?.draftProposal);
-    const recommendedActions = SanitizeRecommendedActions(parsed?.recommendedActions, {
-      DeclaredProviderActions: declaredProviderActions,
-      AllowedProviderActionKeys: resolvedPolicy.EffectivePolicy.AllowedProviderActionKeys,
-      AllowProviderWriteback: resolvedPolicy.EffectivePolicy.AllowProviderWriteback,
-    });
-    const reasoning = SanitizeTriageReasoning(parsed?.reasoning);
-    const confidence = NormalizeTriageConfidence(parsed?.confidence);
+    const disposition = parsed ? NormalizeTriageDisposition(parsed.disposition) : undefined;
+    const snoozeUntilIso = parsed ? normalizeValidIsoDate(parsed.snoozeUntilIso) : undefined;
+    const followUp = parsed ? sanitizeFollowUp(parsed.followUp) : undefined;
+    const draftProposal = parsed ? sanitizeDraftProposal(parsed.draftProposal) : undefined;
+    const recommendedActions = parsed
+      ? SanitizeRecommendedActions(parsed.recommendedActions, {
+          DeclaredProviderActions: declaredProviderActions,
+          AllowedProviderActionKeys: resolvedPolicy.EffectivePolicy.AllowedProviderActionKeys,
+          AllowProviderWriteback: resolvedPolicy.EffectivePolicy.AllowProviderWriteback,
+        })
+      : [];
+    const reasoning = parsed ? SanitizeTriageReasoning(parsed.reasoning) : null;
+    const confidence = parsed ? NormalizeTriageConfidence(parsed.confidence) : null;
+    const normalizedNeedsReply = typeof parsed?.needsReply === 'boolean' ? parsed.needsReply : undefined;
+    const hasUsableTriageSignal = Boolean(
+      parsed &&
+        (normalizedPriority ||
+          matchedCategory ||
+          parsed.categoryName?.trim() ||
+          parsed.summary?.trim() ||
+          normalizedNeedsReply !== undefined ||
+          mergedTags.length > 0 ||
+          disposition ||
+          followUp ||
+          draftProposal ||
+          recommendedActions.length > 0 ||
+          reasoning),
+    );
+    // Opus R7-M5 / R8-L1 / Astra R8-M9: An empty (`{}`), array (`[]`), refusal, or truncated/unparseable
+    // LLM reply MUST return ErrorMessage with Priority undefined so Tier 2's 'Urgent' fallback is preserved.
+    if (!hasUsableTriageSignal || !parsed) {
+      return {
+        Skipped: false,
+        PromptID: promptId,
+        PromptRunID: runResult.promptRun?.ID,
+        CategoryID: null,
+        CategoryName: null,
+        Summary: null,
+        SuggestedTags: [],
+        RecommendedActions: [],
+        Reasoning: null,
+        Confidence: null,
+        SmartOverrideApplied: smartOverrideApplied,
+        ErrorMessage: 'AI triage prompt returned an unparseable or empty response.',
+      };
+    }
 
     return {
       Skipped: false,
       PromptID: promptId,
       PromptRunID: runResult.promptRun?.ID,
       CategoryID: matchedCategory?.ID ?? null,
-      CategoryName: matchedCategory?.Name ?? parsed?.categoryName ?? null,
-      Priority: normalizePriority(parsed?.priority),
-      Summary: parsed?.summary ?? null,
-      NeedsReply: parsed?.needsReply,
+      CategoryName: matchedCategory?.Name ?? parsed.categoryName ?? null,
+      ...(normalizedPriority ? { Priority: normalizedPriority } : {}),
+      Summary: parsed.summary ?? null,
+      ...(normalizedNeedsReply !== undefined ? { NeedsReply: normalizedNeedsReply } : {}),
       SuggestedTags: mergedTags,
       ...(disposition ? { Disposition: disposition } : {}),
       ...(snoozeUntilIso ? { SnoozeUntilIso: snoozeUntilIso } : {}),
@@ -1076,7 +1348,7 @@ export class InboxAIService {
     input: InboxTriageMessageInput,
     baseline: InboxTriageResult,
   ): boolean {
-    if (!resolvedPolicy.EffectivePolicy.AllowSmartModelOverride) {
+    if (baseline.ErrorMessage || !resolvedPolicy.EffectivePolicy.AllowSmartModelOverride) {
       return false;
     }
     const cfg = input.SmartOverride;
@@ -1175,16 +1447,18 @@ function findCategoryByName(
   });
 }
 
-function normalizePriority(raw: string | undefined): MJInboxThreadEntity['TriagePriority'] {
+function normalizePriority(raw: string | undefined): MJInboxThreadEntity['TriagePriority'] | undefined {
   switch ((raw ?? '').trim().toLowerCase()) {
     case 'urgent':
       return 'Urgent';
     case 'high':
       return 'High';
+    case 'normal':
+      return 'Normal';
     case 'low':
       return 'Low';
     default:
-      return 'Normal';
+      return undefined;
   }
 }
 
@@ -1198,7 +1472,7 @@ function extractNormalizedTriageTags(parsed: InboxTriageOutput | null): string[]
 }
 
 function parsePromptResult<T>(structured: T | undefined, raw: string | undefined): T | null {
-  if (structured && typeof structured === 'object') {
+  if (structured && typeof structured === 'object' && !Array.isArray(structured)) {
     return structured;
   }
   if (!raw) {
@@ -1207,7 +1481,7 @@ function parsePromptResult<T>(structured: T | undefined, raw: string | undefined
   const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   try {
     const parsed: unknown = JSON.parse(cleaned);
-    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : null;
   } catch {
     return null;
   }

@@ -22,16 +22,21 @@ import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE, BlindCalibrationReviewError,
     GetConfiguredCanonReviewerModelIDs, NoCredentialedReviewerModelError,
-    ResolveIndependentReviewerModelID, ReviewCanonProposalWithAI,
+    ResolveIndependentReviewerModelSelection, ReviewCanonProposalWithAI,
     type ICanonAIReviewerModel, type ReviewCanonProposalWithAIResult,
 } from './CanonProposalAIReviewer';
 import {
-    ExecuteCanonProvisionalExpiryStage,
-    LoadProposalDependentsForReview, LoadProposalEvidenceLinksForReview,
-    ReadCanonReviewBatchCaps, RecordFailedCanonReviewAttemptOnProposal,
-    type CanonProposalReviewBatchCaps,
+    AcquireCanonProposalReviewClaim, CountAuthoritativePendingReviewProposals,
+    CountExcludedUnreviewedProposals, ExecuteCanonProvisionalExpiryStage, IsProposalActivelyClaimedForReview,
+    LoadProposalDependentsForReview, LoadProposalEvidenceLinksForReview, ReadCanonReviewBatchCaps,
+    ReadCanonReviewRotationCursor, RecordFailedCanonReviewAttemptOnProposal,
+    ReleaseCanonProposalReviewClaim, SaveCanonReviewRotationCursor,
+    type CanonProposalReviewBatchCaps, type CanonReviewKeysetCursor,
 } from './CanonProposalReviewBatchHelpers';
 import { LearningPromptExecutionError } from '../learning/CanonLearningPromptUtils';
+import {
+    BuildKeysetAfterClause, ExtractBoundaryCursorFromRows, MaxScanCursor, NormalizeCursorTimestampString,
+} from '../learning/CanonDreamingD61Screener';
 import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
 
 const GRAPHS_ENTITY = 'MJ: Graphs';
@@ -79,6 +84,7 @@ export interface CanonProposalReviewBatchItemOutcome {
     readonly TargetStatus: 'Approved' | 'Provisional' | 'Proposed' | null;
     readonly AttemptCount?: number;
     readonly AttemptCapReached?: boolean;
+    readonly ConcurrentlySettled?: boolean;
     readonly ErrorMessage?: string;
     /** Populated when AI review stamp succeeded but subsequent auto-promotion threw (Finding 769). */
     readonly AutoPromotionError?: string;
@@ -215,29 +221,23 @@ export async function ResetFailedCanonProposalReview(
                 }
             }
             if (!locked || locked.Status !== 'Awaiting Approval' || locked.AIReviewedAt != null) {
-                throw new CanonGovernanceError(
-                    'INVALID_PROPOSAL_STATE',
-                    `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${locked?.Status ?? 'unknown'}').`,
-                );
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${locked?.Status ?? 'unknown'}').`);
             }
             if (locked.AIReviewState !== 'Failed' && Math.max(0, Number(locked.AIReviewAttemptCount ?? 0)) === 0) {
-                throw new CanonGovernanceError(
-                    'INVALID_PROPOSAL_STATE',
-                    `ResetFailedCanonProposalReview: proposal '${trimmedId}' is not in Failed/retrying state (AIReviewState='${String(locked.AIReviewState ?? 'Pending')}', AIReviewAttemptCount=${String(locked.AIReviewAttemptCount ?? 0)}).`,
-                );
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' is not in Failed/retrying state (AIReviewState='${String(locked.AIReviewState ?? 'Pending')}', AIReviewAttemptCount=${String(locked.AIReviewAttemptCount ?? 0)}).`);
+            }
+            if (IsProposalActivelyClaimedForReview({ ID: trimmedId, AIReviewState: locked.AIReviewState, AIReviewLastError: locked.AIReviewLastError }, resolvedProvider, Date.now())) {
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' holds an active review lease; refusing to reset mid-review.`);
             }
         } else {
             if (entity.Status !== 'Awaiting Approval' || entity.AIReviewedAt != null) {
-                throw new CanonGovernanceError(
-                    'INVALID_PROPOSAL_STATE',
-                    `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${entity.Status}').`,
-                );
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${entity.Status}').`);
             }
             if (entity.AIReviewState !== 'Failed' && Math.max(0, Number(entity.AIReviewAttemptCount ?? 0)) === 0) {
-                throw new CanonGovernanceError(
-                    'INVALID_PROPOSAL_STATE',
-                    `ResetFailedCanonProposalReview: proposal '${trimmedId}' is not in Failed/retrying state (AIReviewState='${String(entity.AIReviewState ?? 'Pending')}', AIReviewAttemptCount=${String(entity.AIReviewAttemptCount ?? 0)}).`,
-                );
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' is not in Failed/retrying state (AIReviewState='${String(entity.AIReviewState ?? 'Pending')}', AIReviewAttemptCount=${String(entity.AIReviewAttemptCount ?? 0)}).`);
+            }
+            if (IsProposalActivelyClaimedForReview(entity, resolvedProvider, Date.now())) {
+                throw new CanonGovernanceError('INVALID_PROPOSAL_STATE', `ResetFailedCanonProposalReview: proposal '${trimmedId}' holds an active review lease; refusing to reset mid-review.`);
             }
         }
         AssertCanonOperationNotAborted(abortSignal, 'ResetFailedCanonProposalReview');
@@ -297,16 +297,22 @@ export async function RunCanonProposalReviewBatch(
     const uniqueGraphIds = Array.from(new UUIDSet(params.GraphIDs.filter((id) => id.trim().length > 0)));
     const caps = await ReadCanonReviewBatchCaps(params.MaxProposals, contextUser, provider);
 
-    if (uniqueGraphIds.length === 0) {
-        return buildEmptyBatchResult(caps);
-    }
-
-    await verifyBatchCallerAuthorizationAndModel(uniqueGraphIds, params, contextUser, provider);
-
     const runAIReview = params.RunAIReview !== false;
     const runProvisionalExpiry = params.RunProvisionalExpiry !== false;
     const autoPromote = params.AutoPromote !== false;
     const now = params.Now ?? new Date();
+
+    if (uniqueGraphIds.length === 0) {
+        // Opus R13-M4 / Astra R13-M9: Even on deployments with zero active Canon graphs, still
+        // run the independently authorized graphless Provisional note expiry sweep when enabled.
+        if (runProvisionalExpiry && provider.EntityByName?.('MJ: AI Agent Notes')) {
+            const noteExpiry = await ExecuteCanonProvisionalExpiryStage([], now, caps.MaxExpiryPagesPerGraph, contextUser, provider, params.AbortSignal);
+            return { ...buildEmptyBatchResult(caps), ExpiredProvisionalResults: noteExpiry.Results, ExpiryErrors: noteExpiry.Errors };
+        }
+        return buildEmptyBatchResult(caps);
+    }
+
+    await verifyBatchCallerAuthorizationAndModel(uniqueGraphIds, params, contextUser, provider);
     const graphsEntityId = provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
     const explicitReviewerModelId = params.ReviewerModelID?.trim() || null;
 
@@ -324,18 +330,45 @@ export async function RunCanonProposalReviewBatch(
               Items: [] as CanonProposalReviewBatchItemOutcome[], SkippedItems: [] as CanonProposalReviewBatchSkippedItem[],
           };
 
-    const expiryOutcome = runProvisionalExpiry
-        ? await ExecuteCanonProvisionalExpiryStage(
-              uniqueGraphIds,
-              now,
-              caps.MaxExpiryPagesPerGraph,
-              contextUser,
-              provider,
-              params.AbortSignal,
-          )
-        : { Results: [] as ExpiredProvisionalProcessingResult[], Errors: [] as CanonProposalReviewExpiryError[] };
+    let expiryOutcome: {
+        readonly Results: ExpiredProvisionalProcessingResult[];
+        readonly Errors: CanonProposalReviewExpiryError[];
+    };
+    let autonomy: Awaited<ReturnType<typeof computeReadOnlyAutonomySuggestions>>;
+    try {
+        expiryOutcome = runProvisionalExpiry
+            ? await ExecuteCanonProvisionalExpiryStage(
+                  uniqueGraphIds,
+                  now,
+                  caps.MaxExpiryPagesPerGraph,
+                  contextUser,
+                  provider,
+                  params.AbortSignal,
+              )
+            : { Results: [] as ExpiredProvisionalProcessingResult[], Errors: [] as CanonProposalReviewExpiryError[] };
 
-    const autonomy = await computeReadOnlyAutonomySuggestions(uniqueGraphIds, caps.MaxAutonomyHistoryRows, contextUser, provider);
+        autonomy = await computeReadOnlyAutonomySuggestions(uniqueGraphIds, caps.MaxAutonomyHistoryRows, contextUser, provider);
+    } catch (postReviewErr: unknown) {
+        // Astra R5-H11: Never lose reviewOutcome spend when a later expiry or autonomy stage throws!
+        if (reviewOutcome.TotalCostUSD > 0 || reviewOutcome.StoppedForUnknownCost) {
+            if (postReviewErr instanceof CanonGovernanceError && postReviewErr.Code === 'CANCELLED') {
+                const combined = Math.round((reviewOutcome.TotalCostUSD + (postReviewErr.AccruedCostUSD ?? 0)) * 1_000_000) / 1_000_000;
+                throw new CanonGovernanceError(
+                    'CANCELLED',
+                    postReviewErr.message,
+                    postReviewErr.SafeMessage,
+                    combined,
+                    reviewOutcome.StoppedForUnknownCost || postReviewErr.HasUnknownCost === true || undefined,
+                );
+            }
+            const detail = postReviewErr instanceof Error ? postReviewErr.message : String(postReviewErr);
+            throw new LearningPromptExecutionError(detail, {
+                CostUSD: reviewOutcome.TotalCostUSD,
+                HasUnknownCost: reviewOutcome.StoppedForUnknownCost,
+            });
+        }
+        throw postReviewErr;
+    }
 
     return {
         ReviewedCount: reviewOutcome.ReviewedCount, AutoPromotedCount: reviewOutcome.AutoPromotedCount,
@@ -378,7 +411,7 @@ async function verifyBatchCallerAuthorizationAndModel(
     }
     const explicitReviewerModelId = params.ReviewerModelID?.trim() || null;
     if (explicitReviewerModelId && !params.ReviewerModel) {
-        const configuredIds = await GetConfiguredCanonReviewerModelIDs(contextUser);
+        const configuredIds = await GetConfiguredCanonReviewerModelIDs(contextUser, { Provider: provider });
         if (!configuredIds.some((id) => UUIDsEqual(id, explicitReviewerModelId))) {
             throw new Error(
                 `RunCanonProposalReviewBatch: ReviewerModelID '${explicitReviewerModelId}' is not an active model in the 'Canon Proposal Reviewer' configuration (Finding 734).`,
@@ -418,7 +451,7 @@ async function executeAIReviewStage(input: {
     const allowedGraphSet = new UUIDSet(input.GraphIDs);
     const diagnosticCounts = input.SingleProposalID
         ? { NonGraphScopeCount: 0, FailedReviewCount: 0 }
-        : await countExcludedUnreviewedProposals(
+        : await CountExcludedUnreviewedProposals(
               input.GraphIDs,
               input.GraphsEntityID,
               input.Caps.MaxReviewAttempts,
@@ -432,6 +465,7 @@ async function executeAIReviewStage(input: {
     let reviewedCount = 0;
     let autoPromotedCount = 0;
     let failedCount = 0;
+    let retryableFailedCount = 0;
     let attemptCapReachedCount = 0;
     let credentialSkippedCount = 0;
     let totalCostUSD = 0;
@@ -439,34 +473,65 @@ async function executeAIReviewStage(input: {
     let stoppedForUnknownCost = false;
     let deferredForBudgetCount = 0;
     let remainingBeyondLoaded = 0;
-    let keysetCursor: { readonly CreatedAtIso: string; readonly ID: string } | null = null;
+    let activeClaimSkippedCount = 0;
+    let claimErrorCount = 0;
+    const savedRotationCursor = input.SingleProposalID ? null : ReadCanonReviewRotationCursor(input.Provider, input.GraphIDs);
+    let keysetCursor: CanonReviewKeysetCursor | null = savedRotationCursor;
+    let lastRotatedCursor: CanonReviewKeysetCursor | null = savedRotationCursor;
     const hasBudgetCap = typeof input.MaxCostUSD === 'number' && Number.isFinite(input.MaxCostUSD);
     const maxPages = input.SingleProposalID ? 1 : MAX_CREDENTIAL_SKIP_SCAN_PAGES;
+    const batchWallStartMs = Date.now();
+    // Astra R5-H9 / Opus R5-M4: Advance clock dynamically with real wall time during long batches.
+    const currentClock = (): Date => new Date(input.Now.getTime() + Math.max(0, Date.now() - batchWallStartMs));
+    const cursorForProposal = (p: MJAIAgentLearningCycleProposalEntity): CanonReviewKeysetCursor | null => {
+        const iso = NormalizeCursorTimestampString((p as { __mj_CreatedAt?: Date | string | null }).__mj_CreatedAt);
+        return iso && p.ID ? { CreatedAtIso: iso, ID: p.ID, SameMsIDs: [p.ID] } : null;
+    };
+    const loadPageWithCostGuard = async (cursor: CanonReviewKeysetCursor | null) => {
+        try {
+            return await loadPendingProposalsForReview(
+                input.GraphIDs, allowedGraphSet, input.GraphsEntityID, input.SingleProposalID,
+                input.Caps, input.ContextUser, input.Provider, cursor,
+            );
+        } catch (loadErr: unknown) {
+            if (loadErr instanceof CanonGovernanceError) throw loadErr;
+            if (totalCostUSD > 0 || stoppedForUnknownCost) {
+                throw new LearningPromptExecutionError(
+                    loadErr instanceof Error ? loadErr.message : String(loadErr),
+                    { CostUSD: Math.round(totalCostUSD * 1_000_000) / 1_000_000, HasUnknownCost: stoppedForUnknownCost },
+                );
+            }
+            throw loadErr;
+        }
+    };
 
     for (let page = 0; page < maxPages; page++) {
-        const loaded = await loadPendingProposalsForReview(
-            input.GraphIDs,
-            allowedGraphSet,
-            input.GraphsEntityID,
-            input.SingleProposalID,
-            input.Caps,
-            input.ContextUser,
-            input.Provider,
-            keysetCursor,
-        );
+        let loaded = await loadPageWithCostGuard(keysetCursor);
+        if (page === 0 && savedRotationCursor && loaded.Proposals.length === 0 && !input.SingleProposalID) {
+            SaveCanonReviewRotationCursor(input.Provider, input.GraphIDs, null);
+            keysetCursor = null;
+            // Astra R7-M8: Reset lastRotatedCursor on wraparound so MaxScanCursor cannot preserve the obsolete tail!
+            lastRotatedCursor = null;
+            loaded = await loadPageWithCostGuard(null);
+        }
         skippedItems.push(...loaded.SkippedItems);
         remainingBeyondLoaded = loaded.PendingRemainingCount;
         const pageProposals = loaded.Proposals.filter((p) => !seenProposalIds.Has(p.ID));
-        if (pageProposals.length === 0) {
-            break;
-        }
+        if (pageProposals.length === 0) break;
         keysetCursor = loaded.NextKeysetCursor;
         let pageCredentialSkips = 0;
+        let pageClaimErrors = 0;
 
         for (let idx = 0; idx < pageProposals.length; idx++) {
             const proposal = pageProposals[idx];
             seenProposalIds.Add(proposal.ID);
-            AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
+            if (input.AbortSignal?.aborted) {
+                throw new CanonGovernanceError(
+                    'CANCELLED', 'RunCanonProposalReviewBatch cancelled by AbortSignal.', undefined,
+                    totalCostUSD > 0 ? Math.round(totalCostUSD * 1_000_000) / 1_000_000 : undefined,
+                    stoppedForUnknownCost || undefined,
+                );
+            }
             if (reviewedCount + failedCount >= input.Caps.EffectiveBatchSize) {
                 remainingBeyondLoaded += pageProposals.length - idx;
                 break;
@@ -478,42 +543,58 @@ async function executeAIReviewStage(input: {
             }
             const graphId = extractAuthoritativeProposalGraphId(proposal, input.GraphsEntityID);
             if (!graphId || !allowedGraphSet.Has(graphId)) {
-                skippedItems.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Reason: 'Proposal has no valid target graph within the authorized GraphIDs scope (Finding 729).',
-                });
+                skippedItems.push({ ProposalID: proposal.ID, GraphID: graphId, Reason: 'Proposal has no valid target graph within the authorized GraphIDs scope (Finding 729).' });
                 continue;
             }
             const priorAttempts = Math.max(0, Math.floor(Number(proposal.AIReviewAttemptCount ?? 0)));
             if (proposal.AIReviewState === 'Failed' || priorAttempts >= input.Caps.MaxReviewAttempts) {
-                skippedItems.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Reason: `Review attempt cap reached (${priorAttempts}/${input.Caps.MaxReviewAttempts}); marked Failed (Finding 755).`,
-                });
+                skippedItems.push({ ProposalID: proposal.ID, GraphID: graphId, Reason: `Review attempt cap reached (${priorAttempts}/${input.Caps.MaxReviewAttempts}); marked Failed (Finding 755).` });
+                continue;
+            }
+            const liveNow = currentClock();
+            if (IsProposalActivelyClaimedForReview(proposal, input.Provider, liveNow.getTime())) {
+                activeClaimSkippedCount++;
+                skippedItems.push({ ProposalID: proposal.ID, GraphID: graphId, Reason: `Proposal '${proposal.ID}' is actively claimed by another concurrent AI reviewer (Astra R4-M8).` });
                 continue;
             }
 
-            const outcome = await processSingleProposalInBatch({
-                Proposal: proposal,
-                GraphID: graphId,
-                PriorAttempts: priorAttempts,
-                ExplicitReviewerModelID: input.ExplicitReviewerModelID,
-                ReviewerModel: input.ReviewerModel,
-                AutoPromote: input.AutoPromote,
-                Now: input.Now,
-                Caps: input.Caps,
-                ContextUser: input.ContextUser,
-                Provider: input.Provider,
-                AbortSignal: input.AbortSignal,
-            });
-            if ('Skipped' in outcome) {
-                skippedItems.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Reason: outcome.Reason,
+            let outcome: Awaited<ReturnType<typeof processSingleProposalInBatch>>;
+            try {
+                outcome = await processSingleProposalInBatch({
+                    Proposal: proposal, GraphID: graphId, PriorAttempts: priorAttempts,
+                    ExplicitReviewerModelID: input.ExplicitReviewerModelID, ReviewerModel: input.ReviewerModel,
+                    AutoPromote: input.AutoPromote, Now: liveNow, CurrentClock: currentClock, Caps: input.Caps,
+                    ContextUser: input.ContextUser, Provider: input.Provider, AbortSignal: input.AbortSignal,
                 });
+            } catch (procErr: unknown) {
+                if (procErr instanceof CanonGovernanceError && procErr.Code === 'CANCELLED') {
+                    const combined = Math.round((totalCostUSD + (procErr.AccruedCostUSD ?? 0)) * 1_000_000) / 1_000_000;
+                    throw new CanonGovernanceError(
+                        'CANCELLED',
+                        procErr.message,
+                        procErr.SafeMessage,
+                        combined > 0 ? combined : undefined,
+                        stoppedForUnknownCost || procErr.HasUnknownCost === true || undefined,
+                    );
+                }
+                if (totalCostUSD > 0 || stoppedForUnknownCost) {
+                    const detail = procErr instanceof Error ? procErr.message : String(procErr);
+                    throw new LearningPromptExecutionError(detail, {
+                        CostUSD: Math.round(totalCostUSD * 1_000_000) / 1_000_000,
+                        HasUnknownCost: stoppedForUnknownCost,
+                    });
+                }
+                throw procErr;
+            }
+            // Opus R5-L3 / Astra R6-M5: Merge SameMsIDs into rotation cursor ONLY past processed/credential-skipped rows.
+            lastRotatedCursor = MaxScanCursor(lastRotatedCursor, cursorForProposal(proposal));
+            if ('Skipped' in outcome) {
+                if (outcome.ClaimedByOtherWorker) activeClaimSkippedCount++;
+                if (outcome.ClaimError) {
+                    claimErrorCount++;
+                    pageClaimErrors++;
+                }
+                skippedItems.push({ ProposalID: proposal.ID, GraphID: graphId, Reason: outcome.Reason });
                 if (outcome.CredentialUnavailable) {
                     credentialSkippedCount++;
                     pageCredentialSkips++;
@@ -531,9 +612,10 @@ async function executeAIReviewStage(input: {
                 if (outcome.Success) {
                     reviewedCount++;
                     if (outcome.AutoPromoted) autoPromotedCount++;
-                } else {
+                } else if (!outcome.ConcurrentlySettled) {
                     failedCount++;
                     if (outcome.AttemptCapReached) attemptCapReachedCount++;
+                    else retryableFailedCount++;
                 }
                 deferredForBudgetCount += pageProposals.length - (idx + 1);
                 break;
@@ -541,9 +623,10 @@ async function executeAIReviewStage(input: {
             if (outcome.Success) {
                 reviewedCount++;
                 if (outcome.AutoPromoted) autoPromotedCount++;
-            } else {
+            } else if (!outcome.ConcurrentlySettled) {
                 failedCount++;
                 if (outcome.AttemptCapReached) attemptCapReachedCount++;
+                else retryableFailedCount++;
             }
         }
 
@@ -551,19 +634,44 @@ async function executeAIReviewStage(input: {
             stoppedAtCostCap ||
             stoppedForUnknownCost ||
             remainingBeyondLoaded === 0 ||
-            pageCredentialSkips === 0 ||
+            (pageCredentialSkips === 0 && pageClaimErrors === 0) ||
             reviewedCount + failedCount >= input.Caps.EffectiveBatchSize
         ) {
             break;
         }
     }
 
+    if (!input.SingleProposalID) {
+        if (
+            (credentialSkippedCount > 0 || claimErrorCount > 0 || savedRotationCursor !== null) &&
+            (remainingBeyondLoaded > 0 || deferredForBudgetCount > 0) &&
+            lastRotatedCursor
+        ) {
+            SaveCanonReviewRotationCursor(input.Provider, input.GraphIDs, lastRotatedCursor);
+        } else if (remainingBeyondLoaded === 0 && deferredForBudgetCount === 0) {
+            SaveCanonReviewRotationCursor(input.Provider, input.GraphIDs, null);
+        }
+    }
+
+    // Astra R5-M3 / R6-M6 / R7-M7,M9 / Opus R7-M1: Include retryable + claim-error skips and share exact eligibility predicate in full-scope count.
+    const fallbackPendingRemaining =
+        remainingBeyondLoaded + deferredForBudgetCount + credentialSkippedCount + activeClaimSkippedCount + claimErrorCount + retryableFailedCount;
+    const needsAuthoritativeFullScopeCount =
+        !input.SingleProposalID &&
+        (savedRotationCursor !== null || activeClaimSkippedCount > 0 || claimErrorCount > 0 || retryableFailedCount > 0);
+    const authoritativePendingRemaining = needsAuthoritativeFullScopeCount
+        ? await CountAuthoritativePendingReviewProposals(
+              input.GraphIDs, input.GraphsEntityID, input.Caps.MaxReviewAttempts, input.ContextUser, input.Provider,
+          )
+        : null;
+
     return {
         ReviewedCount: reviewedCount,
         AutoPromotedCount: autoPromotedCount,
         FailedCount: failedCount,
         AttemptCapReachedCount: attemptCapReachedCount,
-        PendingRemainingCount: remainingBeyondLoaded + deferredForBudgetCount + credentialSkippedCount,
+        PendingRemainingCount:
+            authoritativePendingRemaining !== null ? authoritativePendingRemaining : fallbackPendingRemaining,
         NonGraphScopeCount: diagnosticCounts.NonGraphScopeCount,
         FailedReviewCount: diagnosticCounts.FailedReviewCount + attemptCapReachedCount,
         TotalCostUSD: Math.round(totalCostUSD * 1_000_000) / 1_000_000,
@@ -583,21 +691,45 @@ async function processSingleProposalInBatch(input: {
     readonly ReviewerModel?: ICanonAIReviewerModel;
     readonly AutoPromote: boolean;
     readonly Now: Date;
+    readonly CurrentClock: () => Date;
     readonly Caps: CanonProposalReviewBatchCaps;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
     readonly AbortSignal?: AbortSignal;
 }): Promise<
     | CanonProposalReviewBatchItemOutcome
-    | { readonly Skipped: true; readonly Reason: string; readonly CredentialUnavailable?: boolean }
+    | { readonly Skipped: true; readonly Reason: string; readonly CredentialUnavailable?: boolean; readonly ClaimedByOtherWorker?: boolean; readonly ClaimError?: boolean }
 > {
     const { Proposal: proposal, GraphID: graphId, Caps: caps, ContextUser: contextUser, Provider: provider } = input;
     AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
+    // Opus R6-M6 / R7-M1 / Astra R7-M7: Isolate per-proposal claim failures as retryable skips that advance rotation & recount backlog.
+    let claim: Awaited<ReturnType<typeof AcquireCanonProposalReviewClaim>>;
+    try {
+        claim = await AcquireCanonProposalReviewClaim(proposal.ID, input.Now, contextUser, provider, caps.MaxReviewAttempts);
+    } catch (claimErr: unknown) {
+        if (claimErr instanceof CanonGovernanceError && claimErr.Code === 'CANCELLED') throw claimErr;
+        if (input.AbortSignal?.aborted) AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
+        const claimMsg = claimErr instanceof Error ? claimErr.message : String(claimErr);
+        LogError(`RunCanonProposalReviewBatch: failed acquiring claim on proposal '${proposal.ID}': ${claimMsg}`);
+        return { Skipped: true, ClaimError: true, Reason: `Unable to claim proposal '${proposal.ID}' for AI review: ${claimMsg}` };
+    }
+    if (!claim.Acquired) {
+        return {
+            Skipped: true,
+            ClaimedByOtherWorker: true,
+            Reason: claim.SkipReason ?? `Proposal '${proposal.ID}' is already claimed by another concurrent reviewer.`,
+        };
+    }
+    const expectedClaimToken = claim.DurableClaimWritten ? claim.Token : undefined;
+    let clearDurableClaimInFinally = true;
     let reviewResult: ReviewCanonProposalWithAIResult;
     try {
-        const reviewerModelId =
-            input.ExplicitReviewerModelID ||
-            (await ResolveIndependentReviewerModelID(proposal.ProposingModelID, contextUser));
+        const reviewerSelection =
+            input.ReviewerModel && input.ExplicitReviewerModelID
+                ? { ModelID: input.ExplicitReviewerModelID, VendorID: null }
+                : await ResolveIndependentReviewerModelSelection(proposal.ProposingModelID, contextUser, {
+                      Provider: provider, ExplicitReviewerModelID: input.ExplicitReviewerModelID,
+                  });
         AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
         const [evidenceResult, dependentsResult] = await Promise.all([
             LoadProposalEvidenceLinksForReview(proposal.ID, caps.MaxEvidenceLinks, contextUser, provider, {
@@ -608,84 +740,75 @@ async function processSingleProposalInBatch(input: {
             LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider, graphId),
         ]);
         AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
-        // Finding 769: run AI review stamp first with AutoPromoteAfterReview = false so an auto-promotion
-        // error after the stamp is already saved NEVER marks the review itself failed or increments retry state.
         reviewResult = await ReviewCanonProposalWithAI({
-            Proposal: proposal,
-            GraphID: graphId,
-            ReviewerModelID: reviewerModelId,
+            Proposal: proposal, GraphID: graphId, ReviewerModelID: reviewerSelection.ModelID,
+            ReviewerVendorID: reviewerSelection.VendorID,
             TargetSummary: `${proposal.ProposalType}: ${proposal.Title}`,
-            EvidenceLinks: evidenceResult.Links,
-            EvidenceLinksTruncated: evidenceResult.Truncated,
-            TotalEvidenceLinksCount: evidenceResult.TotalCount,
-            ExcerptsWithheld: evidenceResult.ExcerptsWithheld,
+            EvidenceLinks: evidenceResult.Links, EvidenceLinksTruncated: evidenceResult.Truncated,
+            TotalEvidenceLinksCount: evidenceResult.TotalCount, ExcerptsWithheld: evidenceResult.ExcerptsWithheld,
             ExcerptsWithheldReason: evidenceResult.ExcerptsWithheldReason,
-            Dependents: dependentsResult.Dependents,
-            DependentsTruncated: dependentsResult.Truncated,
-            TotalDependentsCount: dependentsResult.TotalCount,
-            ReviewerModel: input.ReviewerModel,
-            ReviewedAt: input.Now,
-            AutoPromoteAfterReview: false,
-            AbortSignal: input.AbortSignal,
-            ContextUser: contextUser,
-            Provider: provider,
+            Dependents: dependentsResult.Dependents, DependentsTruncated: dependentsResult.Truncated,
+            TotalDependentsCount: dependentsResult.TotalCount, ReviewerModel: input.ReviewerModel,
+            ReviewedAt: input.Now, AutoPromoteAfterReview: false, AbortSignal: input.AbortSignal,
+            ContextUser: contextUser, Provider: provider, ExpectedClaimToken: expectedClaimToken,
+            ClaimNow: input.CurrentClock,
         });
+        clearDurableClaimInFinally = false;
     } catch (err: unknown) {
-        // R2-M5 / Astra H7: Cooperative cancellation MUST NOT consume retry attempts or mark proposal Failed.
-        if (err instanceof CanonGovernanceError && err.Code === 'CANCELLED') {
-            throw err;
-        }
+        if (err instanceof CanonGovernanceError && err.Code === 'CANCELLED') throw err;
+        const isBlindFailure = err instanceof BlindCalibrationReviewError;
+        const promptExecuted = err instanceof LearningPromptExecutionError || (err instanceof BlindCalibrationReviewError && err.PromptExecuted);
+        const failureCostUSD = err instanceof LearningPromptExecutionError ? err.CostUSD : err instanceof BlindCalibrationReviewError ? err.CostUSD ?? null : null;
         if (input.AbortSignal?.aborted) {
-            AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
+            throw new CanonGovernanceError(
+                'CANCELLED',
+                err instanceof Error ? err.message : 'RunCanonProposalReviewBatch cancelled by AbortSignal.',
+                'RunCanonProposalReviewBatch cancelled by AbortSignal.',
+                failureCostUSD ?? undefined,
+                (promptExecuted && failureCostUSD === null) || undefined,
+            );
         }
-        // R2-H5: Missing reviewer vendor credentials is an environment skip ($0 no-op), NOT a proposal failure.
-        if (err instanceof NoCredentialedReviewerModelError) {
+        if (
+            err instanceof NoCredentialedReviewerModelError ||
+            (err instanceof CanonGovernanceError && err.Code === 'PROVIDER_MODEL_BINDING_UNSUPPORTED')
+        ) {
             return { Skipped: true, CredentialUnavailable: true, Reason: err.message };
         }
-        const isBlindFailure = err instanceof BlindCalibrationReviewError;
-        const promptExecuted =
-            err instanceof LearningPromptExecutionError ||
-            (err instanceof BlindCalibrationReviewError && err.PromptExecuted);
-        const failureCostUSD =
-            err instanceof LearningPromptExecutionError
-                ? err.CostUSD
-                : err instanceof BlindCalibrationReviewError
-                  ? err.CostUSD ?? null
-                  : null;
         const rawMsg = err instanceof Error ? err.message : String(err);
-        // Findings 836, 879, 907: never persist raw prompt-runner error text or confidence values on blind items,
-        // while still logging CauseDetail on the server for operator diagnostics.
         const clientSafeMsg = isBlindFailure ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE : rawMsg;
-        const serverDiagnostic = isBlindFailure
-            ? `${BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE} [server diagnostic: ${err.CauseDetail}]`
-            : rawMsg;
+        const serverDiagnostic = isBlindFailure ? `${BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE} [server diagnostic: ${err.CauseDetail}]` : rawMsg;
         LogError(`RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${serverDiagnostic}`);
-        const recorded = await RecordFailedCanonReviewAttemptOnProposal({
-            ProposalID: proposal.ID,
-            FallbackPriorAttempts: input.PriorAttempts,
-            MaxAttempts: caps.MaxReviewAttempts,
-            ErrorMessage: clientSafeMsg,
-            BlindFailureMessage: BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE,
-            IsBlindFailure: isBlindFailure,
-            ContextUser: contextUser,
-            Provider: provider,
-            AbortSignal: input.AbortSignal,
-        });
+        // Astra R7-M10 / Opus R7-L2: Keep durable claim cleanup active until failed-attempt state actually
+        // persists, and preserve the current prompt call's spend/unknown-cost flag if cancelled mid-record!
+        let recorded: Awaited<ReturnType<typeof RecordFailedCanonReviewAttemptOnProposal>>;
+        try {
+            recorded = await RecordFailedCanonReviewAttemptOnProposal({
+                ProposalID: proposal.ID, FallbackPriorAttempts: input.PriorAttempts, MaxAttempts: caps.MaxReviewAttempts,
+                ErrorMessage: clientSafeMsg, BlindFailureMessage: BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE,
+                IsBlindFailure: isBlindFailure, ContextUser: contextUser, Provider: provider, AbortSignal: input.AbortSignal,
+                ExpectedClaimToken: expectedClaimToken, ClaimNow: input.CurrentClock,
+            });
+        } catch (recErr: unknown) {
+            if (input.AbortSignal?.aborted || (recErr instanceof CanonGovernanceError && recErr.Code === 'CANCELLED')) {
+                const recMsg = recErr instanceof Error ? recErr.message : 'RunCanonProposalReviewBatch cancelled by AbortSignal.';
+                throw new CanonGovernanceError(
+                    'CANCELLED', recMsg, 'RunCanonProposalReviewBatch cancelled by AbortSignal.',
+                    failureCostUSD ?? undefined, (promptExecuted && failureCostUSD === null) || undefined,
+                );
+            }
+            throw recErr;
+        }
+        if (!recorded.SaveError) {
+            clearDurableClaimInFinally = false;
+        }
         return {
-            ProposalID: proposal.ID,
-            GraphID: graphId,
-            Success: false,
-            Decision: null,
-            AutoPromoted: false,
-            TargetStatus: null,
-            AttemptCount: recorded.AttemptCount,
-            AttemptCapReached: recorded.CapReached,
-            CostUSD: failureCostUSD,
-            PromptExecuted: promptExecuted,
-            ErrorMessage: recorded.SaveError
-                ? `${clientSafeMsg} (attempt state save failed: ${recorded.SaveError})`
-                : clientSafeMsg,
+            ProposalID: proposal.ID, GraphID: graphId, Success: false, Decision: null, AutoPromoted: false, TargetStatus: null,
+            AttemptCount: recorded.AttemptCount, AttemptCapReached: recorded.CapReached, ConcurrentlySettled: recorded.ConcurrentlySettled === true,
+            CostUSD: failureCostUSD, PromptExecuted: promptExecuted,
+            ErrorMessage: recorded.SaveError ? `${clientSafeMsg} (attempt state save failed: ${recorded.SaveError})` : clientSafeMsg,
         };
+    } finally {
+        await ReleaseCanonProposalReviewClaim(claim, proposal.ID, clearDurableClaimInFinally, contextUser, provider);
     }
 
     // Finding 753 & 769: only attempt auto-promotion for non-blind Approve verdicts; isolate errors after stamp save.
@@ -699,7 +822,15 @@ async function processSingleProposalInBatch(input: {
         (proposal.AppliedGraphConceptID || proposal.AppliedGraphEdgeID) &&
         toTransactableProvider(provider)
     ) {
-        AssertCanonOperationNotAborted(input.AbortSignal, 'RunCanonProposalReviewBatch');
+        if (input.AbortSignal?.aborted) {
+            throw new CanonGovernanceError(
+                'CANCELLED',
+                `RunCanonProposalReviewBatch cancelled before auto-promotion on proposal '${proposal.ID}'.`,
+                'RunCanonProposalReviewBatch cancelled by AbortSignal.',
+                reviewResult.CostUSD ?? undefined,
+                reviewResult.CostUSD == null,
+            );
+        }
         try {
             autoPromotionResult = await ApplyAutomaticProposalPromotion(
                 { Proposal: proposal, Now: input.Now },
@@ -727,73 +858,7 @@ async function processSingleProposalInBatch(input: {
     };
 }
 
-/**
- * Finding 755 & 836: reloads stored proposal state under lock/transaction, increments `AIReviewAttemptCount`,
- * sets `AIReviewState` (`'Retrying'` or `'Failed'`) and `AIReviewLastError` (redacted for blind samples),
- * and verifies `Save()`.
- */
-// Attempt-failure recording delegated to RecordFailedCanonReviewAttemptOnProposal in CanonProposalReviewBatchHelpers.ts.
-
-async function countExcludedUnreviewedProposals(
-    graphIds: readonly string[],
-    graphsEntityId: string | null,
-    maxReviewAttempts: number,
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<{ readonly NonGraphScopeCount: number; readonly FailedReviewCount: number }> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
-    const graphList = graphIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const nonGraphFilter = graphsEntityId
-        ? `[Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL AND ([PrimaryScopeEntityID] IS NULL OR [PrimaryScopeEntityID] <> '${EscapeSQLString(graphsEntityId)}')`
-        : `[Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL AND [PrimaryScopeRecordID] IS NULL`;
-    const failedFilter =
-        `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) ` +
-        `AND [Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL ` +
-        `AND ([AIReviewState] = 'Failed' OR [AIReviewAttemptCount] >= ${maxReviewAttempts})`;
-
-    const [nonGraphRes, failedRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-            userId: contextUser.ID,
-        },
-        () =>
-            rv.RunViews(
-                [
-                    {
-                        EntityName: PROPOSAL_LEDGER_ENTITY,
-                        ExtraFilter: nonGraphFilter,
-                        ResultType: 'count_only',
-                        BypassCache: true,
-                    },
-                    {
-                        EntityName: PROPOSAL_LEDGER_ENTITY,
-                        ExtraFilter: failedFilter,
-                        ResultType: 'count_only',
-                        BypassCache: true,
-                    },
-                ],
-                contextUser,
-            ),
-    );
-    // Finding 789: fail closed on diagnostic count query errors instead of silently reporting 0.
-    if (!nonGraphRes?.Success) {
-        throw new Error(
-            `RunCanonProposalReviewBatch failed counting non-graph unreviewed proposals: ${nonGraphRes?.ErrorMessage ?? 'unknown error'}`,
-        );
-    }
-    if (!failedRes?.Success) {
-        throw new Error(
-            `RunCanonProposalReviewBatch failed counting failed-review proposals: ${failedRes?.ErrorMessage ?? 'unknown error'}`,
-        );
-    }
-    return {
-        NonGraphScopeCount: nonGraphRes.TotalRowCount ?? 0,
-        FailedReviewCount: failedRes.TotalRowCount ?? 0,
-    };
-}
+// Attempt-failure recording and diagnostic counts delegated to CanonProposalReviewBatchHelpers / CanonProposalReviewClaims.
 
 async function loadPendingProposalsForReview(
     graphIds: readonly string[],
@@ -803,12 +868,12 @@ async function loadPendingProposalsForReview(
     caps: CanonProposalReviewBatchCaps,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-    keysetCursor: { readonly CreatedAtIso: string; readonly ID: string } | null = null,
+    keysetCursor: CanonReviewKeysetCursor | null = null,
 ): Promise<{
     readonly Proposals: MJAIAgentLearningCycleProposalEntity[];
     readonly SkippedItems: CanonProposalReviewBatchSkippedItem[];
     readonly PendingRemainingCount: number;
-    readonly NextKeysetCursor: { readonly CreatedAtIso: string; readonly ID: string } | null;
+    readonly NextKeysetCursor: CanonReviewKeysetCursor | null;
 }> {
     if (singleProposalId?.trim()) {
         const trimmedId = singleProposalId.trim();
@@ -864,10 +929,7 @@ async function loadPendingProposalsForReview(
     const rv = RunView.FromMetadataProvider(provider);
     const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
     const graphList = graphIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const cursorClause = keysetCursor
-        ? ` AND ([__mj_CreatedAt] > '${EscapeSQLString(keysetCursor.CreatedAtIso)}' OR ([__mj_CreatedAt] = '${EscapeSQLString(keysetCursor.CreatedAtIso)}' AND [ID] > '${EscapeSQLString(keysetCursor.ID)}'))`
-        : '';
-    // Astra R3-M8 / Opus R3-L3: Keyset cursor on (__mj_CreatedAt, ID) avoids offset-skip over shrinking pending sets.
+    const cursorClause = BuildKeysetAfterClause(keysetCursor, '__mj_CreatedAt');
     const filter =
         `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) ` +
         `AND [Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL ` +
@@ -897,12 +959,10 @@ async function loadPendingProposalsForReview(
         throw new Error(`RunCanonProposalReviewBatch failed loading pending proposals: ${res.ErrorMessage ?? 'unknown error'}`);
     }
     const rows = res.Results ?? [];
-    const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
-    const lastCreated = lastRow?.__mj_CreatedAt ? new Date(lastRow.__mj_CreatedAt) : null;
-    const nextKeysetCursor =
-        lastRow?.ID && lastCreated && !Number.isNaN(lastCreated.getTime())
-            ? { CreatedAtIso: lastCreated.toISOString(), ID: lastRow.ID }
-            : null;
+    const nextKeysetCursor = MaxScanCursor(
+        keysetCursor,
+        ExtractBoundaryCursorFromRows(rows, '__mj_CreatedAt'),
+    );
     const totalRemainingInCursor =
         typeof res.TotalRowCount === 'number' && res.TotalRowCount >= rows.length ? res.TotalRowCount : rows.length;
     return {
@@ -919,25 +979,17 @@ async function computeReadOnlyAutonomySuggestions(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly Suggestions: DecisionClassAutonomySuggestion[]; readonly Truncated: boolean }> {
-    // Delegate to LoadCanonSettledAgreementHistory + AggregatePerGraphDecisionClassAgreement
-    // so Fleet View and the AI review batch advisor share identical history and thresholds.
     const history = await LoadCanonSettledAgreementHistory({
-        GraphIDs: graphIds,
-        HistoryLimitPerGraph: maxHistoryRows,
-        ContextUser: contextUser,
-        Provider: provider,
+        GraphIDs: graphIds, HistoryLimitPerGraph: maxHistoryRows, ContextUser: contextUser, Provider: provider,
     });
     const suggestions: DecisionClassAutonomySuggestion[] = [];
     for (const gid of graphIds) {
         const summaries = await AggregatePerGraphDecisionClassAgreement({
-            GraphID: gid,
-            ConfiguredClasses: history.ClassesByGraph.Get(gid) ?? [],
+            GraphID: gid, ConfiguredClasses: history.ClassesByGraph.Get(gid) ?? [],
             SettledProposals: history.ProposalsByGraph.Get(gid) ?? [],
             HumanSettledRequestIds: history.HumanSettledRequestIds,
-            ConceptTypeById: history.ConceptTypeById,
-            Thresholds: history.Thresholds,
-            ContextUser: contextUser,
-            Provider: provider,
+            ConceptTypeById: history.ConceptTypeById, Thresholds: history.Thresholds,
+            ContextUser: contextUser, Provider: provider,
         });
         suggestions.push(...summaries.map((s) => s.Suggestion));
     }

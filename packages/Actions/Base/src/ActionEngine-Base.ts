@@ -162,6 +162,13 @@ export class ActionResultSimple {
     * Optional sanitized confirmation receipt emitted when receipt-only chat return shaping applies.
     */
    public ChatReceipt?: ActionChatReceipt;
+
+   /**
+    * Optional trusted pre-dispatch abort acknowledgement set ONLY by actions that declare
+    * `DeclaresExplicitLaunchBoundary = true` when they abort strictly BEFORE starting any
+    * downstream side effect or nested agent run (Astra R15-M24).
+    */
+   public PreDispatchAborted?: boolean;
 }
 
 /**
@@ -205,6 +212,14 @@ export class ActionResult {
     * not throw because of it.
     */
    public LogEntryPersisted?: Promise<void>;
+
+   /**
+    * Set to `true` when the engine cancelled or timed out the run strictly BEFORE invoking
+    * `DeferExecution`, `RunRuntimeAction`, or `RunClassBasedAction` (Astra R13-H11). Callers
+    * with external-effect idempotency reservations may safely release the reservation ONLY when
+    * this flag is explicitly `true` (never when the action driver may have already started).
+    */
+   public PreDispatchAborted?: boolean;
 
    /**
     * Optional, a message an action can include that describes the outcome of the action. This is typically used to display a message to the user.

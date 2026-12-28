@@ -518,25 +518,30 @@ async function runW6LearningLiveCheck(ctx: IntegrationCheckContext): Promise<voi
             await ExecDialectSQL(ctx, `DELETE FROM ${QuoteTable(ctx, 'AIAgent')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(testAgentId)}'`);
         });
 
-        for (const [noteTypeId, noteCategory, text] of [
-            [
-                noteTypeA,
-                'Constraint' as const,
-                `Billing rule (${suffix}): Enterprise annual invoices must ALWAYS exclude one-time onboarding fees when reporting ARR.`,
-            ],
-            [
-                noteTypeB,
-                'Issue' as const,
-                `Customer escalation pattern (${suffix}): Three enterprise customers challenged ARR reports this quarter because one-time onboarding fees were accidentally summed into ARR.`,
-            ],
-        ] as const) {
-            const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+        // Opus R4-M12: Seed the two notes under two distinct active human authors (ctx.User & approverUser)
+        // so D61 cross-user corroboration passes legitimately during live dreaming.
+        const seededNotesSpec = [
+            {
+                noteTypeId: noteTypeA,
+                noteCategory: 'Constraint' as const,
+                author: ctx.User,
+                text: `Billing rule (${suffix}): Enterprise annual invoices must ALWAYS exclude one-time onboarding fees when reporting ARR.`,
+            },
+            {
+                noteTypeId: noteTypeB,
+                noteCategory: 'Issue' as const,
+                author: approverUser,
+                text: `Customer escalation pattern (${suffix}): Three enterprise customers challenged ARR reports this quarter because one-time onboarding fees were accidentally summed into ARR.`,
+            },
+        ];
+        for (const spec of seededNotesSpec) {
+            const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', spec.author);
             note.NewRecord();
             note.AgentID = testAgentId;
-            note.AgentNoteTypeID = noteTypeId;
-            note.Note = text;
+            note.AgentNoteTypeID = spec.noteTypeId;
+            note.Note = spec.text;
             note.Status = 'Active';
-            note.Type = noteCategory;
+            note.Type = spec.noteCategory;
             Assert(await note.Save(), `W6L1: failed creating AgentNote: ${note.LatestResult?.CompleteMessage}`);
             createdNoteIds.push(note.ID);
         }

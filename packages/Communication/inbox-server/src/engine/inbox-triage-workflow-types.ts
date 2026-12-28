@@ -16,6 +16,7 @@ import type {
 import type {
   InboxExecutedAutomationSummary,
   InboxSmartOverrideOptions,
+  InboxTriageDisposition,
   InboxTriageProvenance,
   InboxTriageResult,
   InboxAIService,
@@ -33,6 +34,7 @@ import type {
   AgentAccessibleInboxAccountsResult,
   InboxAgentBindingDenial,
 } from './inbox-agent-binding-gate.js';
+import type { AuthorizedSharedThreadScope } from '../entities/inbox-agent-binding-entity-guard.js';
 import type { InboxUserSettings } from './inbox-triage-workflow-helpers.js';
 
 /** Origin of a triage workflow execution. */
@@ -77,6 +79,47 @@ export interface InboxLoadedTriageContext {
   UserRoleNames: string[];
   ImportedSourceTags: string[];
   IsVIP: boolean;
+  /**
+   * True on an Ingestion retry when `MJ: Inbox Messages.MetadataJSON.triageCoreAppliedAt` is
+   * already present — even on legacy messages written before `triageCommittedState` existed
+   * (Astra R13-M12). Suppresses paid AI re-classification independently of snapshot presence.
+   */
+  CoreAlreadyApplied?: boolean;
+  /**
+   * Compact committed triage state previously persisted alongside `triageCoreAppliedAt` on this
+   * message during an earlier Ingestion attempt (Astra R12-M13 / Opus R12-L9). When present on an
+   * Ingestion retry, Steps 2–4 short-circuit paid classification and Step 5 resumes only unfinished
+   * automations while preserving the original VIP flag and `PromptRunID` provenance.
+   */
+  CommittedTriageState?: InboxCommittedTriageState | null;
+}
+
+/**
+ * Privacy-safe committed core triage state persisted alongside `triageCoreAppliedAt` inside
+ * `MJ: Inbox Messages.MetadataJSON` (zero raw message body, subject, or sender text).
+ */
+export interface InboxCommittedTriageState {
+  Priority: MJInboxThreadEntity['TriagePriority'] | null;
+  CategoryID: string | null;
+  CategoryName: string | null;
+  NeedsReply?: boolean;
+  IsVIP: boolean;
+  /** True when the committed core mutation transitioned the thread from non-Urgent into Urgent (Opus R13-M5). */
+  UrgentReEntered?: boolean;
+  PromptRunID: string | null;
+  TriageTier?: InboxTriageProvenance['TriageTier'];
+  DecisionPromptRunID?: string | null;
+  DecisionModelName?: string | null;
+  Confidence?: number | null;
+  Disposition?: InboxTriageDisposition | null;
+  EscalationReasons?: InboxDecisionEscalationReason[];
+  SuggestedTags: string[];
+  RuleTagsApplied: string[];
+  TriageCategoryForSource: string | null;
+  ImportedSourceTags: string[];
+  MatchedRuleIDs: string[];
+  MatchedRuleNames: string[];
+  RuleOutcome?: InboxRuleEvaluationSnapshot | null;
 }
 
 /**
@@ -182,6 +225,20 @@ export function FromRuleEvaluationSnapshot(snapshot: InboxRuleEvaluationSnapshot
 export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
 
 /**
+ * Durable retryable pending triage reason recorded on `MJ: Inbox Messages.MetadataJSON.triagePendingReason`
+ * when transient failures prevent full ingestion triage/automation/escalation completion (Astra R7-M15, R10-M7 / Opus R10-M4).
+ */
+export type InboxTriagePendingReason =
+  | 'RULE_LOAD_FAILED'
+  | 'WORKFLOW_RESOLUTION_FAILED'
+  | 'SUPERSESSION_CHECK_FAILED'
+  | 'CORE_SAVE_FAILED'
+  | 'RESERVATION_PERSIST_FAILED'
+  | 'AUTOMATION_PRE_EFFECT_FAILED'
+  | 'TAG_APPLY_INCOMPLETE'
+  | 'ESCALATION_RETRYABLE_CONFLICT';
+
+/**
  * Durable marker written onto `MJ: Inbox Messages.MetadataJSON.triageEscalation` ONLY after
  * Step 6 (`Inbox: Handle Urgent Escalation`) completes without error.
  */
@@ -189,6 +246,12 @@ export interface InboxTriageEscalationMarker {
   HandledAt: string;
   HandledBy: string;
   Reasons: InboxTriageEscalationReason[];
+  /**
+   * Authoritative thread `triageUrgentReEnteredAt` generation timestamp (ms since epoch) that
+   * this marker's `'Urgent'` escalation covers (Astra R10-M5). Prevents late finalization of an
+   * older claim from suppressing a newer urgent re-entry.
+   */
+  UrgentGenerationMs?: number | null;
 }
 
 /** Full persisted triage outcome returned in-memory by Step 5 (`Inbox: Apply Triage Outcomes`). */
@@ -214,6 +277,17 @@ export interface InboxAppliedTriageOutcome {
   PropagatedSourceTags: string[];
   Errors: string[];
   ErrorMessage?: string;
+  /** Durable retryable pending reason surfaced to `runIngestionPipeline` for bounded recovery (Opus R10-M4 / Astra R10-M7). */
+  RetryablePendingReason?: InboxTriagePendingReason;
+  /**
+   * Confirmed pre-effect automation idempotency keys whose immediate release save failed (Astra R12-M12 / Opus R12-L8).
+   * Surfaced so `stampRetryableTriagePendingMarker` durably reconciles them for the next retry.
+   */
+  PendingReleaseAutomationKeys?: string[];
+  /** Per-reservation fencing tokens matching `PendingReleaseAutomationKeys` so delayed retries cannot erase a newer worker's successful reservation (Astra R14-H9). */
+  PendingReleaseAutomationTokens?: Record<string, string>;
+  /** Confirmed completed automation idempotency keys surfaced so retry markers preserve completion even when the provenance save fails (Opus R16-M2). */
+  CompletedAutomationKeys?: string[];
   BindingDenial?: InboxAgentBindingDenial;
   NotFound?: boolean;
 }
@@ -243,6 +317,8 @@ export interface InboxUrgentEscalationSummary {
   MessageID: string | null;
   Priority: MJInboxThreadEntity['TriagePriority'] | null;
   IsVIP: boolean;
+  /** False only when a real escalation fired (`Escalated: true`) but persisting its durable marker failed (Astra R5-M4). */
+  MarkerSaved?: boolean;
   Metadata?: Record<string, string | number | boolean | null>;
 }
 
@@ -275,6 +351,14 @@ export interface InboxTriageWorkflowRuntimeState {
   Step4Started?: boolean;
   /** Set once Step 5 (`Inbox: Apply Triage Outcomes`) begins so a late aborted Tier 2/3 cannot mutate state after persistence begins. */
   Step5Started?: boolean;
+  /** Set strictly AFTER Step 5 finishes all mandatory persistence/reservation/provenance work (Astra R5-H15). */
+  Step5Completed?: boolean;
+  /** Preserved non-generic Step 1/2 error code (e.g. `'RULE_LOAD_FAILED'`) for runner propagation (Astra R5-M7). */
+  Step1ErrorCode?: string;
+  /** Set when Step 6 escalation fired (`Escalated: true`) but saving its durable dedup marker failed (Astra R5-M4). */
+  Step6MarkerSaveFailed?: boolean;
+  /** Set when Step 6 hit a concurrent uncovered escalation claim conflict requiring bounded retry (Opus R10-M4). */
+  EscalationRetryableConflict?: boolean;
   AIClassification?: InboxTriageResult;
   AppliedOutcome?: InboxAppliedTriageOutcome;
   EscalationOutcome?: InboxUrgentEscalationOutcome;
@@ -285,6 +369,8 @@ export interface InboxTriageWorkflowRuntimeState {
   readonly BatchCache?: InboxTriageIngestionBatchCache;
   /** Per-run memoized `#8324` guard access (scoped strictly to this single run). */
   MemoizedGuardAccess?: AgentAccessibleInboxAccountsResult;
+  /** Per-run memoized narrow shared-thread allowance when triaging a shared thread (Opus R5-H3). */
+  MemoizedGuardSharedThread?: AuthorizedSharedThreadScope | null;
 }
 
 /**
@@ -339,6 +425,7 @@ export interface LoadTriageThreadContextInput {
 export type LoadTriageThreadContextResult =
   | { Status: 'not_found' }
   | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+  | { Status: 'error'; ErrorCode: 'RULE_LOAD_FAILED'; ErrorMessage: string }
   | { Status: 'ok'; Context: InboxLoadedTriageContext };
 
 /** Input passed to {@link InboxTriageWorkflowServiceRuntime.ApplyTriageWorkflowOutcome}. */
@@ -352,6 +439,8 @@ export interface ApplyTriageWorkflowOutcomeInput {
   AIClassification?: InboxTriageResult | null;
   TrustedAgentID?: string | null;
   IsVIPOverride?: boolean;
+  /** Optional cooperative cancellation signal propagated from `ActionEngineServer` / caller (Astra R12-M14). */
+  AbortSignal?: AbortSignal;
 }
 
 /** Result returned by {@link InboxTriageWorkflowServiceRuntime.CheckThreadAgentBinding}. */
@@ -398,6 +487,67 @@ export interface InboxTriageWorkflowServiceRuntime {
       TrustedAgentID?: string | null;
     },
   ): Promise<boolean>;
+  /**
+   * Re-checks durable `triageEscalation` markers on `ThreadID` right before firing a custom
+   * escalation hook inside the per-thread escalation mutex so concurrent ingestion runs cannot
+   * fire duplicate Slack/Teams alerts (Astra R5-M4). Throws on read error rather than returning false.
+   */
+  IsUrgentEscalationAlreadyRecorded?(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      Priority: MJInboxThreadEntity['TriagePriority'] | null;
+      IsVIP: boolean;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<boolean>;
+  /**
+   * Atomically reserves a durable cross-worker / cross-request escalation claim on the target
+   * message row (`FOR UPDATE` / `UPDLOCK, ROWLOCK` when SQL-backed) BEFORE firing Step 6 alerts
+   * (Opus R6-M3 / Astra R6-M12).
+   */
+  ReserveUrgentEscalationClaim?(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageID?: string | null;
+      Priority: MJInboxThreadEntity['TriagePriority'] | null;
+      IsVIP: boolean;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<
+    | { Status: 'reserved'; ClaimToken: string; TargetMessageID: string }
+    | { Status: 'already_handled' | 'claimed_by_other' }
+    | { Status: 'claim_conflict_uncovered'; UncoveredReasons: InboxTriageEscalationReason[] }
+    | { Status: 'error'; ErrorMessage: string }
+  >;
+  /** Atomically converts an active escalation claim into the durable `triageEscalation` marker. */
+  FinalizeUrgentEscalationClaim?(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageID?: string | null;
+      ClaimToken: string;
+      HandledBy: string;
+      Priority: MJInboxThreadEntity['TriagePriority'] | null;
+      IsVIP: boolean;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<boolean>;
+  /** Atomically releases an active escalation claim (only if token matches) when the hook did not escalate. */
+  ReleaseUrgentEscalationClaim?(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageID?: string | null;
+      ClaimToken: string;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<void>;
 }
 
 /** Input passed to {@link InboxTriageWorkflowRunner.Execute}. */
@@ -436,6 +586,14 @@ export interface InboxTriageWorkflowRunResult {
   Payload?: InboxTriageWorkflowPayload;
   AppliedOutcome?: InboxAppliedTriageOutcome;
   EscalationOutcome?: InboxUrgentEscalationOutcome;
+  /** Durable retryable pending reason surfaced to `runIngestionPipeline` for bounded next-sync recovery (Opus R10-M4 / Astra R10-M7). */
+  RetryablePendingReason?: InboxTriagePendingReason;
+  /** Confirmed pre-effect automation keys awaiting durable release reconciliation (Astra R12-M12 / Opus R12-L8). */
+  PendingReleaseAutomationKeys?: string[];
+  /** Per-reservation fencing tokens matching `PendingReleaseAutomationKeys` (Astra R14-H9). */
+  PendingReleaseAutomationTokens?: Record<string, string>;
+  /** Confirmed completed automation keys surfaced so retry markers preserve completion on provenance save failures (Opus R16-M2). */
+  CompletedAutomationKeys?: string[];
   Errors: string[];
 }
 

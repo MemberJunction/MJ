@@ -10,14 +10,40 @@ import {
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
-import { RunActionParams, type MJActionEntityExtended } from '@memberjunction/actions-base';
+import { ActionEngineBase, RunActionParams, type MJActionEntityExtended } from '@memberjunction/actions-base';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     ApplicationSettingEngine,
+    CanonicalizeCanonProposalProblemKey,
     ComputeCanonProposalClaimHash,
     GraphEngine,
 } from '@memberjunction/core-entities';
+import {
+    ComputeDreamingSampleFingerprint,
+    ExtractPriorDreamingProgress,
+    FormatDreamingCheckpointTag,
+    NormalizeDreamingSynthesizerCandidates,
+} from '../learning/CanonDreamingCycleTypes';
+import {
+    BuildKeysetAfterClause,
+    ComputeDreamingNoteContentHash,
+    FilterSemanticallyMutatedNotesWithRecordChanges,
+    MergeNoteContentHashes,
+} from '../learning/CanonDreamingD61Screener';
+import { SampleDreamingCandidatesFromDatabase } from '../learning/CanonDreamingCycleHelpers';
+import {
+    EnsureProviderScopedAICatalog,
+    GetProviderScopedActions,
+    GetProviderScopedAgentTypes,
+    ResolveProviderScopedEffectiveAgentProperties,
+} from '../learning/CanonLearningPromptUtils';
+import { CompileFlowAgentToTaskGraph } from '../agent-types/flow-graph-executor';
+import { GetFlowStepActionsForProvider, ResolveScopedActionEntity } from '../agent-types/flow-graph-adapters';
+import { ResolveConfiguredWorkflow } from '../ConfiguredWorkflowResolver';
+import { IsAgentMemoryEligible } from '../helpers/AgentHelperResolver';
+import { LoadExpiredPendingNotes } from '../memory-manager-hardening';
 import {
     DEFAULT_CANON_CONTEXT_CONFIG,
     CANON_CONTEXT_SETTING_KEYS,
@@ -103,10 +129,86 @@ const entityIds: Record<string, string> = {
     'MJ: Actions': 'ent-actions',
     'MJ: AI Agent Notes': 'ent-notes',
     'MJ: Application Settings': 'ent-app-settings',
+    'MJ: AI Agent Learning Cycle Proposals': 'ent-proposals',
+    'MJ: Record Changes': 'ent-record-changes',
+    'MJ: Users': 'ent-users',
 };
+const TEST_SYSTEM_USER = {
+    ID: '00000000-0000-0000-0000-000000000000',
+    Name: 'System',
+    Email: 'system@cheese-federation.org',
+    Type: 'System',
+    IsActive: true,
+} as unknown as UserInfo;
+const TEST_HUMAN_CLAIRE_ID = '31000000-0000-4000-8000-000000000001';
+const TEST_HUMAN_HENRI_ID = '31000000-0000-4000-8000-000000000002';
+
+let activeProviderRunViewHandler:
+    | ((params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) => Promise<unknown>)
+    | null = null;
+
+function wrapRunViewMock(
+    fn: (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) => Promise<unknown>,
+): RunView {
+    activeProviderRunViewHandler = fn;
+    const runView = vi.fn(fn);
+    return {
+        RunView: runView,
+        RunViews: vi.fn(async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+            Promise.all(list.map((item) => runView(item))),
+        ),
+    } as unknown as RunView;
+}
+
+function makeHumanNoteProvenanceRunView(noteAuthorPairs: Record<string, string>) {
+    const users = [
+        { ID: TEST_HUMAN_CLAIRE_ID, Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'User', IsActive: true },
+        { ID: TEST_HUMAN_HENRI_ID, Name: 'Henri Moreau', Email: 'henri.moreau@cheese-federation.org', Type: 'User', IsActive: true },
+    ];
+    return (entityName: string, extraFilter?: string) => {
+        if (entityName === 'MJ: Record Changes') {
+            return {
+                Success: true,
+                TotalRowCount: Object.keys(noteAuthorPairs).length,
+                Results: Object.entries(noteAuthorPairs).map(([noteId, uid]) => ({
+                    RecordID: noteId,
+                    UserID: uid,
+                    Type: 'Create',
+                })),
+            };
+        }
+        if (entityName === 'MJ: Users') {
+            return { Success: true, TotalRowCount: users.length, Results: users };
+        }
+        if (entityName === 'MJ: AI Agent Notes' && extraFilter && extraFilter.includes('[ID] IN')) {
+            return {
+                Success: true,
+                TotalRowCount: Object.keys(noteAuthorPairs).length,
+                Results: Object.keys(noteAuthorPairs).map((noteId) => ({
+                    ID: noteId,
+                    Status: 'Active',
+                    IsCanonical: false,
+                })),
+            };
+        }
+        return null;
+    };
+}
 const provider = {
     Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
     EntityByName: (name: string) => (entityIds[name] ? { ID: entityIds[name], Name: name } : undefined),
+    RunView: async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) =>
+        activeProviderRunViewHandler
+            ? activeProviderRunViewHandler(params)
+            : { Success: true, TotalRowCount: 0, Results: [] },
+    RunViews: async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+        Promise.all(
+            list.map((item) =>
+                activeProviderRunViewHandler
+                    ? activeProviderRunViewHandler(item)
+                    : Promise.resolve({ Success: true, TotalRowCount: 0, Results: [] }),
+            ),
+        ),
 } as unknown as IMetadataProvider;
 
 function mockSettings(values: Record<string, string | undefined>): void {
@@ -287,25 +389,49 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
     });
 
     it('Dreaming stops at MaxDreamCycleCostUSD, stops fail-closed on unknown cost (A2), enforces D33, and caps Untrusted External at Provisional', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
         const dreaming = new CanonDreamingCycleService();
+        const S1_N1 = '41000000-0000-4000-8000-000000000001';
+        const S1_N2 = '41000000-0000-4000-8000-000000000002';
+        const S2_N1 = '41000000-0000-4000-8000-000000000003';
+        const S2_N2 = '41000000-0000-4000-8000-000000000004';
+        const S3_N1 = '41000000-0000-4000-8000-000000000005';
+        const S3_N2 = '41000000-0000-4000-8000-000000000006';
+        const provenance = makeHumanNoteProvenanceRunView({
+            [S1_N1]: TEST_HUMAN_CLAIRE_ID,
+            [S1_N2]: TEST_HUMAN_HENRI_ID,
+            [S2_N1]: TEST_HUMAN_CLAIRE_ID,
+            [S2_N2]: TEST_HUMAN_HENRI_ID,
+            [S3_N1]: TEST_HUMAN_CLAIRE_ID,
+            [S3_N2]: TEST_HUMAN_HENRI_ID,
+        });
         const samples = [
             {
                 SamplerStrategy: 'Distant Note Pair' as const,
                 Key: 's1',
                 Summary: 'Sample 1',
-                Sources: [{ Kind: 'Note' as const, NoteID: 'n1', Role: 'Supporting Note' as const, TrustTier: 'Untrusted External' as const }],
+                Sources: [
+                    { Kind: 'Note' as const, NoteID: S1_N1, Role: 'Supporting Note' as const, TrustTier: 'Untrusted External' as const },
+                    { Kind: 'Note' as const, NoteID: S1_N2, Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const },
+                ],
             },
             {
                 SamplerStrategy: 'Distant Note Pair' as const,
                 Key: 's2',
                 Summary: 'Sample 2',
-                Sources: [{ Kind: 'Note' as const, NoteID: 'n2', Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const }],
+                Sources: [
+                    { Kind: 'Note' as const, NoteID: S2_N1, Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const },
+                    { Kind: 'Note' as const, NoteID: S2_N2, Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const },
+                ],
             },
             {
                 SamplerStrategy: 'Distant Note Pair' as const,
                 Key: 's3',
                 Summary: 'Sample 3',
-                Sources: [{ Kind: 'Note' as const, NoteID: 'n3', Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const }],
+                Sources: [
+                    { Kind: 'Note' as const, NoteID: S3_N1, Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const },
+                    { Kind: 'Note' as const, NoteID: S3_N2, Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const },
+                ],
             },
         ];
 
@@ -339,28 +465,40 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(singleModelSkipped.SkippedReason).toMatch(/Fewer than 2 distinct usable LLM models/i);
 
         // 1c. Smart $0 no-op guard when there are zero new/changed agent notes or runs since last completed cycle
-        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        const s1Notes = [
+            { ID: S1_N1, Type: 'Preference', Note: 'Pref A', Status: 'Active', SourceConversationID: 'c1', __mj_UpdatedAt: '2026-04-01T10:00:00Z' },
+            { ID: S1_N2, Type: 'Constraint', Note: 'Const B', Status: 'Active', SourceConversationID: 'c2', __mj_UpdatedAt: '2026-04-01T11:00:00Z' },
+        ];
+        const s1Fp = ComputeDreamingSampleFingerprint(s1Notes, []);
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue(
+            wrapRunViewMock(async (params) => {
+                const prov = provenance(params.EntityName, params.ExtraFilter);
+                if (prov) return prov;
                 if (params.EntityName === 'MJ: AI Agent Notes') {
                     return {
                         Success: true,
                         TotalRowCount: 2,
-                        Results: [
-                            { ID: 'n1', Type: 'Preference', Note: 'Pref A', Status: 'Active', SourceConversationID: 'c1', __mj_UpdatedAt: '2026-04-01T10:00:00Z' },
-                            { ID: 'n2', Type: 'Constraint', Note: 'Const B', Status: 'Active', SourceConversationID: 'c2', __mj_UpdatedAt: '2026-04-01T11:00:00Z' },
-                        ],
+                        Results: s1Notes,
                     };
                 }
                 if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
                     return {
                         Success: true,
                         TotalRowCount: 1,
-                        Results: [{ ID: 'prev-cycle-1', EndedAt: '2026-04-02T00:00:00Z', StartedAt: '2026-04-01T23:55:00Z' }],
+                        Results: [
+                            {
+                                ID: 'prev-cycle-1',
+                                Status: 'Complete',
+                                EndedAt: '2026-04-02T00:00:00Z',
+                                StartedAt: '2026-04-01T23:55:00Z',
+                                AgentSummary: `Completed 1 sample(s). [fp:${s1Fp}|capped:0|partial:0|custom:0]`,
+                            },
+                        ],
                     };
                 }
                 return { Success: true, TotalRowCount: 0, Results: [] };
             }),
-        } as unknown as RunView);
+        );
         const noNewActivity = await dreaming.RunCycle(
             { AgentID: AGENT_ID, DryRun: true },
             user,
@@ -512,8 +650,18 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             [CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows]: '3',
         });
         const capturedMaxRows: number[] = [];
-        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; MaxRows?: number }) => {
+        const scanProv = makeHumanNoteProvenanceRunView({
+            n1: TEST_HUMAN_CLAIRE_ID,
+            n2: TEST_HUMAN_HENRI_ID,
+            n3: TEST_HUMAN_CLAIRE_ID,
+            n4: TEST_HUMAN_HENRI_ID,
+            [S1_N1]: TEST_HUMAN_CLAIRE_ID,
+            [S1_N2]: TEST_HUMAN_HENRI_ID,
+        });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue(
+            wrapRunViewMock(async (params) => {
+                const prov = scanProv(params.EntityName, params.ExtraFilter);
+                if (prov) return prov;
                 if (params.EntityName === 'MJ: AI Agent Notes' || params.EntityName === 'MJ: AI Agent Runs') {
                     capturedMaxRows.push(params.MaxRows ?? 0);
                 }
@@ -531,7 +679,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 }
                 return { Success: true, TotalRowCount: 0, Results: [] };
             }),
-        } as unknown as RunView);
+        );
 
         const emptySynthFactory = (cost = 0.01): (() => AIPromptRunner) =>
             () =>
@@ -578,6 +726,18 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         const persistProvider = {
             Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
             EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) =>
+                activeProviderRunViewHandler
+                    ? activeProviderRunViewHandler(params)
+                    : { Success: true, TotalRowCount: 0, Results: [] },
+            RunViews: async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+                Promise.all(
+                    list.map((item) =>
+                        activeProviderRunViewHandler
+                            ? activeProviderRunViewHandler(item)
+                            : Promise.resolve({ Success: true, TotalRowCount: 0, Results: [] }),
+                    ),
+                ),
             GetEntityObject: vi.fn(async () => {
                 const record = {
                     ID: 'cycle-persisted-1',
@@ -1541,6 +1701,16 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         ).rejects.toThrow(/MaxCostUSD must be a finite non-negative number/i);
 
         // 3. D33 fail-closed when Stage 1 finishes with null/empty proposingModelId
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
+        const NULL_N1 = '42000000-0000-4000-8000-000000000001';
+        const NULL_N2 = '42000000-0000-4000-8000-000000000002';
+        const nullModelProv = makeHumanNoteProvenanceRunView({
+            [NULL_N1]: TEST_HUMAN_CLAIRE_ID,
+            [NULL_N2]: TEST_HUMAN_HENRI_ID,
+        });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue(
+            wrapRunViewMock(async (p) => nullModelProv(p.EntityName, p.ExtraFilter) ?? { Success: true, TotalRowCount: 0, Results: [] }),
+        );
         const nullProposerRunner = (): AIPromptRunner =>
             ({
                 ExecutePrompt: vi.fn(async () => ({
@@ -1577,7 +1747,10 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                             Key: 's-null-model',
                             SamplerStrategy: 'Distant Note Pair',
                             Summary: 'Sample',
-                            Sources: [{ TrustTier: 'Verified Active' }],
+                            Sources: [
+                                { Kind: 'Note', NoteID: NULL_N1, TrustTier: 'Verified Active' },
+                                { Kind: 'Note', NoteID: NULL_N2, TrustTier: 'Verified Active' },
+                            ],
                         },
                     ],
                     DryRun: true,
@@ -1758,8 +1931,8 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         //    failed-run UserID; failed watermark query throws fail-closed!
         const { ComputeDreamingSampleFingerprint } = await import('../learning/CanonDreamingCycleService');
         const notesBefore = [
-            { ID: 'n-1', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months.' },
-            { ID: 'n-2', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days.' },
+            { ID: '43000000-0000-4000-8000-000000000001', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months.' },
+            { ID: '43000000-0000-4000-8000-000000000002', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days.' },
         ];
         const fp = ComputeDreamingSampleFingerprint(notesBefore, []);
         expect(fp).toHaveLength(16);
@@ -1777,14 +1950,49 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         } as unknown as ApplicationSettingEngine);
 
         const capturedFilters: Array<{ EntityName: string; ExtraFilter?: string }> = [];
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
+        const fpProvenance = makeHumanNoteProvenanceRunView({
+            '43000000-0000-4000-8000-000000000001': TEST_HUMAN_CLAIRE_ID,
+            '43000000-0000-4000-8000-000000000002': TEST_HUMAN_HENRI_ID,
+        });
         const fingerprintProvider = {
             Entities: [],
             EntityByName: (name: string) =>
-                name === 'MJ: Application Settings' ? { ID: 'ent-app-settings', Name: name } : undefined,
+                [
+                    'MJ: Application Settings',
+                    'MJ: AI Agent Learning Cycle Proposals',
+                    'MJ: AI Agent Notes',
+                    'MJ: Record Changes',
+                    'MJ: Users',
+                ].includes(name)
+                    ? { ID: `ent-${name}`, Name: name }
+                    : undefined,
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) =>
+                activeProviderRunViewHandler
+                    ? activeProviderRunViewHandler(params)
+                    : { Success: true, TotalRowCount: 0, Results: [] },
+            RunViews: async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+                Promise.all(
+                    list.map((item) =>
+                        activeProviderRunViewHandler
+                            ? activeProviderRunViewHandler(item)
+                            : Promise.resolve({ Success: true, TotalRowCount: 0, Results: [] }),
+                    ),
+                ),
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'cyc-fp-1',
+                Status: 'In-Progress',
+                AgentSummary: null,
+                NewRecord: vi.fn(),
+                Save: vi.fn(async () => true),
+                LatestResult: { CompleteMessage: '' },
+            })),
         } as unknown as IMetadataProvider;
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(
+            wrapRunViewMock(async (params) => {
                 capturedFilters.push({ EntityName: params.EntityName, ExtraFilter: params.ExtraFilter });
+                const prov = fpProvenance(params.EntityName, params.ExtraFilter);
+                if (prov) return prov;
                 if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
                     return {
                         Success: true,
@@ -1810,7 +2018,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 }
                 return { Success: true, Results: [] };
             }),
-        } as unknown as RunView);
+        );
 
         const dreaming = new CanonDreamingCycleService();
         const promptCalls = vi.fn();
@@ -1969,16 +2177,35 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             [CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD]: '1.0',
         });
         const fourNotes = [
-            { ID: 'n-c1', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months aging.' },
-            { ID: 'n-c2', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days humidity control.' },
-            { ID: 'n-c3', Type: 'Context', Status: 'Active', Note: 'ICF Roquefort caves stay at 9C.' },
-            { ID: 'n-c4', Type: 'Issue', Status: 'Active', Note: 'ICF Camembert wrap must remain breathable.' },
+            { ID: '44000000-0000-4000-8000-000000000001', Type: 'Preference', Status: 'Active', Note: 'ICF Comté requires 12 months aging.' },
+            { ID: '44000000-0000-4000-8000-000000000002', Type: 'Constraint', Status: 'Active', Note: 'ICF Brie requires 28 days humidity control.' },
+            { ID: '44000000-0000-4000-8000-000000000003', Type: 'Context', Status: 'Active', Note: 'ICF Roquefort caves stay at 9C.' },
+            { ID: '44000000-0000-4000-8000-000000000004', Type: 'Issue', Status: 'Active', Note: 'ICF Camembert wrap must remain breathable.' },
         ];
         const persistedSummaries: Array<{ Status: string; AgentSummary: string | null }> = [];
         const capturedQueries: Array<{ EntityName: string; OrderBy?: string; ExtraFilter?: string }> = [];
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
+        const convUsers = [
+            { ID: '31000000-0000-4000-8000-000000000011', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', Type: 'User', IsActive: true },
+            { ID: '31000000-0000-4000-8000-000000000012', Name: 'Henri Moreau', Email: 'henri@cheese-federation.org', Type: 'User', IsActive: true },
+            { ID: '31000000-0000-4000-8000-000000000013', Name: 'Sophie Laurent', Email: 'sophie@cheese-federation.org', Type: 'User', IsActive: true },
+            { ID: '31000000-0000-4000-8000-000000000014', Name: 'Luc Bernard', Email: 'luc@cheese-federation.org', Type: 'User', IsActive: true },
+        ];
         const convergenceProvider = {
             Entities: [],
             EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) =>
+                activeProviderRunViewHandler
+                    ? activeProviderRunViewHandler(params)
+                    : { Success: true, TotalRowCount: 0, Results: [] },
+            RunViews: async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+                Promise.all(
+                    list.map((item) =>
+                        activeProviderRunViewHandler
+                            ? activeProviderRunViewHandler(item)
+                            : Promise.resolve({ Success: true, TotalRowCount: 0, Results: [] }),
+                    ),
+                ),
             GetEntityObject: vi.fn(async () => {
                 const rec = {
                     ID: `cyc-conv-${persistedSummaries.length + 1}`,
@@ -1997,9 +2224,22 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             }),
         } as unknown as IMetadataProvider;
 
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (p: { EntityName: string; OrderBy?: string; ExtraFilter?: string }) => {
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(
+            wrapRunViewMock(async (p) => {
                 capturedQueries.push({ EntityName: p.EntityName, OrderBy: p.OrderBy, ExtraFilter: p.ExtraFilter });
+                if (p.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: fourNotes.map((n, idx) => ({
+                            RecordID: n.ID,
+                            UserID: convUsers[idx].ID,
+                            Type: 'Create',
+                        })),
+                    };
+                }
+                if (p.EntityName === 'MJ: Users') {
+                    return { Success: true, Results: convUsers };
+                }
                 if (p.EntityName === 'MJ: AI Agent Learning Cycles') {
                     return {
                         Success: true,
@@ -2016,7 +2256,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 }
                 return { Success: true, Results: [] };
             }),
-        } as unknown as RunView);
+        );
 
         const dreaming = new CanonDreamingCycleService();
         let synthExecutions = 0;
@@ -2084,8 +2324,24 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 SkipFalsifier: true,
                 MaxCostUSD: 0.5,
                 Samples: [
-                    { Key: 's-u1', SamplerStrategy: 'Distant Note Pair', Summary: 'S1', Sources: [{ TrustTier: 'Verified Active' }] },
-                    { Key: 's-u2', SamplerStrategy: 'Distant Note Pair', Summary: 'S2', Sources: [{ TrustTier: 'Verified Active' }] },
+                    {
+                        Key: 's-u1',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'S1',
+                        Sources: [
+                            { Kind: 'Note', NoteID: '44000000-0000-4000-8000-000000000001', TrustTier: 'Verified Active' },
+                            { Kind: 'Note', NoteID: '44000000-0000-4000-8000-000000000002', TrustTier: 'Verified Active' },
+                        ],
+                    },
+                    {
+                        Key: 's-u2',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'S2',
+                        Sources: [
+                            { Kind: 'Note', NoteID: '44000000-0000-4000-8000-000000000003', TrustTier: 'Verified Active' },
+                            { Kind: 'Note', NoteID: '44000000-0000-4000-8000-000000000004', TrustTier: 'Verified Active' },
+                        ],
+                    },
                 ],
                 PromptRunnerFactory: () =>
                     ({
@@ -2138,7 +2394,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(malformed[0].GraphID).toBeNull();
     });
 
-    it('Round 3 hardening (Astra H3/H5/H7/M1, Opus H1/H2/H3): 24+ notes converge past 25 cycles with 0 repeats, mid-run new note runs only new pairs, 48 notes page past MaxScanRows=40, FlushPendingSaves throw charges spend, missing settings fail safe, and D61 pre-check avoids falsifier & orphan notes', async () => {
+    it('Round 3 & 4 hardening (Astra H3/H5/H7/M1/M2/M3/M5/L2, Opus H1/H2/H3/M6): 24 & 280 notes converge with 0 repeats, 9 notes/8-row window pairs note #9, note status/conv changes invalidate, malformed cost -> $0, FlushPendingSaves throw charges spend, and pre-synthesis D61 rejects System notes & failed-run clusters at $0', async () => {
         const AGENT_ID = '92000000-0000-4000-8000-00000000a033';
         const PROPOSER_MODEL_ID = '11111111-1111-4111-8111-111111111111';
         const FALSIFIER_MODEL_ID = '22222222-2222-4222-8222-222222222222';
@@ -2182,8 +2438,19 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             },
         } as unknown as ApplicationSettingEngine);
 
-        // Helper building a realistic in-memory Dreaming provider supporting keyset cursor pagination & cycle history
-        const makeDreamingEnv = (initialNoteCount: number) => {
+        // Helper building a realistic in-memory Dreaming provider supporting keyset cursor pagination,
+        // sub-millisecond timestamps, mutation cursors, batched D61 human provenance, and cycle history
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
+        const makeDreamingEnv = (
+            initialNoteCount: number,
+            opts?: {
+                authorMode?: 'distinctHumans' | 'systemOnly' | 'firstNSystem';
+                systemPrefixCount?: number;
+                subMsTimestamps?: boolean;
+                omitProposalLedger?: boolean;
+                throwOnMutationQuery?: boolean;
+            },
+        ) => {
             const notes: Array<{
                 ID: string;
                 AgentID: string;
@@ -2195,11 +2462,21 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 Note: string;
                 SourceConversationID: string | null;
                 __mj_CreatedAt: string;
+                __mj_UpdatedAt: string;
             }> = [];
+            const noteAuthorMap = new Map<string, string>();
+            const humanUsers: Array<{ ID: string; Name: string; Email: string; Type: string; IsActive: boolean }> = [];
+            const authorMode = opts?.authorMode ?? 'distinctHumans';
+            const systemPrefixCount = opts?.systemPrefixCount ?? 0;
+
             for (let i = 1; i <= initialNoteCount; i++) {
                 const pad = String(i).padStart(4, '0');
+                const noteId = `81000000-0000-4000-8000-00000000${pad}`;
+                const createdIso = opts?.subMsTimestamps
+                    ? `2026-04-01T12:00:00.123${String(i).padStart(4, '0')}Z`
+                    : new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
                 notes.push({
-                    ID: `81000000-0000-4000-8000-00000000${pad}`,
+                    ID: noteId,
                     AgentID: AGENT_ID,
                     UserID: null,
                     CompanyID: null,
@@ -2208,22 +2485,54 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                     Status: 'Active',
                     Note: `ICF cheese cave rule #${i}: age batch ${i} cleanly.`,
                     SourceConversationID: `conv-${i}`,
-                    __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+                    __mj_CreatedAt: createdIso,
+                    __mj_UpdatedAt: createdIso,
                 });
+                const isSystemAuthored =
+                    authorMode === 'systemOnly' || (authorMode === 'firstNSystem' && i <= systemPrefixCount);
+                if (!isSystemAuthored) {
+                    const humanId = `35000000-0000-4000-8000-00000000${pad}`;
+                    noteAuthorMap.set(noteId.toLowerCase(), humanId);
+                    humanUsers.push({
+                        ID: humanId,
+                        Name: `ICF Steward ${i}`,
+                        Email: `steward.${i}@cheese-federation.org`,
+                        Type: 'User',
+                        IsActive: true,
+                    });
+                } else {
+                    noteAuthorMap.set(noteId.toLowerCase(), TEST_SYSTEM_USER.ID);
+                }
             }
             const cycles: Array<{ ID: string; Status: string; AgentSummary: string; StartedAt: string }> = [];
             const createdPendingNotes: Array<Record<string, unknown>> = [];
+            const recordChangeQueries: string[] = [];
+            const userQueries: string[] = [];
+            const allowedEntities = [
+                'MJ: Application Settings',
+                'MJ: AI Agent Learning Cycles',
+                'MJ: AI Agent Notes',
+                'MJ: Record Changes',
+                'MJ: Users',
+                ...(opts?.omitProposalLedger ? [] : ['MJ: AI Agent Learning Cycle Proposals']),
+            ];
             const provider = {
-                Entities: [
-                    { Name: 'MJ: Application Settings', ID: 'e-app-settings' },
-                    { Name: 'MJ: AI Agent Learning Cycles', ID: 'e-cycles' },
-                    { Name: 'MJ: AI Agent Notes', ID: 'e-notes' },
-                ],
+                Entities: allowedEntities.map((name) => ({ Name: name, ID: `id-${name}` })),
                 EntityByName: (name: string) =>
-                    ['MJ: Application Settings', 'MJ: AI Agent Learning Cycles', 'MJ: AI Agent Notes'].includes(name)
-                        ? { Name: name, ID: `id-${name}` }
-                        : undefined,
+                    allowedEntities.includes(name) ? { Name: name, ID: `id-${name}` } : undefined,
                 Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+                RunView: async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) =>
+                    activeProviderRunViewHandler
+                        ? activeProviderRunViewHandler(params)
+                        : { Success: true, TotalRowCount: 0, Results: [] },
+                RunViews: async (list: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>) =>
+                    Promise.all(
+                        list.map((item) =>
+                            activeProviderRunViewHandler
+                                ? activeProviderRunViewHandler(item)
+                                : Promise.resolve({ Success: true, TotalRowCount: 0, Results: [] }),
+                        ),
+                    ),
                 GetEntityObject: vi.fn(async (entityName: string) => {
                     if (entityName === 'MJ: AI Agent Notes') {
                         const noteRow: Record<string, unknown> = { ID: `pending-note-${createdPendingNotes.length + 1}` };
@@ -2256,35 +2565,143 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 }),
             } as unknown as IMetadataProvider;
 
-            const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+            const compareTs = (a: string, b: string): number => {
+                const msA = new Date(a).getTime();
+                const msB = new Date(b).getTime();
+                if (msA !== msB) return msA < msB ? -1 : 1;
+                return a < b ? -1 : a > b ? 1 : 0;
+            };
+
+            const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(
+                wrapRunViewMock(async (params) => {
+                    if (params.EntityName === 'MJ: Record Changes') {
+                        recordChangeQueries.push(params.ExtraFilter ?? '');
+                        const results = Array.from(noteAuthorMap.entries()).map(([nid, uid]) => ({
+                            RecordID: nid,
+                            UserID: uid,
+                            Type: 'Create',
+                        }));
+                        return { Success: true, Results: results };
+                    }
+                    if (params.EntityName === 'MJ: Users') {
+                        userQueries.push(params.ExtraFilter ?? '');
+                        return { Success: true, Results: humanUsers };
+                    }
                     if (params.EntityName === 'MJ: AI Agent Learning Cycles') {
+                        const filter = params.ExtraFilter ?? '';
+                        const scopeLike = filter.match(/LIKE '%([^']+)%'/);
+                        let matchingCycles = [...cycles]
+                            .reverse()
+                            .filter((c) => c.Status === 'Complete' || c.Status === 'Failed');
+                        if (scopeLike) {
+                            matchingCycles = matchingCycles.filter((c) => (c.AgentSummary ?? '').includes(scopeLike[1]));
+                        }
                         return {
                             Success: true,
-                            Results: [...cycles].reverse().filter((c) => c.Status === 'Complete').slice(0, params.MaxRows ?? 25),
+                            Results: matchingCycles.slice(0, params.MaxRows ?? 25),
                         };
                     }
                     if (params.EntityName === 'MJ: AI Agent Notes') {
                         let filtered = [...notes];
                         const filter = params.ExtraFilter ?? '';
-                        const cursorMatch = filter.match(
-                            /\(\[__mj_CreatedAt\] > '([^']+)' OR \(\[__mj_CreatedAt\] = '([^']+)' AND \[ID\] > '([^']+)'\)\)/,
-                        );
-                        if (cursorMatch) {
-                            const cursorTs = cursorMatch[1];
-                            const cursorId = cursorMatch[3].toLowerCase();
-                            filtered = filtered.filter(
-                                (n) => n.__mj_CreatedAt > cursorTs || (n.__mj_CreatedAt === cursorTs && n.ID.toLowerCase() > cursorId),
+                        const parseKeysetAfter = (col: '__mj_CreatedAt' | '__mj_UpdatedAt') => {
+                            const re = new RegExp(
+                                `\\(\\[${col}\\] >= '([^']+)' OR \\(\\(\\[${col}\\] > '([^']+)' OR \\(\\[${col}\\] = '([^']+)' AND \\[ID\\] > '([^']+)'\\)\\) AND \\[ID\\] NOT IN \\(([^)]+)\\)\\)\\)`,
                             );
+                            const m = filter.match(re);
+                            if (m) {
+                                return {
+                                    nextMsIso: m[1],
+                                    cursorTs: m[2],
+                                    cursorId: m[4].toLowerCase(),
+                                    notInSet: new Set<string>(
+                                        m[5].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()),
+                                    ),
+                                };
+                            }
+                            const legacy = filter.match(
+                                new RegExp(`\\(\\[${col}\\] > '([^']+)' OR \\(\\[${col}\\] = '([^']+)' AND \\[ID\\] > '([^']+)'\\)\\)`),
+                            );
+                            if (legacy) {
+                                return { nextMsIso: null, cursorTs: legacy[1], cursorId: legacy[3].toLowerCase(), notInSet: new Set<string>() };
+                            }
+                            const gteOnly = filter.match(new RegExp(`\\[${col}\\] >= '([^']+)'`));
+                            return gteOnly
+                                ? { nextMsIso: gteOnly[1], cursorTs: gteOnly[1], cursorId: '', notInSet: new Set<string>() }
+                                : null;
+                        };
+                        const afterCreated = parseKeysetAfter('__mj_CreatedAt');
+                        const afterUpdated = parseKeysetAfter('__mj_UpdatedAt');
+                        const atOrBeforeCreated = filter.match(
+                            /\(\[__mj_CreatedAt\] < '([^']+)' OR \(\[__mj_CreatedAt\] = '([^']+)' AND \[ID\] <= '([^']+)'\)(?: OR \[ID\] IN \(([^)]+)\))?\)/,
+                        );
+                        if (afterUpdated) {
+                            if (opts?.throwOnMutationQuery) {
+                                return { Success: false, ErrorMessage: 'Simulated mutation query failure', Results: [] };
+                            }
+                            if (filter.includes('[__mj_UpdatedAt] > [__mj_CreatedAt]')) {
+                                filtered = filtered.filter((n) => compareTs(n.__mj_UpdatedAt, n.__mj_CreatedAt) > 0);
+                            }
+                            filtered = filtered.filter((n) => {
+                                if (afterUpdated.nextMsIso && compareTs(n.__mj_UpdatedAt, afterUpdated.nextMsIso) >= 0) {
+                                    return true;
+                                }
+                                const cmp = compareTs(n.__mj_UpdatedAt, afterUpdated.cursorTs);
+                                const pastCursor = cmp > 0 || (cmp === 0 && n.ID.toLowerCase() > afterUpdated.cursorId);
+                                return pastCursor && !afterUpdated.notInSet.has(n.ID.toLowerCase());
+                            });
+                            if (atOrBeforeCreated) {
+                                const cTs = atOrBeforeCreated[1];
+                                const cId = atOrBeforeCreated[3].toLowerCase();
+                                const inIds = new Set<string>(
+                                    atOrBeforeCreated[4]
+                                        ? atOrBeforeCreated[4].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase())
+                                        : [],
+                                );
+                                filtered = filtered.filter((n) => {
+                                    const cmp = compareTs(n.__mj_CreatedAt, cTs);
+                                    return cmp < 0 || (cmp === 0 && n.ID.toLowerCase() <= cId) || inIds.has(n.ID.toLowerCase());
+                                });
+                            }
+                        } else if (afterCreated) {
+                            filtered = filtered.filter((n) => {
+                                if (afterCreated.nextMsIso && compareTs(n.__mj_CreatedAt, afterCreated.nextMsIso) >= 0) {
+                                    return true;
+                                }
+                                const cmp = compareTs(n.__mj_CreatedAt, afterCreated.cursorTs);
+                                const pastCursor = cmp > 0 || (cmp === 0 && n.ID.toLowerCase() > afterCreated.cursorId);
+                                return pastCursor && !afterCreated.notInSet.has(n.ID.toLowerCase());
+                            });
+                        } else if (atOrBeforeCreated) {
+                            const cursorTs = atOrBeforeCreated[1];
+                            const cursorId = atOrBeforeCreated[3].toLowerCase();
+                            const inIds = new Set<string>(
+                                atOrBeforeCreated[4]
+                                    ? atOrBeforeCreated[4].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase())
+                                    : [],
+                            );
+                            filtered = filtered.filter((n) => {
+                                const cmp = compareTs(n.__mj_CreatedAt, cursorTs);
+                                return cmp < 0 || (cmp === 0 && n.ID.toLowerCase() <= cursorId) || inIds.has(n.ID.toLowerCase());
+                            });
+                        }
+                        const orderBy = params.OrderBy ?? '';
+                        if (orderBy.includes('__mj_UpdatedAt')) {
+                            filtered.sort((a, b) => compareTs(a.__mj_UpdatedAt, b.__mj_UpdatedAt) || a.ID.localeCompare(b.ID));
+                        } else {
+                            filtered.sort((a, b) => compareTs(a.__mj_CreatedAt, b.__mj_CreatedAt) || a.ID.localeCompare(b.ID));
+                        }
+                        if (orderBy.includes('DESC')) {
+                            filtered.reverse();
                         }
                         const maxRows = params.MaxRows ?? filtered.length;
                         return { Success: true, Results: filtered.slice(0, maxRows) };
                     }
                     return { Success: true, Results: [] };
                 }),
-            } as unknown as RunView);
+            );
 
-            return { notes, cycles, createdPendingNotes, provider, runViewSpy };
+            return { notes, cycles, createdPendingNotes, provider, runViewSpy, noteAuthorMap, humanUsers, recordChangeQueries, userQueries };
         };
 
         const dreaming = new CanonDreamingCycleService();
@@ -2371,6 +2788,15 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             Note: 'ICF cheese cave rule #11: brand new Camembert rule.',
             SourceConversationID: 'conv-11',
             __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 11)).toISOString(),
+            __mj_UpdatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 11)).toISOString(),
+        });
+        env10.noteAuthorMap.set('81000000-0000-4000-8000-000000000011', '35000000-0000-4000-8000-000000000011');
+        env10.humanUsers.push({
+            ID: '35000000-0000-4000-8000-000000000011',
+            Name: 'ICF Steward 11',
+            Email: 'steward.11@cheese-federation.org',
+            Type: 'User',
+            IsActive: true,
         });
         const afterNewNote = await dreaming.RunCycle(
             { AgentID: AGENT_ID, MaxSamples: 20, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory10 },
@@ -2421,7 +2847,9 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
 
         // 5. Astra R3-H3: FlushPendingSaves() throwing AFTER a $0.80 prompt run still charges $0.80
         //    and stops at the $1.00 cap instead of executing unlimited extra calls!
-        const envFlush = makeDreamingEnv(0);
+        const envFlush = makeDreamingEnv(2);
+        const fNoteA = envFlush.notes[0].ID;
+        const fNoteB = envFlush.notes[1].ID;
         let flushSpendCalls = 0;
         const flushRes = await dreaming.RunCycle(
             {
@@ -2429,9 +2857,33 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 MaxCostUSD: 1.0,
                 SkipFalsifier: true,
                 Samples: [
-                    { Key: 'f1', SamplerStrategy: 'Distant Note Pair', Summary: 'F1', Sources: [{ TrustTier: 'Verified Active' }] },
-                    { Key: 'f2', SamplerStrategy: 'Distant Note Pair', Summary: 'F2', Sources: [{ TrustTier: 'Verified Active' }] },
-                    { Key: 'f3', SamplerStrategy: 'Distant Note Pair', Summary: 'F3', Sources: [{ TrustTier: 'Verified Active' }] },
+                    {
+                        Key: 'f1',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'F1',
+                        Sources: [
+                            { Kind: 'Note', NoteID: fNoteA, TrustTier: 'Verified Active' },
+                            { Kind: 'Note', NoteID: fNoteB, TrustTier: 'Verified Active' },
+                        ],
+                    },
+                    {
+                        Key: 'f2',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'F2',
+                        Sources: [
+                            { Kind: 'Note', NoteID: fNoteA, TrustTier: 'Verified Active' },
+                            { Kind: 'Note', NoteID: fNoteB, TrustTier: 'Verified Active' },
+                        ],
+                    },
+                    {
+                        Key: 'f3',
+                        SamplerStrategy: 'Distant Note Pair',
+                        Summary: 'F3',
+                        Sources: [
+                            { Kind: 'Note', NoteID: fNoteA, TrustTier: 'Verified Active' },
+                            { Kind: 'Note', NoteID: fNoteB, TrustTier: 'Verified Active' },
+                        ],
+                    },
                 ],
                 PromptRunnerFactory: () =>
                     ({
@@ -2457,10 +2909,10 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(flushRes.StoppedAtCostCap).toBe(true);
         envFlush.runViewSpy.mockRestore();
 
-        // 6. Opus R3-H3: D61 note-source pre-check skips uncorroborated single-user/system note pairs
-        //    BEFORE paying the falsifier AND creates ZERO orphan Pending notes!
-        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
-        const envD61 = makeDreamingEnv(2);
+        // 6. Opus R3-H3 + R4-H2 + Astra R4-M3: Pre-synthesis D61 check rejects uncorroborated System-authored
+        //    note pairs AND failed-run-only clusters at $0.00 BEFORE calling the synthesizer or falsifier!
+        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(TEST_SYSTEM_USER);
+        const envD61 = makeDreamingEnv(2, { authorMode: 'systemOnly' });
         const d61Note1Id = envD61.notes[0].ID;
         const d61Note2Id = envD61.notes[1].ID;
         const origEntityByName = envD61.provider.EntityByName;
@@ -2471,7 +2923,45 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                     ? { Name: name, ID: 'id-proposals' }
                     : origEntityByName.call(envD61.provider, name),
         } as unknown as IMetadataProvider;
+        let synthCallsD61 = 0;
         let falsifierCallsD61 = 0;
+        const d61RunnerFactory = () =>
+            ({
+                PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ),
+                ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                    if (p.prompt.ID === 'p-fals') {
+                        falsifierCallsD61++;
+                        return {
+                            success: true,
+                            result: { verdict: 'Pass', critique: 'ok', gateProbability: 0.9 },
+                            promptRun: { ID: 'pr-d61-fals', ModelID: FALSIFIER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                        };
+                    }
+                    synthCallsD61++;
+                    return {
+                        success: true,
+                        result: {
+                            candidates: [
+                                {
+                                    proposalType: 'Create Note',
+                                    title: 'Uncorroborated note',
+                                    claim: 'System notes without 2 human authors',
+                                    rationale: 'Test D61 pre-check',
+                                    problemKey: 'dream:d61-precheck',
+                                    proposedPayload: { note: 'Should not create orphan pending note', type: 'Context' },
+                                },
+                            ],
+                        },
+                        promptRun: { ID: 'pr-d61-synth', ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+
         const d61Res = await dreaming.RunCycle(
             {
                 AgentID: AGENT_ID,
@@ -2482,55 +2972,1582 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                         SamplerStrategy: 'Distant Note Pair',
                         Summary: 'Two system-authored notes',
                         Sources: [
-                            { Kind: 'Note', NoteID: d61Note1Id, TrustTier: 'Provisional User', AuthorUserID: null },
-                            { Kind: 'Note', NoteID: d61Note2Id, TrustTier: 'Provisional User', AuthorUserID: null },
+                            { Kind: 'Note', NoteID: d61Note1Id, TrustTier: 'Provisional User' },
+                            { Kind: 'Note', NoteID: d61Note2Id, TrustTier: 'Provisional User' },
+                        ],
+                    },
+                    {
+                        Key: 'd61-failed-run-only',
+                        SamplerStrategy: 'Failed Run Cluster',
+                        Summary: 'Two failed runs with no human corroboration',
+                        Sources: [
+                            { Kind: 'AgentRun', AgentRunID: 'run-1', Role: 'Failed Run', TrustTier: 'Verified Active' },
+                            { Kind: 'AgentRun', AgentRunID: 'run-2', Role: 'Failed Run', TrustTier: 'Verified Active' },
                         ],
                     },
                 ],
-                PromptRunnerFactory: () =>
-                    ({
-                        PreviewModelSelection: vi.fn((p: { ID: string }) =>
-                            p.ID === 'p-synth'
-                                ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
-                                : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
-                        ),
-                        ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
-                            if (p.prompt.ID === 'p-fals') {
-                                falsifierCallsD61++;
-                                return {
-                                    success: true,
-                                    result: { verdict: 'Pass', critique: 'ok', gateProbability: 0.9 },
-                                    promptRun: { ID: 'pr-d61-fals', ModelID: FALSIFIER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
-                                };
-                            }
-                            return {
-                                success: true,
-                                result: {
-                                    candidates: [
-                                        {
-                                            proposalType: 'Create Note',
-                                            title: 'Uncorroborated note',
-                                            claim: 'System notes without 2 human authors',
-                                            rationale: 'Test D61 pre-check',
-                                            problemKey: 'dream:d61-precheck',
-                                            proposedPayload: { note: 'Should not create orphan pending note', type: 'Context' },
-                                        },
-                                    ],
-                                },
-                                promptRun: { ID: 'pr-d61-synth', ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
-                            };
-                        }),
-                        FlushPendingSaves: vi.fn(async () => undefined),
-                    }) as unknown as AIPromptRunner,
+                PromptRunnerFactory: d61RunnerFactory,
             },
             user,
             d61Provider,
         );
+        expect(d61Res.Executed).toBe(false);
+        expect(d61Res.SkippedCode).toBe('NO_ELIGIBLE_SAMPLES');
+        expect(d61Res.TotalCostUSD).toBe(0);
+        expect(synthCallsD61).toBe(0); // Synthesizer NEVER billed!
         expect(falsifierCallsD61).toBe(0); // Falsifier NEVER billed!
-        expect(d61Res.ProposalsFilteredOut).toBe(1);
-        expect(d61Res.ProposalsGenerated).toBe(0);
         expect(envD61.createdPendingNotes).toHaveLength(0); // ZERO orphan Pending notes!
         envD61.runViewSpy.mockRestore();
         sysUserSpy.mockRestore();
+
+        // 7. Astra R4-M1 + L2: 9 notes with MaxSampleScanRows=8 pairs note #9 against overlap anchors
+        //    (never orphaned on a singleton last page!) and converges to NO_NEW_ACTIVITY with 0 repeats!
+        const env9 = makeDreamingEnv(9);
+        const seen9 = new Set<string>();
+        let repeats9 = 0;
+        let sawNote9 = false;
+        const factory9 = () =>
+            ({
+                PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ),
+                ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                    const summary = String((p.data as Record<string, unknown>)?.SampleSummary ?? '');
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    if (summary.includes('rule #9')) sawNote9 = true;
+                    if (seen9.has(key)) repeats9++;
+                    seen9.add(key);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-9-${seen9.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.001, TotalCost: 0.001 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+        let converged9 = false;
+        for (let c = 0; c < 12; c++) {
+            const res = await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 8, MaxCostUSD: 1.0, PromptRunnerFactory: factory9 },
+                user,
+                env9.provider,
+            );
+            if (!res.Executed && res.SkippedCode === 'NO_NEW_ACTIVITY') {
+                converged9 = true;
+                break;
+            }
+        }
+        expect(sawNote9).toBe(true); // Singleton page-2 note #9 WAS paired via overlap anchors!
+        expect(converged9).toBe(true);
+        expect(repeats9).toBe(0);
+
+        // 8. Astra R4-M2: Changing an existing note's Status (Active -> Provisional) and SourceConversationID
+        //    invalidates its sample signatures and MUST NOT return false NO_NEW_ACTIVITY!
+        env9.notes[8].Status = 'Provisional';
+        env9.notes[8].__mj_UpdatedAt = '2026-06-01T00:00:01.000Z';
+        const afterStatusEdit = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 8, MaxCostUSD: 1.0, PromptRunnerFactory: factory9 },
+            user,
+            env9.provider,
+        );
+        expect(afterStatusEdit.Executed).toBe(true);
+        expect(afterStatusEdit.SamplesProcessed).toBeGreaterThan(0);
+        env9.notes[8].SourceConversationID = 'conv-mutated-9';
+        env9.notes[8].__mj_UpdatedAt = '2026-06-01T00:00:02.000Z';
+        const afterConvEdit = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 8, MaxCostUSD: 1.0, PromptRunnerFactory: factory9 },
+            user,
+            env9.provider,
+        );
+        expect(afterConvEdit.Executed).toBe(true);
+        expect(afterConvEdit.SamplesProcessed).toBeGreaterThan(0);
+        env9.runViewSpy.mockRestore();
+
+        // 9. Astra R4-H5 + Opus R4-M6: 280 notes with 40-row scan window converges across all 7 windows
+        //    with ZERO signature truncation repeats (0 repeats across >5,000 pairs!) and note #281
+        //    arriving later is sampled on the VERY NEXT cycle!
+        const env280 = makeDreamingEnv(280);
+        const seen280 = new Set<string>();
+        let repeats280 = 0;
+        const factory280 = () =>
+            ({
+                PreviewModelSelection: vi.fn((p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ),
+                ExecutePrompt: vi.fn(async (p: AIPromptParams) => {
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    if (seen280.has(key)) repeats280++;
+                    seen280.add(key);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-280-${seen280.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.0001, TotalCost: 0.0001 },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+        let converged280 = false;
+        for (let c = 0; c < 150; c++) {
+            const res = await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 100, MaxSampleScanRows: 40, MaxCostUSD: 10.0, PromptRunnerFactory: factory280 },
+                user,
+                env280.provider,
+            );
+            if (!res.Executed && res.SkippedCode === 'NO_NEW_ACTIVITY') {
+                converged280 = true;
+                break;
+            }
+        }
+        expect(converged280).toBe(true);
+        expect(seen280.size).toBeGreaterThan(5000);
+        expect(repeats280).toBe(0); // ZERO repeats across >5,000 pairs!
+        // Adding note #281 is sampled immediately on the very next cycle!
+        env280.notes.push({
+            ID: '81000000-0000-4000-8000-000000000281',
+            AgentID: AGENT_ID,
+            UserID: null,
+            CompanyID: null,
+            PrimaryScopeEntityID: null,
+            Type: 'Preference',
+            Status: 'Active',
+            Note: 'ICF cheese cave rule #281: newly added cave humidity check.',
+            SourceConversationID: 'conv-281',
+            __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 5, 0)).toISOString(),
+            __mj_UpdatedAt: new Date(Date.UTC(2026, 0, 1, 0, 5, 0)).toISOString(),
+        });
+        env280.noteAuthorMap.set('81000000-0000-4000-8000-000000000281', '35000000-0000-4000-8000-000000000281');
+        env280.humanUsers.push({
+            ID: '35000000-0000-4000-8000-000000000281',
+            Name: 'ICF Steward 281',
+            Email: 'steward.281@cheese-federation.org',
+            Type: 'User',
+            IsActive: true,
+        });
+        const after281 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 20, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory280 },
+            user,
+            env280.provider,
+        );
+        expect(after281.Executed).toBe(true);
+        expect(after281.SamplesProcessed).toBeGreaterThan(0);
+        expect(repeats280).toBe(0);
+        env280.runViewSpy.mockRestore();
+
+        // 10. Astra R4-M5: Malformed explicit cost config values fail safe to $0 (NOT $1.00)!
+        for (const badVal of ['', '   ', '-1', 'abc', 'NaN', 'Infinity']) {
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+                Loaded: true,
+                Config: vi.fn(async () => undefined),
+                GetSetting: (k: string) => {
+                    if (k === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled) return 'true';
+                    if (k === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD) return badVal;
+                    return undefined;
+                },
+            } as unknown as ApplicationSettingEngine);
+            const badCfg = await ResolveCanonContextConfig(user, env9.provider);
+            expect(badCfg.MaxDreamCycleCostUSD).toBe(0);
+        }
+
+        // Restore valid dreaming settings before Round 5 assertions
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (k: string) => {
+                if (k === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled) return 'true';
+                if (k === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD) return '1.0';
+                return undefined;
+            },
+        } as unknown as ApplicationSettingEngine);
+
+        // 11. Round 5 hardening (Astra H6/H7/H8/M1/M9, Opus H1/H2/M1/M2/M6/L4):
+        // 11a. Astra R5-H6: Missing proposal-ledger metadata fails closed at $0 even with SkipFalsifier=true!
+        const envNoLedger = makeDreamingEnv(4, { omitProposalLedger: true });
+        const noLedgerCalls = vi.fn();
+        const noLedgerRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                MaxCostUSD: 1.0,
+                SkipFalsifier: true,
+                PromptRunnerFactory: () =>
+                    ({
+                        PreviewModelSelection: () => [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }],
+                        ExecutePrompt: noLedgerCalls,
+                        FlushPendingSaves: async () => undefined,
+                    }) as unknown as AIPromptRunner,
+            },
+            user,
+            envNoLedger.provider,
+        );
+        expect(noLedgerRes.Executed).toBe(false);
+        expect(noLedgerRes.SkippedCode).toBe('NO_ELIGIBLE_SAMPLES');
+        expect(noLedgerRes.TotalCostUSD).toBe(0);
+        expect(noLedgerCalls).not.toHaveBeenCalled();
+        envNoLedger.runViewSpy.mockRestore();
+
+        // 11b. Astra R5-H7 / Opus R5-H1 + Opus R5-M2: 40 System-authored notes on page 1 followed by
+        //      6 distinct human-authored notes on page 2 MUST advance past page 1 and sample page 2
+        //      using O(1) batched D61 queries (not 1,388+ per-pair reads)!
+        const envSysThenHuman = makeDreamingEnv(46, { authorMode: 'firstNSystem', systemPrefixCount: 40 });
+        const seenSysThenHuman = new Set<string>();
+        const factorySysThenHuman = () =>
+            ({
+                PreviewModelSelection: (p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ExecutePrompt: async (p: AIPromptParams) => {
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    seenSysThenHuman.add(key);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-sh-${seenSysThenHuman.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.001, TotalCost: 0.001 },
+                    };
+                },
+                FlushPendingSaves: async () => undefined,
+            }) as unknown as AIPromptRunner;
+        const page2Res = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 20, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factorySysThenHuman },
+            user,
+            envSysThenHuman.provider,
+        );
+        expect(page2Res.Executed).toBe(true);
+        expect(page2Res.SamplesProcessed).toBe(15); // C(6, 2) = 15 pairs from notes #41..#46!
+        // Opus R5-M2: Batched O(1) author queries — at most 2 chunks across all 46 notes (never O(N^2))!
+        expect(envSysThenHuman.recordChangeQueries.length).toBeLessThanOrEqual(4);
+        expect(envSysThenHuman.userQueries.length).toBeLessThanOrEqual(4);
+        envSysThenHuman.runViewSpy.mockRestore();
+
+        // 11c. Opus R5-H2: 10 unchanged notes with sub-millisecond DATETIMEOFFSET(7) timestamps converge
+        //      to NO_NEW_ACTIVITY with 0 repeated pairs!
+        const envSubMs = makeDreamingEnv(10, { subMsTimestamps: true });
+        const seenSubMs = new Set<string>();
+        let repeatsSubMs = 0;
+        let convergedSubMs = false;
+        const factorySubMs = () =>
+            ({
+                PreviewModelSelection: (p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ExecutePrompt: async (p: AIPromptParams) => {
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    if (seenSubMs.has(key)) repeatsSubMs++;
+                    seenSubMs.add(key);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-subms-${seenSubMs.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.001, TotalCost: 0.001 },
+                    };
+                },
+                FlushPendingSaves: async () => undefined,
+            }) as unknown as AIPromptRunner;
+        for (let i = 0; i < 10; i++) {
+            const r = await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factorySubMs },
+                user,
+                envSubMs.provider,
+            );
+            if (!r.Executed && r.SkippedCode === 'NO_NEW_ACTIVITY') {
+                convergedSubMs = true;
+                break;
+            }
+        }
+        expect(convergedSubMs).toBe(true);
+        expect(seenSubMs.size).toBe(45);
+        expect(repeatsSubMs).toBe(0);
+        envSubMs.runViewSpy.mockRestore();
+
+        // 11d. Astra R5-H8: 41 unchanged notes with 40-row scan window converges with 0 repeats!
+        const env41 = makeDreamingEnv(41);
+        const seen41 = new Set<string>();
+        let repeats41 = 0;
+        let converged41 = false;
+        const factory41 = () =>
+            ({
+                PreviewModelSelection: (p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ExecutePrompt: async (p: AIPromptParams) => {
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    if (seen41.has(key)) repeats41++;
+                    seen41.add(key);
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-41-${seen41.size}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.0001, TotalCost: 0.0001 },
+                    };
+                },
+                FlushPendingSaves: async () => undefined,
+            }) as unknown as AIPromptRunner;
+        for (let i = 0; i < 20; i++) {
+            const r = await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 100, MaxSampleScanRows: 40, MaxCostUSD: 5.0, PromptRunnerFactory: factory41 },
+                user,
+                env41.provider,
+            );
+            if (!r.Executed && r.SkippedCode === 'NO_NEW_ACTIVITY') {
+                converged41 = true;
+                break;
+            }
+        }
+        expect(converged41).toBe(true);
+        expect(repeats41).toBe(0);
+        // Edit note #1 after converging -> independent __mj_UpdatedAt mutation cursor MUST catch & resample it!
+        env41.notes[0].Note = 'ICF edited cave rule #1: updated Roquefort humidity.';
+        env41.notes[0].__mj_UpdatedAt = '2026-07-01T00:00:01.000Z';
+        const afterEdit1 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 5, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory41 },
+            user,
+            env41.provider,
+        );
+        expect(afterEdit1.Executed).toBe(true);
+        expect(afterEdit1.SamplesProcessed).toBe(5);
+        env41.runViewSpy.mockRestore();
+
+        // 11e. Opus R5-M1: Failed mutation-cursor query MUST throw fail-closed instead of silently skipping!
+        const envMutSeed = makeDreamingEnv(4);
+        await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory41 },
+            user,
+            envMutSeed.provider,
+        );
+        const seededCycles = [...envMutSeed.cycles];
+        envMutSeed.runViewSpy.mockRestore();
+        const envMutFail = makeDreamingEnv(4, { throwOnMutationQuery: true });
+        envMutFail.cycles.push(...seededCycles);
+        await expect(
+            dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: factory41 },
+                user,
+                envMutFail.provider,
+            ),
+        ).rejects.toThrow(/Simulated mutation query failure/i);
+        envMutFail.runViewSpy.mockRestore();
+
+        // 11f. Astra R5-M1: 5,050 completed signatures round-trip losslessly through Format/Extract!
+        const sigs5050 = Array.from({ length: 5050 }, (_, i) => i.toString(16).padStart(12, '0'));
+        const tag5050 = FormatDreamingCheckpointTag({
+            ScopedUserTag: 'shared',
+            ContentFingerprint: 'aaaaaaaaaaaaaaaa',
+            CompletedSignatures: sigs5050,
+            NoteScanCursor: null,
+            RunScanCursor: null,
+            AllWindowCompleted: false,
+            Capped: false,
+            Partial: true,
+        });
+        const progress5050 = ExtractPriorDreamingProgress(
+            [{ ID: '99999999-9999-4999-8999-999999999907', StartedAt: new Date(), EndedAt: new Date(), AgentSummary: tag5050 }],
+            'aaaaaaaaaaaaaaaa',
+            [],
+            [],
+        );
+        expect(progress5050.CompletedSampleHashes.size).toBe(5050);
+
+        // 11g. Astra R5-M9: Long user-scoped ProblemKey (>200 chars) canonicalizes identically for pre-check & ledger!
+        const longKey = `dream:${'cheese-cave-aging-policy-'.repeat(12)}:user:${user.ID}`;
+        const canonicalKey = CanonicalizeCanonProposalProblemKey(longKey);
+        expect(canonicalKey.length).toBeLessThanOrEqual(200);
+        expect(
+            await ComputeCanonProposalClaimHash('Create Note', null, canonicalKey, {
+                TargetAgentID: AGENT_ID,
+                UserID: user.ID,
+            }),
+        ).toBe(
+            await ComputeCanonProposalClaimHash('Create Note', null, CanonicalizeCanonProposalProblemKey(longKey), {
+                TargetAgentID: AGENT_ID,
+                UserID: user.ID,
+            }),
+        );
+        expect(canonicalKey).toBe(CanonicalizeCanonProposalProblemKey(canonicalKey));
+        // Distinct suffix beyond 200 chars produces a DIFFERENT canonical key (hash-suffixed, never colliding on prefix truncation!)
+        const otherLongKey = `dream:${'cheese-cave-aging-policy-'.repeat(12)}:user:99999999-9999-4999-8999-999999999999`;
+        expect(CanonicalizeCanonProposalProblemKey(otherLongKey)).not.toBe(canonicalKey);
+
+        // 11h. Opus R5-L4: Aborted/failed dreaming cycle after sample 1 completes persists partial checkpoint so
+        //      next cycle does NOT re-bill sample 1 and still processes remaining samples! Also verify an
+        //      untagged Failed cycle (0 completed samples) NEVER poisons legacy no-new-activity detection!
+        const envPartial = makeDreamingEnv(6);
+        const calledKeysPartial: string[] = [];
+        let partialCallIdx = 0;
+        const partialAbort = new AbortController();
+        const partialFailFactory = () =>
+            ({
+                PreviewModelSelection: (p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ExecutePrompt: async (p: AIPromptParams) => {
+                    partialCallIdx++;
+                    const key = String((p.data as Record<string, unknown>)?.SampleKey ?? '');
+                    calledKeysPartial.push(key);
+                    if (partialCallIdx === 2) {
+                        partialAbort.abort('Simulated mid-cycle cancellation during sample 2 after sample 1 completed');
+                    }
+                    return {
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: { ID: `pr-part-${partialCallIdx}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                    };
+                },
+                FlushPendingSaves: async () => undefined,
+            }) as unknown as AIPromptRunner;
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    MaxSamples: 3,
+                    MaxSampleScanRows: 40,
+                    MaxCostUSD: 1.0,
+                    AbortSignal: partialAbort.signal,
+                    PromptRunnerFactory: partialFailFactory,
+                },
+                user,
+                envPartial.provider,
+            ),
+        ).rejects.toThrow(/aborted|cancel/i);
+        expect(envPartial.cycles[0]?.Status).toBe('Failed');
+        expect(envPartial.cycles[0]?.AgentSummary).toContain('[v4|');
+        const firstCompletedKey = calledKeysPartial[0];
+        calledKeysPartial.length = 0;
+        partialCallIdx = 10; // Succeed on subsequent calls
+        const recoveryRes = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 3, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: partialFailFactory },
+            user,
+            envPartial.provider,
+        );
+        expect(recoveryRes.Executed).toBe(true);
+        expect(calledKeysPartial).not.toContain(firstCompletedKey);
+        envPartial.runViewSpy.mockRestore();
+
+        // Also verify untagged Failed cycle with 0 completed samples does NOT poison next cycle as legacy AllCompleted!
+        const envUntaggedFail = makeDreamingEnv(4);
+        envUntaggedFail.cycles.push({
+            ID: 'cycle-untagged-fail',
+            Status: 'Failed',
+            AgentSummary: 'Failed (ref: DEADBEEF).',
+            StartedAt: new Date(Date.UTC(2026, 5, 1)).toISOString(),
+        });
+        const untaggedRecovery = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 2, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: partialFailFactory },
+            user,
+            envUntaggedFail.provider,
+        );
+        expect(untaggedRecovery.Executed).toBe(true);
+        envUntaggedFail.runViewSpy.mockRestore();
+
+        // 11i. Opus R5-M6: LoadExpiredPendingNotes excludes proposal-owned Pending notes (OriginProposalID IS NULL)!
+        let capturedPendingFilter = '';
+        const pendingCleanupProvider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const pendingRvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValueOnce({
+            RunView: vi.fn(async (p: { ExtraFilter?: string }) => {
+                capturedPendingFilter = String(p.ExtraFilter ?? '');
+                return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: '' };
+            }),
+        } as unknown as RunView);
+        await LoadExpiredPendingNotes('2026-07-01T00:00:00.000Z', user, pendingCleanupProvider);
+        pendingRvSpy.mockRestore();
+        expect(capturedPendingFilter).toContain('OriginProposalID IS NULL');
+
+        // 11j. Opus R6-H1 / Astra R6-M2: Metadata-only ImportanceScore decay save (__mj_UpdatedAt bump,
+        //      Note/Type/Status unchanged) produces ZERO paid dreaming samples and advances mwm cleanly!
+        const decayEnv = makeDreamingEnv(3);
+        let decayPromptCalls = 0;
+        const countingFactory = () => {
+            const inner = partialFailFactory();
+            const origExec = inner.ExecutePrompt.bind(inner);
+            return {
+                ...inner,
+                ExecutePrompt: async (p: AIPromptParams) => {
+                    decayPromptCalls++;
+                    return origExec(p);
+                },
+            } as unknown as AIPromptRunner;
+        };
+        const decayRes1 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+            user,
+            decayEnv.provider,
+        );
+        expect(decayRes1.Executed).toBe(true);
+        const callsAfterCycle1 = decayPromptCalls;
+        // Simulate Memory Manager computeImportanceScores() bumping __mj_UpdatedAt on all notes without editing Note text!
+        const decayTs = new Date(Date.UTC(2026, 5, 2, 0, 0, 0)).toISOString();
+        for (const n of decayEnv.notes) {
+            n.__mj_UpdatedAt = decayTs;
+        }
+        const decayRes2 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+            user,
+            decayEnv.provider,
+        );
+        expect(decayRes2.Executed).toBe(false);
+        expect(decayPromptCalls).toBe(callsAfterCycle1); // $0 spent on metadata-only saves!
+        // Now genuinely edit Note 1 text -> MUST be detected and dreamed!
+        decayEnv.notes[0].Note = 'Updated ICF cheese federation compliance procedure after audit';
+        decayEnv.notes[0].__mj_UpdatedAt = new Date(Date.UTC(2026, 5, 3, 0, 0, 0)).toISOString();
+        const decayRes3 = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+            user,
+            decayEnv.provider,
+        );
+        expect(decayRes3.Executed).toBe(true);
+        expect(decayPromptCalls).toBeGreaterThan(callsAfterCycle1);
+
+        // 11j-2. Astra R7-H4 / Opus R7-H1: Partial mutation checkpoint MUST NOT commit new `nh:` hashes
+        //        before the mutation window finishes! Editing notes[0] with MaxSamples=1 MUST process
+        //        pair 1 on Cycle 1 AND pair 2 on Cycle 2 instead of losing remaining pairs!
+        decayEnv.notes[0].Note += ' v2';
+        decayEnv.notes[0].__mj_UpdatedAt = new Date(Date.UTC(2026, 5, 4, 0, 0, 0)).toISOString();
+        const runMutOne = () =>
+            dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 1, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+                user,
+                decayEnv.provider,
+            );
+        expect((await runMutOne()).SamplesProcessed).toBe(1);
+        expect((await runMutOne()).SamplesProcessed).toBe(1);
+
+        // 11j-3. Astra R7-M4 / Opus R7-H2: Editing Note 0 AND rescoring Note 1 & Note 2 in the SAME
+        //        mutation window MUST NOT strip Note 1/2 from anchors!
+        decayEnv.notes[0].Note += ' v3';
+        const sameWindowTs = new Date(Date.UTC(2026, 5, 5, 0, 0, 0)).toISOString();
+        for (const n of decayEnv.notes) {
+            n.__mj_UpdatedAt = sameWindowTs;
+        }
+        const sameWindowMut = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+            user,
+            decayEnv.provider,
+        );
+        expect(sameWindowMut.Executed).toBe(true);
+        expect(sameWindowMut.SamplesProcessed).toBe(2);
+        decayEnv.runViewSpy.mockRestore();
+
+        // 11j-4. Opus R7-M3: Prior user-scoped V4 cycle OR untagged base-format cycle MUST NOT skip
+        //        all existing notes on the first shared dreaming cycle!
+        const scopeEnv = makeDreamingEnv(3);
+        scopeEnv.cycles.push({
+            ID: 'cyc-other-user',
+            Status: 'Complete',
+            StartedAt: new Date(Date.UTC(2026, 5, 2)).toISOString(),
+            AgentSummary: 'Completed 1 sample(s). [v4|u:deadbeef|fp:0123456789abcdef|all:1|nc:|rc:|wm:|rwm:|capped:0|partial:0|done:|custom:0]',
+        });
+        scopeEnv.cycles.push({
+            ID: 'cyc-untagged-base',
+            Status: 'Complete',
+            StartedAt: new Date(Date.UTC(2026, 5, 3)).toISOString(),
+            AgentSummary: 'Completed 1 sample(s), generated 0 proposal(s).',
+        });
+        const firstSharedRes = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 10, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: countingFactory },
+            user,
+            scopeEnv.provider,
+        );
+        expect(firstSharedRes.Executed).toBe(true);
+        expect(firstSharedRes.SamplesProcessed).toBeGreaterThan(0);
+        scopeEnv.runViewSpy.mockRestore();
+
+        // 11j-5. Opus R7-M4: Permanently failing pair is quarantined after 3 attempts and stops re-billing!
+        const failEnv = makeDreamingEnv(2);
+        let failPairCalls = 0;
+        const alwaysFailFactory = () =>
+            ({
+                PreviewModelSelection: (p: { ID: string }) =>
+                    p.ID === 'p-synth'
+                        ? [{ ModelID: PROPOSER_MODEL_ID, HasCredentials: true }]
+                        : [{ ModelID: FALSIFIER_MODEL_ID, HasCredentials: true }],
+                ExecutePrompt: async () => {
+                    failPairCalls++;
+                    return {
+                        success: false,
+                        errorMessage: 'Provider content filter refused',
+                        promptRun: { ID: `pr-fail-${failPairCalls}`, ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01 },
+                    };
+                },
+                FlushPendingSaves: async () => undefined,
+            }) as unknown as AIPromptRunner;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            await dreaming.RunCycle(
+                { AgentID: AGENT_ID, MaxSamples: 5, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: alwaysFailFactory },
+                user,
+                failEnv.provider,
+            );
+        }
+        expect(failPairCalls).toBe(3);
+        const fourthAttempt = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, MaxSamples: 5, MaxSampleScanRows: 40, MaxCostUSD: 1.0, PromptRunnerFactory: alwaysFailFactory },
+            user,
+            failEnv.provider,
+        );
+        expect(fourthAttempt.Executed).toBe(false);
+        expect(failPairCalls).toBe(3); // Quarantined after 3 attempts -> $0 further spend!
+        failEnv.runViewSpy.mockRestore();
+
+        // 11k. Astra R6-M3: Full-precision (>3 fractional digits) cursor uses lossless keyset comparison
+        //      so a genuine second edit to the same note within the same millisecond is NOT excluded!
+        const subMsClause = BuildKeysetAfterClause(
+            { CreatedAtIso: '2026-06-01T00:00:00.0001000Z', ID: 'note-same-1', SameMsIDs: ['note-same-1'] },
+            '__mj_UpdatedAt',
+        );
+        expect(subMsClause).not.toContain('NOT IN');
+        expect(subMsClause).toContain("2026-06-01T00:00:00.0001000Z");
+
+        // 11l. Astra R6-H4 / Opus R6-L5: Failed provider-scoped catalog load throws & does NOT poison cache!
+        const primaryProvider = { InstanceConnectionString: 'conn-primary-a' } as unknown as IMetadataProvider;
+        const flakyProvider = {
+            InstanceConnectionString: 'conn-flaky-b',
+            Entities: [{ ID: 'e-steps', Name: 'MJ: AI Agent Steps' }, { ID: 'e-paths', Name: 'MJ: AI Agent Step Paths' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: AI Agent Steps' || name === 'MJ: AI Agent Step Paths' ? { ID: name, Name: name } : undefined,
+        } as unknown as IMetadataProvider;
+        const origAIEngineProvider = (AIEngine.Instance as unknown as { ProviderToUse?: IMetadataProvider }).ProviderToUse;
+        (AIEngine.Instance as unknown as { ProviderToUse?: IMetadataProvider }).ProviderToUse = primaryProvider;
+        let failPaths = true;
+        const flakyRvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Step Paths' && failPaths) {
+                    return { Success: false, Results: [], ErrorMessage: 'Transient DB timeout' };
+                }
+                if (p.EntityName === 'MJ: AI Agent Step Paths') {
+                    return { Success: true, Results: [{ ID: 'path-1', OriginStepID: 's1', DestinationStepID: 's2' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+        try {
+            await expect(EnsureProviderScopedAICatalog(flakyProvider, user)).rejects.toThrow(/MJ: AI Agent Step Paths/i);
+            failPaths = false;
+            const recovered = await EnsureProviderScopedAICatalog(flakyProvider, user);
+            expect(recovered.GetPathsFromStep('s1')).toHaveLength(1);
+        } finally {
+            (AIEngine.Instance as unknown as { ProviderToUse?: IMetadataProvider }).ProviderToUse = origAIEngineProvider;
+            flakyRvSpy.mockRestore();
+        }
+        // Sanity check note content hash helper exported cleanly
+        const hMap = MergeNoteContentHashes(undefined, [{ ID: 'n1', Note: 'hello', Type: 'Preference', Status: 'Active' }]);
+        expect(hMap.size).toBe(1);
+        expect(ComputeDreamingNoteContentHash({ Note: 'hello', Type: 'Preference', Status: 'Active' })).toMatch(/^[0-9a-f]{8}$/);
+    });
+
+    it('Round 8 hardening (Opus C1/H1/M1/M2/M3/L3, Astra H1/H2/M1/M2/M3/M4/M5): primary & secondary Flow actions/types, mwm preservation, same-ms bulk mutations, ID| Record Changes, and budget vs unknown-cost quarantine', async () => {
+        const user = { ID: 'u-icf-r8', Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'User' } as unknown as UserInfo;
+
+        // 1. Opus R8-C1 / Astra R8-H1, H2, M1: Primary DB resolves actions cleanly via ActionEngineBase;
+        //    Secondary DB B resolves B-only actions in CompileFlowAgentToTaskGraph AND B-only AgentTypes!
+        const providerA = {
+            InstanceConnectionString: 'mssql://primary-db-a/MJ',
+            EntityByName: (name: string) => ({ ID: name, Name: name }),
+        } as unknown as IMetadataProvider;
+        const actionA = { ID: 'a0000000-0000-4000-8000-000000000001', Name: 'ICF: Action A', Status: 'Active' } as unknown as MJActionEntityExtended;
+        const aiProvSpy = vi.spyOn(AIEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(providerA);
+        const aiLoadedSpy = vi.spyOn(AIEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const actProvSpy = vi.spyOn(ActionEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(providerA);
+        const actListSpy = vi.spyOn(ActionEngineBase.Instance, 'Actions', 'get').mockReturnValue([actionA]);
+        try {
+            await EnsureProviderScopedAICatalog(providerA, user);
+            expect(GetProviderScopedActions(providerA)).toEqual([actionA]);
+            expect(GetFlowStepActionsForProvider(providerA)).toEqual([actionA]);
+
+            const stepIdB = 'b0000000-0000-4000-8000-000000000010';
+            const agentIdB = 'b0000000-0000-4000-8000-000000000020';
+            const typeIdB = 'b0000000-0000-4000-8000-000000000030';
+            const rowsB: Record<string, object[]> = {
+                'MJ: Actions': [{ ID: actionA.ID, Name: 'ICF: Action B', Status: 'Active' }],
+                'MJ: AI Agent Types': [{ ID: typeIdB, Name: 'Flow-B', DriverClass: 'FlowAgentType' }],
+                'MJ: AI Agents': [{ ID: agentIdB, Name: 'ICF Flow B', TypeID: typeIdB, Status: 'Active', DriverClass: null, BaseAgentID: null }],
+                'MJ: AI Agent Steps': [{ ID: stepIdB, Name: 'Step B', AgentID: agentIdB, ActionID: actionA.ID, Status: 'Active', StartingStep: true, StepType: 'Action' }],
+            };
+            const providerB = {
+                InstanceConnectionString: 'postgres://secondary-db-b/MJ',
+                EntityByName: (name: string) => ({ ID: name, Name: name }),
+            } as unknown as IMetadataProvider;
+            const rvBSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: { EntityName: string }) => ({ Success: true, Results: rowsB[p.EntityName] ?? [] })),
+            } as unknown as RunView);
+            try {
+                await EnsureProviderScopedAICatalog(providerB, user);
+                const compiledB = CompileFlowAgentToTaskGraph(agentIdB, 'ICF Flow B', undefined, undefined, providerB, user);
+                expect(compiledB.Success).toBe(true);
+                expect(compiledB.Spec?.tasks[0]?.configuration).toMatchObject({ actionName: 'ICF: Action B' });
+                expect(GetProviderScopedAgentTypes(providerB, user).some((t) => t.ID === typeIdB)).toBe(true);
+                const effB = ResolveProviderScopedEffectiveAgentProperties(
+                    { ID: agentIdB, TypeID: typeIdB, DriverClass: null, BaseAgentID: null },
+                    providerB,
+                    user,
+                );
+                expect(effB?.TypeID).toBe(typeIdB);
+            } finally {
+                rvBSpy.mockRestore();
+            }
+        } finally {
+            aiProvSpy.mockRestore();
+            aiLoadedSpy.mockRestore();
+            actProvSpy.mockRestore();
+            actListSpy.mockRestore();
+        }
+
+        // 2. Opus R8-H1 / Astra R8-M2: New note creation at 03:00 MUST NOT advance prior mwm (01:00) past an unscanned 02:00 edit!
+        const atHour = (h: number) => `2026-06-01T0${h}:00:00.000Z`;
+        const mark = { CreatedAtIso: atHour(1), ID: 'c0000000-0000-4000-8000-000000000001' };
+        const priorSummary = FormatDreamingCheckpointTag({
+            ScopedUserTag: 'shared',
+            ContentFingerprint: '0'.repeat(16),
+            CompletedSignatures: [],
+            NoteScanCursor: null,
+            RunScanCursor: null,
+            CompletedNoteWatermark: mark,
+            CompletedMutationWatermark: mark,
+            AllWindowCompleted: true,
+            Capped: false,
+            Partial: false,
+        });
+        const newerNote = {
+            ID: 'c0000000-0000-4000-8000-000000000002',
+            AgentID: AGENT_ID,
+            Type: 'Preference',
+            Status: 'Active',
+            Note: 'Newer ICF note',
+            __mj_CreatedAt: atHour(3),
+            __mj_UpdatedAt: atHour(3),
+        };
+        const mwmProvider = {
+            EntityByName: (name: string) => ({ ID: name, Name: name }),
+        } as unknown as IMetadataProvider;
+        const mwmRunView = vi.fn(async (p: { EntityName: string; OrderBy?: string }) => {
+            if (p.EntityName === 'MJ: AI Agent Learning Cycles') {
+                return { Success: true, Results: [{ ID: 'cyc-r8-mwm', Status: 'Complete', AgentSummary: priorSummary, StartedAt: atHour(1), EndedAt: atHour(1) }] };
+            }
+            if (p.EntityName === 'MJ: AI Agent Notes' && p.OrderBy === '[__mj_CreatedAt] ASC, [ID] ASC') {
+                return { Success: true, Results: [newerNote] };
+            }
+            return { Success: true, Results: [] };
+        });
+        const mwmRvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: mwmRunView,
+            RunViews: vi.fn(async (list: Array<{ EntityName: string; OrderBy?: string }>) => Promise.all(list.map((q) => mwmRunView(q)))),
+        } as unknown as RunView);
+        try {
+            const sampledMwm = await SampleDreamingCandidatesFromDatabase({
+                AgentID: AGENT_ID,
+                MaxSamples: 5,
+                MaxScanRows: 40,
+                ScopedUserID: null,
+                ScopedCompanyID: null,
+                ContextUser: user,
+                Provider: mwmProvider,
+            });
+            expect(sampledMwm.WindowEndMutationCursor?.CreatedAtIso).toBe(atHour(1));
+        } finally {
+            mwmRvSpy.mockRestore();
+        }
+
+        // 3. Opus R8-M1 / Astra R8-M3: Bulk same-ms boundary rows reserve extra fetch slots so later edits are never starved!
+        const bulkTs = '2026-06-01T05:00:00.000Z';
+        const bulkCoveredIds = [
+            'c1000000-0000-4000-8000-000000000001',
+            'c1000000-0000-4000-8000-000000000002',
+            'c1000000-0000-4000-8000-000000000003',
+        ];
+        const bulkLaterId = 'c1000000-0000-4000-8000-000000000004';
+        const bulkAnchorId = 'c1000000-0000-4000-8000-000000000099';
+        const bulkRows = [
+            ...bulkCoveredIds.map((id, i) => ({
+                ID: id,
+                AgentID: AGENT_ID,
+                Type: 'Preference',
+                Status: 'Active',
+                Note: `Covered bulk note ${i}`,
+                __mj_CreatedAt: '2026-06-01T01:00:00.000Z',
+                __mj_UpdatedAt: bulkTs,
+            })),
+            {
+                ID: bulkLaterId,
+                AgentID: AGENT_ID,
+                Type: 'Preference',
+                Status: 'Active',
+                Note: 'Later edited ICF note #4 that MUST NOT starve!',
+                __mj_CreatedAt: '2026-06-01T01:00:00.000Z',
+                __mj_UpdatedAt: '2026-06-01T06:00:00.000Z',
+            },
+        ];
+        const bulkPriorHashes = MergeNoteContentHashes(undefined, bulkRows.slice(0, 3));
+        const bulkSummary = FormatDreamingCheckpointTag({
+            ScopedUserTag: 'shared',
+            ContentFingerprint: '0'.repeat(16),
+            CompletedSignatures: [],
+            NoteScanCursor: null,
+            RunScanCursor: null,
+            CompletedNoteWatermark: { CreatedAtIso: '2026-06-01T02:00:00.000Z', ID: bulkAnchorId },
+            CompletedMutationWatermark: { CreatedAtIso: bulkTs, ID: bulkCoveredIds[2], SameMsIDs: bulkCoveredIds },
+            NoteContentHashes: bulkPriorHashes,
+            AllWindowCompleted: true,
+            Capped: false,
+            Partial: false,
+        });
+        const bulkRv = vi.fn(async (p: { EntityName: string; OrderBy?: string; MaxRows?: number; ExtraFilter?: string }) => {
+            if (p.EntityName === 'MJ: AI Agent Learning Cycles') {
+                return { Success: true, Results: [{ ID: 'cyc-bulk', Status: 'Complete', AgentSummary: bulkSummary, StartedAt: bulkTs, EndedAt: bulkTs }] };
+            }
+            if (p.EntityName === 'MJ: AI Agent Notes' && p.OrderBy === '[__mj_UpdatedAt] ASC, [ID] ASC') {
+                return { Success: true, Results: bulkRows.slice(0, p.MaxRows ?? 40) };
+            }
+            if (p.EntityName === 'MJ: AI Agent Notes' && p.OrderBy === '[__mj_CreatedAt] DESC, [ID] DESC') {
+                return { Success: true, Results: [{ ID: bulkAnchorId, AgentID: AGENT_ID, Type: 'Preference', Status: 'Active', Note: 'Anchor note', __mj_CreatedAt: '2026-06-01T01:00:00.000Z', __mj_UpdatedAt: '2026-06-01T01:00:00.000Z' }] };
+            }
+            if (p.EntityName === 'MJ: Record Changes') {
+                const isCreate = p.ExtraFilter?.includes("= 'Create'");
+                if (isCreate) {
+                    return {
+                        Success: true,
+                        Results: [
+                            { RecordID: `ID|${bulkLaterId}`, UserID: '31000000-0000-4000-8000-000000000001' },
+                            { RecordID: `ID|${bulkAnchorId}`, UserID: '31000000-0000-4000-8000-000000000002' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }
+            if (p.EntityName === 'MJ: Users') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: '31000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Type: 'User', IsActive: true },
+                        { ID: '31000000-0000-4000-8000-000000000002', Name: 'Marc Moreau', Type: 'User', IsActive: true },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        const bulkRvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: bulkRv,
+            RunViews: vi.fn(async (list: Array<{ EntityName: string }>) => Promise.all(list.map((q) => bulkRv(q)))),
+        } as unknown as RunView);
+        try {
+            const bulkSampled = await SampleDreamingCandidatesFromDatabase({
+                AgentID: AGENT_ID,
+                MaxSamples: 5,
+                MaxScanRows: 2, // Smaller than the 3 covered same-ms rows!
+                ScopedUserID: null,
+                ScopedCompanyID: null,
+                ContextUser: user,
+                Provider: mwmProvider,
+            });
+            expect(bulkSampled.NoNewActivitySinceLastCycle).toBe(false);
+            expect(bulkSampled.Samples.some((s) => s.Key.includes(bulkLaterId))).toBe(true);
+        } finally {
+            bulkRvSpy.mockRestore();
+        }
+
+        // 4. Opus R8-M3 / Astra R8-M4: Evicted-note MJ: Record Changes fallback matches `ID|<uuid>` format!
+        const evictedNoteId = 'c2000000-0000-4000-8000-000000000001';
+        const rcFallbackSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                expect(p.ExtraFilter).toContain(`'id|${evictedNoteId}'`);
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            RecordID: `ID|${evictedNoteId.toUpperCase()}`,
+                            ChangesJSON: JSON.stringify({ ImportanceScore: { oldValue: 0.5, newValue: 0.8 } }),
+                        },
+                    ],
+                };
+            }),
+        } as unknown as RunView);
+        try {
+            const filteredEvicted = await FilterSemanticallyMutatedNotesWithRecordChanges({
+                Notes: [{ ID: evictedNoteId, Type: 'Preference', Status: 'Active', Note: 'Unchanged ICF rule', SourceConversationID: null }],
+                PriorHashes: new Map(), // Evicted from 2,000-entry LRU!
+                SinceIso: '2026-06-01T00:00:00.000Z',
+                ContextUser: user,
+                Provider: mwmProvider,
+            });
+            expect(filteredEvicted).toHaveLength(0);
+        } finally {
+            rcFallbackSpy.mockRestore();
+        }
+
+        // 5. Astra R8-M5 & Opus R8-M2: Budget-cap deferral does NOT increment fa: (healthy sample succeeds
+        //    once cap is raised), whereas falsifier indeterminate-cost failures DO increment fa: until quarantined!
+        const dreamingSvc = new CanonDreamingCycleService();
+        const savedSummaries: string[] = [];
+        const makeBudgetQuarantineEnv = () => {
+            savedSummaries.length = 0;
+            const n1 = 'c3000000-0000-4000-8000-000000000001';
+            const n2 = 'c3000000-0000-4000-8000-000000000002';
+            const noteRows = [
+                { ID: n1, AgentID: AGENT_ID, UserID: null, CompanyID: null, PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null, Type: 'Preference', Status: 'Active', Note: 'Aged Comte wheels require ninety percent limestone cellar humidity.', SourceConversationID: 'conv-a', __mj_CreatedAt: '2026-06-01T00:00:00.000Z', __mj_UpdatedAt: '2026-06-01T00:00:00.000Z' },
+                { ID: n2, AgentID: AGENT_ID, UserID: null, CompanyID: null, PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null, Type: 'Constraint', Status: 'Active', Note: 'Export customs manifests must list cooperative dairy batch certificates.', SourceConversationID: 'conv-b', __mj_CreatedAt: '2026-06-01T00:01:00.000Z', __mj_UpdatedAt: '2026-06-01T00:01:00.000Z' },
+            ];
+            const cycles: Array<{ ID: string; Status: string; AgentSummary: string; StartedAt: string; EndedAt: string }> = [];
+            const envProvider = {
+                Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+                Entities: [
+                    { ID: 'e-notes', Name: 'MJ: AI Agent Notes' },
+                    { ID: 'e-rc', Name: 'MJ: Record Changes' },
+                    { ID: 'e-users', Name: 'MJ: Users' },
+                    { ID: 'e-props', Name: 'MJ: AI Agent Learning Cycle Proposals' },
+                    { ID: 'e-cyc', Name: 'MJ: AI Agent Learning Cycles' },
+                ],
+                EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+                RunView: (p: { EntityName: string; ExtraFilter?: string }) => envRv(p),
+                RunViews: (list: Array<{ EntityName: string; ExtraFilter?: string }>) => Promise.all(list.map((q) => envRv(q))),
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Learning Cycles') {
+                        const row = {
+                            ID: `cyc-bq-${cycles.length + 1}`,
+                            Status: 'In-Progress',
+                            AgentSummary: '',
+                            StartedAt: new Date('2026-06-01T01:00:00.000Z'),
+                            EndedAt: new Date('2026-06-01T01:01:00.000Z'),
+                            NewRecord: () => undefined,
+                            Save: vi.fn(async () => {
+                                if (row.Status === 'Complete' || row.Status === 'Failed') {
+                                    savedSummaries.push(row.AgentSummary);
+                                    cycles.unshift({
+                                        ID: row.ID,
+                                        Status: row.Status,
+                                        AgentSummary: row.AgentSummary,
+                                        StartedAt: '2026-06-01T01:00:00.000Z',
+                                        EndedAt: '2026-06-01T01:01:00.000Z',
+                                    });
+                                }
+                                return true;
+                            }),
+                        };
+                        return row;
+                    }
+                    return { ID: 'obj-1', NewRecord: () => undefined, Save: async () => true };
+                }),
+            } as unknown as IMetadataProvider;
+            const envRv = vi.fn(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycles') return { Success: true, Results: [...cycles] };
+                if (p.EntityName === 'MJ: AI Agent Notes') {
+                    if (p.ExtraFilter?.includes('[__mj_UpdatedAt] > [__mj_CreatedAt]')) return { Success: true, Results: [] };
+                    return { Success: true, Results: [...noteRows] };
+                }
+                if (p.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { RecordID: `ID|${n1}`, UserID: '31000000-0000-4000-8000-000000000001' },
+                            { RecordID: `ID|${n2}`, UserID: '31000000-0000-4000-8000-000000000002' },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: Users') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: '31000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'User', IsActive: true },
+                            { ID: '31000000-0000-4000-8000-000000000002', Name: 'Marc Moreau', Email: 'marc.moreau@cheese-federation.org', Type: 'User', IsActive: true },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            });
+            const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: envRv,
+                RunViews: vi.fn(async (list: Array<{ EntityName: string; ExtraFilter?: string }>) => Promise.all(list.map((q) => envRv(q)))),
+            } as unknown as RunView);
+            return { provider: envProvider, rvSpy };
+        };
+
+        const origPrompts = AIEngine.Instance.Prompts;
+        const origPromptModels = AIEngine.Instance.PromptModels;
+        const origModels = AIEngine.Instance.Models;
+        const origLoaded = AIEngine.Instance.Loaded;
+        Object.defineProperty(AIEngine.Instance, 'Loaded', { configurable: true, get: () => true });
+        Object.defineProperty(AIEngine.Instance, 'Prompts', {
+            configurable: true,
+            get: () => [
+                { ID: 'p-synth-bq', Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, Status: 'Active' },
+                { ID: 'p-fals-bq', Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME, Status: 'Active' },
+            ],
+        });
+        Object.defineProperty(AIEngine.Instance, 'PromptModels', {
+            configurable: true,
+            get: () => [
+                { PromptID: 'p-synth-bq', ModelID: '10000000-0000-4000-8000-000000000011', Status: 'Active', Priority: 1 },
+                { PromptID: 'p-fals-bq', ModelID: '10000000-0000-4000-8000-000000000022', Status: 'Active', Priority: 1 },
+            ],
+        });
+        const origModelTypes = AIEngine.Instance.ModelTypes;
+        Object.defineProperty(AIEngine.Instance, 'ModelTypes', {
+            configurable: true,
+            get: () => [{ ID: 'mt-llm-bq', Name: 'LLM' }],
+        });
+        Object.defineProperty(AIEngine.Instance, 'Models', {
+            configurable: true,
+            get: () => [
+                { ID: '10000000-0000-4000-8000-000000000011', Name: 'Proposer', AIModelTypeID: 'mt-llm-bq', Status: 'Active', IsActive: true },
+                { ID: '10000000-0000-4000-8000-000000000022', Name: 'Falsifier', AIModelTypeID: 'mt-llm-bq', Status: 'Active', IsActive: true },
+            ],
+        });
+        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+            ID: '00000000-0000-0000-0000-000000000001',
+            Name: 'System',
+            Email: 'system@cheese-federation.org',
+            Type: 'Owner',
+        } as unknown as UserInfo);
+        const settingsSpy = vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (k: string) =>
+                k === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled
+                    ? 'true'
+                    : k === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD
+                      ? '2.0'
+                      : undefined,
+        } as unknown as ApplicationSettingEngine);
+        try {
+            // 5a. Astra R8-M5: 3 tight-budget cycles ($0.50 synth hits $0.50 cap) leave fa: empty -> 4th cycle ($2.00 cap) runs falsifier!
+            const bqEnv = makeBudgetQuarantineEnv();
+            let falsifierRan = false;
+            const budgetFactory = () =>
+                ({
+                    PreviewModelSelection: (p: { ID: string }) =>
+                        p.ID === 'p-synth-bq'
+                            ? [{ ModelID: '10000000-0000-4000-8000-000000000011', HasCredentials: true }]
+                            : [{ ModelID: '10000000-0000-4000-8000-000000000022', HasCredentials: true }],
+                    ExecutePrompt: async (p: { prompt?: { ID?: string } }) => {
+                        if (p.prompt?.ID === 'p-synth-bq') {
+                            return {
+                                success: true,
+                                result: {
+                                    candidates: [{
+                                        proposalType: 'Create Note',
+                                        title: 'ICF Cave Humidity',
+                                        claim: 'Check humidity daily',
+                                        rationale: 'Corroborated',
+                                        problemKey: 'icf:humidity-budget',
+                                        proposedPayload: { type: 'Preference', note: 'Check humidity daily' },
+                                    }],
+                                },
+                                promptRun: { ID: 'pr-s', ModelID: '10000000-0000-4000-8000-000000000011', Cost: 0.5, TotalCost: 0.5 },
+                            };
+                        }
+                        falsifierRan = true;
+                        return {
+                            success: true,
+                            result: { verdict: 'Rejected', critique: 'Insufficient evidence', gateProbability: 0.2 },
+                            promptRun: { ID: 'pr-f', ModelID: '10000000-0000-4000-8000-000000000022', Cost: 0.1, TotalCost: 0.1 },
+                        };
+                    },
+                    FlushPendingSaves: async () => undefined,
+                }) as unknown as AIPromptRunner;
+            try {
+                for (let i = 0; i < 3; i++) {
+                    const r = await dreamingSvc.RunCycle(
+                        { AgentID: AGENT_ID, MaxCostUSD: 0.5, DryRun: false, PromptRunnerFactory: budgetFactory },
+                        user,
+                        bqEnv.provider,
+                    );
+                    expect({
+                        Executed: r.Executed,
+                        SkippedCode: r.SkippedCode,
+                        SkippedReason: r.SkippedReason,
+                        StoppedAtCostCap: r.StoppedAtCostCap,
+                        PartialFailureCount: r.PartialFailureCount,
+                    }).toEqual({
+                        Executed: true,
+                        SkippedCode: undefined,
+                        SkippedReason: undefined,
+                        StoppedAtCostCap: true,
+                        PartialFailureCount: 0,
+                    });
+                    expect(savedSummaries[savedSummaries.length - 1]).not.toContain('|fa:');
+                }
+                const cycle4 = await dreamingSvc.RunCycle(
+                    { AgentID: AGENT_ID, MaxCostUSD: 2.0, DryRun: false, PromptRunnerFactory: budgetFactory },
+                    user,
+                    bqEnv.provider,
+                );
+                expect(cycle4.Executed).toBe(true);
+                expect(falsifierRan).toBe(true);
+            } finally {
+                bqEnv.rvSpy.mockRestore();
+            }
+
+            // 5b. Opus R8-M2: Falsifier indeterminate-cost failure DOES increment fa: and quarantines after 3 attempts!
+            const unkEnv = makeBudgetQuarantineEnv();
+            let unkSynthCalls = 0;
+            const unkFactory = () =>
+                ({
+                    PreviewModelSelection: (p: { ID: string }) =>
+                        p.ID === 'p-synth-bq'
+                            ? [{ ModelID: '10000000-0000-4000-8000-000000000011', HasCredentials: true }]
+                            : [{ ModelID: '10000000-0000-4000-8000-000000000022', HasCredentials: true }],
+                    ExecutePrompt: async (p: { prompt?: { ID?: string } }) => {
+                        if (p.prompt?.ID === 'p-synth-bq') {
+                            unkSynthCalls++;
+                            return {
+                                success: true,
+                                result: {
+                                    candidates: [{
+                                        proposalType: 'Create Note',
+                                        title: 'ICF Bad Pair',
+                                        claim: 'Triggers falsifier crash',
+                                        rationale: 'Corroborated',
+                                        problemKey: 'icf:falsifier-crash',
+                                        proposedPayload: { type: 'Preference', note: 'Triggers falsifier crash' },
+                                    }],
+                                },
+                                promptRun: { ID: `pr-su-${unkSynthCalls}`, ModelID: '10000000-0000-4000-8000-000000000011', Cost: 0.05, TotalCost: 0.05 },
+                            };
+                        }
+                        throw new Error('Upstream falsifier 502 with indeterminate billing');
+                    },
+                    FlushPendingSaves: async () => undefined,
+                }) as unknown as AIPromptRunner;
+            try {
+                for (let i = 0; i < 3; i++) {
+                    const r = await dreamingSvc.RunCycle(
+                        { AgentID: AGENT_ID, MaxCostUSD: 2.0, DryRun: false, PromptRunnerFactory: unkFactory },
+                        user,
+                        unkEnv.provider,
+                    );
+                    expect(r.StoppedForUnknownCost).toBe(true);
+                    expect(r.PartialFailureCount).toBe(1);
+                }
+                expect(unkSynthCalls).toBe(3);
+                const cycle4Unk = await dreamingSvc.RunCycle(
+                    { AgentID: AGENT_ID, MaxCostUSD: 2.0, DryRun: false, PromptRunnerFactory: unkFactory },
+                    user,
+                    unkEnv.provider,
+                );
+                expect(cycle4Unk.Executed).toBe(false);
+                expect(unkSynthCalls).toBe(3); // Quarantined after 3 indeterminate-cost falsifier failures!
+            } finally {
+                unkEnv.rvSpy.mockRestore();
+            }
+        } finally {
+            sysUserSpy.mockRestore();
+            settingsSpy.mockRestore();
+            Object.defineProperty(AIEngine.Instance, 'Loaded', { configurable: true, get: () => origLoaded });
+            Object.defineProperty(AIEngine.Instance, 'Prompts', { configurable: true, get: () => origPrompts });
+            Object.defineProperty(AIEngine.Instance, 'PromptModels', { configurable: true, get: () => origPromptModels });
+            Object.defineProperty(AIEngine.Instance, 'Models', { configurable: true, get: () => origModels });
+            Object.defineProperty(AIEngine.Instance, 'ModelTypes', { configurable: true, get: () => origModelTypes });
+        }
+    });
+
+    it('Round 9 hardening (Opus #2/#3, Astra H1/M1/M2/M3/M4): provider-B flow action precedence, derived Flow type inheritance, provider-scoped memory defaults, window-1 cost-cap mwm, scope-change Record Changes, unknown-cost quarantine, and MaxScanRows=1/2 mutation anchors', async () => {
+        const user = { ID: 'u-icf-r9', Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'User' } as unknown as UserInfo;
+
+        // 1. Astra R9-H1, M1, M2: Provider B Flow action wins over Provider A collision; derived Flow agent inherits TypeID;
+        //    Provider B memory eligibility ignores Provider A's opposing defaults!
+        const providerA = {
+            InstanceConnectionString: 'mssql://r9-primary-a.invalid/MJ',
+            EntityByName: (name: string) => ({ ID: name, Name: name }),
+        } as unknown as IMetadataProvider;
+        const sharedActionId = 'a9000000-0000-4000-8000-000000000001';
+        const actionA = { ID: sharedActionId, Name: 'ICF: Action A', DriverClass: 'DriverA', Status: 'Active' } as unknown as MJActionEntityExtended;
+        const aiProvSpy = vi.spyOn(AIEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(providerA);
+        const aiLoadedSpy = vi.spyOn(AIEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const aiResolveSpy = vi.spyOn(AIEngine.Instance, 'ResolveEffectiveAgentProperties').mockReturnValue({
+            InjectNotes: false,
+            InjectExamples: false,
+        } as unknown as ReturnType<typeof AIEngine.Instance.ResolveEffectiveAgentProperties>);
+        const actProvSpy = vi.spyOn(ActionEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(providerA);
+        const actListSpy = vi.spyOn(ActionEngineBase.Instance, 'Actions', 'get').mockReturnValue([actionA]);
+        try {
+            const agentIdB = 'b9000000-0000-4000-8000-000000000020';
+            const derivedAgentIdB = 'b9000000-0000-4000-8000-000000000021';
+            const typeIdB = 'b9000000-0000-4000-8000-000000000030';
+            const catIdB = 'b9000000-0000-4000-8000-000000000040';
+            const stepIdB = 'b9000000-0000-4000-8000-000000000050';
+            const actionB = { ID: sharedActionId, Name: 'ICF: Action B', DriverClass: 'DriverB', Status: 'Active' } as unknown as MJActionEntityExtended;
+            const rowsB: Record<string, object[]> = {
+                'MJ: Actions': [actionB],
+                'MJ: AI Agent Types': [{ ID: typeIdB, Name: 'Flow', DriverClass: 'FlowAgentType', DefaultAgentConfiguration: JSON.stringify({ memory: { injectNotes: false } }) }],
+                'MJ: AI Agent Categories': [{ ID: catIdB, Name: 'ICF Learning', ParentID: null, DefaultConfiguration: JSON.stringify({ memory: { injectNotes: true } }) }],
+                'MJ: AI Agents': [
+                    { ID: agentIdB, Name: 'ICF Base Flow B', TypeID: typeIdB, CategoryID: catIdB, Status: 'Active', BaseAgentID: null, InjectNotes: true, InjectExamples: false },
+                    { ID: derivedAgentIdB, Name: 'ICF Derived Flow B', TypeID: null, CategoryID: null, Status: 'Active', BaseAgentID: agentIdB, InstantiationMode: 'Shared', InjectNotes: true, InjectExamples: false },
+                ],
+                'MJ: AI Agent Steps': [{ ID: stepIdB, Name: 'Step B', AgentID: agentIdB, ActionID: sharedActionId, Status: 'Active', StartingStep: true, StepType: 'Action' }],
+                'MJ: Application Settings': [{ ID: 'set-r9', Name: 'AgentLearning.CycleWorkflow', Value: 'ICF Derived Flow B', ApplicationID: null }],
+            };
+            const providerB = {
+                InstanceConnectionString: 'postgres://r9-secondary-b.invalid/MJ',
+                EntityByName: (name: string) => ({ ID: name, Name: name }),
+            } as unknown as IMetadataProvider;
+            const rvBSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                    const all = rowsB[p.EntityName] ?? [];
+                    if (p.EntityName === 'MJ: AI Agents' && p.ExtraFilter?.includes('ICF Derived Flow B')) {
+                        return { Success: true, Results: [rowsB['MJ: AI Agents'][1]] };
+                    }
+                    return { Success: true, Results: all };
+                }),
+            } as unknown as RunView);
+            try {
+                await EnsureProviderScopedAICatalog(providerB, user);
+                // H1: Provider B flow action replaces Provider A collision in GetAvailableActionsForAgent AND ResolveScopedActionEntity!
+                const ctx = CreateMockAgentRunContext({
+                    ActiveProvider: providerB,
+                    ExecuteParams: { contextUser: user } as unknown as Parameters<typeof CreateMockAgentRunContext>[0]['ExecuteParams'],
+                    Hooks: { GetEffectiveActionsForValidation: () => [actionA] },
+                });
+                expect(ctx.ActionsHelper.GetAvailableActionsForAgent(ctx, agentIdB).map((a) => a.Name)).toEqual(['ICF: Action B']);
+                const picked = ResolveScopedActionEntity(
+                    { name: 'ICF: Action A', params: {}, actionId: sharedActionId } as unknown as { name: string; params: Record<string, unknown> },
+                    [actionB],
+                    [actionA],
+                    (n, pool) => pool.find((a) => a.Name === n),
+                );
+                expect(picked?.DriverClass).toBe('DriverB');
+
+                // M1: Derived Flow agent (TypeID=null, BaseAgentID->Flow) resolves cleanly as 'Flow' on Provider B!
+                const resolvedFlow = await ResolveConfiguredWorkflow({
+                    Provider: providerB,
+                    ContextUser: user,
+                    SettingName: 'AgentLearning.CycleWorkflow',
+                    DefaultWorkflowName: 'Agent Learning: Canon Cycle Workflow',
+                    RequiredAgentTypeName: 'Flow',
+                });
+                expect(resolvedFlow.Found).toBe(true);
+                expect(resolvedFlow.Agent?.ID).toBe(derivedAgentIdB);
+
+                // M2: Memory eligibility evaluates Provider B's category/base cascade (InjectNotes=true), NOT Provider A's mocked false!
+                const derivedAgentB = rowsB['MJ: AI Agents'][1] as unknown as MJAIAgentEntityExtended;
+                expect(IsAgentMemoryEligible(derivedAgentB, { Provider: providerB, ContextUser: user })).toBe(true);
+                expect(IsAgentMemoryEligible(derivedAgentB, { Provider: providerA })).toBe(false);
+            } finally {
+                rvBSpy.mockRestore();
+            }
+        } finally {
+            aiProvSpy.mockRestore();
+            aiLoadedSpy.mockRestore();
+            aiResolveSpy.mockRestore();
+            actProvSpy.mockRestore();
+            actListSpy.mockRestore();
+        }
+
+        // 2. Opus R9-#2: Cost-capped cycle finishing window 1 (priorNoteWatermark=null, LastCycleEndedAtIso set)
+        //    seeds mwm from window 1's maxObservedUpdatedCursor on window 2 so edits to window 1 notes are NOT skipped!
+        const atHour = (h: number) => `2026-06-15T0${h}:00:00.000Z`;
+        const w1Notes = [
+            { ID: 'c9000000-0000-4000-8000-000000000001', Type: 'Preference', Status: 'Active', Note: 'ICF cheese affineur cellar humidity rule', __mj_CreatedAt: atHour(1), __mj_UpdatedAt: atHour(1), SourceConversationID: 'c1', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null },
+            { ID: 'c9000000-0000-4000-8000-000000000002', Type: 'Constraint', Status: 'Active', Note: 'ICF customs tariff code validation policy', __mj_CreatedAt: atHour(2), __mj_UpdatedAt: atHour(2), SourceConversationID: 'c2', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null },
+        ];
+        const w2Note = { ID: 'c9000000-0000-4000-8000-000000000003', Type: 'Preference', Status: 'Active', Note: 'ICF quarterly tasting panel schedule', __mj_CreatedAt: atHour(3), __mj_UpdatedAt: atHour(3), SourceConversationID: 'c3', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null };
+        const { BuildDistantNotePairs, HashDreamingSampleSignature } = await import('../learning/CanonDreamingCycleTypes');
+        const w1PairSigs = BuildDistantNotePairs(w1Notes, 4).map((s) => HashDreamingSampleSignature(s));
+        const w1Summary = FormatDreamingCheckpointTag({
+            ScopedUserTag: 'shared',
+            ContentFingerprint: ComputeDreamingSampleFingerprint(w1Notes, []),
+            CompletedSignatures: w1PairSigs,
+            NoteScanCursor: null,
+            RunScanCursor: null,
+            CompletedNoteWatermark: null, // Cost cap landed on last pair of window 1 -> wm wasn't committed yet!
+            CompletedMutationWatermark: null,
+            AllWindowCompleted: false,
+            Capped: true,
+            Partial: false,
+        });
+        const w1Cycles = [{ ID: 'cyc-r9-1', AgentSummary: w1Summary, EndedAt: atHour(4), StartedAt: atHour(3), Status: 'Complete' }];
+        const opus2Rv = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string; OrderBy?: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycles') return { Success: true, Results: w1Cycles };
+                if (p.EntityName === 'MJ: AI Agent Notes') {
+                    if (p.ExtraFilter?.includes('[__mj_UpdatedAt] > [__mj_CreatedAt]')) return { Success: true, Results: [] };
+                    if (p.OrderBy?.includes('DESC')) return { Success: true, Results: [w1Notes[1]] };
+                    if (p.ExtraFilter?.includes(w1Notes[1].ID)) return { Success: true, Results: [w2Note] };
+                    // Window 1 returns pageScanRows + 1 (= 3 rows) so notesLimitHit = true and window advances to window 2!
+                    return { Success: true, Results: [...w1Notes, w2Note] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+        try {
+            const resOpus2 = await SampleDreamingCandidatesFromDatabase({
+                AgentID: 'ag-r9-opus2',
+                MaxSamples: 4,
+                MaxScanRows: 2,
+                ScopedUserID: null,
+                ScopedCompanyID: null,
+                ContextUser: user,
+                Provider: { InstanceConnectionString: 'mem://r9-opus2', EntityByName: (n: string) => ({ ID: `ent-${n}`, Name: n }) } as unknown as IMetadataProvider,
+            });
+            // Since priorNoteWatermark was null, advancing past window 1 anchors mwm at atHour(2) (NOT null!),
+            // so edits to window 1 notes made while window 2 runs are never permanently skipped!
+            expect(resOpus2.PriorCompletedMutationWatermark?.CreatedAtIso).toBe(atHour(2));
+        } finally {
+            opus2Rv.mockRestore();
+        }
+
+        // 3. Opus R9-#3: Scope-only MJ: Record Changes edit (UserID cleared private -> shared) is treated as semantic!
+        const scopeNoteId = 'c9000000-0000-4000-8000-000000000099';
+        const scopeRv = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: [{
+                            RecordID: `ID|${scopeNoteId}`,
+                            ChangedAt: atHour(4),
+                            ChangesJSON: JSON.stringify({ UserID: { field: 'UserID', oldValue: 'u-claire', newValue: null } }),
+                        }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+        try {
+            const semRes = await FilterSemanticallyMutatedNotesWithRecordChanges({
+                Notes: [{ ID: scopeNoteId, Type: 'Preference', Status: 'Active', Note: 'Now shared org-wide', __mj_CreatedAt: atHour(1), __mj_UpdatedAt: atHour(4), SourceConversationID: 'c9', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null }],
+                PriorHashes: new Map(),
+                SinceIso: atHour(2),
+                ContextUser: user,
+                Provider: { EntityByName: (n: string) => ({ ID: n === 'MJ: AI Agent Notes' ? 'ent-notes-r9' : n, Name: n }) } as unknown as IMetadataProvider,
+            });
+            expect(semRes.map((n) => n.ID)).toEqual([scopeNoteId]);
+        } finally {
+            scopeRv.mockRestore();
+        }
+
+        // 4. Astra R9-M4: Small mutation scan (MaxScanRows = 1 and 2) with 2 covered notes and newest edited STILL yields pair!
+        const nOlder = { ID: 'd9000000-0000-4000-8000-000000000001', Type: 'Preference', Status: 'Active', Note: 'ICF comte aging cellar 12C guideline', __mj_CreatedAt: atHour(1), __mj_UpdatedAt: atHour(1), SourceConversationID: 'conv-a', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null };
+        const nNewestEdited = { ID: 'd9000000-0000-4000-8000-000000000002', Type: 'Constraint', Status: 'Active', Note: 'ICF export phytosanitary certificate updated rule', __mj_CreatedAt: atHour(2), __mj_UpdatedAt: atHour(5), SourceConversationID: 'conv-b', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null };
+        const m4PriorTag = FormatDreamingCheckpointTag({
+            ScopedUserTag: 'shared',
+            ContentFingerprint: '0'.repeat(16),
+            CompletedSignatures: [],
+            NoteScanCursor: null,
+            RunScanCursor: null,
+            CompletedNoteWatermark: { CreatedAtIso: atHour(2), ID: nNewestEdited.ID },
+            CompletedMutationWatermark: { CreatedAtIso: atHour(3), ID: nNewestEdited.ID },
+            AllWindowCompleted: true,
+            Capped: false,
+            Partial: false,
+            NoteContentHashes: MergeNoteContentHashes(undefined, [
+                nOlder,
+                { ...nNewestEdited, Note: 'Old unedited export rule' },
+            ]),
+        });
+        const claireHumanId = '39000000-0000-4000-8000-000000000001';
+        const marcHumanId = '39000000-0000-4000-8000-000000000002';
+        const r9HumanRecordChanges = [
+            { RecordID: nOlder.ID, UserID: claireHumanId },
+            { RecordID: nNewestEdited.ID, UserID: marcHumanId },
+        ];
+        const r9HumanUsers = [
+            { ID: claireHumanId, Name: 'Claire Dubois', Email: 'claire.dubois@cheese-federation.org', Type: 'User', IsActive: true },
+            { ID: marcHumanId, Name: 'Marc Moreau', Email: 'marc.moreau@cheese-federation.org', Type: 'User', IsActive: true },
+        ];
+        for (const maxScan of [1, 2]) {
+            const m4Rv = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }) => {
+                    if (p.EntityName === 'MJ: AI Agent Learning Cycles') {
+                        return { Success: true, Results: [{ ID: 'cyc-m4', AgentSummary: m4PriorTag, EndedAt: atHour(3), StartedAt: atHour(2), Status: 'Complete' }] };
+                    }
+                    if (p.EntityName === 'MJ: Record Changes') {
+                        return { Success: true, Results: r9HumanRecordChanges };
+                    }
+                    if (p.EntityName === 'MJ: Users') {
+                        return { Success: true, Results: r9HumanUsers };
+                    }
+                    if (p.EntityName === 'MJ: AI Agent Notes') {
+                        if (p.ExtraFilter?.includes('[__mj_UpdatedAt] > [__mj_CreatedAt]')) {
+                            return { Success: true, Results: [nNewestEdited].slice(0, p.MaxRows ?? 10) };
+                        }
+                        if (p.OrderBy?.includes('DESC')) {
+                            // Anchor query returns newest-first bounded by MaxRows!
+                            return { Success: true, Results: [nNewestEdited, nOlder].slice(0, p.MaxRows ?? 10) };
+                        }
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+            try {
+                const resM4 = await SampleDreamingCandidatesFromDatabase({
+                    AgentID: 'ag-r9-m4',
+                    MaxSamples: 4,
+                    MaxScanRows: maxScan,
+                    ScopedUserID: null,
+                    ScopedCompanyID: null,
+                    ContextUser: user,
+                    Provider: { InstanceConnectionString: `mem://r9-m4-${maxScan}`, EntityByName: (n: string) => ({ ID: `ent-${n}`, Name: n }) } as unknown as IMetadataProvider,
+                });
+                expect(resM4.Samples.length, `MaxScanRows=${maxScan}`).toBeGreaterThanOrEqual(1);
+            } finally {
+                m4Rv.mockRestore();
+            }
+        }
+
+        // 5. Astra R9-M3: Successful synthesizer & falsifier responses with unknown cost (Cost=null, TotalCost=null)
+        //    count toward the 3-attempt quarantine cap instead of re-executing indefinitely!
+        const origLoaded = AIEngine.Instance.Loaded;
+        const origPrompts = AIEngine.Instance.Prompts;
+        const origPromptModels = AIEngine.Instance.PromptModels;
+        const origModels = AIEngine.Instance.Models;
+        const origModelTypes = AIEngine.Instance.ModelTypes;
+        const origVendors = AIEngine.Instance.Vendors;
+        const origModelVendors = AIEngine.Instance.ModelVendors;
+        const m3SynthModelId = '10000000-0000-4000-8000-000000000011';
+        const m3FalsModelId = '10000000-0000-4000-8000-000000000022';
+        const m3VendorId = '10000000-0000-4000-8000-000000000099';
+        const m3ModelTypes = [{ ID: 'mt-llm', Name: 'LLM' }];
+        const m3Models = [
+            { ID: m3SynthModelId, AIModelTypeID: 'mt-llm', IsActive: true, Name: 'ICF Synth Model' },
+            { ID: m3FalsModelId, AIModelTypeID: 'mt-llm', IsActive: true, Name: 'ICF Falsifier Model' },
+        ];
+        const m3Vendors = [{ ID: m3VendorId, Name: 'ICF Mock Vendor' }];
+        const m3ModelVendors = [
+            { ID: 'mv-1', ModelID: m3SynthModelId, VendorID: m3VendorId, Vendor: 'ICF Mock Vendor', Type: 'Inference Provider', DriverClass: 'MockLLM', Status: 'Active', Priority: 1 },
+            { ID: 'mv-2', ModelID: m3FalsModelId, VendorID: m3VendorId, Vendor: 'ICF Mock Vendor', Type: 'Inference Provider', DriverClass: 'MockLLM', Status: 'Active', Priority: 1 },
+        ];
+        const m3Prompts = [
+            { ID: 'p-synth-m3', Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, Status: 'Active' },
+            { ID: 'p-fals-m3', Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME, Status: 'Active' },
+        ];
+        const m3PromptModels = [
+            { PromptID: 'p-synth-m3', ModelID: m3SynthModelId, VendorID: m3VendorId, Priority: 10, Status: 'Active' },
+            { PromptID: 'p-fals-m3', ModelID: m3FalsModelId, VendorID: m3VendorId, Priority: 10, Status: 'Active' },
+        ];
+        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+        const settingsSpy = vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (key: string) => {
+                if (key === CANON_CONTEXT_SETTING_KEYS.DreamingEnabled) return 'true';
+                if (key === CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD) return '1.0';
+                return undefined;
+            },
+        } as unknown as ApplicationSettingEngine);
+        Object.defineProperty(AIEngine.Instance, 'Loaded', { configurable: true, get: () => true });
+        Object.defineProperty(AIEngine.Instance, 'ModelTypes', { configurable: true, get: () => m3ModelTypes });
+        Object.defineProperty(AIEngine.Instance, 'Models', { configurable: true, get: () => m3Models });
+        Object.defineProperty(AIEngine.Instance, 'Vendors', { configurable: true, get: () => m3Vendors });
+        Object.defineProperty(AIEngine.Instance, 'ModelVendors', { configurable: true, get: () => m3ModelVendors });
+        Object.defineProperty(AIEngine.Instance, 'Prompts', { configurable: true, get: () => m3Prompts });
+        Object.defineProperty(AIEngine.Instance, 'PromptModels', { configurable: true, get: () => m3PromptModels });
+        try {
+            const dreamingSvc = new CanonDreamingCycleService();
+            for (const mode of ['synth-unknown', 'falsifier-unknown'] as const) {
+                const persistedCycles: Array<{ ID: string; AgentSummary: string; EndedAt: string; StartedAt: string; Status: string }> = [];
+                let synthExecs = 0;
+                const handleM3RunView = async (p: { EntityName: string; ExtraFilter?: string }) => {
+                    if (p.EntityName === 'MJ: AI Agent Learning Cycles') return { Success: true, Results: [...persistedCycles].reverse() };
+                    if (p.EntityName === 'MJ: Record Changes') return { Success: true, Results: r9HumanRecordChanges };
+                    if (p.EntityName === 'MJ: Users') return { Success: true, Results: r9HumanUsers };
+                    if (p.EntityName === 'MJ: AI Model Types') return { Success: true, Results: m3ModelTypes };
+                    if (p.EntityName === 'MJ: AI Models') return { Success: true, Results: m3Models };
+                    if (p.EntityName === 'MJ: AI Vendors') return { Success: true, Results: m3Vendors };
+                    if (p.EntityName === 'MJ: AI Model Vendors') return { Success: true, Results: m3ModelVendors };
+                    if (p.EntityName === 'MJ: AI Prompts') return { Success: true, Results: m3Prompts };
+                    if (p.EntityName === 'MJ: AI Prompt Models') return { Success: true, Results: m3PromptModels };
+                    if (p.EntityName === 'MJ: AI Agent Notes') {
+                        if (p.ExtraFilter?.includes('[__mj_UpdatedAt] > [__mj_CreatedAt]')) return { Success: true, Results: [] };
+                        return { Success: true, Results: [nOlder, { ...nNewestEdited, __mj_UpdatedAt: nNewestEdited.__mj_CreatedAt }] };
+                    }
+                    return { Success: true, Results: [] };
+                };
+                const rvM3 = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                    RunView: vi.fn(handleM3RunView),
+                    RunViews: vi.fn(async (reqs: Array<{ EntityName: string; ExtraFilter?: string }>) =>
+                        Promise.all(reqs.map((r) => handleM3RunView(r))),
+                    ),
+                } as unknown as RunView);
+                const m3Provider = {
+                    InstanceConnectionString: `mem://r9-m3-${mode}`,
+                    EntityByName: (n: string) => ({ ID: `ent-${n}`, Name: n }),
+                    GetEntityObject: vi.fn(async () => {
+                        const row: Record<string, unknown> = {
+                            ID: `cyc-m3-${persistedCycles.length + 1}`,
+                            AgentSummary: '',
+                            Status: 'In-Progress',
+                            EndedAt: null,
+                            StartedAt: new Date().toISOString(),
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                if (row.Status === 'Complete' || row.Status === 'Failed') {
+                                    persistedCycles.push({ ID: String(row.ID), AgentSummary: String(row.AgentSummary ?? ''), EndedAt: new Date().toISOString(), StartedAt: String(row.StartedAt), Status: String(row.Status) });
+                                }
+                                return true;
+                            },
+                        };
+                        return row;
+                    }),
+                    RunView: handleM3RunView,
+                    RunViews: async (reqs: Array<{ EntityName: string; ExtraFilter?: string }>) =>
+                        Promise.all(reqs.map((r) => handleM3RunView(r))),
+                } as unknown as IMetadataProvider;
+                const m3Factory = () =>
+                    ({
+                        PreviewModelSelection: (p: { ID: string }) =>
+                            p.ID === 'p-synth-m3'
+                                ? [{ ModelID: m3SynthModelId, VendorID: m3VendorId, DriverClass: 'MockLLM', HasCredentials: true }]
+                                : [{ ModelID: m3FalsModelId, VendorID: m3VendorId, DriverClass: 'MockLLM', HasCredentials: true }],
+                        ExecutePrompt: async (p: { prompt?: { ID?: string } }) => {
+                            if (p.prompt?.ID === 'p-synth-m3') {
+                                synthExecs++;
+                                return {
+                                    success: true,
+                                    result: {
+                                        candidates: [{
+                                            proposalType: 'Create Note',
+                                            title: 'ICF Unknown Cost Candidate',
+                                            claim: 'Tests unknown cost quarantine',
+                                            rationale: 'Corroborated',
+                                            problemKey: 'icf:unknown-cost-quarantine',
+                                            proposedPayload: { type: 'Preference', note: 'Tests unknown cost quarantine' },
+                                        }],
+                                    },
+                                    promptRun: mode === 'synth-unknown'
+                                        ? { ID: `pr-s-${synthExecs}`, ModelID: m3SynthModelId, VendorID: m3VendorId, Cost: null, TotalCost: null }
+                                        : { ID: `pr-s-${synthExecs}`, ModelID: m3SynthModelId, VendorID: m3VendorId, Cost: 0.05, TotalCost: 0.05 },
+                                };
+                            }
+                            return {
+                                success: true,
+                                result: { verdict: 'Supported', critique: 'Solid' },
+                                promptRun: { ID: `pr-f-${synthExecs}`, ModelID: m3FalsModelId, VendorID: m3VendorId, Cost: null, TotalCost: null },
+                            };
+                        },
+                        FlushPendingSaves: async () => undefined,
+                    }) as unknown as AIPromptRunner;
+                try {
+                    for (let i = 0; i < 3; i++) {
+                        const r = await dreamingSvc.RunCycle(
+                            { AgentID: 'ag-r9-m3', MaxCostUSD: 1.0, DryRun: false, PromptRunnerFactory: m3Factory },
+                            user,
+                            m3Provider,
+                        );
+                        expect(r.StoppedForUnknownCost, `${mode} attempt ${i + 1}`).toBe(true);
+                    }
+                    expect(synthExecs, mode).toBe(3);
+                    const cycle4 = await dreamingSvc.RunCycle(
+                        { AgentID: 'ag-r9-m3', MaxCostUSD: 1.0, DryRun: false, PromptRunnerFactory: m3Factory },
+                        user,
+                        m3Provider,
+                    );
+                    expect(cycle4.Executed, `${mode} quarantined on cycle 4`).toBe(false);
+                    expect(synthExecs, mode).toBe(3);
+                } finally {
+                    rvM3.mockRestore();
+                }
+            }
+        } finally {
+            sysUserSpy.mockRestore();
+            settingsSpy.mockRestore();
+            Object.defineProperty(AIEngine.Instance, 'Loaded', { configurable: true, get: () => origLoaded });
+            Object.defineProperty(AIEngine.Instance, 'Prompts', { configurable: true, get: () => origPrompts });
+            Object.defineProperty(AIEngine.Instance, 'PromptModels', { configurable: true, get: () => origPromptModels });
+            Object.defineProperty(AIEngine.Instance, 'Models', { configurable: true, get: () => origModels });
+            Object.defineProperty(AIEngine.Instance, 'ModelTypes', { configurable: true, get: () => origModelTypes });
+            Object.defineProperty(AIEngine.Instance, 'Vendors', { configurable: true, get: () => origVendors });
+            Object.defineProperty(AIEngine.Instance, 'ModelVendors', { configurable: true, get: () => origModelVendors });
+        }
     });
 });

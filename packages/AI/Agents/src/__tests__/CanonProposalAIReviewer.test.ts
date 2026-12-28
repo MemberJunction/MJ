@@ -985,6 +985,79 @@ function createOverruleCalibrationFixture(): {
                 ],
             } as unknown as AIEngine);
 
+            // Astra R9-H4: Pinned PromptModel.VendorID must match preview's VendorName (model-only intersection is rejected).
+            Object.assign(AIEngine.Instance.PromptModels[0], { VendorID: 'vendor-B' });
+            const wrongVendorPreview = {
+                PreviewModelSelection: () => [{
+                    ModelID: REVIEWER_MODEL_ID,
+                    ModelName: 'M',
+                    VendorName: 'vendor-A',
+                    DriverClass: 'DriverA',
+                    HasCredentials: true,
+                }],
+            } as unknown as AIPromptRunner;
+            await expect(
+                ResolveIndependentReviewerModelID(null, TEST_USER, { PreviewRunner: wrongVendorPreview }),
+            ).rejects.toThrow(NoCredentialedReviewerModelError);
+            Object.assign(AIEngine.Instance.PromptModels[0], { VendorID: null });
+
+            // Astra R9-H4 (secondary provider execution): refuses executing when Provider B pins Vendor Y while global AIEngine exposes Vendor X.
+            const origGlobalMVs = (AIEngine.Instance as unknown as Record<string, unknown>).ModelVendors;
+            const origGlobalProv = (AIEngine.Instance as unknown as Record<string, unknown>).ProviderToUse;
+            const secProviderB = {
+                InstanceConnectionString: 'postgres://secondary-vendor-b.invalid/mj',
+                EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            } as unknown as IMetadataProvider;
+            const rvB = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: { EntityName: string }) => {
+                    if (p.EntityName === 'MJ: AI Prompts') return { Success: true, Results: [{ ID: 'prompt-b', Name: CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME, Status: 'Active' }] };
+                    if (p.EntityName === 'MJ: AI Models') return { Success: true, Results: [{ ID: REVIEWER_MODEL_ID, Name: 'Reviewer Model', Status: 'Active', IsActive: true }] };
+                    if (p.EntityName === 'MJ: AI Configurations') return { Success: true, Results: [{ ID: 'cfg-b', Name: CANON_PROPOSAL_REVIEWER_CONFIG_NAME }] };
+                    if (p.EntityName === 'MJ: AI Prompt Models') {
+                        return { Success: true, Results: [{ PromptID: 'prompt-b', ConfigurationID: 'cfg-b', ModelID: REVIEWER_MODEL_ID, VendorID: 'vendor-Y', Priority: 10, Status: 'Active' }] };
+                    }
+                    if (p.EntityName === 'MJ: AI Model Vendors') {
+                        return { Success: true, Results: [{ ModelID: REVIEWER_MODEL_ID, VendorID: 'vendor-Y', Vendor: 'Vendor Y', Type: 'Inference Provider', DriverClass: 'DriverY', Status: 'Active' }] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+            Object.assign(AIEngine.Instance, {
+                ProviderToUse: { InstanceConnectionString: 'mssql://primary-vendor-a.invalid/mj' },
+                ModelVendors: [{ ModelID: REVIEWER_MODEL_ID, VendorID: 'vendor-X', Vendor: 'Vendor X', DriverClass: 'DriverX', Status: 'Active' }],
+            });
+            try {
+                const { EnsureProviderScopedAICatalog } = await import('../learning/CanonLearningPromptUtils');
+                await EnsureProviderScopedAICatalog(secProviderB, TEST_USER);
+                const execSpyB = vi.fn();
+                const managedSec = new ManagedPromptCanonAIReviewerModel({
+                    RunnerFactory: () => ({ ExecutePrompt: execSpyB }) as unknown as AIPromptRunner,
+                });
+                await expect(
+                    managedSec.Review({
+                        ProposalID: 'prop-sec-vendor',
+                        ProposalType: 'Create Canon Concept',
+                        Title: 'ICF Sec Vendor',
+                        Claim: 'Must not route via Vendor X',
+                        TargetSummary: 'Concept',
+                        ProposedPayload: '{}',
+                        ImpactLevel: 'Low',
+                        ConfidenceScore: 0.8,
+                        EvidenceLinks: [],
+                        Dependents: [],
+                        ReviewerModelID: REVIEWER_MODEL_ID,
+                        OverruleFewShotExamples: [],
+                        ContextUser: TEST_USER,
+                        Provider: secProviderB,
+                    }),
+                ).rejects.toThrow(/vendor binding cannot be guaranteed/i);
+                expect(execSpyB).not.toHaveBeenCalled();
+            } finally {
+                rvB.mockRestore();
+                (AIEngine.Instance as unknown as Record<string, unknown>).ModelVendors = origGlobalMVs;
+                (AIEngine.Instance as unknown as Record<string, unknown>).ProviderToUse = origGlobalProv;
+            }
+
             // 1. Opus H1: Cost is populated ONLY inside FlushPendingSaves() -> ManagedPromptCanonAIReviewerModel reads it!
             const promptRunMutable: { ID: string; ModelID: string; Cost: number | null; TotalCost: number | null } = {
                 ID: 'pr-flush-1',

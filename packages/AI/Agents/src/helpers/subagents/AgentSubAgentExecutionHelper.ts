@@ -21,6 +21,8 @@ import {
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { FindActivePresetInCatalog } from '../../learning/CanonProviderMemoryLoader';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../../learning/CanonProviderCatalogCache';
 import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
@@ -92,9 +94,12 @@ export class AgentSubAgentExecutionHelper {
         let messages: ChatMessage[] = [];
 
         // A row's MessageMode / MaxMessages apply to every dispatch of the pair, child-style included.
-        const relationship = FindActiveAgentRelationship(params.agent.ID, subAgent.ID);
+        // Astra R13-H5: Resolve relationship and effective sub-agent properties strictly from executing provider's catalog.
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const relationship = FindActiveAgentRelationship(params.agent.ID, subAgent.ID, catalog);
 
-        const effectiveSubProps = SafeResolveEffectiveAgentProperties(subAgent);
+        const effectiveSubProps = SafeResolveEffectiveAgentProperties(subAgent, false, effectiveProvider, params.contextUser);
         const messageMode = relationship?.MessageMode || effectiveSubProps?.MessageMode || subAgent.MessageMode || 'None';
         const maxMessages = relationship?.MaxMessages ?? effectiveSubProps?.MaxMessages ?? subAgent.MaxMessages ?? null;
 
@@ -397,8 +402,12 @@ export class AgentSubAgentExecutionHelper {
         subAgentRequest: AgentSubAgentRequest,
         subAgent: MJAIAgentEntityExtended
     ): { configurationId: string | undefined; presetName?: string; presetId?: string } {
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+        const catalogEngine = isSecondary ? GetProviderScopedAIEngine(effectiveProvider, params.contextUser) : AIEngine.Instance;
+
         if (subAgentRequest.presetName != null && subAgentRequest.presetName.trim() !== '') {
-            const preset = AIEngine.Instance.FindActiveAgentConfigurationPreset(subAgent.ID, subAgentRequest.presetName);
+            const preset = FindActivePresetInCatalog(catalogEngine, subAgent.ID, subAgentRequest.presetName);
             if (preset) {
                 return {
                     configurationId: preset.AIConfigurationID ?? undefined,
@@ -415,16 +424,15 @@ export class AgentSubAgentExecutionHelper {
 
         const isDirectChild = subAgent.ParentID != null && UUIDsEqual(subAgent.ParentID, params.agent.ID);
         if (!isDirectChild) {
-            const relationship = AIEngine.Instance.AgentRelationships.find(
+            const relationship = (catalogEngine.AgentRelationships ?? []).find(
                 (r) =>
                     UUIDsEqual(r.AgentID, params.agent.ID) &&
                     UUIDsEqual(r.SubAgentID, subAgent.ID) &&
                     r.Status === 'Active'
             );
             if (relationship?.ConfigurationPresetID) {
-                const preset = AIEngine.Instance.AgentConfigurations.find((p) =>
-                    UUIDsEqual(p.ID, relationship.ConfigurationPresetID)
-                );
+                const presets = catalogEngine.GetAgentConfigurationPresets?.(subAgent.ID, false) ?? [];
+                const preset = presets.find((p) => UUIDsEqual(p.ID, relationship.ConfigurationPresetID));
                 if (preset && preset.Status === 'Active' && UUIDsEqual(preset.AgentID, subAgent.ID)) {
                     return {
                         configurationId: preset.AIConfigurationID ?? undefined,
@@ -494,9 +502,11 @@ export class AgentSubAgentExecutionHelper {
             downstreamPaths
         );
 
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
         let scopedPayload: unknown = downstreamPayload;
         const effectivePayloadScope =
-            SafeResolveEffectiveAgentProperties(subAgentEntity)?.PayloadScope ?? subAgentEntity.PayloadScope;
+            ResolveProviderScopedEffectiveAgentProperties(subAgentEntity, effectiveProvider, params.contextUser)?.PayloadScope ??
+            subAgentEntity.PayloadScope;
         if (effectivePayloadScope) {
             scopedPayload = ctx.PayloadManager.applyPayloadScope(
                 downstreamPayload,
@@ -563,9 +573,12 @@ export class AgentSubAgentExecutionHelper {
             parentAgentHierarchy: ctx.AgentHierarchy,
         };
 
-        const subAgentEntity =
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const candidateSubAgent =
             resolvedSubAgentEntity ??
-            AIEngine.Instance.Agents.find(
+            (catalog.Agents ?? []).find(
                 (a) =>
                     a.Name === subAgentRequest.name &&
                     UUIDsEqual(a.ParentID, params.agent.ID) &&
@@ -574,6 +587,12 @@ export class AgentSubAgentExecutionHelper {
             ctx.Hooks.GetEffectiveSubAgentsForValidation(params.agent.ID).find(
                 (a) => a.Name.trim().toLowerCase() === subAgentRequest.name?.trim().toLowerCase()
             );
+        // Astra R14-H2: On secondary providers, verify the selected sub-agent ID exists and is Active
+        // in the executing provider's catalog immediately before execution.
+        const subAgentEntity =
+            candidateSubAgent && isSecondary
+                ? (catalog.Agents ?? []).find((a) => UUIDsEqual(a.ID, candidateSubAgent.ID))
+                : candidateSubAgent;
         if (!subAgentEntity) {
             throw new Error(`Sub-agent '${subAgentRequest.name}' not found`);
         }
@@ -631,7 +650,8 @@ export class AgentSubAgentExecutionHelper {
             if (subAgentResult.success) {
                 let resultPayloadForMerge = subAgentResult.payload;
                 const effectiveReverseScope =
-                    SafeResolveEffectiveAgentProperties(subAgentEntity)?.PayloadScope ?? subAgentEntity.PayloadScope;
+                    ResolveProviderScopedEffectiveAgentProperties(subAgentEntity, effectiveProvider, params.contextUser)?.PayloadScope ??
+                    subAgentEntity.PayloadScope;
                 if (effectiveReverseScope) {
                     resultPayloadForMerge = ctx.PayloadManager.reversePayloadScope(
                         subAgentResult.payload,

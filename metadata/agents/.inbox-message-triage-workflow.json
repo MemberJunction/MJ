@@ -208,21 +208,9 @@
                 "fields": {
                   "OriginStepID": "@parent:ID",
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
-                  "Condition": "payload.AIClassified === true || payload.AISkipped === true",
-                  "Priority": 200,
-                  "Description": "Persist Smart General LLM classification alongside hard policy locks and provenance."
-                },
-                "primaryKey": {
-                  "ID": "D3D3F445-0FB1-48BF-9212-F4D87A969881"
-                }
-              },
-              {
-                "fields": {
-                  "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
-                  "Condition": "payload.RulesEvaluated === true",
+                  "Condition": "payload.AIClassified === true || payload.AISkipped === true || payload.RulesEvaluated === true",
                   "Priority": 100,
-                  "Description": "Recovery path: even if Tier 3 General LLM times out or fails in a custom override, still proceed to Apply Outcomes and Sync so hard policy rules and any Tier 2 Fast Decision baseline persist."
+                  "Description": "Proceed to Apply Outcomes and Sync to persist Smart General LLM classification or fall back to hard policy rules and any Tier 2 Fast Decision baseline."
                 },
                 "primaryKey": {
                   "ID": "1825632C-049D-4C87-99A4-77253A5C49A1"

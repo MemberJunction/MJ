@@ -23,6 +23,7 @@ import {
     ClassifyReviewBriefBlindSample,
     CountStoredProvisionalExtensionsBatch,
     DEFAULT_MAX_PROVISIONAL_EXTENSIONS,
+    EvaluateAuthorizationChecks,
     FormatDecisionClassKey,
     FormatProvisionalExtensionCapError,
     GraphEngine,
@@ -46,6 +47,7 @@ import {
     NormalizeUUID,
     UUIDMap,
     UUIDSet,
+    UUIDsEqual,
 } from '@memberjunction/global';
 import { ClusteringEngine } from '../ClusteringEngine';
 import { InMemoryVectorSource } from '../adapters/InMemoryVectorSource';
@@ -202,6 +204,7 @@ type OpenLinkedProposalRow = Pick<
     | 'ID'
     | 'UserID'
     | 'ApprovalRequestID'
+    | 'PrimaryScopeEntityID'
     | 'PrimaryScopeRecordID'
     | 'Title'
     | 'Claim'
@@ -209,6 +212,7 @@ type OpenLinkedProposalRow = Pick<
     | 'ProposalType'
     | 'AppliedGraphConceptID'
     | 'AppliedGraphEdgeID'
+    | 'AppliedNoteID'
     | 'ProposedPayload'
     | 'ImpactLevel'
     | 'ConfidenceScore'
@@ -388,8 +392,8 @@ async function loadFilteredAwaitingProposals(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
             Fields: [
-                'ID', 'UserID', 'ApprovalRequestID', 'PrimaryScopeRecordID', 'Title', 'Claim', 'Rationale',
-                'ProposalType', 'AppliedGraphConceptID', 'AppliedGraphEdgeID', 'ProposedPayload', 'ImpactLevel',
+                'ID', 'UserID', 'ApprovalRequestID', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'Title', 'Claim', 'Rationale',
+                'ProposalType', 'AppliedGraphConceptID', 'AppliedGraphEdgeID', 'AppliedNoteID', 'ProposedPayload', 'ImpactLevel',
                 'ConfidenceScore', 'PromotionRoute', 'ReviewByDate', 'ReviewBrief',
                 'AIReviewerDecision', 'AIReviewerRationale', 'AIReviewerConfidence',
                 'AIReviewerModelID', 'AIReviewState', 'AIReviewAttemptCount', 'AIReviewLastError',
@@ -443,7 +447,19 @@ async function assembleReadableQueueItems(
     const rv = RunView.FromMetadataProvider(provider);
     const matchedProposals = proposals.filter((p) => p.ApprovalRequestID && openReqById.Has(p.ApprovalRequestID));
     const conceptIds = matchedProposals.map((p) => p.AppliedGraphConceptID).filter((id): id is string => Boolean(id));
-    const graphIds = [...new UUIDSet(matchedProposals.map((p) => p.PrimaryScopeRecordID).filter((id): id is string => Boolean(id)))];
+    const graphsEntityId = provider.EntityByName?.(GRAPH_ENTITY_NAME)?.ID ?? null;
+    const resolveProposalGraphId = (prop: OpenLinkedProposalRow): string | null => {
+        const rawRecordId = prop.PrimaryScopeRecordID?.trim() || null;
+        if (!rawRecordId) return null;
+        const scopeEntityId = prop.PrimaryScopeEntityID?.trim() || null;
+        // Astra R15-M9 / Opus R15-M13: Only treat PrimaryScopeRecordID as a GraphID when PrimaryScopeEntityID
+        // names 'MJ: Graphs' (or is omitted on legacy graph concept/edge rows without AppliedNoteID).
+        if (scopeEntityId) {
+            return graphsEntityId && UUIDsEqual(scopeEntityId, graphsEntityId) ? rawRecordId : null;
+        }
+        return prop.AppliedNoteID && !prop.AppliedGraphConceptID && !prop.AppliedGraphEdgeID ? null : rawRecordId;
+    };
+    const graphIds = [...new UUIDSet(matchedProposals.map(resolveProposalGraphId).filter((id): id is string => Boolean(id)))];
 
     const ratifyProposals = matchedProposals.filter(
         (p) => p.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
@@ -457,6 +473,7 @@ async function assembleReadableQueueItems(
                   ratifyProposals.map((p) => ({
                       AppliedGraphConceptID: p.AppliedGraphConceptID,
                       AppliedGraphEdgeID: p.AppliedGraphEdgeID,
+                      AppliedNoteID: p.AppliedNoteID,
                       ExcludeProposalID: p.ID,
                   })),
                   viewerUser,
@@ -468,13 +485,15 @@ async function assembleReadableQueueItems(
     const readableCache = new UUIDMap<boolean>();
     const approvableCache = new UUIDMap<boolean>();
     const isOwner = (viewerUser.Type ?? '').toLowerCase() === 'owner';
+    const [globalGraphApproveCheck] = EvaluateAuthorizationChecks(['Graph: Approve Edges'], viewerUser, provider.Authorizations ?? []);
+    const isGlobalGraphApprover = isOwner || Boolean(globalGraphApproveCheck && !globalGraphApproveCheck.Unknown && globalGraphApproveCheck.Allowed);
     const items: CanonReviewQueueItem[] = [];
 
     for (const prop of matchedProposals) {
         const req = openReqById.Get(prop.ApprovalRequestID!);
         if (!req) continue;
-        const graphId = prop.PrimaryScopeRecordID?.trim() || null;
-        let canApprove = isOwner;
+        const graphId = resolveProposalGraphId(prop);
+        let canApprove = isGlobalGraphApprover;
         if (graphId) {
             let canRead = readableCache.Get(graphId);
             if (canRead === undefined) {
@@ -497,7 +516,7 @@ async function assembleReadableQueueItems(
         const blindKind = ClassifyReviewBriefBlindSample(prop.ReviewBrief);
         const isBlind = blindKind === 'blind' || blindKind === 'invalid';
         const isRatify = prop.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
-        const targetKey = isRatify ? BuildProvisionalTargetKey(prop.AppliedGraphConceptID, prop.AppliedGraphEdgeID) : null;
+        const targetKey = isRatify ? BuildProvisionalTargetKey(prop.AppliedGraphConceptID, prop.AppliedGraphEdgeID, prop.AppliedNoteID) : null;
         const extCap = isRatify ? (maxProvisionalExtensions ?? DEFAULT_MAX_PROVISIONAL_EXTENSIONS) : null;
         const extUsed = isRatify ? (targetKey ? (extensionCountsByTarget.get(targetKey) ?? 0) : 0) : null;
         const extRemaining = isRatify && extCap !== null && extUsed !== null ? Math.max(0, extCap - extUsed) : null;

@@ -593,6 +593,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ProposalsAwaitingApproval",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of generated proposals created directly in Awaiting Approval status (excluding Draft rows).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "927CC779-0E6D-424B-87AC-F3B8C0CA4DA3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ProposalsFilteredOut",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -709,6 +723,17 @@
           },
           "primaryKey": {
             "ID": "CB37B062-EAAE-4924-B038-0CBB62CA3460"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INFRASTRUCTURE_ERROR",
+            "IsSuccess": false,
+            "Description": "Dreaming lease or storage infrastructure failed before completing the cycle."
+          },
+          "primaryKey": {
+            "ID": "A5241E05-0EF9-4EF9-BBE1-ED2F485A356D"
           }
         },
         {
@@ -933,6 +958,20 @@
           },
           "primaryKey": {
             "ID": "861DA919-0A66-4443-828A-4747777E9C89"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional USD budget ceiling for this stage (clamped to the host canon.learning.maxDreamCycleCostUSD cap minus any prior workflow spend).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DB8AF765-C522-42B1-AFD4-57CE72B5D683"
           }
         },
         {
@@ -1325,6 +1364,28 @@
           },
           "primaryKey": {
             "ID": "20DD1832-BD60-4242-BA47-292D1541B30A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "COST_CAP_REACHED",
+            "IsSuccess": true,
+            "Description": "Proposal verification and review stage halted cleanly upon reaching the USD budget ceiling."
+          },
+          "primaryKey": {
+            "ID": "610B96B4-AAFF-4A47-8116-6F66F829DAF2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNKNOWN_COST_STOP",
+            "IsSuccess": false,
+            "Description": "Proposal verification and review stage halted fail-closed (A2) because a paid model call did not report deterministic USD cost."
+          },
+          "primaryKey": {
+            "ID": "2F5D6467-98CB-4D7E-ACEB-9F5251356150"
           }
         },
         {
@@ -1884,6 +1945,20 @@
           },
           "primaryKey": {
             "ID": "3AE2B9D8-E7FB-4003-BE1E-AB59C8E78030"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsAwaitingApproval",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Actionable proposals generated in Awaiting Approval status by Step 1.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "67B96AF0-FB85-4BE9-ABA7-E57364B5CE6F"
           }
         },
         {
@@ -2596,6 +2671,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ProposalsAwaitingApproval",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Actionable proposals generated in Awaiting Approval status during dreaming.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAB7F21F-497A-4022-A04D-656EE3880C7E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ReviewedCount",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -2647,6 +2736,34 @@
           },
           "primaryKey": {
             "ID": "13050BD5-6EC4-4CAD-B774-0595232C82AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NonGraphScopeCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Unreviewed proposals outside graph scope.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB3574FE-881F-4510-BE0B-87DA1A5862B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIReviewBacklogCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposals remaining in the AI review queue.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D8BF8A1A-B707-477E-BB47-DB3DE37E8759"
           }
         },
         {
@@ -3562,6 +3679,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "SKIPPED",
+            "IsSuccess": true,
+            "Description": "Scheduled Agent Learning Cycle skipped cleanly because an overlapping scheduled cycle for the same scope is already running."
+          },
+          "primaryKey": {
+            "ID": "F1976A39-D830-4930-8FD4-DACA76064620"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "DISABLED",
             "IsSuccess": true,
             "Description": "Agent Learning Cycle workflow is explicitly disabled by AgentLearning.CycleWorkflow."
@@ -3579,6 +3707,17 @@
           },
           "primaryKey": {
             "ID": "E02C10A6-04B1-48FE-A6E8-F075B6CB2948"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INFRASTRUCTURE_ERROR",
+            "IsSuccess": false,
+            "Description": "Workflow encountered an infrastructure failure in storage or lease coordination."
+          },
+          "primaryKey": {
+            "ID": "91BE88D8-FBDB-4805-A587-2BCDA51F74C2"
           }
         },
         {

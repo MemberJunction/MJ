@@ -57,7 +57,7 @@ export interface CanonLearningCycleWorkflowScopeFrame {
     readonly WorkflowAgentID: string;
     readonly TriggerSource: CanonLearningCycleTriggerSource;
     readonly Flags: NormalizedCanonLearningCycleFlags;
-    /** Immutable caller/host USD cap initialized BEFORE entering the Flow (undefined only for uncapped on-demand runs). */
+    /** Immutable caller/host USD cap initialized BEFORE entering the Flow (always bounded by host cap on paid runs). */
     readonly CallerBudgetCapUSD?: number;
     /** Immutable caller-supplied mutation/scope targets preventing custom Flows from retargeting resets or scopes. */
     readonly AuthorizedTargets: CanonLearningCycleAuthorizedTargets;

@@ -13,9 +13,11 @@ import crypto from 'node:crypto';
 import {
     LogError,
     LogStatus,
+    RunView,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '../AgentRunner';
 import type { FlowAgentExecuteParams } from '../agent-types/flow-agent-type';
@@ -50,6 +52,123 @@ export const AGENT_LEARNING_CYCLE_WORKFLOW_SETTING_NAME = 'AgentLearning.CycleWo
 /** Canonical shipped Flow workflow agent name used when `AgentLearning.CycleWorkflow` is unset or blank. */
 export const DEFAULT_AGENT_LEARNING_CYCLE_WORKFLOW_NAME = 'Agent Learning: Canon Cycle Workflow';
 
+const KNOWLEDGE_HUB_APPLICATION_NAME = 'Knowledge Hub';
+const SCHEDULED_CYCLE_SAFETY_DEADLINE_MS = 55 * 60_000; // Bounds daily scheduled runs to 55 minutes so runs do not pile up (Opus R4-L18 / R5-L7)
+
+const activeScheduledCyclesByScopeKey = new Set<string>();
+const scheduledProviderIds = new WeakMap<IMetadataProvider, number>();
+let nextScheduledProviderId = 1;
+
+function resolveScheduledCycleScopeKey(input: CanonLearningCycleWorkflowRunInput): string {
+    const provider = input.Provider;
+    const connStr = (provider as { InstanceConnectionString?: string | null }).InstanceConnectionString?.trim();
+    let dbKey: string;
+    if (connStr && connStr.length > 0) {
+        dbKey = `conn:${connStr}`;
+    } else {
+        let id = scheduledProviderIds.get(provider);
+        if (!id) {
+            id = nextScheduledProviderId++;
+            scheduledProviderIds.set(provider, id);
+        }
+        dbKey = `prov:${id}`;
+    }
+    // Opus R5-M9: Scope overlap lock by (DB, Agent, Company, Graph) so independent per-agent
+    // or per-graph scheduled jobs never skip each other!
+    const agentScope = (input.AgentID?.trim() || input.AgentName?.trim() || '*').toLowerCase();
+    const companyScope = (input.CompanyID?.trim() || '*').toLowerCase();
+    const graphScope = (input.GraphName?.trim() || '*').toLowerCase();
+    return `${dbKey}::agent:${agentScope}::company:${companyScope}::graph:${graphScope}`;
+}
+
+/**
+ * Checks durable `MJ: AI Agent Runs` for an active `Running` scheduled execution of the same
+ * workflow agent within the 55-minute safety window so separate worker processes also skip
+ * overlapping unscoped scheduled cycles cleanly (Astra R5-M2).
+ */
+async function hasActiveExternalScheduledWorkflowRun(
+    workflowAgentId: string,
+    input: CanonLearningCycleWorkflowRunInput,
+): Promise<boolean> {
+    if (!input.Provider.EntityByName?.('MJ: AI Agent Runs')) {
+        return false;
+    }
+    // Only apply DB-wide agent run overlap check when unscoped (both AgentID/AgentName and GraphName omitted)
+    // so distinct per-agent or per-graph scheduled jobs can execute concurrently across workers.
+    if (input.AgentID?.trim() || input.AgentName?.trim() || input.GraphName?.trim()) {
+        return false;
+    }
+    try {
+        const cutoffMs = Date.now() - SCHEDULED_CYCLE_SAFETY_DEADLINE_MS;
+        const cutoffIso = new Date(cutoffMs).toISOString();
+        const targetCompanyId = input.CompanyID?.trim() || null;
+        // Opus R12-M8: Partition cross-worker overlap check by CompanyID AND count only Scheduled runs.
+        const companyClause = targetCompanyId
+            ? ` AND [CompanyID] = '${EscapeSQLString(targetCompanyId)}'`
+            : ' AND [CompanyID] IS NULL';
+        const res = await RunView.FromMetadataProvider(input.Provider).RunView<{
+            ID: string;
+            CompanyID?: string | null;
+            StartingPayload?: string | null;
+            Status?: string | null;
+            StartedAt?: Date | string | null;
+        }>(
+            {
+                EntityName: 'MJ: AI Agent Runs',
+                Fields: ['ID', 'CompanyID', 'StartingPayload', 'Status', 'StartedAt'],
+                ExtraFilter:
+                    `[AgentID] = '${EscapeSQLString(workflowAgentId)}' AND [Status] = 'Running'` +
+                    ` AND [StartedAt] >= '${EscapeSQLString(cutoffIso)}'${companyClause}`,
+                IgnoreMaxRows: true,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            input.User,
+        );
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+            return false;
+        }
+        return res.Results.some((row) => {
+            if (row.Status && row.Status !== 'Running') return false;
+            if (row.StartedAt != null) {
+                const ms = new Date(row.StartedAt).getTime();
+                if (Number.isFinite(ms) && ms < cutoffMs) return false;
+            }
+            const rowCompany = row.CompanyID?.trim() || null;
+            if (targetCompanyId) {
+                if (!rowCompany || !UUIDsEqual(rowCompany, targetCompanyId)) return false;
+            } else if (rowCompany) {
+                return false;
+            }
+            // Astra R13-L3: Require affirmative TriggerSource === 'Scheduled' evidence so an
+            // unmarked or manual run never suppresses scheduled learning work.
+            if (typeof row.StartingPayload === 'string' && row.StartingPayload.trim().length > 0) {
+                try {
+                    const parsed = JSON.parse(row.StartingPayload) as { TriggerSource?: unknown };
+                    if (typeof parsed.TriggerSource === 'string' && parsed.TriggerSource.trim().length > 0) {
+                        return parsed.TriggerSource.trim().toLowerCase() === 'scheduled';
+                    }
+                    return false;
+                } catch {
+                    return /"TriggerSource"\s*:\s*"Scheduled"/i.test(row.StartingPayload);
+                }
+            }
+            return false;
+        });
+    } catch {
+        return false;
+    }
+}
+
+function resolveKnowledgeHubApplicationId(provider: IMetadataProvider): string | null {
+    const apps = (provider as { Applications?: readonly { readonly ID?: string; readonly Name?: string }[] }).Applications;
+    if (!Array.isArray(apps)) {
+        return null;
+    }
+    const match = apps.find((a) => (a.Name ?? '').trim().toLowerCase() === KNOWLEDGE_HUB_APPLICATION_NAME.toLowerCase());
+    return match?.ID?.trim() || null;
+}
+
 /** Optional overrides accepted by {@link ResolveAgentLearningCycleWorkflow}. */
 export interface ResolveAgentLearningCycleWorkflowOptions {
     readonly ApplicationID?: string | null;
@@ -67,11 +186,14 @@ export async function ResolveAgentLearningCycleWorkflow(
     contextUser: UserInfo,
     options?: ResolveAgentLearningCycleWorkflowOptions,
 ): Promise<ResolveConfiguredWorkflowResult> {
+    // Opus R4-M10: Auto-resolve the Knowledge Hub ApplicationID when callers omit it so app-scoped
+    // AgentLearning.CycleWorkflow settings (including 'disabled') take effect in production.
+    const resolvedApplicationId = options?.ApplicationID?.trim() || resolveKnowledgeHubApplicationId(provider);
     return ResolveConfiguredWorkflow({
         Provider: provider,
         ContextUser: contextUser,
         SettingName: AGENT_LEARNING_CYCLE_WORKFLOW_SETTING_NAME,
-        ApplicationID: options?.ApplicationID ?? null,
+        ApplicationID: resolvedApplicationId,
         DefaultWorkflowName: DEFAULT_AGENT_LEARNING_CYCLE_WORKFLOW_NAME,
         AllowExplicitDisable: true,
         ExplicitSettingValue: options?.ExplicitSettingValue,
@@ -252,10 +374,70 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ExecutedViaWorkflow: false,
                 ErrorCode: 'CANCELLED',
                 ErrorMessage: 'Agent Learning Cycle workflow cancelled by AbortSignal before starting.',
+                CumulativeSpentUSD: 0,
+                StoppedForUnknownCost: false,
                 Errors: ['Agent Learning Cycle workflow cancelled by AbortSignal before starting.'],
             };
         }
 
+        // Opus R4-L18, R5-M9, R5-L7 / Astra R5-M2: Prevent daily scheduled cycles from overlapping on
+        // the same (DB, Agent, Company, Graph) scope and bound scheduled executions to 55 minutes.
+        const isScheduled = input.TriggerSource === 'Scheduled';
+        const scheduledScopeKey = isScheduled ? resolveScheduledCycleScopeKey(input) : null;
+        if (scheduledScopeKey) {
+            if (activeScheduledCyclesByScopeKey.has(scheduledScopeKey)) {
+                LogStatus('CanonLearningCycleWorkflowRunner: skipping overlapping Scheduled cycle for matching scope while a prior scheduled cycle is still active ($0 no-op).');
+                return {
+                    Success: true,
+                    ExecutedViaWorkflow: false,
+                    SkippedForOverlap: true,
+                    CumulativeSpentUSD: 0,
+                    StoppedForUnknownCost: false,
+                    Errors: [],
+                };
+            }
+            activeScheduledCyclesByScopeKey.add(scheduledScopeKey);
+        }
+
+        const deadlineController = isScheduled ? new AbortController() : null;
+        let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+        let forwardAbortListener: (() => void) | null = null;
+        let effectiveInput = input;
+        if (deadlineController) {
+            if (input.AbortSignal) {
+                forwardAbortListener = () => deadlineController.abort();
+                input.AbortSignal.addEventListener('abort', forwardAbortListener, { once: true });
+            }
+            deadlineTimer = setTimeout(() => {
+                LogError(
+                    `CanonLearningCycleWorkflowRunner: Scheduled cycle reached ${SCHEDULED_CYCLE_SAFETY_DEADLINE_MS / 60_000}-minute safety deadline; cancelling cooperatively.`,
+                );
+                deadlineController.abort();
+            }, SCHEDULED_CYCLE_SAFETY_DEADLINE_MS);
+            if (typeof (deadlineTimer as { unref?: () => void }).unref === 'function') {
+                (deadlineTimer as { unref: () => void }).unref();
+            }
+            effectiveInput = { ...input, AbortSignal: deadlineController.signal };
+        }
+
+        try {
+            return await this.executeResolvedWorkflow(effectiveInput);
+        } finally {
+            if (deadlineTimer !== null) {
+                clearTimeout(deadlineTimer);
+            }
+            if (forwardAbortListener && input.AbortSignal) {
+                input.AbortSignal.removeEventListener('abort', forwardAbortListener);
+            }
+            if (scheduledScopeKey) {
+                activeScheduledCyclesByScopeKey.delete(scheduledScopeKey);
+            }
+        }
+    }
+
+    private async executeResolvedWorkflow(
+        input: CanonLearningCycleWorkflowRunInput,
+    ): Promise<CanonLearningCycleWorkflowRunResult> {
         const resolution = await ResolveAgentLearningCycleWorkflow(input.Provider, input.User, {
             ApplicationID: input.ApplicationID,
         });
@@ -269,6 +451,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 IsMisconfigured: true,
                 ErrorCode: resolution.ErrorCode,
                 ErrorMessage: msg,
+                CumulativeSpentUSD: 0,
+                StoppedForUnknownCost: false,
                 Errors: [msg],
             };
         }
@@ -279,11 +463,29 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ExecutedViaWorkflow: false,
                 DisabledBySetting: true,
                 ErrorCode: resolution.ErrorCode,
+                CumulativeSpentUSD: 0,
+                StoppedForUnknownCost: false,
                 Errors: [],
             };
         }
 
         if (resolution.Found && resolution.Agent) {
+            if (input.TriggerSource === 'Scheduled' && (await hasActiveExternalScheduledWorkflowRun(resolution.Agent.ID, input))) {
+                LogStatus(
+                    `CanonLearningCycleWorkflowRunner: skipping overlapping cross-worker Scheduled cycle for workflow '${resolution.Agent.Name}' ($0 no-op).`,
+                );
+                return {
+                    Success: true,
+                    ExecutedViaWorkflow: false,
+                    SkippedForOverlap: true,
+                    WorkflowAgentID: resolution.Agent.ID,
+                    WorkflowAgentName: resolution.Agent.Name,
+                    ResolutionSource: resolution.Source,
+                    CumulativeSpentUSD: 0,
+                    StoppedForUnknownCost: false,
+                    Errors: [],
+                };
+            }
             return this.executeViaAgentRunner(input, resolution.Agent, resolution.Source);
         }
 
@@ -295,6 +497,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ExecutedViaWorkflow: false,
                 ErrorCode: resolution.ErrorCode,
                 ErrorMessage: msg,
+                CumulativeSpentUSD: 0,
+                StoppedForUnknownCost: false,
                 Errors: [msg],
             };
         }
@@ -307,6 +511,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ExecutedViaWorkflow: false,
                 ErrorCode: resolution.ErrorCode ?? 'CANONICAL_WORKFLOW_NOT_FOUND',
                 ErrorMessage: msg,
+                CumulativeSpentUSD: 0,
+                StoppedForUnknownCost: false,
                 Errors: [msg],
             };
         }
@@ -360,6 +566,7 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                     agent,
                     contextUser: input.User,
                     provider: input.Provider,
+                    ...(input.CompanyID?.trim() ? { companyId: input.CompanyID.trim() } : {}),
                     conversationMessages: [
                         {
                             role: 'user',
@@ -447,6 +654,20 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
             state.Step2ErrorCode === 'CANCELLED' ||
             state.Step3ErrorCode === 'CANCELLED'
         ) {
+            // Opus R12-L4: If a paid stage was still in flight when cancellation returned (e.g.
+            // ActionEngine.RunAction aborted ahead of the stage's catch block), yield briefly to
+            // let synchronous/microtask spend recording settle, and if still active, mark unknown cost.
+            if ((state.ActivePaidStageCount ?? 0) > 0) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 25)); // brief grace window for in-flight stage catch handler to record spend before falling back to unknown cost
+            }
+            const hasUnsettledPaidStage =
+                (state.ActivePaidStageCount ?? 0) > 0 ||
+                allSteps.some(
+                    (s) =>
+                        s.StepType === 'Actions' &&
+                        (s.Status === 'Running' || !s.CompletedAt) &&
+                        /dreaming|verify|review/i.test(s.StepName ?? ''),
+                );
             const cancelMsg = 'Agent Learning Cycle workflow cancelled by AbortSignal.';
             PushUniqueWorkflowError(errors, cancelMsg);
             await this.markFailedAgentRunIfCompleted(agentResult.agentRun, cancelMsg);
@@ -465,6 +686,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ReviewBatchResult: state.ReviewBatchResult,
                 ReplayVerificationResult: state.ReplayVerificationResult,
                 ExpiryBatchResult: state.ExpiryBatchResult,
+                CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+                StoppedForUnknownCost: state.StoppedForUnknownCost === true || hasUnsettledPaidStage,
                 Errors: errors,
             };
         }
@@ -491,6 +714,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ReviewBatchResult: state.ReviewBatchResult,
                 ReplayVerificationResult: state.ReplayVerificationResult,
                 ExpiryBatchResult: state.ExpiryBatchResult,
+                CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+                StoppedForUnknownCost: state.StoppedForUnknownCost === true,
                 Errors: errors,
             };
         }
@@ -520,18 +745,20 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ReviewBatchResult: state.ReviewBatchResult,
                 ReplayVerificationResult: state.ReplayVerificationResult,
                 ExpiryBatchResult: state.ExpiryBatchResult,
+                CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+                StoppedForUnknownCost: state.StoppedForUnknownCost === true,
                 Errors: errors,
             };
         }
 
-        // Astra R3-M7: Inspect ALL failed steps (Actions, Sub-Agent, Prompt, etc.) AND agentResult.success.
+        // Astra R3-M7 & R4-M14: Inspect ALL failed steps (Actions, Sub-Agent, Prompt, etc.) AND agentResult.success.
         // ONLY the optional Step 5 steward notification hook (`Agent Learning: Notify Steward Queue`)
-        // executing STRICTLY AFTER a positively recorded, successful Finalize step is permitted to fail
-        // non-fatally — and ONLY when it is the sole failed step.
+        // executing STRICTLY AFTER a positively recorded (`Success === true`) Finalize step is permitted
+        // to fail non-fatally — and ONLY when at least one such Notify step is the sole recorded failure.
         const finalizeName = AGENT_LEARNING_CYCLE_ACTION_NAMES.FinalizeLearningCycle.toLowerCase();
         const notifyName = AGENT_LEARNING_CYCLE_ACTION_NAMES.NotifyStewardQueue.toLowerCase();
         const finalizeIdx = allSteps.findIndex((s) => {
-            if (s.StepType !== 'Actions' || s.Success === false) return false;
+            if (s.StepType !== 'Actions' || s.Success !== true) return false;
             const n = (s.StepName ?? '').trim().toLowerCase();
             return n === finalizeName || n === `execute action: ${finalizeName}`;
         });
@@ -562,7 +789,7 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
         const soleFailureIsPostFinalizeNotify =
             finalizeIdx >= 0 &&
             fatalFailedSteps.length === 0 &&
-            (permittedFailedNotifySteps.length > 0 || Boolean(state.Step5ErrorMessage)) &&
+            permittedFailedNotifySteps.length > 0 &&
             allSteps.slice(finalizeIdx + 1).every((s, offset) =>
                 s.Success !== false || isPermittedPostFinalizeNotifyStep(s, finalizeIdx + 1 + offset),
             );
@@ -616,6 +843,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
                 ReviewBatchResult: state.ReviewBatchResult,
                 ReplayVerificationResult: state.ReplayVerificationResult,
                 ExpiryBatchResult: state.ExpiryBatchResult,
+                CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+                StoppedForUnknownCost: state.StoppedForUnknownCost === true,
                 Errors: errors,
             };
         }
@@ -645,6 +874,8 @@ export class DefaultCanonLearningCycleWorkflowRunner implements CanonLearningCyc
             ReviewBatchResult: state.ReviewBatchResult,
             ReplayVerificationResult: state.ReplayVerificationResult,
             ExpiryBatchResult: state.ExpiryBatchResult,
+            CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+            StoppedForUnknownCost: state.StoppedForUnknownCost === true,
             Errors: errors,
         };
     }

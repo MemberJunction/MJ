@@ -20,7 +20,6 @@
 
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { AIEngine } from '@memberjunction/aiengine';
 import {
     AGENT_LEARNING_CYCLE_ACTION_NAMES,
     CanonDreamingCycleService,
@@ -28,14 +27,13 @@ import {
     DefaultCanonLearningCycleWorkflowRunner,
     DreamingCycleExecutionError,
     GetActiveCanonLearningCycleWorkflowScope,
+    GetProviderScopedAIEngine,
     IsAgentMemoryEligible,
     LearningPromptExecutionError,
-    MatchActiveCanonLearningCycleWorkflowScope,
     ResetFailedCanonProposalReview,
     ResolveCanonContextConfig,
     RunCanonProposalReplayVerification,
     RunCanonProposalReviewBatch,
-    UNSEEDED_AGENT_LEARNING_CYCLE_SCOPE_ID,
     ValidateProposalEligibleForReplay,
     type CanonDreamingSkippedCode,
     type CanonLearningCycleStageSummary,
@@ -90,18 +88,14 @@ import {
 // ── Shared Parameter & Scope Helpers ────────────────────────────────────────────────────────
 
 function resolveMatchingWorkflowScope(user: UserInfo): CanonLearningCycleWorkflowScopeFrame | null {
+    // Opus R4-L16: AsyncLocalStorage already isolates concurrent workflow invocations. Preserve the
+    // active scope whenever the calling principal matches, even when invoked inside a custom Flow's
+    // sub-agent step, so DryRun, AuthorizedTargets, and shared USD budgets are never dropped.
     const activeScope = GetActiveCanonLearningCycleWorkflowScope();
     if (!activeScope || !UUIDsEqual(activeScope.UserID, user.ID)) {
         return null;
     }
-    if (UUIDsEqual(activeScope.WorkflowAgentID, UNSEEDED_AGENT_LEARNING_CYCLE_SCOPE_ID)) {
-        return activeScope;
-    }
-    const currentAgentId = AgentExecutionContext.Instance.GetCurrent()?.AgentID ?? null;
-    return MatchActiveCanonLearningCycleWorkflowScope({
-        AgentID: currentAgentId,
-        UserID: user.ID,
-    });
+    return activeScope;
 }
 
 function mergeAuthorizedGraphIds(
@@ -154,7 +148,8 @@ function resolveActionContext(
     actionLabel: string,
 ): { readonly User: UserInfo; readonly Provider: IMetadataProvider } | { readonly ErrorResult: ActionResultSimple } {
     const user = params.ContextUser;
-    const provider = params.Provider ?? user?.OwningProvider;
+    const activeScope = user ? resolveMatchingWorkflowScope(user) : null;
+    const provider = params.Provider ?? activeScope?.Provider ?? user?.OwningProvider;
     if (!user || !provider) {
         return {
             ErrorResult: {
@@ -366,26 +361,36 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
                 AbortSignal: abortSignal,
             };
 
-            const result =
-                preflight.TargetAgentIDs.length === 1
-                    ? await this.RunDreamingCycle(
-                          {
-                              ...baseInput,
-                              AgentID: preflight.TargetAgentIDs[0],
-                              MaxCostUSD: effectiveDreamingBudget,
-                          },
-                          user,
-                          provider,
-                      )
-                    : await this.runMultiAgentDreamingUnderSharedBudget(
-                          preflight.TargetAgentIDs,
-                          baseInput,
-                          hostConfig.MaxDreamCycleCostUSD,
-                          hostConfig.MaxDreamSampleScanRows,
-                          effectiveDreamingBudget,
-                          user,
-                          provider,
-                      );
+            if (scope) {
+                scope.State.ActivePaidStageCount = (scope.State.ActivePaidStageCount ?? 0) + 1;
+            }
+            let result: RunDreamingCycleResult;
+            try {
+                result =
+                    preflight.TargetAgentIDs.length === 1
+                        ? await this.RunDreamingCycle(
+                              {
+                                  ...baseInput,
+                                  AgentID: preflight.TargetAgentIDs[0],
+                                  MaxCostUSD: effectiveDreamingBudget,
+                              },
+                              user,
+                              provider,
+                          )
+                        : await this.runMultiAgentDreamingUnderSharedBudget(
+                              preflight.TargetAgentIDs,
+                              baseInput,
+                              hostConfig.MaxDreamCycleCostUSD,
+                              hostConfig.MaxDreamSampleScanRows,
+                              effectiveDreamingBudget,
+                              user,
+                              provider,
+                          );
+            } finally {
+                if (scope) {
+                    scope.State.ActivePaidStageCount = Math.max(0, (scope.State.ActivePaidStageCount ?? 1) - 1);
+                }
+            }
 
             const targetLabel =
                 preflight.TargetAgentIDs.length === 1
@@ -401,9 +406,15 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
                 if (err.StoppedForUnknownCost) {
                     scope.State.StoppedForUnknownCost = true;
                 }
-            } else if (err instanceof CanonGovernanceError && scope && typeof err.AccruedCostUSD === 'number' && err.AccruedCostUSD > 0) {
-                scope.State.CumulativeSpentUSD =
-                    Math.round(((scope.State.CumulativeSpentUSD ?? 0) + err.AccruedCostUSD) * 1_000_000) / 1_000_000;
+            } else if (err instanceof CanonGovernanceError && scope) {
+                if (typeof err.AccruedCostUSD === 'number' && err.AccruedCostUSD > 0) {
+                    scope.State.CumulativeSpentUSD =
+                        Math.round(((scope.State.CumulativeSpentUSD ?? 0) + err.AccruedCostUSD) * 1_000_000) / 1_000_000;
+                }
+                // Astra R7-M11 / Opus R7-L1: Propagate unknown-cost flag independently of numeric AccruedCostUSD!
+                if (err.HasUnknownCost === true) {
+                    scope.State.StoppedForUnknownCost = true;
+                }
             }
             if (abortSignal?.aborted) {
                 return this.failStep1(params, scope, 'CANCELLED', 'Dreaming stage cancelled by AbortSignal.');
@@ -444,16 +455,19 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
         provider: IMetadataProvider,
         excludeAgentId?: string | null,
     ): Promise<string[]> {
-        if (!AIEngine.Instance.Loaded) {
-            await AIEngine.Instance.Config(false, contextUser, provider);
+        const aiEngine = GetProviderScopedAIEngine(provider, contextUser);
+        if (!aiEngine.Loaded) {
+            await aiEngine.Config(false, contextUser, provider);
         }
-        const agents = (AIEngine.Instance.Agents ?? []) as MJAIAgentEntityExtended[];
+        const agents = (aiEngine.Agents ?? []) as MJAIAgentEntityExtended[];
         const eligible = agents
             .filter((a) =>
                 IsAgentMemoryEligible(a, {
                     ExcludeAgentIDs: [excludeAgentId],
                     ExcludeSystemLearningAgents: true,
                     ExcludePersonalInstances: true,
+                    Provider: provider,
+                    ContextUser: contextUser,
                 }),
             )
             .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? '') || a.ID.localeCompare(b.ID));
@@ -631,23 +645,40 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
                             ? agentErr.AccruedCostUSD
                             : 0;
                     const combinedSpend = Math.round((totalCostUSD + agentSpend) * 1_000_000) / 1_000_000;
-                    if (combinedSpend > 0 && combinedSpend !== agentErr.AccruedCostUSD) {
+                    const combinedUnknown = stoppedForUnknownCost || agentErr.HasUnknownCost === true;
+                    if (
+                        (combinedSpend > 0 && combinedSpend !== agentErr.AccruedCostUSD) ||
+                        (combinedUnknown && agentErr.HasUnknownCost !== true)
+                    ) {
                         throw new CanonGovernanceError(
                             agentErr.Code,
                             agentErr.message,
                             agentErr.SafeMessage,
-                            combinedSpend,
+                            combinedSpend > 0 ? combinedSpend : agentErr.AccruedCostUSD,
+                            combinedUnknown || undefined,
                         );
                     }
                     throw agentErr;
                 }
                 if (baseInput.AbortSignal?.aborted) {
-                    if (totalCostUSD > 0) {
+                    // Astra R11-M5: Merge spend & unknown-cost flags from the currently failing agent
+                    // BEFORE propagating cancellation so multi-agent totals never lose in-flight billing!
+                    let cancelSpend = totalCostUSD;
+                    let cancelUnknown = stoppedForUnknownCost;
+                    if (agentErr instanceof DreamingCycleExecutionError) {
+                        cancelSpend = Math.round((cancelSpend + agentErr.SpentCostUSD) * 1_000_000) / 1_000_000;
+                        if (agentErr.StoppedForUnknownCost) {
+                            cancelUnknown = true;
+                        }
+                        promptRunIds.push(...agentErr.PromptRunIDs);
+                    }
+                    if (cancelSpend > 0 || cancelUnknown) {
                         throw new CanonGovernanceError(
                             'CANCELLED',
                             'Dreaming stage cancelled by AbortSignal.',
                             undefined,
-                            totalCostUSD,
+                            cancelSpend > 0 ? cancelSpend : undefined,
+                            cancelUnknown || undefined,
                         );
                     }
                     throw agentErr;
@@ -697,6 +728,9 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
             if (res.Executed) {
                 anyExecuted = true;
             } else {
+                if ((res.InfrastructureError || res.SkippedCode === 'INFRASTRUCTURE_ERROR') && (res.PartialFailureCount ?? 0) === 0) {
+                    partialFailureCount++;
+                }
                 if (res.SkippedCode) {
                     lastSkippedCode = res.SkippedCode;
                 }
@@ -760,8 +794,9 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
         const aiConfigName = GetGraphActionString(params, 'AIConfigurationName');
         let aiConfigId: string | null = null;
         if (aiConfigName) {
-            await AIEngine.Instance.Config(false, user, provider);
-            const match = AIEngine.Instance.Configurations?.find(
+            const aiEngine = GetProviderScopedAIEngine(provider, user);
+            await aiEngine.Config(false, user, provider);
+            const match = aiEngine.Configurations?.find(
                 (c) => (c.Name ?? '').trim().toLowerCase() === aiConfigName.toLowerCase(),
             );
             if (!match) {
@@ -812,6 +847,7 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
             LearningCycleID: null,
             SamplesProcessed: 0,
             ProposalsGenerated: 0,
+            ProposalsAwaitingApproval: 0,
             ProposalsFilteredOut: 0,
             DreamingCostUSD: 0,
             StoppedAtCostCap: false,
@@ -848,6 +884,7 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
                 LearningCycleID: result.LearningCycleID,
                 SamplesProcessed: result.SamplesProcessed,
                 ProposalsGenerated: result.ProposalsGenerated,
+                ProposalsAwaitingApproval: result.ProposalsAwaitingApproval ?? 0,
                 ProposalsFilteredOut: result.ProposalsFilteredOut,
                 DreamingCostUSD: result.TotalCostUSD,
                 StoppedAtCostCap: result.StoppedAtCostCap,
@@ -860,7 +897,14 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
             );
         }
 
-        const hasPartialFailures = (result.PartialFailureCount ?? 0) > 0;
+        const isInfraError = result.InfrastructureError === true || result.SkippedCode === 'INFRASTRUCTURE_ERROR';
+        const effectivePartialFailures =
+            (result.PartialFailureCount ?? 0) > 0 ? (result.PartialFailureCount ?? 0) : isInfraError ? 1 : 0;
+        const hasPartialFailures = effectivePartialFailures > 0 || isInfraError;
+        // Opus R16-M4: Dreaming infrastructure/lease failures are always non-blocking partial
+        // failures regardless of agent order (first, last, or single agent), matching the Step 1
+        // architectural rule so Steps 2-5 (AI review, provisional expiry, finalization) still run
+        // while the workflow still records Step1ErrorCode='PARTIAL_FAILURE' and ends Success:false.
         this.writeDreamingOutputs(params, {
             DreamingCompleted: !hasPartialFailures,
             DreamingBlocked: false,
@@ -870,21 +914,24 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
             LearningCycleID: result.LearningCycleID,
             SamplesProcessed: result.SamplesProcessed,
             ProposalsGenerated: result.ProposalsGenerated,
+            ProposalsAwaitingApproval: result.ProposalsAwaitingApproval ?? 0,
             ProposalsFilteredOut: result.ProposalsFilteredOut,
             DreamingCostUSD: result.TotalCostUSD,
             StoppedAtCostCap: result.StoppedAtCostCap,
         });
         if (hasPartialFailures) {
-            const safeMsg =
-                `Dreaming stage encountered ${result.PartialFailureCount} partial error(s) for ${targetLabel} ` +
-                `(${result.SamplesProcessed} sample(s), ${result.ProposalsGenerated} proposal(s) generated, ` +
-                `total cost $${result.TotalCostUSD.toFixed(6)}).`;
+            const failCode: CanonLearningCycleWorkflowErrorCode = 'PARTIAL_FAILURE';
+            const safeMsg = isInfraError && !result.Executed
+                ? (result.SkippedReason ?? `Dreaming stage failed due to lease/storage infrastructure error for ${targetLabel}.`)
+                : `Dreaming stage encountered ${effectivePartialFailures} partial error(s) for ${targetLabel} ` +
+                  `(${result.SamplesProcessed} sample(s), ${result.ProposalsGenerated} proposal(s) generated, ` +
+                  `total cost $${result.TotalCostUSD.toFixed(6)}).`;
             if (scope) {
                 scope.State.Step1Blocked = false;
-                scope.State.Step1ErrorCode = 'PARTIAL_FAILURE';
+                scope.State.Step1ErrorCode = failCode;
                 scope.State.Step1ErrorMessage = safeMsg;
             }
-            return { Success: false, ResultCode: 'PARTIAL_FAILURE', Message: safeMsg };
+            return { Success: false, ResultCode: failCode, Message: safeMsg };
         }
         if (!result.Executed) {
             const isExplicitlyDisabled =
@@ -960,6 +1007,7 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
             readonly LearningCycleID: string | null;
             readonly SamplesProcessed: number;
             readonly ProposalsGenerated: number;
+            readonly ProposalsAwaitingApproval: number;
             readonly ProposalsFilteredOut: number;
             readonly DreamingCostUSD: number;
             readonly StoppedAtCostCap: boolean;
@@ -973,6 +1021,7 @@ export class AgentLearningRunDreamingStageAction extends BaseAction {
         SetGraphActionOutput(params, 'LearningCycleID', outputs.LearningCycleID ?? '');
         SetGraphActionOutput(params, 'SamplesProcessed', outputs.SamplesProcessed);
         SetGraphActionOutput(params, 'ProposalsGenerated', outputs.ProposalsGenerated);
+        SetGraphActionOutput(params, 'ProposalsAwaitingApproval', outputs.ProposalsAwaitingApproval);
         SetGraphActionOutput(params, 'ProposalsFilteredOut', outputs.ProposalsFilteredOut);
         SetGraphActionOutput(params, 'DreamingCostUSD', outputs.DreamingCostUSD);
         SetGraphActionOutput(params, 'StoppedAtCostCap', outputs.StoppedAtCostCap);
@@ -988,6 +1037,7 @@ interface ParsedStep2Inputs {
     readonly ResetProposalID: string | null;
     readonly MaxProposals: number | undefined;
     readonly ReplayMaxTrials: number | undefined;
+    readonly MaxCostUSD: number | undefined;
     readonly RunCounterfactualReplay: boolean;
     readonly RunAIReview: boolean;
     readonly AutoPromote: boolean;
@@ -1112,6 +1162,10 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
         if (!parsedReplayMaxTrials.Valid) {
             return { ErrorMessage: parsedReplayMaxTrials.ErrorMessage };
         }
+        const parsedMaxCostUSD = ParseStrictOptionalNumber(params, 'MaxCostUSD', { Min: 0 });
+        if (!parsedMaxCostUSD.Valid) {
+            return { ErrorMessage: parsedMaxCostUSD.ErrorMessage };
+        }
         const dryRun = scope?.Flags.DryRun === true || GetGraphActionBoolean(params, 'DryRun', false);
         // M6: Caller-disabled stage flags in scope are immutable upper bounds.
         const runCounterfactualReplay =
@@ -1150,6 +1204,7 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
                 : (GetGraphActionString(params, 'ResetProposalID') ?? null),
             MaxProposals: parsedMaxProposals.Value,
             ReplayMaxTrials: parsedReplayMaxTrials.Value,
+            MaxCostUSD: parsedMaxCostUSD.Value,
             RunCounterfactualReplay: runCounterfactualReplay,
             RunAIReview: runAIReview,
             AutoPromote: autoPromote,
@@ -1221,28 +1276,47 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
             }
         }
 
-        // Astra R3-H4 / Opus R3-M5 & L6: Resolve the authoritative host cost ceiling for EVERY
-        // Step 2 paid execution (Counterfactual Replay and/or AI Review — Scheduled, On-Demand, or standalone).
+        // Astra R3-H4 / R4-H1 / Opus R3-M5 & R4-M4: Resolve the authoritative host cost ceiling
+        // for EVERY Step 2 paid execution (workflow OR standalone), clamped by caller MaxCostUSD,
+        // and track invocation-local spend so replay spend is ALWAYS debited before AI review even
+        // when scope is null (standalone action call).
         const needsPaidBudget = Boolean((inputs.RunCounterfactualReplay && inputs.ProposalID) || inputs.RunAIReview);
         let workflowBudgetCap: number | undefined;
         if (needsPaidBudget) {
             const hostCap = (await ResolveCanonContextConfig(user, provider)).MaxDreamCycleCostUSD;
-            workflowBudgetCap =
+            const scopeCap =
                 scope?.CallerBudgetCapUSD !== undefined
                     ? Math.min(hostCap, scope.CallerBudgetCapUSD)
                     : scope?.State.SharedBudgetCapUSD !== undefined
                       ? Math.min(hostCap, scope.State.SharedBudgetCapUSD)
                       : hostCap;
+            workflowBudgetCap =
+                inputs.MaxCostUSD !== undefined ? Math.max(0, Math.min(scopeCap, inputs.MaxCostUSD)) : scopeCap;
         }
+        let localSpentUSD = scope?.State.CumulativeSpentUSD ?? 0;
+        let localStoppedForUnknownCost = scope?.State.StoppedForUnknownCost === true;
+        const recordLocalSpend = (deltaUSD: number | null | undefined, unknownCost: boolean): void => {
+            if (typeof deltaUSD === 'number' && Number.isFinite(deltaUSD) && deltaUSD > 0) {
+                localSpentUSD = Math.round((localSpentUSD + deltaUSD) * 1_000_000) / 1_000_000;
+                if (scope) {
+                    scope.State.CumulativeSpentUSD = localSpentUSD;
+                }
+            }
+            if (unknownCost) {
+                localStoppedForUnknownCost = true;
+                if (scope) {
+                    scope.State.StoppedForUnknownCost = true;
+                }
+            }
+        };
         const computeRemainingBudget = (): number => {
             const cap = workflowBudgetCap ?? 0;
-            const spent = scope?.State.CumulativeSpentUSD ?? 0;
-            return Math.max(0, Math.round((cap - spent) * 1_000_000) / 1_000_000);
+            return Math.max(0, Math.round((cap - localSpentUSD) * 1_000_000) / 1_000_000);
         };
 
         let replayResult: RunCanonProposalReplayVerificationResult | null = null;
         if (inputs.RunCounterfactualReplay && inputs.ProposalID) {
-            if (scope?.State.StoppedForUnknownCost) {
+            if (localStoppedForUnknownCost) {
                 return this.blockStep2(
                     params,
                     scope,
@@ -1251,27 +1325,29 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
                 );
             }
             const remainingReplayBudget = computeRemainingBudget();
-            replayResult = await this.RunReplayVerification({
-                ProposalID: inputs.ProposalID,
-                GraphID: inputs.GraphName && authorizedGraphIds ? authorizedGraphIds[0] : undefined,
-                MaxTrials: inputs.ReplayMaxTrials,
-                MaxCostUSD: remainingReplayBudget,
-                ContextUser: user,
-                Provider: provider,
-                AbortSignal: abortSignal,
-            });
             if (scope) {
-                scope.State.ReplayVerificationResult = replayResult;
-                const replaySpend = replayResult.TotalCostUSD ?? 0;
-                if (replaySpend > 0) {
-                    scope.State.CumulativeSpentUSD =
-                        Math.round(((scope.State.CumulativeSpentUSD ?? 0) + replaySpend) * 1_000_000) / 1_000_000;
-                }
-                if (replayResult.StoppedForUnknownCost) {
-                    scope.State.StoppedForUnknownCost = true;
+                scope.State.ActivePaidStageCount = (scope.State.ActivePaidStageCount ?? 0) + 1;
+            }
+            try {
+                replayResult = await this.RunReplayVerification({
+                    ProposalID: inputs.ProposalID,
+                    GraphID: inputs.GraphName && authorizedGraphIds ? authorizedGraphIds[0] : undefined,
+                    MaxTrials: inputs.ReplayMaxTrials,
+                    MaxCostUSD: remainingReplayBudget,
+                    ContextUser: user,
+                    Provider: provider,
+                    AbortSignal: abortSignal,
+                });
+            } finally {
+                if (scope) {
+                    scope.State.ActivePaidStageCount = Math.max(0, (scope.State.ActivePaidStageCount ?? 1) - 1);
                 }
             }
-            if (replayResult.StoppedForUnknownCost) {
+            if (scope) {
+                scope.State.ReplayVerificationResult = replayResult;
+            }
+            recordLocalSpend(replayResult.TotalCostUSD, replayResult.StoppedForUnknownCost === true);
+            if (localStoppedForUnknownCost) {
                 return this.blockStep2(
                     params,
                     scope,
@@ -1293,7 +1369,7 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
             );
         }
 
-        if (scope?.State.StoppedForUnknownCost) {
+        if (localStoppedForUnknownCost) {
             return this.blockStep2(
                 params,
                 scope,
@@ -1307,18 +1383,28 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
         const remainingReviewBudgetUSD = computeRemainingBudget();
 
         // Finding 734: NEVER forward a caller-supplied ReviewerModelID.
-        const batchResult = await this.RunProposalReviewBatch({
-            GraphIDs: authorizedGraphIds ?? [],
-            ProposalID: inputs.ProposalID,
-            MaxProposals: inputs.MaxProposals,
-            RunAIReview: true,
-            RunProvisionalExpiry: false,
-            AutoPromote: inputs.AutoPromote,
-            ContextUser: user,
-            Provider: provider,
-            AbortSignal: abortSignal,
-            MaxCostUSD: remainingReviewBudgetUSD,
-        });
+        if (scope) {
+            scope.State.ActivePaidStageCount = (scope.State.ActivePaidStageCount ?? 0) + 1;
+        }
+        let batchResult: RunCanonProposalReviewBatchResult;
+        try {
+            batchResult = await this.RunProposalReviewBatch({
+                GraphIDs: authorizedGraphIds ?? [],
+                ProposalID: inputs.ProposalID,
+                MaxProposals: inputs.MaxProposals,
+                RunAIReview: true,
+                RunProvisionalExpiry: false,
+                AutoPromote: inputs.AutoPromote,
+                ContextUser: user,
+                Provider: provider,
+                AbortSignal: abortSignal,
+                MaxCostUSD: remainingReviewBudgetUSD,
+            });
+        } finally {
+            if (scope) {
+                scope.State.ActivePaidStageCount = Math.max(0, (scope.State.ActivePaidStageCount ?? 1) - 1);
+            }
+        }
         return this.buildReviewBatchResult(params, scope, batchResult, replayResult);
     }
 
@@ -1453,16 +1539,17 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
         abortSignal?: AbortSignal,
     ): ActionResultSimple {
         if (err instanceof LearningPromptExecutionError) {
+            const unknownCost = err.HasUnknownCost || err.CostUSD === null;
             if (scope) {
                 if (typeof err.CostUSD === 'number' && Number.isFinite(err.CostUSD) && err.CostUSD > 0) {
                     scope.State.CumulativeSpentUSD =
                         Math.round(((scope.State.CumulativeSpentUSD ?? 0) + err.CostUSD) * 1_000_000) / 1_000_000;
                 }
-                if (err.CostUSD === null) {
+                if (unknownCost) {
                     scope.State.StoppedForUnknownCost = true;
                 }
             }
-            if (err.CostUSD === null) {
+            if (unknownCost) {
                 LogAndSanitizeStepError(
                     err,
                     'AgentLearningVerifyAndReviewProposalsAction',
@@ -1475,9 +1562,15 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
                     'Proposal verification stage stopped fail-closed due to unknown model cost (A2).',
                 );
             }
-        } else if (err instanceof CanonGovernanceError && scope && typeof err.AccruedCostUSD === 'number' && err.AccruedCostUSD > 0) {
-            scope.State.CumulativeSpentUSD =
-                Math.round(((scope.State.CumulativeSpentUSD ?? 0) + err.AccruedCostUSD) * 1_000_000) / 1_000_000;
+        } else if (err instanceof CanonGovernanceError && scope) {
+            if (typeof err.AccruedCostUSD === 'number' && err.AccruedCostUSD > 0) {
+                scope.State.CumulativeSpentUSD =
+                    Math.round(((scope.State.CumulativeSpentUSD ?? 0) + err.AccruedCostUSD) * 1_000_000) / 1_000_000;
+            }
+            // Astra R7-M11 / Opus R7-L1: Preserve unknown-cost flag independently on Step 2 cancellation/governance errors.
+            if (err.HasUnknownCost === true) {
+                scope.State.StoppedForUnknownCost = true;
+            }
         }
         if (abortSignal?.aborted) {
             return this.blockStep2(params, scope, 'CANCELLED', 'Proposal verification stage cancelled by AbortSignal.');
@@ -1666,17 +1759,15 @@ export class AgentLearningProcessProvisionalExpiryAction extends BaseAction {
             if ('ErrorMessage' in graphResolution) {
                 return this.blockStep3(params, scope, 'GRAPH_NOT_FOUND', graphResolution.ErrorMessage);
             }
-            if (graphResolution.NoActiveGraphsInDeployment) {
-                return this.skipStep3(
-                    params,
-                    scope,
-                    'Provisional expiry sweep skipped: no active Canon graphs configured in deployment ($0 no-op).',
-                );
+            const resolvedGraphIds = graphResolution.NoActiveGraphsInDeployment ? [] : graphResolution.GraphIDs;
+            if (resolvedGraphIds.length > 0) {
+                mergeAuthorizedGraphIds(scope, resolvedGraphIds);
             }
-            mergeAuthorizedGraphIds(scope, graphResolution.GraphIDs);
 
+            // Opus R13-M4 / Astra R13-M9: Always run provisional expiry sweep even when there are
+            // zero active Canon graphs so graphless Provisional notes still enter D28 ratification.
             const batchResult = await this.RunProvisionalExpiryBatch({
-                GraphIDs: graphResolution.GraphIDs,
+                GraphIDs: resolvedGraphIds,
                 RunAIReview: false,
                 RunProvisionalExpiry: true,
                 AutoPromote: false,
@@ -1685,7 +1776,7 @@ export class AgentLearningProcessProvisionalExpiryAction extends BaseAction {
                 AbortSignal: abortSignal,
             });
 
-            return this.buildExpiryResult(params, scope, graphResolution.GraphIDs.length, batchResult);
+            return this.buildExpiryResult(params, scope, resolvedGraphIds.length, batchResult);
         } catch (err: unknown) {
             return this.handleStep3Error(params, scope, err, abortSignal);
         }
@@ -2616,6 +2707,14 @@ export class RunAgentLearningCycleAction extends BaseAction {
                 WorkflowResult: result,
             };
         }
+        if (result.SkippedForOverlap) {
+            return {
+                Success: true,
+                ResultCode: 'SKIPPED',
+                Message: 'Skipped overlapping Scheduled Agent Learning Cycle for matching scope ($0 no-op).',
+                WorkflowResult: result,
+            };
+        }
         if (!result.Success) {
             return {
                 Success: false,
@@ -2640,31 +2739,69 @@ export class RunAgentLearningCycleAction extends BaseAction {
         params: RunActionParams,
         result: CanonLearningCycleWorkflowRunResult,
     ): void {
+        // Opus R4-M8: On hard-stopped / cancelled cycles where Finalize never ran (`summary` is
+        // undefined), fall back to authoritative stage results and CumulativeSpentUSD so callers
+        // and telemetry still see actual spend, generated/reviewed counts, and steward attention flags.
         const summary = result.FinalOutcome?.Summary;
+        const dreaming = result.DreamingResult;
+        const review = result.ReviewBatchResult;
+        const replay = result.ReplayVerificationResult;
+        const expiry = result.ExpiryBatchResult;
+        const fallbackReviewCostUSD =
+            Math.round(((review?.TotalCostUSD ?? 0) + (replay?.TotalCostUSD ?? 0)) * 1_000_000) / 1_000_000;
+        const fallbackTotalCostUSD =
+            typeof result.CumulativeSpentUSD === 'number' && Number.isFinite(result.CumulativeSpentUSD)
+                ? result.CumulativeSpentUSD
+                : Math.round(((dreaming?.TotalCostUSD ?? 0) + fallbackReviewCostUSD) * 1_000_000) / 1_000_000;
+        const fallbackStoppedAtCostCap =
+            dreaming?.StoppedAtCostCap === true ||
+            review?.StoppedAtCostCap === true ||
+            replay?.StoppedAtCostCap === true ||
+            result.StoppedForUnknownCost === true;
+        const fallbackExpiredRaised =
+            expiry?.ExpiredProvisionalResults.reduce((sum, r) => sum + r.RaisedProposalIDs.length, 0) ?? 0;
+        const fallbackNeedsSteward =
+            !result.Success &&
+            !result.DisabledBySetting &&
+            !result.IsMisconfigured &&
+            result.ErrorCode !== 'CANCELLED';
+
         SetGraphActionOutput(params, 'ExecutedViaWorkflow', result.ExecutedViaWorkflow);
         SetGraphActionOutput(params, 'WorkflowAgentID', result.WorkflowAgentID ?? '');
         SetGraphActionOutput(params, 'WorkflowAgentName', result.WorkflowAgentName ?? '');
         SetGraphActionOutput(params, 'DisabledBySetting', result.DisabledBySetting === true);
         SetGraphActionOutput(params, 'PartialFailure', result.PartialFailure === true);
-        SetGraphActionOutput(params, 'LearningCycleID', summary?.LearningCycleID ?? '');
+        SetGraphActionOutput(params, 'LearningCycleID', summary?.LearningCycleID ?? dreaming?.LearningCycleID ?? '');
         SetGraphActionOutput(params, 'MemoryExecuted', summary?.MemoryExecuted ?? false);
         SetGraphActionOutput(params, 'MemoryManagerRunID', summary?.MemoryManagerRunID ?? '');
-        SetGraphActionOutput(params, 'DreamingExecuted', summary?.DreamingExecuted ?? false);
-        SetGraphActionOutput(params, 'ProposalsGenerated', summary?.ProposalsGenerated ?? 0);
-        SetGraphActionOutput(params, 'ReviewedCount', summary?.ReviewedCount ?? 0);
-        SetGraphActionOutput(params, 'ReviewCostUSD', summary?.ReviewCostUSD ?? 0);
-        SetGraphActionOutput(params, 'TotalCostUSD', summary?.TotalCostUSD ?? 0);
-        SetGraphActionOutput(params, 'StoppedAtCostCap', summary?.StoppedAtCostCap ?? false);
-        SetGraphActionOutput(params, 'AutoPromotedCount', summary?.AutoPromotedCount ?? 0);
-        SetGraphActionOutput(params, 'AutoPromotionErrorCount', summary?.AutoPromotionErrorCount ?? 0);
-        SetGraphActionOutput(params, 'PendingHumanReviewCount', summary?.PendingHumanReviewCount ?? 0);
-        SetGraphActionOutput(params, 'AttemptCapBacklogCount', summary?.AttemptCapBacklogCount ?? 0);
+        SetGraphActionOutput(params, 'DreamingExecuted', summary?.DreamingExecuted ?? dreaming?.Executed ?? false);
+        SetGraphActionOutput(params, 'ProposalsGenerated', summary?.ProposalsGenerated ?? dreaming?.ProposalsGenerated ?? 0);
+        SetGraphActionOutput(params, 'ReviewedCount', summary?.ReviewedCount ?? review?.ReviewedCount ?? 0);
+        SetGraphActionOutput(params, 'ReviewCostUSD', summary?.ReviewCostUSD ?? fallbackReviewCostUSD);
+        SetGraphActionOutput(params, 'TotalCostUSD', summary?.TotalCostUSD ?? fallbackTotalCostUSD);
+        SetGraphActionOutput(params, 'StoppedAtCostCap', summary?.StoppedAtCostCap ?? fallbackStoppedAtCostCap);
+        SetGraphActionOutput(params, 'AutoPromotedCount', summary?.AutoPromotedCount ?? review?.AutoPromotedCount ?? 0);
+        SetGraphActionOutput(
+            params,
+            'AutoPromotionErrorCount',
+            summary?.AutoPromotionErrorCount ?? (review ? computeAutoPromotionErrorCount(review) : 0),
+        );
+        SetGraphActionOutput(
+            params,
+            'PendingHumanReviewCount',
+            summary?.PendingHumanReviewCount ?? (review ? computePendingHumanReviewCount(review) : 0),
+        );
+        SetGraphActionOutput(
+            params,
+            'AttemptCapBacklogCount',
+            summary?.AttemptCapBacklogCount ?? review?.FailedReviewCount ?? 0,
+        );
         SetGraphActionOutput(
             params,
             'ExpiredProvisionalRaisedCount',
-            summary?.ExpiredProvisionalRaisedCount ?? 0,
+            summary?.ExpiredProvisionalRaisedCount ?? fallbackExpiredRaised,
         );
-        SetGraphActionOutput(params, 'NeedsStewardReview', summary?.NeedsStewardReview ?? false);
+        SetGraphActionOutput(params, 'NeedsStewardReview', summary?.NeedsStewardReview ?? fallbackNeedsSteward);
         SetGraphActionOutput(
             params,
             'StewardNotified',

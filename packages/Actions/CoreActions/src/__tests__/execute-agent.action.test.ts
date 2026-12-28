@@ -7,8 +7,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { runAgentMock, agents } = vi.hoisted(() => ({
+const { runAgentMock, agentRunnerCtorMock, ensureProviderCatalogMock, agents } = vi.hoisted(() => ({
     runAgentMock: vi.fn(),
+    agentRunnerCtorMock: vi.fn(),
+    ensureProviderCatalogMock: vi.fn(),
     agents: [] as Array<Record<string, unknown>>,
 }));
 
@@ -24,7 +26,13 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
     LogError: vi.fn(),
 }));
 vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class { RunAgent = (...a: unknown[]) => runAgentMock(...a); },
+    AgentRunner: class {
+        constructor(provider?: unknown) {
+            agentRunnerCtorMock(provider);
+        }
+        RunAgent = (...a: unknown[]) => runAgentMock(...a);
+    },
+    EnsureProviderScopedAICatalog: (...a: unknown[]) => ensureProviderCatalogMock(...a),
 }));
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: { Instance: { Config: vi.fn().mockResolvedValue(undefined), get Agents() { return agents; } } },
@@ -52,8 +60,34 @@ function circularAgentRun() {
 describe('ExecuteAgentAction output params', () => {
     beforeEach(() => {
         runAgentMock.mockReset();
+        agentRunnerCtorMock.mockReset();
+        ensureProviderCatalogMock.mockReset();
+        ensureProviderCatalogMock.mockImplementation(async () => ({ Agents: agents }));
         agents.length = 0;
         agents.push({ ID: 'AG-1', Name: 'Person Lifecycle Changed', ParentID: null, ExposeAsAction: true });
+    });
+
+    it('Astra R7-H1: resolves agent from calling provider and forwards provider into AgentRunner + RunAgent', async () => {
+        const provider = { InstanceConnectionString: 'db-B' };
+        const providerBAgents = [{ ID: 'AG-B-1', Name: 'Provider B Agent', ParentID: null, ExposeAsAction: true, Status: 'Active' }];
+        ensureProviderCatalogMock.mockResolvedValueOnce({ Agents: providerBAgents });
+        runAgentMock.mockResolvedValue({ success: true, payload: {} });
+
+        const res = await run(new ExecuteAgentAction(), {
+            Provider: provider,
+            ContextUser: { ID: 'u-1' },
+            Params: [{ Name: 'AgentID', Type: 'Input', Value: 'AG-B-1' }],
+        });
+
+        expect(res.Success).toBe(true);
+        expect(ensureProviderCatalogMock).toHaveBeenCalledWith(provider, { ID: 'u-1' });
+        expect(agentRunnerCtorMock).toHaveBeenCalledWith(provider);
+        expect(runAgentMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                provider,
+                agent: expect.objectContaining({ ID: 'AG-B-1' }),
+            }),
+        );
     });
 
     it('emits an AgentResult that survives JSON serialization when agentRun is a live entity', async () => {
@@ -262,6 +296,45 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
         });
 
         expect(r).toMatchObject({ Success: false, ResultCode: 'AGENT_NOT_ACTIVE' });
+        expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it('Astra R14-H10: aborts before RunAgent when AbortSignal fires while resolveAgent is pending (even if caller params.AbortSignal is later cleared)', async () => {
+        agents.length = 0;
+        agents.push({
+            ID: '6C350E8D-5005-43C5-968C-D535202192CD',
+            Name: 'ICF Triage Escalator',
+            ParentID: null,
+            ExposeAsAction: true,
+            Status: 'Active',
+        });
+
+        let resolveLookup!: () => void;
+        const lookupGate = new Promise<void>((resolve) => {
+            resolveLookup = resolve;
+        });
+        ensureProviderCatalogMock.mockImplementationOnce(async () => {
+            await lookupGate;
+            return { Agents: agents };
+        });
+
+        const ac = new AbortController();
+        const paramsObj: Record<string, unknown> = {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'ICF Triage Escalator' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+            Provider: { InstanceConnectionString: 'postgres://secondary-r14-h10.invalid/mj' },
+            AbortSignal: ac.signal,
+        };
+
+        const runPromise = run(new ExecuteAgentAction(), paramsObj);
+        // Simulate ActionEngine timeout aborting the signal and restoring paramsObj.AbortSignal = undefined
+        ac.abort('timed out while resolving agent');
+        paramsObj.AbortSignal = undefined;
+        resolveLookup();
+
+        const res = await runPromise;
+        expect(res).toMatchObject({ Success: false, ResultCode: 'ABORTED', PreDispatchAborted: true });
+        expect(new ExecuteAgentAction().DeclaresExplicitLaunchBoundary).toBe(true);
         expect(runAgentMock).not.toHaveBeenCalled();
     });
 });

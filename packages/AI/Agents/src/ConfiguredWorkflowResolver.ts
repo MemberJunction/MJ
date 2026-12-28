@@ -13,10 +13,15 @@
  * @module @memberjunction/ai-agents
  */
 
-import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
-import { LogError, LogStatus, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { BaseEngine, LogError, LogStatus, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { ApplicationSettingEngine, type MJApplicationSettingEntity } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+    GetProviderScopedAgentTypes,
+    IsEngineBoundToProvider,
+    ResolveProviderScopedEffectiveAgentProperties,
+} from './learning/CanonLearningPromptUtils';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 
 /** Explicit org-setting values that opt out of executing a configured workflow without error. */
@@ -112,31 +117,95 @@ function isAgentStatusActive(agent: MJAIAgentEntityExtended): boolean {
     return (agent.Status ?? '').trim().toLowerCase() === 'active';
 }
 
-function resolveAgentTypeName(agent: MJAIAgentEntityExtended): string | null {
+const MAX_AGENT_TYPE_INHERITANCE_DEPTH = 16; // Bounds BaseAgentID inheritance chain walk for TypeID resolution
+
+async function resolveAgentTypeName(
+    agent: MJAIAgentEntityExtended,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<string | null> {
     const directType = (agent as { Type?: string | null }).Type?.trim();
     if (directType) {
         return directType;
     }
-    const typeId = agent.TypeID?.trim();
+    let typeId: string | null =
+        agent.TypeID?.trim() ||
+        ResolveProviderScopedEffectiveAgentProperties(agent, provider, contextUser)?.TypeID?.trim() ||
+        null;
+
+    // Astra R9-M1: If the derived agent's BaseAgentID chain isn't cached yet, walk BaseAgentID via provider RunView.
+    if (!typeId && agent.BaseAgentID?.trim() && provider) {
+        const rv = RunView.FromMetadataProvider(provider);
+        const visited = new UUIDSet();
+        if (agent.ID) visited.Add(agent.ID);
+        let parentId: string | null = agent.BaseAgentID.trim();
+        let depth = 0;
+        while (parentId && !typeId && depth < MAX_AGENT_TYPE_INHERITANCE_DEPTH) {
+            if (visited.Has(parentId)) break;
+            visited.Add(parentId);
+            depth++;
+            const parentRes = await rv.RunView<{ ID: string; TypeID: string | null; BaseAgentID: string | null }>(
+                {
+                    EntityName: 'MJ: AI Agents',
+                    Fields: ['ID', 'TypeID', 'BaseAgentID'],
+                    ExtraFilter: `ID = '${EscapeSQLString(parentId)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!parentRes.Success || parentRes.Results.length === 0) break;
+            typeId = parentRes.Results[0].TypeID?.trim() || null;
+            parentId = parentRes.Results[0].BaseAgentID?.trim() || null;
+        }
+    }
     if (!typeId) {
         return null;
     }
-    const agentTypes = AIEngineBase.Instance?.AgentTypes ?? [];
-    const matchedType = agentTypes.find((t) => UUIDsEqual(t.ID, typeId));
-    return matchedType?.Name?.trim() ?? null;
+    const scopedTypes = GetProviderScopedAgentTypes(provider, contextUser);
+    const matchedScoped = scopedTypes.find((t) => UUIDsEqual(t.ID, typeId));
+    if (matchedScoped?.Name?.trim()) {
+        return matchedScoped.Name.trim();
+    }
+    const engine = getAIEngineBase(provider);
+    if (engine) {
+        const matchedType = (engine.AgentTypes ?? []).find((t) => UUIDsEqual(t.ID, typeId));
+        if (matchedType?.Name?.trim()) {
+            return matchedType.Name.trim();
+        }
+    }
+    if (provider) {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string; Name: string }>(
+            {
+                EntityName: 'MJ: AI Agent Types',
+                Fields: ['ID', 'Name'],
+                ExtraFilter: `ID = '${EscapeSQLString(typeId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (res.Success && res.Results.length > 0 && res.Results[0].Name?.trim()) {
+            return res.Results[0].Name.trim();
+        }
+    }
+    return null;
 }
 
-function checkRequiredAgentType(
+async function checkRequiredAgentType(
     agent: MJAIAgentEntityExtended,
     requiredTypeName: string | null | undefined,
     settingName: string,
     configuredValue: string | null,
-): ResolveConfiguredWorkflowResult | null {
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<ResolveConfiguredWorkflowResult | null> {
     const required = requiredTypeName?.trim();
     if (!required) {
         return null;
     }
-    const actual = resolveAgentTypeName(agent);
+    const actual = await resolveAgentTypeName(agent, provider, contextUser);
     if (actual && actual.toLowerCase() === required.toLowerCase()) {
         return null;
     }
@@ -158,23 +227,54 @@ function getApplicationSettingEngine(provider?: IMetadataProvider): ApplicationS
     if (!ApplicationSettingEngine) {
         return null;
     }
-    if (provider && typeof ApplicationSettingEngine.GetProviderInstance === 'function') {
-        return ApplicationSettingEngine.GetProviderInstance<ApplicationSettingEngine>(
+    if (!provider) {
+        return ApplicationSettingEngine.Instance ?? null;
+    }
+    const hasCustomLookup =
+        typeof ApplicationSettingEngine.GetProviderInstance === 'function' &&
+        ApplicationSettingEngine.GetProviderInstance !== BaseEngine.GetProviderInstance;
+    if (hasCustomLookup) {
+        const candidate = ApplicationSettingEngine.GetProviderInstance<ApplicationSettingEngine>(
             provider,
             ApplicationSettingEngine
         ) as ApplicationSettingEngine;
+        return candidate && IsEngineBoundToProvider(candidate, provider) ? candidate : null;
     }
-    return ApplicationSettingEngine.Instance ?? null;
+    // Never invoke BaseEngine.GetProviderInstance on an unloaded or cross-provider singleton:
+    // BaseEngine.SetProvider mutates _provider / _providerInstances on first touch. Read the
+    // already-loaded singleton only when genuinely bound to `provider`; otherwise fall through to RunView.
+    const singleton = ApplicationSettingEngine.Instance ?? null;
+    if (singleton && singleton.Loaded && IsEngineBoundToProvider(singleton, provider)) {
+        return singleton;
+    }
+    return null;
 }
 
 function getAIEngineBase(provider?: IMetadataProvider): AIEngineBase | null {
     if (!AIEngineBase) {
         return null;
     }
-    if (provider && typeof AIEngineBase.GetProviderInstance === 'function') {
-        return AIEngineBase.GetProviderInstance<AIEngineBase>(provider, AIEngineBase) as AIEngineBase;
+    if (!provider) {
+        return AIEngineBase.Instance ?? null;
     }
-    return AIEngineBase.Instance ?? null;
+    const hasCustomLookup =
+        typeof AIEngineBase.GetProviderInstance === 'function' &&
+        AIEngineBase.GetProviderInstance !== BaseEngine.GetProviderInstance;
+    if (hasCustomLookup) {
+        const candidate = AIEngineBase.GetProviderInstance<AIEngineBase>(
+            provider,
+            AIEngineBase
+        ) as AIEngineBase;
+        return candidate && IsEngineBoundToProvider(candidate, provider) ? candidate : null;
+    }
+    // Never invoke BaseEngine.GetProviderInstance on an unloaded or cross-provider singleton:
+    // BaseEngine.SetProvider permanently pins AIEngineBase.Instance._provider to a transient or
+    // test provider (causing AIEngine.Instance.Base.ProviderToUse to diverge for all later callers).
+    const singleton = AIEngineBase.Instance ?? null;
+    if (singleton && singleton.Loaded && IsEngineBoundToProvider(singleton, provider)) {
+        return singleton;
+    }
+    return null;
 }
 
 type ReadSettingResult =
@@ -236,8 +336,11 @@ async function readConfiguredSettingValue(
     let engineError: string | null = null;
     if (engine) {
         try {
-            if (!engine.Loaded) {
-                await engine.Config(false, options.ContextUser, options.Provider);
+            // Avoid mutating/binding the process-wide ApplicationSettingEngine singleton when a
+            // caller passes an explicit Provider while the singleton is unloaded; query the
+            // provider directly via RunView below instead (prevents cross-provider / test pollution).
+            if (!engine.Loaded && !options.Provider) {
+                await engine.Config(false, options.ContextUser);
             }
             if (engine.Loaded) {
                 const scopedRaw = engine.GetSetting(options.SettingName, appId);
@@ -341,8 +444,11 @@ async function resolveAgentCandidate(
     let engineError: string | null = null;
     if (aiEngine) {
         try {
-            if (!aiEngine.Loaded) {
-                await aiEngine.Config(false, contextUser, provider);
+            // Avoid mutating/binding the process-wide AIEngineBase singleton when a caller passes
+            // an explicit Provider while the singleton is unloaded; query the provider directly via
+            // RunView below instead (prevents cross-provider / test singleton pollution).
+            if (!aiEngine.Loaded && !provider) {
+                await aiEngine.Config(false, contextUser);
             }
             if (aiEngine.Loaded) {
                 const cachedAgents = aiEngine.Agents ?? [];
@@ -480,11 +586,13 @@ export async function ResolveConfiguredWorkflow(
             };
         }
 
-        const wrongTypeResult = checkRequiredAgentType(
+        const wrongTypeResult = await checkRequiredAgentType(
             agent,
             options.RequiredAgentTypeName,
             settingName,
             configuredValue,
+            options.Provider,
+            options.ContextUser,
         );
         if (wrongTypeResult) {
             return wrongTypeResult;
@@ -549,11 +657,13 @@ export async function ResolveConfiguredWorkflow(
         };
     }
 
-    const fallbackWrongType = checkRequiredAgentType(
+    const fallbackWrongType = await checkRequiredAgentType(
         fallbackAgent,
         options.RequiredAgentTypeName,
         settingName,
         null,
+        options.Provider,
+        options.ContextUser,
     );
     if (fallbackWrongType) {
         return fallbackWrongType;

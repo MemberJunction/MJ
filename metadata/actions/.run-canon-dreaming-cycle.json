@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Run Canon Dreaming Cycle",
-      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships smart ON (canon.learning.dreamingEnabled = true) with $0 no-op guards when there are zero new/changed agent runs or notes since the last cycle or fewer than 2 distinct usable models; set canon.learning.dreamingEnabled = 'false' to opt out.",
+      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships smart ON (canon.learning.dreamingEnabled = true) with stage-level $0 no-op guards when zero D61-eligible uncovered samples remain under V4 watermark/window checkpoints or fewer than 2 distinct credentialed models exist; set canon.learning.dreamingEnabled = 'false' to opt out.",
       "DriverClass": "Run Canon Dreaming Cycle",
       "Type": "Custom",
       "Status": "Active",

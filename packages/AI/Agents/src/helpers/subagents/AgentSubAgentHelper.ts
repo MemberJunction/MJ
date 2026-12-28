@@ -69,16 +69,16 @@ export class AgentSubAgentHelper extends BaseAgentSubAgentHelper {
         return this._validation.MatchNamedBySanitizedToolName(ctx, rawName, pool, stripSubAgentPrefix);
     }
 
-    public override BuildAvailableRunnableAgentsHint(_ctx: AgentRunContext, contextUser?: UserInfo): string {
-        return this._validation.BuildAvailableRunnableAgentsHint(contextUser);
+    public override BuildAvailableRunnableAgentsHint(ctx: AgentRunContext, contextUser?: UserInfo): string {
+        return this._validation.BuildAvailableRunnableAgentsHint(contextUser, ctx);
     }
 
     public override ValidateTasksNextStep<P>(ctx: AgentRunContext, params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>, currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended): Promise<BaseAgentNextStep<P>> {
         return this._validation.ValidateTasksNextStep(ctx, params, nextStep, currentPayload, agentRun, currentStep);
     }
 
-    public override GetFlowStepSubAgents(_ctx: AgentRunContext, agentId: string): MJAIAgentEntityExtended[] {
-        return this._validation.GetFlowStepSubAgents(agentId);
+    public override GetFlowStepSubAgents(ctx: AgentRunContext, agentId: string): MJAIAgentEntityExtended[] {
+        return this._validation.GetFlowStepSubAgents(agentId, ctx);
     }
 
     public override CanonicalizeTaskGraphSpec(ctx: AgentRunContext, spec: TaskGraphSpec): TaskGraphSpec {
@@ -93,8 +93,8 @@ export class AgentSubAgentHelper extends BaseAgentSubAgentHelper {
         return this._validation.ValidateHandoffNextStep(ctx, params, nextStep, currentPayload, agentRun, currentStep);
     }
 
-    public override ResolveSubAgentChatHandlingOption(_ctx: AgentRunContext, parentAgent: MJAIAgentEntityExtended, relationship?: MJAIAgentRelationshipEntity): MJAIAgentEntity['ChatHandlingOption'] {
-        return this._validation.ResolveSubAgentChatHandlingOption(parentAgent, relationship);
+    public override ResolveSubAgentChatHandlingOption(ctx: AgentRunContext, parentAgent: MJAIAgentEntityExtended, relationship?: MJAIAgentRelationshipEntity): MJAIAgentEntity['ChatHandlingOption'] {
+        return this._validation.ResolveSubAgentChatHandlingOption(parentAgent, relationship, ctx);
     }
 
     public override IsSubAgentConsultActive(ctx: AgentRunContext, resolvedOption: MJAIAgentEntity['ChatHandlingOption'], params?: ExecuteAgentParams): boolean {

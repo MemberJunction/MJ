@@ -53,7 +53,8 @@ export type CanonLearningCycleWorkflowErrorCode =
     | 'AGENT_NOT_FOUND'
     | 'GRAPH_NOT_FOUND'
     | 'INVALID_CONFIGURATION'
-    | 'UNKNOWN_COST_STOP';
+    | 'UNKNOWN_COST_STOP'
+    | 'INFRASTRUCTURE_ERROR';
 
 /** Input passed to {@link CanonLearningCycleWorkflowRunner.Execute}. */
 export interface CanonLearningCycleWorkflowRunInput {
@@ -397,6 +398,8 @@ export interface CanonLearningCycleWorkflowRuntimeState {
     CumulativeSpentUSD?: number;
     /** True when any paid stage encountered an unknown prompt-run cost (A2), halting subsequent paid stages. */
     StoppedForUnknownCost?: boolean;
+    /** Number of paid LLM stages currently executing (tracks mid-flight cancel races, Opus R12-L4). */
+    ActivePaidStageCount?: number;
     ResetProposalID?: string | null;
     ReplayVerificationResult?: RunCanonProposalReplayVerificationResult;
     ReviewBatchResult?: RunCanonProposalReviewBatchResult;
@@ -427,6 +430,7 @@ export interface CanonLearningCycleWorkflowRunResult {
     readonly Success: boolean;
     readonly ExecutedViaWorkflow: boolean;
     readonly DisabledBySetting?: boolean;
+    readonly SkippedForOverlap?: boolean;
     readonly IsMisconfigured?: boolean;
     readonly PartialFailure?: boolean;
     readonly WorkflowAgentID?: string;
@@ -441,6 +445,10 @@ export interface CanonLearningCycleWorkflowRunResult {
     readonly ReviewBatchResult?: RunCanonProposalReviewBatchResult;
     readonly ReplayVerificationResult?: RunCanonProposalReplayVerificationResult;
     readonly ExpiryBatchResult?: RunCanonProposalReviewBatchResult;
+    /** Authoritative cumulative USD spend across all paid stages executed before completion, block, or cancellation (Opus R4-M8). */
+    readonly CumulativeSpentUSD?: number;
+    /** True when any paid stage encountered unknown model cost (A2). */
+    readonly StoppedForUnknownCost?: boolean;
     readonly Errors: readonly string[];
 }
 

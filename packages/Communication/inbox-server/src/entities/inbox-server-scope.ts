@@ -1,12 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  DatabaseProviderBase,
+  RunInEntityTransaction,
   ServerOperationScopeManager,
   WellKnownUserSource,
   type AgentExecutionContextFrame,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
-import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
+import type { MJInboxMessageEntity } from '@memberjunction/core-entities';
+import { GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
   InboxTriageTriggerSource,
   InboxTriageWorkflowRuntimeState,
@@ -58,6 +61,155 @@ export interface InboxTriageWorkflowScopeFrame {
 }
 
 const TRIAGE_WORKFLOW_SCOPE_ALS_KEY = '__MJ_INBOX_TRIAGE_WORKFLOW_SCOPE_ALS__';
+const MESSAGE_METADATA_LOCKS_KEY = '__MJ_INBOX_MESSAGE_METADATA_LOCKS__';
+const providerLockFallbackIds = new WeakMap<IMetadataProvider, string>();
+let nextProviderLockFallbackId = 1;
+
+function getSharedMessageMetadataLocks(): Map<string, Promise<unknown>> {
+  const store = GetGlobalObjectStore();
+  if (store) {
+    const existing = store[MESSAGE_METADATA_LOCKS_KEY];
+    if (existing instanceof Map) {
+      return existing as Map<string, Promise<unknown>>;
+    }
+    const created = new Map<string, Promise<unknown>>();
+    store[MESSAGE_METADATA_LOCKS_KEY] = created;
+    return created;
+  }
+  return new Map<string, Promise<unknown>>();
+}
+
+/** Stable cross-request database key for per-message and per-thread locks (Astra R6-M12 / Opus R6-M3). */
+export function ResolveInboxMetadataProviderLockKey(provider: IMetadataProvider): string {
+  const conn = provider.InstanceConnectionString?.trim();
+  if (conn) {
+    return conn;
+  }
+  let id = providerLockFallbackIds.get(provider);
+  if (!id) {
+    id = `provider-${nextProviderLockFallbackId++}`;
+    providerLockFallbackIds.set(provider, id);
+  }
+  return id;
+}
+
+/** Serializes concurrent in-process metadata/claim mutations for `(database, lockKey)` (Astra R6-M12 / R7-M14). */
+export async function WithInboxMessageMetadataLock<T>(
+  provider: IMetadataProvider,
+  lockId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const locks = getSharedMessageMetadataLocks();
+  const key = `${ResolveInboxMetadataProviderLockKey(provider)}::${lockId.trim().toLowerCase()}`;
+  const prev = locks.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => work());
+  locks.set(key, next);
+  try {
+    return await next;
+  } finally {
+    if (locks.get(key) === next) {
+      locks.delete(key);
+    }
+  }
+}
+
+/** Return `true` when `provider` supports real provider-arbitrated entity transactions (`RunInEntityTransaction`). */
+export function SupportsInboxEntityTransactions(provider: IMetadataProvider): boolean {
+  return (
+    'SupportsEntityTransactions' in provider &&
+    (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+    'BeginEntityTransaction' in provider &&
+    typeof (provider as { BeginEntityTransaction?: unknown }).BeginEntityTransaction === 'function'
+  );
+}
+
+/** Opens a DB entity transaction when `provider` supports `RunInEntityTransaction` so row locks hold until commit/rollback. */
+export async function RunInOptionalInboxMessageMetadataTx<T>(
+  provider: IMetadataProvider,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (SupportsInboxEntityTransactions(provider)) {
+    return RunInEntityTransaction(provider as Parameters<typeof RunInEntityTransaction>[0], work);
+  }
+  return work();
+}
+
+/** Acquires a cross-worker SQL row lock on `MJ: Inbox Messages` and returns the fresh `MetadataJSON` (Astra R7-M14). */
+export async function LockFreshInboxMessageMetadataJson(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  msg: MJInboxMessageEntity,
+  isSharedNonOwner: boolean,
+): Promise<string | null> {
+  if (provider instanceof DatabaseProviderBase && IsValidUUID(msg.ID)) {
+    const entityInfo = provider.EntityByName?.('MJ: Inbox Messages');
+    const schema = entityInfo?.SchemaName?.trim() || provider.ConfigData?.MJCoreSchemaName?.trim();
+    const baseTable = entityInfo?.BaseTable?.trim();
+    if (schema && baseTable) {
+      const dialect = provider.Dialect;
+      const p0 = dialect.ParameterPlaceholder(0);
+      const tableRef = `${dialect.QuoteIdentifier(schema)}.${dialect.QuoteIdentifier(baseTable)}`;
+      const idCol = dialect.QuoteIdentifier('ID');
+      const metaCol = dialect.QuoteIdentifier('MetadataJSON');
+      const lockSql = p0.startsWith('$')
+        ? `SELECT ${metaCol} FROM ${tableRef} WHERE ${idCol} = ${p0} FOR UPDATE`
+        : `SELECT ${metaCol} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${idCol} = ${p0}`;
+      const rows = await provider.ExecuteSQL<{ MetadataJSON?: string | null }>(
+        lockSql,
+        [msg.ID],
+        { isMutation: false, ignoreLogging: true },
+        user,
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        return rows[0]?.MetadataJSON ?? null;
+      }
+    }
+  }
+  if (!isSharedNonOwner && msg.ID && typeof provider.GetEntityObject === 'function') {
+    try {
+      const fresh = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
+      if (fresh && typeof fresh.Load === 'function') {
+        const loaded = await fresh.Load(msg.ID);
+        if (loaded) {
+          return fresh.MetadataJSON ?? null;
+        }
+      }
+    } catch {
+      // Fall back to caller's in-memory message snapshot in lightweight mock providers.
+    }
+  }
+  return msg.MetadataJSON ?? null;
+}
+
+/** Acquires a cross-worker SQL row lock on `MJ: Inbox Threads` to serialize thread-scoped escalation claims (Astra R7-M12 / Opus R7-L5). */
+export async function LockInboxThreadRow(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  threadId: string,
+): Promise<void> {
+  if (!(provider instanceof DatabaseProviderBase) || !IsValidUUID(threadId)) {
+    return;
+  }
+  const entityInfo = provider.EntityByName?.('MJ: Inbox Threads');
+  const schema = entityInfo?.SchemaName?.trim() || provider.ConfigData?.MJCoreSchemaName?.trim();
+  const baseTable = entityInfo?.BaseTable?.trim();
+  if (!schema || !baseTable) {
+    return;
+  }
+  const dialect = provider.Dialect;
+  const p0 = dialect.ParameterPlaceholder(0);
+  const tableRef = `${dialect.QuoteIdentifier(schema)}.${dialect.QuoteIdentifier(baseTable)}`;
+  const idCol = dialect.QuoteIdentifier('ID');
+  const lockSql = p0.startsWith('$')
+    ? `SELECT ${idCol} FROM ${tableRef} WHERE ${idCol} = ${p0} FOR UPDATE`
+    : `SELECT ${idCol} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${idCol} = ${p0}`;
+  await provider.ExecuteSQL<{ ID?: string }>(
+    lockSql,
+    [threadId],
+    { isMutation: false, ignoreLogging: true },
+    user,
+  );
+}
 
 function getTriageWorkflowScopeStorage(): AsyncLocalStorage<InboxTriageWorkflowScopeFrame> {
   const store = GetGlobalObjectStore();
@@ -93,16 +245,22 @@ export function GetActiveInboxTriageWorkflowScope(): InboxTriageWorkflowScopeFra
 
 /**
  * Returns the active {@link InboxTriageWorkflowScopeFrame} ONLY when the executing
- * `(AgentID, UserID)` — and optional `ThreadID` — match the server-authorized triage run.
+ * `(AgentID, UserID, Provider)` — and optional `ThreadID` — match the server-authorized triage run.
+ * Requiring exact `scope.Provider === params.Provider` prevents a workflow scope minted on Provider A
+ * from granting `#8324` access or reusing runtime state on Provider B in multi-DB processes (Astra R5-H4).
  * Returns `null` on any mismatch so `#8324` falls through to strict binding enforcement.
  */
 export function MatchActiveInboxTriageWorkflowScope(params: {
   AgentID?: string | null;
   UserID?: string | null;
   ThreadID?: string | null;
+  Provider: IMetadataProvider | null | undefined;
 }): InboxTriageWorkflowScopeFrame | null {
   const scope = GetActiveInboxTriageWorkflowScope();
   if (!scope) {
+    return null;
+  }
+  if (!params.Provider || scope.Provider !== params.Provider) {
     return null;
   }
   if (!params.AgentID || !UUIDsEqual(scope.WorkflowAgentID, params.AgentID)) {

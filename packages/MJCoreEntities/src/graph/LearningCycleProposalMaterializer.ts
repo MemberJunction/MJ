@@ -44,15 +44,19 @@ import type {
     MJGraphEdgeTypeEntity,
 } from '../generated/entity_subclasses';
 import {
+    AcquireCanonResourceLockInTx,
     AGENT_REQUESTS_ENTITY,
+    BuildProvisionalTargetLockKey,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     type CanonProposalSettlementMetadata,
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    LockAndReadAgentNoteRowInTx,
     LockAndReadAgentRequestAnswerInTx,
     LockAndReadAgentRequestStatusInTx,
     LockAndReadProposalRowInTx,
+    type LockedCanonAgentNoteRow,
     type LockedCanonProposalRow,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
@@ -72,7 +76,10 @@ import {
     type RevealedBlindReviewPayload,
 } from './CanonProposalOverrule';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
-import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
+import {
+    AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+    AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+} from './canon-members/CoreCanonMemberAdapters';
 import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
 import {
     ReadProvisionalMaxReviewWindowDays,
@@ -1096,6 +1103,55 @@ async function settleRejected(
             );
         }
         targetStatus = edge.Status;
+    } else if (isExpiryRatification && proposal.AppliedNoteID) {
+        // Opus R12-M9 / Astra R13-H9 / R13-M8: Acquire common target lock AND row lock BEFORE
+        // loading/validating so rejection serializes cleanly against ratification & extension.
+        const noteWriteUser = (await resolveSystemUser(provider)) ?? contextUser;
+        await AcquireCanonResourceLockInTx(
+            BuildProvisionalTargetLockKey('Note', proposal.AppliedNoteID),
+            noteWriteUser,
+            provider,
+            'Reject Ratify Provisional Note',
+        );
+        let lockedNote: LockedCanonAgentNoteRow | null = null;
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            lockedNote = await LockAndReadAgentNoteRowInTx(
+                proposal.AppliedNoteID,
+                noteWriteUser,
+                provider,
+                'Reject Ratify Provisional Note',
+            );
+        }
+        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
+        if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
+            throw new Error(`Linked note '${proposal.AppliedNoteID}' for ratification proposal '${proposal.ID}' not found.`);
+        }
+        const effectiveStatus = lockedNote?.Status ?? note.Status;
+        if (effectiveStatus !== 'Provisional') {
+            throw new Error(
+                `Cannot retire note '${note.ID}' for ratification proposal '${proposal.ID}': current status is '${effectiveStatus}' (expected 'Provisional').`,
+            );
+        }
+        targetEntityName = NOTE_ENTITY;
+        targetRecordID = note.ID;
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [NOTE_ENTITY],
+                userId: noteWriteUser.ID,
+                targetRecordId: note.ID,
+            },
+            async () => {
+                note.Status = 'Archived';
+                if (!(await note.Save())) {
+                    throw new Error(
+                        `Failed retiring provisional note '${note.ID}' for proposal '${proposal.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+        targetStatus = note.Status;
     } else if (proposal.AppliedGraphConceptID && proposal.ProposalType === 'Deprecate Concept') {
         // Rejecting a Deprecate Concept / D43 Source Retraction proposal keeps the concept Approved.
         targetEntityName = CONCEPT_ENTITY;
@@ -1105,22 +1161,51 @@ async function settleRejected(
         proposal.AppliedNoteID &&
         (proposal.ProposalType === 'Create Note' || proposal.ProposalType === 'Supersede Notes')
     ) {
-        // Opus HIGH-4: rejecting a Create Note or Supersede Notes proposal retires its Pending
-        // proposed replacement note to Archived so rejected drafts never linger in Pending state.
-        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+        // Opus HIGH-4 / R6-M5 / R6-L8 / Astra R13-H9: lock note row before loading & validating status/ownership.
+        const noteWriteUser = (await resolveSystemUser(provider)) ?? contextUser;
+        await AcquireCanonResourceLockInTx(
+            BuildProvisionalTargetLockKey('Note', proposal.AppliedNoteID),
+            noteWriteUser,
+            provider,
+            `Reject ${proposal.ProposalType}`,
+        );
+        let lockedNote: LockedCanonAgentNoteRow | null = null;
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            lockedNote = await LockAndReadAgentNoteRowInTx(
+                proposal.AppliedNoteID,
+                noteWriteUser,
+                provider,
+                `Reject ${proposal.ProposalType}`,
+            );
+        }
+        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
         if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
             throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
         }
         targetEntityName = NOTE_ENTITY;
         targetRecordID = note.ID;
-        note.OriginProposalID = proposal.ID;
-        if (note.Status === 'Pending' || note.Status === 'Provisional') {
-            note.Status = 'Archived';
-            if (!(await note.Save())) {
-                throw new Error(
-                    `Failed archiving rejected proposed note '${note.ID}' for proposal '${proposal.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
+        const effectiveOriginProposalId = lockedNote?.OriginProposalID ?? note.OriginProposalID;
+        const effectiveStatus = lockedNote?.Status ?? note.Status;
+        const belongsToProposal =
+            Boolean(effectiveOriginProposalId?.trim()) && UUIDsEqual(effectiveOriginProposalId, proposal.ID);
+        if (belongsToProposal && (effectiveStatus === 'Pending' || effectiveStatus === 'Provisional')) {
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [NOTE_ENTITY],
+                    userId: noteWriteUser.ID,
+                    targetRecordId: note.ID,
+                },
+                async () => {
+                    note.Status = 'Archived';
+                    if (!(await note.Save())) {
+                        throw new Error(
+                            `Failed archiving rejected proposed note '${note.ID}' for proposal '${proposal.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
+                },
+            );
         }
         targetStatus = note.Status;
     }
@@ -1201,16 +1286,24 @@ async function dispatchProposalTargetSettlement(
     tierSettlementInfo: ConceptAuthorityTierSettlementInfo,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    provisionalReviewByDate?: Date,
 ): Promise<DispatchedTargetSettlement> {
     let appliedConceptID = proposal.AppliedGraphConceptID;
     let appliedEdgeID = proposal.AppliedGraphEdgeID;
 
     switch (proposalType) {
         case 'Ratify Provisional Item': {
-            const target = await applyRatifyProvisionalItemProposal(proposal, decision, tierSettlementInfo, contextUser, provider);
+            const target = await applyRatifyProvisionalItemProposal(
+                proposal,
+                decision,
+                tierSettlementInfo,
+                contextUser,
+                provider,
+                provisionalReviewByDate,
+            );
             if (target.EntityName === CONCEPT_ENTITY) {
                 appliedConceptID = target.ID;
-            } else {
+            } else if (target.EntityName === EDGE_ENTITY) {
                 appliedEdgeID = target.ID;
             }
             return { TargetEntityName: target.EntityName, TargetRecordID: target.ID, TargetStatus: target.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
@@ -1254,7 +1347,60 @@ async function dispatchProposalTargetSettlement(
             if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
                 throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
             }
-            note.OriginProposalID = proposal.ID;
+            // Astra R5-H1 / R6-M1 / Opus R5-M6 / R6-M4:
+            // - For Create Note: require Status === 'Pending', exact OriginProposalID === proposal.ID,
+            //   and TargetAgentID/CompanyID parity so a proposal can never hijack another proposal's note.
+            // - For Promote To Canon: allow promoting an already-settled (non-Pending) note that was
+            //   originally created by an earlier Create Note / Supersede Notes proposal, preserving its
+            //   immutable OriginProposalID; still refuse hijacking another proposal's Pending draft!
+            const hasForeignOrigin =
+                Boolean(note.OriginProposalID?.trim()) && !UUIDsEqual(note.OriginProposalID, proposal.ID);
+            if (proposal.ProposalType === 'Create Note') {
+                if (hasForeignOrigin) {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Create Note) refused: note '${note.ID}' is owned by another proposal ('${note.OriginProposalID}').`,
+                    );
+                }
+                if (note.Status !== 'Pending') {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Create Note) refused: linked note '${note.ID}' must be in 'Pending' status (found '${note.Status}').`,
+                    );
+                }
+                if (!note.OriginProposalID?.trim() || !UUIDsEqual(note.OriginProposalID, proposal.ID)) {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Create Note) refused: linked note '${note.ID}' does not carry matching OriginProposalID '${proposal.ID}'.`,
+                    );
+                }
+                if (
+                    (proposal.TargetAgentID?.trim() &&
+                        (!note.AgentID?.trim() || !UUIDsEqual(note.AgentID, proposal.TargetAgentID))) ||
+                    (proposal.CompanyID?.trim()
+                        ? !note.CompanyID?.trim() || !UUIDsEqual(note.CompanyID, proposal.CompanyID)
+                        : Boolean(note.CompanyID?.trim()))
+                ) {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Create Note) refused: linked note '${note.ID}' scope does not match proposal TargetAgentID/CompanyID.`,
+                    );
+                }
+            } else if (proposal.ProposalType === 'Promote To Canon') {
+                // Astra R6-M1 / R15-H6: Refuse foreign unsettled Pending drafts with explicit origin detail,
+                // and require an authoritative Active note under held lock so Provisional/Archived/Revoked/Pending
+                // targets can never bypass their owning settlement or ratification lifecycle!
+                if (hasForeignOrigin && note.Status === 'Pending') {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Promote To Canon) refused: note '${note.ID}' is an unsettled Pending draft owned by another proposal ('${note.OriginProposalID}').`,
+                    );
+                }
+                if (note.Status !== 'Active') {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Promote To Canon) refused: note '${note.ID}' must be in 'Active' status (found '${note.Status ?? 'unknown'}'${hasForeignOrigin ? `, owned by proposal '${note.OriginProposalID}'` : ''}).`,
+                    );
+                }
+            } else if (hasForeignOrigin && (note.Status === 'Pending' || note.Status === 'Provisional')) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' (${proposal.ProposalType}) refused: note '${note.ID}' is an unsettled ${note.Status} note owned by another proposal ('${note.OriginProposalID}').`,
+                );
+            }
             if (proposal.ProposalType === 'Promote To Canon' && decision === 'Approved') {
                 await ServerOperationScopeManager.Instance.RunWithAuthority(
                     {
@@ -1265,6 +1411,9 @@ async function dispatchProposalTargetSettlement(
                         targetRecordId: note.ID,
                     },
                     async () => {
+                        if (!note.OriginProposalID?.trim()) {
+                            note.OriginProposalID = proposal.ID;
+                        }
                         note.IsCanonical = true;
                         note.Status = 'Active';
                         if (!(await note.Save())) {
@@ -1273,13 +1422,45 @@ async function dispatchProposalTargetSettlement(
                     },
                 );
             } else {
-                // Opus HIGH-4: approving a Create Note proposal activates its Pending draft note
-                // (or moves it to Provisional when settled under an Untrusted External ceiling).
+                // Opus HIGH-4 / Astra R6-H1 / Opus R6-M5: activating a proposal-owned Pending draft
+                // runs inside AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION.
                 if (proposal.ProposalType === 'Create Note') {
-                    note.Status = decision === 'Approved' ? 'Active' : 'Provisional';
-                }
-                if (!(await note.Save())) {
-                    throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    await ServerOperationScopeManager.Instance.RunWithAuthority(
+                        {
+                            operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                            source: 'ServerEngine',
+                            allowedEntities: [NOTE_ENTITY],
+                            userId: contextUser.ID,
+                            targetRecordId: note.ID,
+                        },
+                        async () => {
+                            note.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                            // Opus R13-M4 / Astra R13-H8: Governance owns proposal-owned Provisional review
+                            // via ReviewByDate + Ratify Provisional Item; never arm Memory Manager's 15-min
+                            // ExpiresAt auto-archive on proposal-owned Provisional notes.
+                            note.ExpiresAt = null;
+                            if (!(await note.Save())) {
+                                throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                            }
+                        },
+                    );
+                } else if (!note.OriginProposalID?.trim()) {
+                    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                        {
+                            operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                            source: 'ServerEngine',
+                            allowedEntities: [NOTE_ENTITY],
+                            userId: contextUser.ID,
+                            targetRecordId: note.ID,
+                        },
+                        async () => {
+                            note.OriginProposalID = proposal.ID;
+                            return note.Save();
+                        },
+                    );
+                    if (!saved) {
+                        throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
                 }
             }
             return { TargetEntityName: NOTE_ENTITY, TargetRecordID: note.ID, TargetStatus: note.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
@@ -1308,13 +1489,31 @@ async function dispatchProposalTargetSettlement(
                       (id): id is string => typeof id === 'string' && id.trim().length > 0,
                   )
                 : [];
-            if (supersededIds.length === 0 && !proposal.AppliedNoteID) {
+            const replacementId = proposal.AppliedNoteID?.trim() || null;
+            // Astra R5-C1: Unconditionally require a persisted replacement AppliedNoteID for every
+            // Supersede Notes settlement — never archive originals without an activated replacement.
+            if (!replacementId) {
                 throw new Error(
-                    `Proposal '${proposal.ID}' (Supersede Notes) has neither AppliedNoteID nor supersededNoteIds.`,
+                    `Proposal '${proposal.ID}' (Supersede Notes) requires a persisted replacement AppliedNoteID; refusing to retire originals without a replacement.`,
                 );
             }
-            if (decision === 'Approved' && supersededIds.length > 0) {
-                // Verify every note targeted for archival is backed by a persisted Proposal Source row.
+            if (supersededIds.some((id) => UUIDsEqual(id, replacementId))) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' (Supersede Notes) refused: replacement AppliedNoteID '${replacementId}' cannot also appear in supersededNoteIds.`,
+                );
+            }
+            // Astra R9-M7: Verify proposal source backing first, then acquire deterministic row locks
+            // (lowercase ascending UUID order) on replacement + all superseded notes BEFORE loading
+            // and comparing visibility scopes, holding every row lock through transaction commit!
+            const uniqueSupersededIds: string[] = [];
+            const seenSuperseded = new UUIDSet();
+            for (const sid of supersededIds) {
+                if (!seenSuperseded.Has(sid)) {
+                    seenSuperseded.Add(sid);
+                    uniqueSupersededIds.push(sid);
+                }
+            }
+            if (decision === 'Approved' && uniqueSupersededIds.length > 0) {
                 const rv = RunView.FromMetadataProvider(provider);
                 const srcRes = await rv.RunView<{ SourceNoteID: string | null }>(
                     {
@@ -1326,42 +1525,224 @@ async function dispatchProposalTargetSettlement(
                     },
                     contextUser,
                 );
+                if (!srcRes.Success) {
+                    throw new Error(
+                        `Proposal '${proposal.ID}' (Supersede Notes) failed verifying proposal sources: ${srcRes.ErrorMessage ?? 'unknown error'}`,
+                    );
+                }
                 const backedNoteIds = new UUIDSet(
                     (srcRes.Results ?? [])
                         .map((r) => r.SourceNoteID)
                         .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
                 );
-                for (const oldNoteId of supersededIds) {
+                for (const oldNoteId of uniqueSupersededIds) {
                     if (!backedNoteIds.Has(oldNoteId)) {
                         throw new Error(
                             `Proposal '${proposal.ID}' (Supersede Notes) refused: note '${oldNoteId}' is not linked in MJ: AI Agent Learning Cycle Proposal Sources.`,
                         );
                     }
+                }
+            }
+
+            const lockedNoteRows = new Map<string, LockedCanonAgentNoteRow>();
+            if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+                const lockTargets = [
+                    replacementId,
+                    ...uniqueSupersededIds,
+                ].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+                for (const noteIdToLock of lockTargets) {
+                    const lockedRow = await LockAndReadAgentNoteRowInTx(
+                        noteIdToLock,
+                        contextUser,
+                        provider,
+                        'Supersede Notes settlement',
+                    );
+                    lockedNoteRows.set(NormalizeUUID(noteIdToLock), lockedRow);
+                }
+            }
+
+            // Astra R5-H1 / Opus R5-M6 / Astra R9-M7: Load & validate replacement note ownership,
+            // Pending lifecycle, and target scope strictly UNDER the held row locks.
+            const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+            if (!(await replacement.InnerLoad(CompositeKey.FromID(replacementId)))) { // first-pk-ok: single PK ID
+                throw new Error(
+                    `Replacement note '${replacementId}' for Supersede Notes proposal '${proposal.ID}' not found; refusing to archive originals.`,
+                );
+            }
+            const lockedReplacement = lockedNoteRows.get(NormalizeUUID(replacementId));
+            const repStatus = lockedReplacement?.Status ?? replacement.Status;
+            const repOriginProposalId = lockedReplacement?.OriginProposalID ?? replacement.OriginProposalID;
+            const repAgentId = lockedReplacement?.AgentID ?? replacement.AgentID;
+            const repCompanyId = lockedReplacement?.CompanyID ?? replacement.CompanyID;
+            const repUserId = lockedReplacement?.UserID ?? replacement.UserID;
+            const repPrimaryScopeEntityId = lockedReplacement?.PrimaryScopeEntityID ?? replacement.PrimaryScopeEntityID;
+            const repPrimaryScopeRecordId = lockedReplacement?.PrimaryScopeRecordID ?? replacement.PrimaryScopeRecordID;
+            const repSecondaryScopes = lockedReplacement?.SecondaryScopes ?? replacement.SecondaryScopes;
+
+            if (repStatus !== 'Pending') {
+                throw new Error(
+                    `Replacement note '${replacementId}' for Supersede Notes proposal '${proposal.ID}' must be in 'Pending' status (found '${repStatus}').`,
+                );
+            }
+            if (!repOriginProposalId?.trim() || !UUIDsEqual(repOriginProposalId, proposal.ID)) {
+                throw new Error(
+                    `Replacement note '${replacementId}' for Supersede Notes proposal '${proposal.ID}' does not match OriginProposalID (found '${repOriginProposalId ?? 'null'}'); refusing inconsistent ownership.`,
+                );
+            }
+            if (
+                (proposal.TargetAgentID?.trim() &&
+                    (!repAgentId?.trim() || !UUIDsEqual(repAgentId, proposal.TargetAgentID))) ||
+                (proposal.CompanyID?.trim()
+                    ? !repCompanyId?.trim() || !UUIDsEqual(repCompanyId, proposal.CompanyID)
+                    : Boolean(repCompanyId?.trim()))
+            ) {
+                throw new Error(
+                    `Replacement note '${replacementId}' scope does not match proposal '${proposal.ID}' TargetAgentID/CompanyID.`,
+                );
+            }
+
+            // Astra R5-C2 / R9-M7: Load and validate EVERY superseded original under held row locks
+            // BEFORE mutating anything, verifying identical (AgentID, CompanyID, UserID,
+            // PrimaryScopeEntityID, PrimaryScopeRecordID, SecondaryScopes) visibility scope.
+            const originalsToArchive: MJAIAgentNoteEntity[] = [];
+            if (uniqueSupersededIds.length > 0) {
+                const sameNullableUuid = (a: string | null | undefined, b: string | null | undefined): boolean => {
+                    const na = a?.trim() || null;
+                    const nb = b?.trim() || null;
+                    if (na === null && nb === null) return true;
+                    if (na === null || nb === null) return false;
+                    return UUIDsEqual(na, nb);
+                };
+                const sameNullableRecord = (a: string | null | undefined, b: string | null | undefined): boolean =>
+                    (a?.trim() || null) === (b?.trim() || null);
+                const canonicalSecondaryScopes = (raw: string | null | undefined): string | null => {
+                    if (typeof raw !== 'string') return null;
+                    const trimmed = raw.trim();
+                    if (trimmed.length === 0 || trimmed === '{}') return null;
+                    const sortValue = (v: unknown): unknown => {
+                        if (Array.isArray(v)) return v.map(sortValue);
+                        if (v && typeof v === 'object') {
+                            const sorted: Record<string, unknown> = {};
+                            for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+                                sorted[key] = sortValue((v as Record<string, unknown>)[key]);
+                            }
+                            return sorted;
+                        }
+                        return v;
+                    };
+                    try {
+                        const parsed: unknown = JSON.parse(trimmed);
+                        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                            const sorted = sortValue(parsed) as Record<string, unknown>;
+                            return Object.keys(sorted).length === 0 ? null : JSON.stringify(sorted);
+                        }
+                        return `raw:${trimmed}`;
+                    } catch {
+                        return `raw:${trimmed}`;
+                    }
+                };
+
+                for (const oldNoteId of uniqueSupersededIds) {
                     const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
                     if (!(await oldNote.InnerLoad(CompositeKey.FromID(oldNoteId)))) { // first-pk-ok: single PK ID
                         throw new Error(`Superseded note '${oldNoteId}' for proposal '${proposal.ID}' not found.`);
                     }
-                    oldNote.Status = 'Archived';
-                    if (!(await oldNote.Save())) {
-                        throw new Error(`Failed archiving superseded note '${oldNote.ID}': ${oldNote.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    const lockedOld = lockedNoteRows.get(NormalizeUUID(oldNoteId));
+                    // Astra R13-H9: Never archive an approved canonical note (IsCanonical=true) via
+                    // Supersede Notes settlement — canonical notes require explicit canonical retirement.
+                    const oldIsCanonical = (lockedOld?.IsCanonical ?? oldNote.IsCanonical) === true;
+                    if (oldIsCanonical) {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: superseded note '${oldNote.ID}' is an approved canonical note (IsCanonical=true) and cannot be archived via note supersession.`,
+                        );
+                    }
+                    // Astra R11-M10 / Opus R15-M12: Under held row locks, every superseded original
+                    // MUST still be Active (or an unowned Provisional note). Refuse superseding an
+                    // unsettled proposal-owned Provisional replacement note (OriginProposalID != null)
+                    // so its originals are never stranded Active and its open ratification cannot deadlock.
+                    const oldStatus = (lockedOld?.Status ?? oldNote.Status ?? '').trim();
+                    const oldOriginProposalId = (lockedOld?.OriginProposalID ?? oldNote.OriginProposalID ?? '').trim();
+                    if (oldStatus === 'Provisional' && oldOriginProposalId.length > 0) {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: target note '${oldNote.ID}' is an unsettled proposal-owned Provisional note (OriginProposalID='${oldOriginProposalId}'); ratify or reject its owning proposal before superseding it.`,
+                        );
+                    }
+                    if (oldStatus !== 'Active' && oldStatus !== 'Provisional') {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: superseded note '${oldNote.ID}' is no longer eligible for retirement (Status='${oldStatus || 'unknown'}'; expected 'Active' or 'Provisional').`,
+                        );
+                    }
+                    const oldAgentId = lockedOld?.AgentID ?? oldNote.AgentID;
+                    const oldCompanyId = lockedOld?.CompanyID ?? oldNote.CompanyID;
+                    const oldUserId = lockedOld?.UserID ?? oldNote.UserID;
+                    const oldPrimaryScopeEntityId = lockedOld?.PrimaryScopeEntityID ?? oldNote.PrimaryScopeEntityID;
+                    const oldPrimaryScopeRecordId = lockedOld?.PrimaryScopeRecordID ?? oldNote.PrimaryScopeRecordID;
+                    const oldSecondaryScopes = lockedOld?.SecondaryScopes ?? oldNote.SecondaryScopes;
+
+                    const scopeMatches =
+                        sameNullableUuid(oldAgentId, repAgentId) &&
+                        sameNullableUuid(oldCompanyId, repCompanyId) &&
+                        sameNullableUuid(oldUserId, repUserId) &&
+                        sameNullableUuid(oldPrimaryScopeEntityId, repPrimaryScopeEntityId) &&
+                        sameNullableRecord(oldPrimaryScopeRecordId, repPrimaryScopeRecordId) &&
+                        canonicalSecondaryScopes(oldSecondaryScopes) === canonicalSecondaryScopes(repSecondaryScopes);
+                    if (!scopeMatches) {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: superseded note '${oldNote.ID}' visibility scope (Agent/Company/User/PrimaryScope/SecondaryScopes) does not match replacement note '${replacement.ID}'; cannot retire shared or cross-scope knowledge into a different visibility scope.`,
+                        );
+                    }
+                    if (decision === 'Approved') {
+                        originalsToArchive.push(oldNote);
                     }
                 }
             }
-            if (proposal.AppliedNoteID) {
-                const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
-                if (await replacement.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID))) { // first-pk-ok: single PK ID
-                    replacement.OriginProposalID = proposal.ID;
+
+            // Astra R5-C1 / R6-H1: Activate replacement FIRST inside the transaction under
+            // AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION, then retire originals!
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [NOTE_ENTITY],
+                    userId: contextUser.ID,
+                    targetRecordId: replacement.ID,
+                },
+                async () => {
                     replacement.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                    // Opus R13-M4 / Astra R13-H8: Governance owns proposal-owned Provisional review via
+                    // ReviewByDate + Ratify Provisional Item; never set ExpiresAt so Memory Manager
+                    // cannot archive the replacement before daily ratification runs.
+                    replacement.ExpiresAt = null;
                     if (!(await replacement.Save())) {
-                        throw new Error(`Failed updating replacement note '${replacement.ID}': ${replacement.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        throw new Error(
+                            `Failed updating replacement note '${replacement.ID}': ${replacement.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
                     }
-                    return { TargetEntityName: NOTE_ENTITY, TargetRecordID: replacement.ID, TargetStatus: replacement.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
-                }
+                },
+            );
+            for (const oldNote of originalsToArchive) {
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [NOTE_ENTITY],
+                        userId: contextUser.ID,
+                        targetRecordId: oldNote.ID,
+                    },
+                    async () => {
+                        oldNote.Status = 'Archived';
+                        if (!(await oldNote.Save())) {
+                            throw new Error(
+                                `Failed archiving superseded note '${oldNote.ID}': ${oldNote.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
+                    },
+                );
             }
             return {
                 TargetEntityName: NOTE_ENTITY,
-                TargetRecordID: supersededIds[0] ?? null,
-                TargetStatus: decision === 'Approved' ? 'Archived' : 'Provisional',
+                TargetRecordID: replacement.ID,
+                TargetStatus: replacement.Status,
                 AppliedConceptID: appliedConceptID,
                 AppliedEdgeID: appliedEdgeID,
             };
@@ -1565,6 +1946,7 @@ async function settleApprovedOrProvisional(
                 {
                     AppliedGraphConceptID: proposal.AppliedGraphConceptID,
                     AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
+                    AppliedNoteID: proposal.AppliedNoteID,
                     ExcludeProposalID: proposal.ID,
                 },
                 contextUser,
@@ -1577,6 +1959,19 @@ async function settleApprovedOrProvisional(
         ratificationExtensionReason = trimmedReason;
     }
 
+    const now = new Date();
+    const maxReviewWindowDays = await ReadProvisionalMaxReviewWindowDays(contextUser, provider);
+    const parsedResponseReviewBy =
+        typeof responseData?.reviewByDate === 'string' && responseData.reviewByDate.trim().length > 0
+            ? ValidateProvisionalReviewByDate(responseData.reviewByDate, now, maxReviewWindowDays)
+            : null;
+    const provisionalReviewByDate =
+        decision === 'Provisional'
+            ? (proposal.ReviewByDate ??
+                  parsedResponseReviewBy ??
+                  ComputeProvisionalReviewByDate(now, await ReadProvisionalReviewWindowDays(contextUser, provider)))
+            : undefined;
+
     const runTargetSettlement = (): ReturnType<typeof dispatchProposalTargetSettlement> =>
         dispatchProposalTargetSettlement(
             proposal,
@@ -1587,6 +1982,7 @@ async function settleApprovedOrProvisional(
             tierSettlementInfo,
             contextUser,
             provider,
+            provisionalReviewByDate,
         );
     const dispatchWithBackedRatificationScope = (): ReturnType<typeof dispatchProposalTargetSettlement> => {
         if (decision !== 'Approved' || !hasUnapprovedExistingTarget || !proposalHasStrictTaxonomyExternalBacking) {
@@ -1623,18 +2019,6 @@ async function settleApprovedOrProvisional(
         decision,
         options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null,
     );
-    const now = new Date();
-    const maxReviewWindowDays = await ReadProvisionalMaxReviewWindowDays(contextUser, provider);
-    const parsedResponseReviewBy =
-        typeof responseData?.reviewByDate === 'string' && responseData.reviewByDate.trim().length > 0
-            ? ValidateProvisionalReviewByDate(responseData.reviewByDate, now, maxReviewWindowDays)
-            : null;
-    const provisionalReviewByDate =
-        decision === 'Provisional'
-            ? (proposal.ReviewByDate ??
-                  parsedResponseReviewBy ??
-                  ComputeProvisionalReviewByDate(now, await ReadProvisionalReviewWindowDays(contextUser, provider)))
-            : undefined;
     const baseReviewBrief = revealedBlindReview?.ReviewBrief ?? lockedStoredProposal.ReviewBrief;
     const updatedReviewBrief = ratificationExtensionReason
         ? AppendProvisionalExtensionReasonToReviewBrief(baseReviewBrief, ratificationExtensionReason, now.toISOString())
@@ -1898,9 +2282,11 @@ async function resolveSourcedFromEdgeTypeForGraph(
     readUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<Pick<MJGraphEdgeTypeEntity, 'ID' | 'DefaultWeight'> | null> {
-    const engineMatch = GraphEngine.Instance.EdgeTypes.find(
-        (t) => t.Name.trim().toLowerCase() === 'sourcedfrom' && (t.GraphID == null || UUIDsEqual(t.GraphID, graphId)),
-    );
+    // Astra R15-M7 / Opus R15-M6: Use provider-scoped EdgeTypes on secondary providers so DB A's SourcedFrom ID/weight never leaks into DB B.
+    const scopedEdgeTypes = GraphEngine.Instance.GetGraphMetadataForProvider(provider).EdgeTypes;
+    const engineMatch =
+        scopedEdgeTypes.find((t) => t.Name.trim().toLowerCase() === 'sourcedfrom' && t.GraphID != null && UUIDsEqual(t.GraphID, graphId)) ??
+        scopedEdgeTypes.find((t) => t.Name.trim().toLowerCase() === 'sourcedfrom' && t.GraphID == null);
     if (engineMatch) {
         return engineMatch;
     }
@@ -2338,6 +2724,204 @@ async function applyAddSynonymProposal(
     return concept;
 }
 
+async function assertIndependentRatificationApprover(
+    proposalId: string,
+    originProposal: Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'UserID' | 'ApprovalRequestID' | 'SourceTrustCeiling'>,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    forceUntrustedCheck = false,
+): Promise<void> {
+    if (originProposal.UserID && UUIDsEqual(originProposal.UserID, contextUser.ID)) {
+        throw new Error(
+            `Ratification proposal '${proposalId}' refused: user '${contextUser.ID}' proposed the originating proposal '${originProposal.ID}' and cannot self-ratify it (Opus R15-M14 / R16-H2).`,
+        );
+    }
+    if ((forceUntrustedCheck || originProposal.SourceTrustCeiling === 'Untrusted External') && originProposal.ApprovalRequestID) {
+        const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+        const reqRes = await RunView.FromMetadataProvider(provider).RunView<
+            Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>
+        >(
+            {
+                EntityName: AGENT_REQUESTS_ENTITY,
+                Fields: ['ID', 'ResponseByUserID'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(originProposal.ApprovalRequestID)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            readUser,
+        );
+        if (!reqRes.Success) {
+            throw new Error(
+                `Ratification proposal '${proposalId}' refused: failed verifying initial provisional approver on ApprovalRequestID '${originProposal.ApprovalRequestID}': ${reqRes.ErrorMessage ?? 'RunView failed'} (Opus R15-M14).`,
+            );
+        }
+        const initialApproverId = reqRes.Results?.[0]?.ResponseByUserID ?? null;
+        if (initialApproverId && UUIDsEqual(initialApproverId, contextUser.ID)) {
+            throw new Error(
+                `Ratification proposal '${proposalId}' refused: ratifying an 'Untrusted External' Provisional item requires a second independent human steward distinct from initial approver '${initialApproverId}' (Opus R15-M14 / R16-H2).`,
+            );
+        }
+    }
+}
+
+/** Bounds extension-chain traversal well above canon.provisional.maxExtensions (default 2) to guard against malformed loops (Opus R16-H2). */
+const MAX_RATIFICATION_ORIGIN_CHAIN_DEPTH = 32; // Cycle/depth guard >10x default provisional extension limit (2)
+
+function extractOriginIdsFromRatificationPayload(
+    proposalId: string,
+    payload: string | null | undefined,
+    strictJsonRequired: boolean,
+): string[] {
+    if (!payload || payload.trim().length === 0) {
+        return [];
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(payload) as unknown;
+    } catch {
+        if (strictJsonRequired) {
+            throw new Error(
+                `Ratification proposal '${proposalId}' refused: ProposedPayload is malformed JSON while verifying origin provenance (Opus R16-H2).`,
+            );
+        }
+        return [];
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (strictJsonRequired) {
+            throw new Error(
+                `Ratification proposal '${proposalId}' refused: ProposedPayload must be a JSON object when verifying origin provenance (Opus R16-H2).`,
+            );
+        }
+        return [];
+    }
+    const obj = parsed as ProposalJsonObject;
+    const ids: string[] = [];
+    for (const key of ['originProposalId', 'rootOriginProposalId'] as const) {
+        if (!(key in obj) || obj[key] === undefined || obj[key] === null) {
+            continue;
+        }
+        const raw = obj[key];
+        if (typeof raw !== 'string' || raw.trim().length === 0) {
+            throw new Error(
+                `Ratification proposal '${proposalId}' refused: '${key}' in ProposedPayload must be a non-empty string (Opus R16-H2).`,
+            );
+        }
+        ids.push(raw.trim());
+    }
+    return ids;
+}
+
+async function enforcePayloadOriginRatificationSeparation(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    decision: 'Approved' | 'Provisional',
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (decision !== 'Approved') {
+        return;
+    }
+    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const seedIds = extractOriginIdsFromRatificationPayload(proposal.ID, proposal.ProposedPayload, true);
+
+    // Opus R16-H2: If ProposedPayload omitted origin IDs, check Applied proposals targeting the
+    // same concept/edge so an 'Untrusted External' origin can never be bypassed by omitting originProposalId.
+    if (seedIds.length === 0) {
+        const targetCol = proposal.AppliedGraphConceptID
+            ? 'AppliedGraphConceptID'
+            : proposal.AppliedGraphEdgeID
+              ? 'AppliedGraphEdgeID'
+              : null;
+        const targetId = proposal.AppliedGraphConceptID ?? proposal.AppliedGraphEdgeID ?? null;
+        if (targetCol && targetId) {
+            const originLookup = await RunView.FromMetadataProvider(provider).RunView<
+                Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'SourceTrustCeiling'>
+            >(
+                {
+                    EntityName: PROPOSAL_LEDGER_ENTITY,
+                    Fields: ['ID', 'SourceTrustCeiling'],
+                    ExtraFilter: `[Status] = 'Applied' AND [${targetCol}] = '${EscapeSQLString(targetId)}'`,
+                    OrderBy: '[__mj_CreatedAt] ASC, [ID] ASC',
+                    MaxRows: MAX_RATIFICATION_ORIGIN_CHAIN_DEPTH,
+                    SkipTotalRowCount: true,
+                    BypassCache: true,
+                    ResultType: 'simple',
+                },
+                readUser,
+            );
+            if (!originLookup.Success) {
+                throw new Error(
+                    `Ratification proposal '${proposal.ID}' refused: failed resolving origin proposal history for ${targetCol}='${targetId}': ${originLookup.ErrorMessage ?? 'RunView failed'} (Opus R16-H2).`,
+                );
+            }
+            for (const row of originLookup.Results ?? []) {
+                if (row.ID) {
+                    seedIds.push(row.ID);
+                }
+            }
+        }
+        if (seedIds.length === 0) {
+            if (proposal.SourceTrustCeiling === 'Untrusted External') {
+                throw new Error(
+                    `Ratification proposal '${proposal.ID}' refused: 'Untrusted External' ratification requires a verifiable origin proposal (Opus R16-H2).`,
+                );
+            }
+            return;
+        }
+    }
+
+    // Opus R16-H2: Follow originProposalId and rootOriginProposalId through every extension link
+    // back to the root creating proposal (with cycle guard), fail closed if any link cannot be
+    // loaded, and enforce independent approver separation against EVERY proposal along the chain!
+    const visited = new UUIDSet([proposal.ID]);
+    const queue: string[] = [];
+    for (const id of seedIds) {
+        if (!visited.Has(id)) {
+            visited.Add(id);
+            queue.push(id);
+        }
+    }
+    const chain: MJAIAgentLearningCycleProposalEntity[] = [];
+    while (queue.length > 0) {
+        if (chain.length >= MAX_RATIFICATION_ORIGIN_CHAIN_DEPTH) {
+            throw new Error(
+                `Ratification proposal '${proposal.ID}' refused: origin proposal chain exceeded maximum depth (${MAX_RATIFICATION_ORIGIN_CHAIN_DEPTH}) (Opus R16-H2).`,
+            );
+        }
+        const currentId = queue.shift()!;
+        const loadedOrigin = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            readUser,
+        );
+        if (!(await loadedOrigin.InnerLoad(CompositeKey.FromID(currentId)))) { // first-pk-ok: single PK ID
+            throw new Error(
+                `Ratification proposal '${proposal.ID}' refused: origin proposal '${currentId}' could not be loaded while verifying ratification separation (Opus R16-H2).`,
+            );
+        }
+        chain.push(loadedOrigin);
+        const isRatifyLink = loadedOrigin.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+        const parentIds = extractOriginIdsFromRatificationPayload(
+            loadedOrigin.ID,
+            loadedOrigin.ProposedPayload,
+            isRatifyLink,
+        );
+        for (const nextId of parentIds) {
+            if (!visited.Has(nextId)) {
+                visited.Add(nextId);
+                queue.push(nextId);
+            }
+        }
+    }
+
+    const hasUntrustedCeiling =
+        proposal.SourceTrustCeiling === 'Untrusted External' ||
+        chain.some((ancestor) => ancestor.SourceTrustCeiling === 'Untrusted External');
+    for (const ancestor of chain) {
+        await assertIndependentRatificationApprover(proposal.ID, ancestor, contextUser, provider, hasUntrustedCeiling);
+    }
+}
+
 /**
  * Finding 762: dedicated settlement handler for server-bound `'Ratify Provisional Item'` proposals.
  * Strictly requires the target concept or edge to still have `Status === 'Provisional'` — refuses
@@ -2350,8 +2934,17 @@ async function applyRatifyProvisionalItemProposal(
     tierSettlementInfo: ConceptAuthorityTierSettlementInfo,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ readonly EntityName: typeof CONCEPT_ENTITY | typeof EDGE_ENTITY; readonly ID: string; readonly Status: string }> {
+    _provisionalReviewByDate?: Date,
+): Promise<{ readonly EntityName: typeof CONCEPT_ENTITY | typeof EDGE_ENTITY | typeof NOTE_ENTITY; readonly ID: string; readonly Status: string }> {
     if (proposal.AppliedGraphConceptID) {
+        await enforcePayloadOriginRatificationSeparation(proposal, decision, contextUser, provider);
+        // Astra R13-M8: Serialize against concurrent ProcessExpiredProvisionalProposals on the same concept.
+        await AcquireCanonResourceLockInTx(
+            BuildProvisionalTargetLockKey('Concept', proposal.AppliedGraphConceptID),
+            contextUser,
+            provider,
+            'Ratify Provisional Concept',
+        );
         const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
         if (concept.Status !== 'Provisional') {
             throw new Error(
@@ -2373,6 +2966,14 @@ async function applyRatifyProvisionalItemProposal(
         return { EntityName: CONCEPT_ENTITY, ID: concept.ID, Status: concept.Status };
     }
     if (proposal.AppliedGraphEdgeID) {
+        await enforcePayloadOriginRatificationSeparation(proposal, decision, contextUser, provider);
+        // Astra R13-M8: Serialize against concurrent ProcessExpiredProvisionalProposals on the same edge.
+        await AcquireCanonResourceLockInTx(
+            BuildProvisionalTargetLockKey('Edge', proposal.AppliedGraphEdgeID),
+            contextUser,
+            provider,
+            'Ratify Provisional Edge',
+        );
         const edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
         if (edge.Status !== 'Provisional') {
             throw new Error(
@@ -2387,8 +2988,330 @@ async function applyRatifyProvisionalItemProposal(
         }
         return { EntityName: EDGE_ENTITY, ID: edge.ID, Status: edge.Status };
     }
+    if (proposal.AppliedNoteID) {
+        // Opus R12-M9 / R13-L6 / Astra R13-H8 / R13-H9 / R13-M8:
+        // 1. Acquire shared target lock so extension & expiry sweeps serialize cleanly.
+        // 2. Determine full mutation note-ID set (replacement + origin's verified superseded originals),
+        //    acquire row locks in deterministic lowercase UUID order BEFORE loading/validating, and
+        //    validate locked status, ownership, source membership, scope, and canonical protection
+        //    without ever silently skipping missing, archived, or canonical originals.
+        const noteWriteUser = (await resolveSystemUser(provider)) ?? contextUser;
+        const replacementNoteId = proposal.AppliedNoteID;
+        await AcquireCanonResourceLockInTx(
+            BuildProvisionalTargetLockKey('Note', replacementNoteId),
+            noteWriteUser,
+            provider,
+            'Ratify Provisional Note',
+        );
+
+        // Astra R14-H6: Establish authoritative root origin proposal from the replacement note's
+        // OriginProposalID (not from an intermediate extension proposal in ProposedPayload), validate
+        // any differing payload originProposalId as an extension on the same note, and fail closed if
+        // the root origin proposal cannot be loaded!
+        let payloadOriginProposalId: string | null = null;
+        if (proposal.ProposedPayload) {
+            try {
+                const rawRatify = JSON.parse(proposal.ProposedPayload) as unknown;
+                if (rawRatify && typeof rawRatify === 'object' && !Array.isArray(rawRatify)) {
+                    const orig = (rawRatify as ProposalJsonObject)['originProposalId'];
+                    if (typeof orig === 'string' && orig.trim().length > 0) {
+                        payloadOriginProposalId = orig.trim();
+                    }
+                }
+            } catch {
+                // ignore malformed payload; authoritative origin comes from the locked replacement note
+            }
+        }
+        let noteOriginProposalId: string | null = null;
+        if (decision === 'Approved') {
+            const probeNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
+            if (!(await probeNote.InnerLoad(CompositeKey.FromID(replacementNoteId)))) { // first-pk-ok: single PK ID
+                throw new Error(`Linked note '${replacementNoteId}' for ratification proposal '${proposal.ID}' not found.`);
+            }
+            noteOriginProposalId = probeNote.OriginProposalID?.trim() || null;
+        }
+        const authoritativeOriginProposalId = noteOriginProposalId ?? payloadOriginProposalId;
+
+        let uniqueSuperseded: string[] = [];
+        let originSupersedeProposalId: string | null = null;
+        if (decision === 'Approved' && authoritativeOriginProposalId) {
+            let validatedExtProposal: MJAIAgentLearningCycleProposalEntity | null = null;
+            if (payloadOriginProposalId && noteOriginProposalId && !UUIDsEqual(payloadOriginProposalId, noteOriginProposalId)) {
+                // Verify payloadOriginProposalId is an Applied/extended ratification proposal for this same note.
+                const extProposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                    PROPOSAL_LEDGER_ENTITY,
+                    noteWriteUser,
+                );
+                const extLoaded = await extProposal.InnerLoad(CompositeKey.FromID(payloadOriginProposalId)); // first-pk-ok: single PK ID
+                if (
+                    !extLoaded ||
+                    extProposal.ProposalType !== 'Ratify Provisional Item' ||
+                    !extProposal.AppliedNoteID ||
+                    !UUIDsEqual(extProposal.AppliedNoteID, replacementNoteId)
+                ) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: payload originProposalId '${payloadOriginProposalId}' does not match replacement note '${replacementNoteId}' OriginProposalID '${noteOriginProposalId}' and is not a valid extension proposal for that note.`,
+                    );
+                }
+                validatedExtProposal = extProposal;
+            }
+            const originProposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                PROPOSAL_LEDGER_ENTITY,
+                noteWriteUser,
+            );
+            // Astra R14-H6: Refuse approval fail-closed if the authoritative root origin proposal
+            // cannot be loaded — never activate a replacement while silently leaving originals active!
+            if (!(await originProposal.InnerLoad(CompositeKey.FromID(authoritativeOriginProposalId)))) { // first-pk-ok: single PK ID
+                throw new Error(
+                    `Ratification proposal '${proposal.ID}' refused: authoritative origin proposal '${authoritativeOriginProposalId}' for replacement note '${replacementNoteId}' could not be loaded.`,
+                );
+            }
+            // Opus R15-M14 / R16-H2: Enforce proposer separation (and independent second steward for
+            // Untrusted External) across both the root origin proposal AND any extension proposal.
+            const isUntrustedNoteChain =
+                proposal.SourceTrustCeiling === 'Untrusted External' ||
+                originProposal.SourceTrustCeiling === 'Untrusted External' ||
+                validatedExtProposal?.SourceTrustCeiling === 'Untrusted External';
+            await assertIndependentRatificationApprover(proposal.ID, originProposal, contextUser, provider, isUntrustedNoteChain);
+            if (validatedExtProposal && isUntrustedNoteChain) {
+                await assertIndependentRatificationApprover(proposal.ID, validatedExtProposal, contextUser, provider, true);
+            }
+            if (originProposal.ProposalType === 'Supersede Notes') {
+                if (!originProposal.ProposedPayload) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: origin Supersede Notes proposal '${originProposal.ID}' is missing ProposedPayload.`,
+                    );
+                }
+                originSupersedeProposalId = originProposal.ID;
+                let parsedOrigin: ProposalJsonObject | null = null;
+                try {
+                    const raw = JSON.parse(originProposal.ProposedPayload) as unknown;
+                    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                        parsedOrigin = raw as ProposalJsonObject;
+                    }
+                } catch {
+                    parsedOrigin = null;
+                }
+                if (!parsedOrigin) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: origin Supersede Notes proposal '${originProposal.ID}' has malformed ProposedPayload.`,
+                    );
+                }
+                const rawSuperseded = Array.isArray(parsedOrigin['supersededNoteIds'])
+                    ? (parsedOrigin['supersededNoteIds'] as ProposalJsonValue[]).filter(
+                          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+                      )
+                    : [];
+                if (rawSuperseded.some((id) => UUIDsEqual(id, replacementNoteId))) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: replacement note '${replacementNoteId}' appears in its own supersededNoteIds.`,
+                    );
+                }
+                if (rawSuperseded.length > 0) {
+                    uniqueSuperseded = Array.from(new UUIDSet(rawSuperseded)).sort((a, b) =>
+                        a.toLowerCase().localeCompare(b.toLowerCase()),
+                    );
+                    const srcRes = await RunView.FromMetadataProvider(provider).RunView<{ SourceNoteID: string | null }>(
+                        {
+                            EntityName: PROPOSAL_SOURCE_ENTITY,
+                            Fields: ['SourceNoteID'],
+                            ExtraFilter: `[ProposalID] = '${EscapeSQLString(originProposal.ID)}' AND [SourceNoteID] IS NOT NULL`,
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                            BypassCache: true,
+                        },
+                        noteWriteUser,
+                    );
+                    if (!srcRes.Success) {
+                        throw new Error(
+                            `Ratification proposal '${proposal.ID}' failed verifying superseded note sources on origin proposal '${originProposal.ID}': ${srcRes.ErrorMessage ?? 'unknown error'}`,
+                        );
+                    }
+                    const linkedSources = new UUIDSet(
+                        (srcRes.Results ?? []).map((r) => r.SourceNoteID).filter((id): id is string => Boolean(id)),
+                    );
+                    for (const oldId of uniqueSuperseded) {
+                        if (!linkedSources.Has(oldId)) {
+                            throw new Error(
+                                `Ratification proposal '${proposal.ID}' refused: superseded note '${oldId}' is not linked in ${PROPOSAL_SOURCE_ENTITY} for origin proposal '${originProposal.ID}'.`,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lock ALL affected notes in deterministic lowercase UUID order BEFORE loading/validating!
+        const lockedNoteRows = new Map<string, LockedCanonAgentNoteRow>();
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const lockOrder = [replacementNoteId, ...uniqueSuperseded].sort((a, b) =>
+                a.toLowerCase().localeCompare(b.toLowerCase()),
+            );
+            for (const idToLock of lockOrder) {
+                const locked = await LockAndReadAgentNoteRowInTx(
+                    idToLock,
+                    noteWriteUser,
+                    provider,
+                    'Ratify Provisional Note',
+                );
+                lockedNoteRows.set(NormalizeUUID(idToLock), locked);
+            }
+        }
+
+        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
+        if (!(await note.InnerLoad(CompositeKey.FromID(replacementNoteId)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
+            throw new Error(`Linked note '${replacementNoteId}' for ratification proposal '${proposal.ID}' not found.`);
+        }
+        const lockedRep = lockedNoteRows.get(NormalizeUUID(replacementNoteId));
+        const repStatus = lockedRep?.Status ?? note.Status;
+        if (repStatus !== 'Provisional') {
+            throw new Error(
+                `Cannot ratify note '${note.ID}' for proposal '${proposal.ID}': current status is '${repStatus}' (expected 'Provisional').`,
+            );
+        }
+        const repOriginProposalId = lockedRep?.OriginProposalID ?? note.OriginProposalID;
+        if (
+            decision === 'Approved' &&
+            repOriginProposalId?.trim() &&
+            (!authoritativeOriginProposalId || !UUIDsEqual(repOriginProposalId, authoritativeOriginProposalId))
+        ) {
+            throw new Error(
+                `Ratification proposal '${proposal.ID}' refused: locked replacement note '${note.ID}' OriginProposalID '${repOriginProposalId}' changed concurrently from '${authoritativeOriginProposalId ?? 'null'}'.`,
+            );
+        }
+        if (
+            originSupersedeProposalId &&
+            (!repOriginProposalId?.trim() || !UUIDsEqual(repOriginProposalId, originSupersedeProposalId))
+        ) {
+            throw new Error(
+                `Ratification proposal '${proposal.ID}' refused: replacement note '${note.ID}' OriginProposalID '${repOriginProposalId ?? 'null'}' does not match origin proposal '${originSupersedeProposalId}'.`,
+            );
+        }
+
+        const repAgentId = lockedRep?.AgentID ?? note.AgentID;
+        const repCompanyId = lockedRep?.CompanyID ?? note.CompanyID;
+        const repUserId = lockedRep?.UserID ?? note.UserID;
+        const repPrimaryScopeEntityId = lockedRep?.PrimaryScopeEntityID ?? note.PrimaryScopeEntityID;
+        const repPrimaryScopeRecordId = lockedRep?.PrimaryScopeRecordID ?? note.PrimaryScopeRecordID;
+        const repSecondaryScopes = lockedRep?.SecondaryScopes ?? note.SecondaryScopes;
+
+        const originalsToArchive: MJAIAgentNoteEntity[] = [];
+        if (decision === 'Approved' && uniqueSuperseded.length > 0) {
+            const sameNullableUuid = (a: string | null | undefined, b: string | null | undefined): boolean => {
+                const na = a?.trim() || null;
+                const nb = b?.trim() || null;
+                if (na === null && nb === null) return true;
+                if (na === null || nb === null) return false;
+                return UUIDsEqual(na, nb);
+            };
+            const canonicalSecondaryScopes = (raw: string | null | undefined): string | null => {
+                if (typeof raw !== 'string') return null;
+                const trimmed = raw.trim();
+                if (trimmed.length === 0 || trimmed === '{}') return null;
+                const sortValue = (v: unknown): unknown => {
+                    if (Array.isArray(v)) return v.map(sortValue);
+                    if (v && typeof v === 'object') {
+                        const sorted: Record<string, unknown> = {};
+                        for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+                            sorted[key] = sortValue((v as Record<string, unknown>)[key]);
+                        }
+                        return sorted;
+                    }
+                    return v;
+                };
+                try {
+                    const parsed: unknown = JSON.parse(trimmed);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        const sorted = sortValue(parsed) as Record<string, unknown>;
+                        return Object.keys(sorted).length === 0 ? null : JSON.stringify(sorted);
+                    }
+                    return `raw:${trimmed}`;
+                } catch {
+                    return `raw:${trimmed}`;
+                }
+            };
+            for (const oldNoteId of uniqueSuperseded) {
+                const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
+                if (!(await oldNote.InnerLoad(CompositeKey.FromID(oldNoteId)))) { // first-pk-ok: single PK ID
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: superseded original note '${oldNoteId}' was not found.`,
+                    );
+                }
+                const lockedOld = lockedNoteRows.get(NormalizeUUID(oldNoteId));
+                if ((lockedOld?.IsCanonical ?? oldNote.IsCanonical) === true) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: superseded original note '${oldNote.ID}' is an approved canonical note (IsCanonical=true) and cannot be archived via note ratification.`,
+                    );
+                }
+                const oldStatus = (lockedOld?.Status ?? oldNote.Status ?? '').trim();
+                if (oldStatus !== 'Active' && oldStatus !== 'Provisional') {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: superseded original note '${oldNote.ID}' is no longer eligible for retirement (Status='${oldStatus || 'unknown'}'; expected 'Active' or 'Provisional').`,
+                    );
+                }
+                const oldAgentId = lockedOld?.AgentID ?? oldNote.AgentID;
+                const oldCompanyId = lockedOld?.CompanyID ?? oldNote.CompanyID;
+                const oldUserId = lockedOld?.UserID ?? oldNote.UserID;
+                const oldPrimaryScopeEntityId = lockedOld?.PrimaryScopeEntityID ?? oldNote.PrimaryScopeEntityID;
+                const oldPrimaryScopeRecordId = lockedOld?.PrimaryScopeRecordID ?? oldNote.PrimaryScopeRecordID;
+                const oldSecondaryScopes = lockedOld?.SecondaryScopes ?? oldNote.SecondaryScopes;
+                const scopeMatches =
+                    sameNullableUuid(oldAgentId, repAgentId) &&
+                    sameNullableUuid(oldCompanyId, repCompanyId) &&
+                    sameNullableUuid(oldUserId, repUserId) &&
+                    sameNullableUuid(oldPrimaryScopeEntityId, repPrimaryScopeEntityId) &&
+                    (oldPrimaryScopeRecordId?.trim() || null) === (repPrimaryScopeRecordId?.trim() || null) &&
+                    canonicalSecondaryScopes(oldSecondaryScopes) === canonicalSecondaryScopes(repSecondaryScopes);
+                if (!scopeMatches) {
+                    throw new Error(
+                        `Ratification proposal '${proposal.ID}' refused: superseded original note '${oldNote.ID}' visibility scope does not match replacement note '${note.ID}'.`,
+                    );
+                }
+                originalsToArchive.push(oldNote);
+            }
+        }
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [NOTE_ENTITY],
+                userId: noteWriteUser.ID,
+                targetRecordId: note.ID,
+            },
+            async () => {
+                note.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                // Opus R13-M4 / Astra R13-H8: Governance owns proposal-owned Provisional notes; clear ExpiresAt.
+                note.ExpiresAt = null;
+                if (!(await note.Save())) {
+                    throw new Error(
+                        `Failed saving ratified note '${note.ID}' as '${note.Status}' for proposal '${proposal.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+        for (const oldNote of originalsToArchive) {
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [NOTE_ENTITY],
+                    userId: noteWriteUser.ID,
+                    targetRecordId: oldNote.ID,
+                },
+                async () => {
+                    oldNote.Status = 'Archived';
+                    if (!(await oldNote.Save())) {
+                        throw new Error(
+                            `Failed archiving superseded note '${oldNote.ID}' upon ratification of '${note.ID}': ${oldNote.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
+                },
+            );
+        }
+        return { EntityName: NOTE_ENTITY, ID: note.ID, Status: note.Status };
+    }
     throw new Error(
-        `Ratify Provisional Item proposal '${proposal.ID}' lacks both AppliedGraphConceptID and AppliedGraphEdgeID.`,
+        `Ratify Provisional Item proposal '${proposal.ID}' lacks AppliedGraphConceptID, AppliedGraphEdgeID, and AppliedNoteID.`,
     );
 }
 

@@ -160,6 +160,9 @@ function buildProposalEntityInfo(): EntityInfo {
             { ID: 'fp44', EntityID: 'e-prop', Name: 'AIReviewAttemptCount', Type: 'int', IsPrimaryKey: false, Sequence: 44, AllowUpdateAPI: true, AllowsNull: false },
             { ID: 'fp45', EntityID: 'e-prop', Name: 'AIReviewState', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 45, AllowUpdateAPI: true, AllowsNull: true },
             { ID: 'fp46', EntityID: 'e-prop', Name: 'AIReviewLastError', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 46, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp47', EntityID: 'e-prop', Name: 'TargetAgentID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 47, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp48', EntityID: 'e-prop', Name: 'CompanyID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 48, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp49', EntityID: 'e-prop', Name: 'GeneratorMetadata', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 49, AllowUpdateAPI: true, AllowsNull: true },
         ],
     });
 }
@@ -987,7 +990,8 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect(hashCheck.ClaimHash).toHaveLength(64);
         expect(hashCheck.ClaimHash).not.toBe('0'.repeat(64));
 
-        // Opus R3-H4: Create-time SetMany forgery of verification / AI review fields MUST be rejected
+        // Opus R3-H4 + R4-M7: Create-time SetMany forgery of verification, AI review, AND ledger-meta
+        // (ProposingModelID, DistinctUserCount, PromotionRoute, SourceTrustCeiling) fields MUST be rejected
         // even when field.Dirty is false on a brand-new record!
         const forgedCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
         forgedCreate.ContextCurrentUser = proposer;
@@ -1001,6 +1005,10 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             ReplayWinDelta: 0.85,
             CrossModelAgreementCount: 3,
             AIReviewAttemptCount: 5,
+            ProposingModelID: '99990000-0000-4000-8000-000000000001',
+            DistinctUserCount: 9,
+            PromotionRoute: 'Approved by Policy',
+            SourceTrustCeiling: 'Approved Canon',
         });
         const forgedValidation = await forgedCreate.ValidateAsync();
         expect(forgedValidation.Success).toBe(false);
@@ -1011,6 +1019,56 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect(forgedSources).toContain('ReplayWinDelta');
         expect(forgedSources).toContain('CrossModelAgreementCount');
         expect(forgedSources).toContain('AIReviewAttemptCount');
+        expect(forgedSources).toContain('ProposingModelID');
+        expect(forgedSources).toContain('DistinctUserCount');
+        expect(forgedSources).toContain('PromotionRoute');
+        expect(forgedSources).toContain('SourceTrustCeiling');
+
+        // Astra R4-H4 + Opus R4-M3: Non-graph ClaimHash hashes target scope ONLY (never proposer UserID),
+        // so two different proposers proposing the same shared claim produce the EXACT same ClaimHash,
+        // and mutating TargetAgentID on a Draft invalidates and recomputes ClaimHash!
+        const otherProposer = makeUser('99990000-0000-4000-8000-000000000099', 'Other Proposer', 'User');
+        const sharedAgentId = '99990000-0000-4000-8000-00000000a001';
+        const otherAgentId = '99990000-0000-4000-8000-00000000a002';
+        const p1Hash = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        p1Hash.ContextCurrentUser = proposer;
+        p1Hash.NewRecord();
+        p1Hash.Status = 'Draft';
+        p1Hash.ProposalType = 'Create Note';
+        p1Hash.TargetAgentID = sharedAgentId;
+        p1Hash.ProblemKey = 'dream:shared-claim';
+        p1Hash.Claim = 'Shared ICF affineur guideline';
+        expect((await p1Hash.ValidateAsync()).Success).toBe(true);
+
+        const p2Hash = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        p2Hash.ContextCurrentUser = otherProposer;
+        p2Hash.NewRecord();
+        p2Hash.Status = 'Draft';
+        p2Hash.ProposalType = 'Create Note';
+        p2Hash.TargetAgentID = sharedAgentId;
+        p2Hash.ProblemKey = 'dream:shared-claim';
+        p2Hash.Claim = 'Shared ICF affineur guideline';
+        expect((await p2Hash.ValidateAsync()).Success).toBe(true);
+        expect(p2Hash.ClaimHash).toBe(p1Hash.ClaimHash);
+
+        // Draft TargetAgentID mutation recomputes ClaimHash
+        const draftTargetChange = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        draftTargetChange.ContextCurrentUser = proposer;
+        await draftTargetChange.LoadFromData({
+            ID: '99990000-0000-4000-8000-00000000d001',
+            Status: 'Draft',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Note',
+            TargetAgentID: sharedAgentId,
+            Title: 'Shared Guideline',
+            ProblemKey: 'dream:shared-claim',
+            Claim: 'Shared ICF affineur guideline',
+            ClaimHash: p1Hash.ClaimHash,
+            ProposedPayload: '{"note":"Shared ICF affineur guideline"}',
+        });
+        draftTargetChange.TargetAgentID = otherAgentId;
+        expect((await draftTargetChange.ValidateAsync()).Success).toBe(true);
+        expect(draftTargetChange.ClaimHash).not.toBe(p1Hash.ClaimHash);
 
         // Astra R3-C1: Two-step atomic flow used by RecordCanonProposal — create without verification
         // fields under score-stamp scope passes create guard, then stamping InitialFalsifierVerification
@@ -1092,6 +1150,59 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         });
         existing.UserID = READER_ID;
         expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        // Astra R5-H2: TargetAgentID, CompanyID, and ProblemKey are frozen while Awaiting Approval
+        // (both ordinary entity updates AND transaction-variable bindings are refused!).
+        for (const [field, nextVal] of [
+            ['TargetAgentID', '90000000-0000-4000-8000-00000000a999'],
+            ['CompanyID', '90000000-0000-4000-8000-00000000c999'],
+            ['ProblemKey', 'dream:tampered-key'],
+        ] as const) {
+            const frozenProp = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            frozenProp.ContextCurrentUser = proposer;
+            await frozenProp.LoadFromData({
+                ID: PROPOSAL_A,
+                Status: 'Awaiting Approval',
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Note',
+                TargetAgentID: '90000000-0000-4000-8000-00000000a001',
+                CompanyID: '90000000-0000-4000-8000-00000000c001',
+                Title: 'Comté Aging',
+                Claim: 'Original claim',
+                ProblemKey: 'dream:original-key',
+                ClaimHash: 'b'.repeat(64),
+                ProposedPayload: '{"note":"Original"}',
+                ApprovalRequestID: REQ_1,
+            });
+            (frozenProp as unknown as Record<string, unknown>)[field] = nextVal;
+            const ordinaryRes = await frozenProp.ValidateAsync();
+            expect(ordinaryRes.Success).toBe(false);
+            expect(ordinaryRes.Errors.some((e) => e.Source === field && /frozen/i.test(e.Message))).toBe(true);
+
+            // Transaction variable binding is also refused
+            const tvProp = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            tvProp.ContextCurrentUser = proposer;
+            await tvProp.LoadFromData({
+                ID: PROPOSAL_A,
+                Status: 'Awaiting Approval',
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Note',
+                TargetAgentID: '90000000-0000-4000-8000-00000000a001',
+                CompanyID: '90000000-0000-4000-8000-00000000c001',
+                Title: 'Comté Aging',
+                Claim: 'Original claim',
+                ProblemKey: 'dream:original-key',
+                ClaimHash: 'b'.repeat(64),
+                ProposedPayload: '{"note":"Original"}',
+                ApprovalRequestID: REQ_1,
+            });
+            tvProp.TransactionGroup = {
+                Variables: [{ EntityObject: tvProp, Type: 'Use', FieldName: field }],
+            } as unknown as typeof tvProp.TransactionGroup;
+            const tvRes = await tvProp.ValidateAsync();
+            expect(tvRes.Success).toBe(false);
+            expect(tvRes.Errors.some((e) => /transaction variables/i.test(e.Message))).toBe(true);
+        }
 
         // 448: Reassigning ApprovalRequestID once bound -> REFUSED (even inside bind scope)
         await existing.LoadFromData({
@@ -1520,6 +1631,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             ReviewByDate: new Date(),
             PromotionRoute: 'Approved by Policy',
             HumanOverruleReason: 'Forged overrule',
+            GeneratorMetadata: '{"proposingModelVendor":"SpoofedVendor"}',
         };
         for (const fieldName of ALL_PROPOSAL_SERVER_ONLY_FIELDS) {
             const tamperOne = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
@@ -3023,5 +3135,149 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             provider as unknown as IMetadataProvider,
         );
         expect(oracleSrcCount.TotalRowCount).toBe(0);
+    });
+
+    it('Astra R14-H8: refuses client mutation of GeneratorMetadata on unredacted Awaiting Approval proposals outside server score scope', async () => {
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const dev = makeUser(PROPOSER_ID);
+
+        const existing = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        existing.ContextCurrentUser = dev;
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Graph Concept',
+            Title: 'ICF Aging Temperature',
+            Claim: 'Cellar stays at 12C',
+            ProposedPayload: '{"name":"ICF Aging Temperature"}',
+            GeneratorMetadata: JSON.stringify({ proposingPromptRunId: '00000000-0000-4000-8000-000000000101' }),
+            ProposingModelID: '00000000-0000-4000-8000-000000000201',
+            ApprovalRequestID: null,
+        });
+        existing.GeneratorMetadata = JSON.stringify({ proposingModelVendor: 'SpoofedUnrelatedVendor' });
+        const val = await existing.ValidateAsync();
+        expect(val.Success).toBe(false);
+        expect(val.Errors.map((e) => e.Message).join(' ')).toMatch(/GeneratorMetadata|server-managed|immutable/i);
+    });
+
+    it('Astra R15-H11 + Opus R16-H1: editing a fingerprint-relevant field on a verified Draft resets verification fields to SQL schema defaults (never null on NOT NULL columns), leaves unverified Drafts untouched, and resets _serverClearedVerification on Save()', async () => {
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+
+        // 1. Verified Draft edit -> resets NOT NULL columns to SQL schema defaults (1, false, 'None', 0, 0, 0)
+        //    and nullable columns to null (satisfying PostgreSQL NOT NULL and SQL Server ISNULL(@X, [X])!).
+        const draft = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        draft.ContextCurrentUser = proposer;
+        await draft.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Draft',
+            ProposalType: 'Create Note',
+            UserID: PROPOSER_ID,
+            Title: 'ICF Comte Humidity Baseline',
+            Claim: 'Maintain cave humidity at 90%',
+            Rationale: 'Verified by cellar log',
+            ProblemKey: 'icf:comte-humidity',
+            ProposedPayload: JSON.stringify({ note: 'Maintain cave humidity at 90%' }),
+            CrossModelAgreementCount: 3,
+            IsSingleModelOutlier: true,
+            GateProbability: 0.88,
+            VerificationMethod: 'Counterfactual Replay',
+            ReplayTrialsCount: 5,
+            ReplayWinsCount: 5,
+            ReplayLossesCount: 0,
+            ReplayWinDelta: 1.0,
+            QueryCheckPassed: true,
+            VerificationEvidence: JSON.stringify({ VerifiedContentFingerprint: 'fp-old', TrialsCount: 5 }),
+            FalsifierVerdict: 'Passed',
+            FalsifierCritique: 'Confirmed by cellar logs',
+            AIReviewAttemptCount: 0,
+        });
+        draft.Claim = 'Maintain cave humidity at 65% (edited after replay)';
+        const val = await draft.ValidateAsync();
+        expect(val.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+        expect(val.Success).toBe(true);
+        // Six NOT NULL DEFAULT columns MUST receive their exact non-null schema defaults:
+        expect(draft.CrossModelAgreementCount).toBe(1);
+        expect(draft.IsSingleModelOutlier).toBe(false);
+        expect(draft.VerificationMethod).toBe('None');
+        expect(draft.ReplayTrialsCount).toBe(0);
+        expect(draft.ReplayWinsCount).toBe(0);
+        expect(draft.ReplayLossesCount).toBe(0);
+        // Six nullable columns MUST be reset to null:
+        expect(draft.GateProbability).toBeNull();
+        expect(draft.ReplayWinDelta).toBeNull();
+        expect(draft.QueryCheckPassed).toBeNull();
+        expect(draft.VerificationEvidence).toBeNull();
+        expect(draft.FalsifierVerdict).toBeNull();
+        expect(draft.FalsifierCritique).toBeNull();
+
+        // Simulate Save() persisting those exact values to provider -> sync Validate() + provider.Save()
+        // must BOTH accept the non-null schema defaults and reset _serverClearedVerification!
+        const capturedSaveValues: Record<string, unknown> = {};
+        vi.spyOn(draft, 'CheckPermissions').mockReturnValue(true);
+        const origAllowUpdate = (meta as unknown as { AllowUpdateAPI: boolean }).AllowUpdateAPI;
+        (meta as unknown as { AllowUpdateAPI: boolean }).AllowUpdateAPI = true;
+        const saveSpy = vi.spyOn(provider as unknown as { Save: (entity: unknown) => Promise<Record<string, unknown>> }, 'Save').mockImplementation(async (ent) => {
+            const e = ent as MJAIAgentLearningCycleProposalEntityServer;
+            for (const f of e.Fields) {
+                capturedSaveValues[f.Name] = f.Value;
+            }
+            return { ...capturedSaveValues };
+        });
+        const saved = await draft.Save();
+        (meta as unknown as { AllowUpdateAPI: boolean }).AllowUpdateAPI = origAllowUpdate;
+        expect(draft.LatestResult?.CompleteMessage ?? '', 'Save error').toBe('');
+        expect(saved).toBe(true);
+        expect(capturedSaveValues['CrossModelAgreementCount']).toBe(1);
+        expect(capturedSaveValues['IsSingleModelOutlier']).toBe(false);
+        expect(capturedSaveValues['VerificationMethod']).toBe('None');
+        expect(capturedSaveValues['ReplayTrialsCount']).toBe(0);
+        expect(capturedSaveValues['ReplayWinsCount']).toBe(0);
+        expect(capturedSaveValues['ReplayLossesCount']).toBe(0);
+        saveSpy.mockRestore();
+
+        // After Save() succeeds, _serverClearedVerification MUST be reset so a direct client write
+        // to a verification column without editing a fingerprint field is rejected!
+        draft.VerificationMethod = 'Counterfactual Replay';
+        const postSaveVal = await draft.ValidateAsync();
+        expect(postSaveVal.Success).toBe(false);
+        expect(postSaveVal.Errors.map((e) => e.Source)).toContain('VerificationMethod');
+
+        // 2. Unverified Draft already at defaults -> editing Claim MUST NOT dirty any verification column!
+        const unverified = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        unverified.ContextCurrentUser = proposer;
+        await unverified.LoadFromData({
+            ID: PROPOSAL_B,
+            Status: 'Draft',
+            ProposalType: 'Create Note',
+            UserID: PROPOSER_ID,
+            Title: 'ICF Gruyere Salt Wash',
+            Claim: 'Wash rinds weekly with 4% brine',
+            Rationale: 'Standard cellar schedule',
+            ProblemKey: 'icf:gruyere-brine',
+            ProposedPayload: JSON.stringify({ note: 'Wash rinds weekly with 4% brine' }),
+            CrossModelAgreementCount: 1,
+            IsSingleModelOutlier: false,
+            GateProbability: null,
+            FalsifierVerdict: null,
+            FalsifierCritique: null,
+            VerificationMethod: 'None',
+            ReplayTrialsCount: 0,
+            ReplayWinsCount: 0,
+            ReplayLossesCount: 0,
+            ReplayWinDelta: null,
+            QueryCheckPassed: null,
+            VerificationEvidence: null,
+        });
+        unverified.Claim = 'Wash rinds twice weekly with 3% brine';
+        const unverifiedVal = await unverified.ValidateAsync();
+        expect(unverifiedVal.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+        expect(unverifiedVal.Success).toBe(true);
+        expect(unverified.GetFieldByName('VerificationMethod')?.Dirty).toBe(false);
+        expect(unverified.GetFieldByName('ReplayTrialsCount')?.Dirty).toBe(false);
+        expect(unverified.GetFieldByName('CrossModelAgreementCount')?.Dirty).toBe(false);
+        expect(unverified.GetFieldByName('IsSingleModelOutlier')?.Dirty).toBe(false);
     });
 });

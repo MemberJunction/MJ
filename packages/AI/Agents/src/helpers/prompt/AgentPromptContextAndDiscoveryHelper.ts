@@ -18,7 +18,8 @@ import {
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError, LogErrorEx, type UserInfo } from '@memberjunction/core';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { LogError, LogErrorEx, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type {
     MJAIAgentActionEntity,
     MJAIAgentExampleEntity,
@@ -28,6 +29,8 @@ import type {
 } from '@memberjunction/core-entities';
 import { IsPlainObject, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../../learning/CanonLearningPromptUtils';
+import { ResolveProviderScopedEffectiveAgentActions, ResolveProviderScopedEffectiveAgentPrompts } from '../../learning/CanonProviderModelBinding';
 import { AgentMemoryContextBuilder, type AgentMemoryObservability } from '../../agent-memory-context-builder';
 import { BuildAgentPersonaAndInstructionsBlock } from '../../agent-persona-prompt';
 import { IsPersonalInstanceAllowedForRun } from '../../canon/CanonContextFormatting';
@@ -143,14 +146,23 @@ export class AgentPromptContextAndDiscoveryHelper {
             secondaryScopeConfig,
             observability,
             (message, verboseOnly) => ctx.Hooks.LogStatus(message, verboseOnly),
-            sharedOnly
+            sharedOnly,
+            ctx.ProviderToUse ?? ctx.ActiveProvider
         );
 
         ctx.InjectedMemory = result;
         return result;
     }
 
-    public GetEffectiveAgentPrompts(agentId: string): MJAIAgentPromptEntity[] {
+    public GetEffectiveAgentPrompts(
+        agentId: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): MJAIAgentPromptEntity[] {
+        if (provider && !IsEngineBoundToProvider(AIEngine.Instance, provider)) {
+            const scoped = GetProviderScopedAIEngine(provider, contextUser);
+            return ResolveProviderScopedEffectiveAgentPrompts(agentId, scoped, 'Active');
+        }
         const engine = AIEngine.Instance;
         if (typeof engine.GetEffectiveAgentPrompts === 'function') {
             return engine.GetEffectiveAgentPrompts(agentId, 'Active');
@@ -160,7 +172,15 @@ export class AgentPromptContextAndDiscoveryHelper {
             .sort((a, b) => (a.ExecutionOrder ?? 0) - (b.ExecutionOrder ?? 0));
     }
 
-    public GetEffectiveAgentActions(agentId: string): MJAIAgentActionEntity[] {
+    public GetEffectiveAgentActions(
+        agentId: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): MJAIAgentActionEntity[] {
+        if (provider && !IsEngineBoundToProvider(AIEngine.Instance, provider)) {
+            const scoped = GetProviderScopedAIEngine(provider, contextUser);
+            return ResolveProviderScopedEffectiveAgentActions(agentId, scoped);
+        }
         const engine = AIEngine.Instance;
         if (typeof engine.GetEffectiveAgentActions === 'function') {
             return engine.GetEffectiveAgentActions(agentId);
@@ -187,7 +207,9 @@ export class AgentPromptContextAndDiscoveryHelper {
         userPolicy?: MJAIAgentUserPolicyEntity | null
     ): void {
         try {
-            const engine = AIEngine.Instance;
+            const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+            const engine = isSecondary ? GetProviderScopedAIEngine(activeProvider, contextUser) : AIEngine.Instance;
             // Finding 512 (A40 / D62): owner isolation of personal instance instructions & persona
             // applies on BOTH the CanonContextResolver path AND the legacy path (when flag is OFF).
             const isolation = IsPersonalInstanceAllowedForRun({
@@ -263,11 +285,15 @@ export class AgentPromptContextAndDiscoveryHelper {
                 MJGlobal.Instance.ClassFactory.CreateInstance<PromptComponentResolver>(PromptComponentResolver) ??
                 new PromptComponentResolver();
 
+            const effectiveProvider = ctx.ProviderToUse ?? ctx.ActiveProvider;
+            const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+            const catalog = isSecondary ? GetProviderScopedAIEngine(effectiveProvider, ctx.ExecuteParams?.contextUser) : null;
             InjectScopedPromptParts(
                 resolver,
                 prompts[0].PromptID,
                 { primaryScopeEntityId, primaryScopeRecordId, secondaryScopes },
-                conversationMessages
+                conversationMessages,
+                isSecondary ? (catalog?.ScopedPromptParts ?? []) : undefined
             );
         } catch (e) {
             ctx.Hooks.LogError(e instanceof Error ? e : new Error(String(e)), { category: 'ScopedPromptParts' });
@@ -359,7 +385,12 @@ export class AgentPromptContextAndDiscoveryHelper {
                 );
                 return;
             }
-            if (MentionsAgent(ctx.RawOpeningRequest || ctx.OpeningRequest, AIEngine.Instance.Agents, agent.ID)) {
+            const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+            const catalogAgents = (
+                isSecondary ? GetProviderScopedAIEngine(activeProvider, contextUser).Agents : AIEngine.Instance.Agents
+            ) as MJAIAgentEntityExtended[];
+            if (MentionsAgent(ctx.RawOpeningRequest || ctx.OpeningRequest, catalogAgents, agent.ID)) {
                 ctx.Hooks.LogStatus(`Decision discovery skipped for '${agent.Name}': the request @mentions an agent`, true);
                 return;
             }
@@ -387,12 +418,15 @@ export class AgentPromptContextAndDiscoveryHelper {
         agent: MJAIAgentEntityExtended,
         overrides: Record<string, unknown> | undefined
     ): boolean {
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
         let base: Record<string, unknown> | undefined;
         const paramsSetting = (key: string): Record<string, unknown> => {
             if (overrides && key in overrides) {
                 return overrides;
             }
-            base ??= this.CachedBasePromptParams(agent) ?? this.BuildDecisionDiscoveryPromptParams(ctx, agent, undefined);
+            // Astra R12-H9: Never read the unkeyed global base catalog cache on a secondary provider.
+            base ??= (isSecondary ? undefined : this.CachedBasePromptParams(agent)) ?? this.BuildDecisionDiscoveryPromptParams(ctx, agent, undefined);
             return base;
         };
         return ctx.Hooks.DecisionsEnabled(paramsSetting('decisionsEnabled')) && IsDecisionDiscoveryOn(paramsSetting('decisionDiscovery'));
@@ -403,7 +437,9 @@ export class AgentPromptContextAndDiscoveryHelper {
         agent: MJAIAgentEntityExtended,
         overrides: Record<string, unknown> | undefined
     ): Record<string, unknown> {
-        const cached = overrides ? undefined : this.CachedBasePromptParams(agent);
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+        const cached = overrides || isSecondary ? undefined : this.CachedBasePromptParams(agent);
         return cached ?? this.BuildDecisionDiscoveryPromptParams(ctx, agent, overrides);
     }
 
@@ -416,7 +452,12 @@ export class AgentPromptContextAndDiscoveryHelper {
         agent: MJAIAgentEntityExtended,
         overrides: Record<string, unknown> | undefined
     ): Record<string, unknown> {
-        const agentType = AIEngine.Instance.AgentTypes.find((at) => UUIDsEqual(at.ID, agent.TypeID));
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const effectiveUser = ctx?.ExecuteParams?.contextUser;
+        const types = activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider)
+            ? GetProviderScopedAIEngine(activeProvider, effectiveUser).AgentTypes
+            : AIEngine.Instance.AgentTypes;
+        const agentType = (types ?? []).find((at) => UUIDsEqual(at.ID, agent.TypeID));
         return ctx.Hooks.BuildAgentTypePromptParams(agentType, agent, overrides);
     }
 
@@ -516,6 +557,34 @@ export class AgentPromptContextAndDiscoveryHelper {
         }
     }
 
+    private async resolveDiscoveryRunnableAgents(
+        ctx: AgentRunContext,
+        contextUser: UserInfo,
+    ): Promise<MJAIAgentEntityExtended[]> {
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+        if (!isSecondary) {
+            return DecisionDiscoveryRunnableAgents(AIEngine.Instance.Agents, contextUser);
+        }
+        // Astra R12-H9: Evaluate runnable agents strictly from the secondary provider's Agents and
+        // AgentPermissions catalog without reading global AIEngine.Instance / AIEngineBase.Instance.
+        const catalog = GetProviderScopedAIEngine(activeProvider, contextUser);
+        const agents = (catalog.Agents ?? []) as MJAIAgentEntityExtended[];
+        const perms = (catalog as { readonly AgentPermissions?: ReadonlyArray<import('@memberjunction/core-entities').MJAIAgentPermissionEntity> }).AgentPermissions ?? [];
+        return agents.filter(
+            (candidate) =>
+                candidate.Status === 'Active' &&
+                AIAgentPermissionHelper.ComputeEffectivePermissionsSync(candidate, agents, perms, contextUser).canRun,
+        );
+    }
+
+    private resolveDiscoveryOptionCap(ctx: AgentRunContext, contextUser: UserInfo, promptName: string): number | undefined {
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+        const catalog = isSecondary ? GetProviderScopedAIEngine(activeProvider, contextUser) : AIEngine.Instance;
+        return DecisionPromptOptionCap(catalog, promptName);
+    }
+
     public async DiscoverAgent(
         ctx: AgentRunContext,
         agent: MJAIAgentEntityExtended,
@@ -526,7 +595,7 @@ export class AgentPromptContextAndDiscoveryHelper {
         signal: AbortSignal
     ): Promise<DecisionDiscoveryOutcome> {
         try {
-            const runnableAgents = await DecisionDiscoveryRunnableAgents(AIEngine.Instance.Agents, contextUser);
+            const runnableAgents = await this.resolveDiscoveryRunnableAgents(ctx, contextUser);
             // A timeout or cancellation can arrive while permissions are being resolved. Don't
             // start a hybrid search (including its embedding and index read) after that point.
             if (signal.aborted) {
@@ -534,7 +603,7 @@ export class AgentPromptContextAndDiscoveryHelper {
             }
             const catalog = KeepHostAllowedAgents(DecisionDiscoveryCatalog(runnableAgents, agent.ID), hostAllowedIDs);
             const fullOptions = DecisionDiscoveryOptions(catalog);
-            const declaredCap = DecisionPromptOptionCap(AIEngine.Instance, promptName);
+            const declaredCap = this.resolveDiscoveryOptionCap(ctx, contextUser, promptName);
             const optionLimit = DecisionOptionLimit(declaredCap);
 
             if (fullOptions.length < DECISION_DISCOVERY_MIN_OPTIONS) {
@@ -602,6 +671,7 @@ export class AgentPromptContextAndDiscoveryHelper {
                 PromptName: promptName,
                 CancellationToken: signal,
                 ExecutionScope: ctx.RunExecutionScope,
+                Provider: ctx.ProviderToUse,
             });
             return {
                 ...DecisionDiscoveryFromResult(result, options, DECISION_DISCOVERY_MIN_CONFIDENCE),
@@ -625,10 +695,10 @@ export class AgentPromptContextAndDiscoveryHelper {
     ): Promise<DecisionDiscoveryOptionSet> {
         const provider = ctx.ProviderToUse;
         return BuildDecisionDiscoveryOptionSet({
-            Agents: runnableAgents ?? (await DecisionDiscoveryRunnableAgents(AIEngine.Instance.Agents, contextUser)),
+            Agents: runnableAgents ?? (await this.resolveDiscoveryRunnableAgents(ctx, contextUser)),
             RunningAgentID: agent.ID,
             HostAllowedIDs: hostAllowedIDs,
-            DeclaredCap: declaredCap ?? DecisionPromptOptionCap(AIEngine.Instance, promptName),
+            DeclaredCap: declaredCap ?? this.resolveDiscoveryOptionCap(ctx, contextUser, promptName),
             PreferredCandidateIDs: preferredCandidateIDs,
             Search: CanSearchEntities(provider)
                 ? DecisionDiscoveryAgentSearch(provider, ctx.OpeningRequest, contextUser)

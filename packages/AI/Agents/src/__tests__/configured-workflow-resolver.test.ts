@@ -436,4 +436,27 @@ describe('ResolveConfiguredWorkflow', () => {
         expect(res.ErrorCode).toBe('WORKFLOW_LOOKUP_FAILED');
         expect(res.ErrorMessage).toContain('Transient DB timeout');
     });
+
+    it('does not bind or mutate unloaded global AIEngineBase/ApplicationSettingEngine singletons when an explicit Provider is passed', async () => {
+        // Restore spies so the real BaseEngine.GetProviderInstance path is active.
+        vi.restoreAllMocks();
+        const prevAppProvider = ApplicationSettingEngine.Instance.ProviderToUse;
+        const prevAIProvider = AIEngineBase.Instance.ProviderToUse;
+        const provider = createMockProvider({
+            Settings: [],
+            Agents: [defaultAgent],
+        });
+
+        const res = await ResolveConfiguredWorkflow({
+            Provider: provider,
+            ContextUser: claire,
+            SettingName: 'Inbox.TriageWorkflow',
+            DefaultWorkflowName: 'Inbox: Message Triage Workflow',
+        });
+
+        expect(res.Found).toBe(true);
+        expect(res.Agent?.ID).toBe(DEFAULT_WORKFLOW_ID);
+        expect(ApplicationSettingEngine.Instance.ProviderToUse).toBe(prevAppProvider);
+        expect(AIEngineBase.Instance.ProviderToUse).toBe(prevAIProvider);
+    });
 });

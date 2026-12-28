@@ -5,10 +5,16 @@
  * @module @memberjunction/ai-agents
  */
 
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../learning/CanonLearningPromptUtils';
+import {
+    IsProviderPromptOverrideCompatible,
+    MatchPreviewSelectionToProviderCatalog,
+    type ProviderScopedModelSelection,
+} from '../learning/CanonProviderModelBinding';
 
 /** Managed prompt name executed by {@link ManagedPromptCanonAIReviewerModel}. */
 export const CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME = 'Canon Proposal AI Review';
@@ -71,14 +77,15 @@ export function AssertDistinctReviewerModel(
  */
 export async function GetConfiguredCanonReviewerModelIDs(
     contextUser: UserInfo,
-    options?: { readonly PromptName?: string; readonly ConfigurationName?: string },
+    options?: { readonly PromptName?: string; readonly ConfigurationName?: string; readonly Provider?: IMetadataProvider },
 ): Promise<string[]> {
-    if (!AIEngine.Instance.Loaded) {
-        await AIEngine.Instance.Config(false, contextUser);
+    const aiEngine = GetProviderScopedAIEngine(options?.Provider, contextUser);
+    if (!aiEngine.Loaded) {
+        await aiEngine.Config(false, contextUser, options?.Provider);
     }
     const promptName = (options?.PromptName?.trim() || CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME).toLowerCase();
     const configName = (options?.ConfigurationName?.trim() || CANON_PROPOSAL_REVIEWER_CONFIG_NAME).toLowerCase();
-    const prompt = (AIEngine.Instance.Prompts ?? []).find(
+    const prompt = (aiEngine.Prompts ?? []).find(
         (p) => (p.Name ?? '').trim().toLowerCase() === promptName,
     );
     if (!prompt) {
@@ -86,7 +93,7 @@ export async function GetConfiguredCanonReviewerModelIDs(
             `GetConfiguredCanonReviewerModelIDs: prompt '${options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME}' not found in AIEngine.`,
         );
     }
-    const config = (AIEngine.Instance.Configurations ?? []).find(
+    const config = (aiEngine.Configurations ?? []).find(
         (c) => (c.Name ?? '').trim().toLowerCase() === configName,
     );
     // Finding 768 + Astra R3-H6: fail CLOSED as pre-execution unavailability when the dedicated
@@ -96,7 +103,7 @@ export async function GetConfiguredCanonReviewerModelIDs(
             `GetConfiguredCanonReviewerModelIDs: AI Configuration '${options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME}' not found in AIEngine (Finding 768).`,
         );
     }
-    return (AIEngine.Instance.PromptModels ?? [])
+    return (aiEngine.PromptModels ?? [])
         .filter((pm) => {
             if (!UUIDsEqual(pm.PromptID, prompt.ID) || pm.Status !== 'Active' || !pm.ModelID) {
                 return false;
@@ -124,12 +131,42 @@ export async function ResolveIndependentReviewerModelID(
         readonly PromptName?: string;
         readonly ConfigurationName?: string;
         readonly PreviewRunner?: AIPromptRunner;
+        readonly Provider?: IMetadataProvider;
+        readonly ExplicitReviewerModelID?: string | null;
     },
 ): Promise<string> {
+    const selection = await ResolveIndependentReviewerModelSelection(proposingModelId, contextUser, options);
+    return selection.ModelID;
+}
+
+/**
+ * Resolves the highest-priority independent reviewer `(ModelID, VendorID)` pair bound to
+ * `'Canon Proposal AI Review'` under `'Canon Proposal Reviewer'`, intersecting credential preview
+ * results by BOTH `ModelID` and provider-scoped `VendorID`/`VendorName` (Astra R9-H4).
+ */
+export async function ResolveIndependentReviewerModelSelection(
+    proposingModelId: string | null | undefined,
+    contextUser: UserInfo,
+    options?: {
+        readonly PromptName?: string;
+        readonly ConfigurationName?: string;
+        readonly PreviewRunner?: AIPromptRunner;
+        readonly Provider?: IMetadataProvider;
+        readonly ExplicitReviewerModelID?: string | null;
+    },
+): Promise<ProviderScopedModelSelection> {
+    const isSecondary = Boolean(options?.Provider && !IsEngineBoundToProvider(AIEngine.Instance, options.Provider));
+    const aiEngine = GetProviderScopedAIEngine(options?.Provider, contextUser);
     const proposer = proposingModelId?.trim() ?? '';
     const promptName = options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME;
     const configName = options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME;
-    const configuredModelIds = await GetConfiguredCanonReviewerModelIDs(contextUser, options);
+    const explicitModelId = options?.ExplicitReviewerModelID?.trim() || null;
+    if (explicitModelId) {
+        AssertDistinctReviewerModel(proposer, explicitModelId);
+    }
+    const configuredModelIds = explicitModelId
+        ? [explicitModelId]
+        : await GetConfiguredCanonReviewerModelIDs(contextUser, options);
     const eligible =
         proposer.length > 0 ? configuredModelIds.filter((id) => !UUIDsEqual(id, proposer)) : configuredModelIds;
 
@@ -139,18 +176,20 @@ export async function ResolveIndependentReviewerModelID(
         );
     }
 
-    // R2-H5 / Astra R3-H6 / Opus LOW-8: Check credential readiness whenever PreviewRunner is
-    // provided OR the AI model catalog is populated (including Models/ModelVendors when ModelTypes
-    // is empty), intersecting verified HasCredentials===true candidates with configured models.
+    // R2-H5 / Astra R3-H6 / Opus R4-L15 / Astra R9-H4: Check credential AND vendor readiness
+    // whenever PreviewRunner is provided OR the AI model catalog is populated.
     const hasEngineCatalog =
-        (Array.isArray(AIEngine.Instance.ModelTypes) && AIEngine.Instance.ModelTypes.length > 0) ||
-        (Array.isArray(AIEngine.Instance.Models) && AIEngine.Instance.Models.length > 0);
+        (Array.isArray(aiEngine.ModelTypes) && aiEngine.ModelTypes.length > 0) ||
+        (Array.isArray(aiEngine.Models) && aiEngine.Models.length > 0);
     const shouldCheckCredentials = Boolean(options?.PreviewRunner) || hasEngineCatalog;
     if (shouldCheckCredentials) {
-        const prompt = (AIEngine.Instance.Prompts ?? []).find(
+        if (!aiEngine.Loaded) {
+            await aiEngine.Config(false, contextUser, options?.Provider);
+        }
+        const prompt = (aiEngine.Prompts ?? []).find(
             (p) => (p.Name ?? '').trim().toLowerCase() === promptName.trim().toLowerCase(),
         );
-        const reviewerConfig = (AIEngine.Instance.Configurations ?? []).find(
+        const reviewerConfig = (aiEngine.Configurations ?? []).find(
             (c) => (c.Name ?? '').trim().toLowerCase() === configName.trim().toLowerCase(),
         );
         const runner = options?.PreviewRunner ?? new AIPromptRunner();
@@ -159,7 +198,6 @@ export async function ResolveIndependentReviewerModelID(
                 `ResolveIndependentReviewerModelID: credential readiness preview unavailable on '${promptName}' (config '${configName}').`,
             );
         }
-        const eligibleSet = new UUIDSet(eligible);
         try {
             const preview = runner.PreviewModelSelection(prompt, reviewerConfig?.ID);
             if (!Array.isArray(preview)) {
@@ -167,15 +205,27 @@ export async function ResolveIndependentReviewerModelID(
                     `ResolveIndependentReviewerModelID: credential preview returned invalid selection for '${promptName}' (config '${configName}').`,
                 );
             }
-            const credentialedEligible = preview
-                .filter(
-                    (item) =>
-                        item.HasCredentials === true &&
-                        Boolean(item.ModelID) &&
-                        eligibleSet.Has(item.ModelID) &&
-                        (proposer.length === 0 || !UUIDsEqual(item.ModelID, proposer)),
-                )
-                .map((item) => item.ModelID);
+            const credentialedEligible = MatchPreviewSelectionToProviderCatalog({
+                Preview: preview,
+                Prompt: prompt,
+                ConfigurationID: reviewerConfig?.ID ?? null,
+                AIEngineCatalog: aiEngine,
+                AllowedModelIDs: eligible,
+                RequireCredentials: true,
+                IsSecondaryProvider: isSecondary,
+            }).filter(
+                (sel) =>
+                    (proposer.length === 0 || !UUIDsEqual(sel.ModelID, proposer)) &&
+                    IsProviderPromptOverrideCompatible({
+                        Prompt: prompt,
+                        ModelID: sel.ModelID,
+                        VendorID: sel.VendorID,
+                        ConfigurationID: reviewerConfig?.ID ?? null,
+                        Provider: options?.Provider,
+                        AIEngineCatalog: aiEngine,
+                        IsSecondaryProvider: isSecondary,
+                    }),
+            );
             if (credentialedEligible.length > 0) {
                 return credentialedEligible[0];
             }
@@ -193,5 +243,47 @@ export async function ResolveIndependentReviewerModelID(
         }
     }
 
-    return eligible[0];
+    const fallbackPrompt = (aiEngine.Prompts ?? []).find(
+        (p) => (p.Name ?? '').trim().toLowerCase() === promptName.trim().toLowerCase(),
+    );
+    const fallbackConfig = (aiEngine.Configurations ?? []).find(
+        (c) => (c.Name ?? '').trim().toLowerCase() === configName.trim().toLowerCase(),
+    );
+    const matchingRowByModelId = new UUIDMap<(typeof aiEngine.PromptModels)[number]>();
+    if (fallbackPrompt) {
+        for (const pm of aiEngine.PromptModels ?? []) {
+            if (
+                UUIDsEqual(pm.PromptID, fallbackPrompt.ID) &&
+                pm.Status === 'Active' &&
+                (!fallbackConfig || !pm.ConfigurationID || UUIDsEqual(pm.ConfigurationID, fallbackConfig.ID)) &&
+                !matchingRowByModelId.Has(pm.ModelID)
+            ) {
+                matchingRowByModelId.Set(pm.ModelID, pm);
+            }
+        }
+    }
+    for (const candidateModelId of eligible) {
+        const matchingRow = matchingRowByModelId.Get(candidateModelId);
+        const candidateSel: ProviderScopedModelSelection = {
+            ModelID: candidateModelId,
+            VendorID: matchingRow?.VendorID?.trim() || null,
+        };
+        if (
+            !fallbackPrompt ||
+            IsProviderPromptOverrideCompatible({
+                Prompt: fallbackPrompt,
+                ModelID: candidateSel.ModelID,
+                VendorID: candidateSel.VendorID,
+                ConfigurationID: fallbackConfig?.ID ?? null,
+                Provider: options?.Provider,
+                AIEngineCatalog: aiEngine,
+                IsSecondaryProvider: isSecondary,
+            })
+        ) {
+            return candidateSel;
+        }
+    }
+    throw new NoCredentialedReviewerModelError(
+        `ResolveIndependentReviewerModelID: no provider-compatible independent reviewer model available on '${promptName}' (config '${configName}').`,
+    );
 }

@@ -5,64 +5,38 @@
  * @module @memberjunction/ai-agents
  */
 
+import { LogError, LogWarning, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
-    LogError,
-    LogWarning,
-    RunView,
-    ServerOperationScopeManager,
-    type IMetadataProvider,
-    type UserInfo,
-} from '@memberjunction/core';
-import {
-    ApplyAutomaticProposalPromotion,
-    ClassifyReviewBriefBlindSample,
-    EvaluateHumanAIAgreement,
-    FormatDecisionClassKey,
-    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-    LoadConceptTypesById,
-    LoadHumanSettledRequestIds,
-    ResolveProposalConceptTypeName,
-    type AutomaticProposalPromotionResult,
-    type MJAIAgentLearningCycleProposalEntity,
+    ClassifyReviewBriefBlindSample, EvaluateHumanAIAgreement, FormatDecisionClassKey,
+    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, LoadConceptTypesById, LoadHumanSettledRequestIds,
+    ResolveProposalConceptTypeName, type AutomaticProposalPromotionResult, type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptParams, type AIPromptRunResult } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { CleanAndParseJSON, EscapeSQLString, UUIDSet } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    AssertDistinctReviewerModel,
-    CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
-    CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
-    EscapeUntrustedReviewPromptText,
-    GetConfiguredCanonReviewerModelIDs,
-    NoCredentialedReviewerModelError,
-    ResolveIndependentReviewerModelID,
+    AssertDistinctReviewerModel, CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME, CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
+    EscapeUntrustedReviewPromptText, GetConfiguredCanonReviewerModelIDs, NoCredentialedReviewerModelError,
+    ResolveIndependentReviewerModelID, ResolveIndependentReviewerModelSelection,
 } from './CanonProposalAIReviewerModels';
+import { ResolveAndValidateProviderPromptOverride } from '../learning/CanonProviderModelBinding';
 import {
     PersistCanonAIReviewStampAtomically,
     ReadCanonKnowledgeHubNumericSetting,
+    TryAutoPromoteAfterAIReview,
 } from './CanonProposalReviewBatchHelpers';
 import {
-    BuildCanonReviewBrief,
-    DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
-    RenderCanonReviewBriefMarkdown,
-    ShouldHideRecommendationForBlindSample,
-    type CanonAIReviewerDecisionValue,
-    type CanonReviewBrief,
-    type CanonReviewBriefDependent,
-    type CanonReviewBriefEvidenceLink,
-    type CanonReviewImpactLevel,
+    BuildCanonReviewBrief, DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE, RenderCanonReviewBriefMarkdown,
+    ShouldHideRecommendationForBlindSample, type CanonAIReviewerDecisionValue, type CanonReviewBrief,
+    type CanonReviewBriefDependent, type CanonReviewBriefEvidenceLink, type CanonReviewImpactLevel,
     type CanonReviewProposalType,
 } from './CanonReviewBriefBuilder';
 
 export {
-    AssertDistinctReviewerModel,
-    CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
-    CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
-    EscapeUntrustedReviewPromptText,
-    GetConfiguredCanonReviewerModelIDs,
-    NoCredentialedReviewerModelError,
-    ResolveIndependentReviewerModelID,
+    AssertDistinctReviewerModel, CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME, CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
+    EscapeUntrustedReviewPromptText, GetConfiguredCanonReviewerModelIDs, NoCredentialedReviewerModelError,
+    ResolveIndependentReviewerModelID, ResolveIndependentReviewerModelSelection,
 };
 /** Host setting key in `MJ: Application Settings` (Knowledge Hub) for D41 blind-sample rate (Finding 595). */
 export const CANON_BLIND_SAMPLE_RATE_SETTING_KEY = 'canon.aiReview.blindSampleRate';
@@ -131,10 +105,7 @@ export interface LoadOverruleCalibrationOptions {
 }
 
 import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
-import {
-    ExtractLearningPromptRunCostUSD,
-    LearningPromptExecutionError,
-} from '../learning/CanonLearningPromptUtils';
+import { EnsureProviderScopedAICatalog, ExtractLearningPromptRunCostUSD, GetProviderScopedAIEngine, IsEngineBoundToProvider, LearningPromptExecutionError, RenderSecondaryProviderPromptTemplate } from '../learning/CanonLearningPromptUtils';
 
 /** Input passed to an {@link ICanonAIReviewerModel} implementation. */
 export interface CanonAIReviewModelInput {
@@ -152,11 +123,16 @@ export interface CanonAIReviewModelInput {
     readonly ExcerptsWithheldReason?: string | null;
     readonly Dependents: readonly CanonReviewBriefDependent[];
     readonly ReviewerModelID: string;
+    readonly ReviewerVendorID?: string | null;
     readonly OverruleFewShotExamples: readonly CanonOverruleFewShotExample[];
     /** True when this proposal is a D41 blind calibration sample; suppresses plaintext result/messages in `MJ: AI Prompt Runs` (Finding 772). */
     readonly IsBlindSample?: boolean;
     readonly ContextUser: UserInfo;
+    readonly Provider?: IMetadataProvider;
     readonly AbortSignal?: AbortSignal;
+    /** Optional durable review lease token verified under lock before stamping (Astra R5-H9 / Opus R5-M5). */
+    readonly ExpectedClaimToken?: string;
+    readonly ClaimNow?: () => Date;
 }
 
 /** Structured output returned by an {@link ICanonAIReviewerModel} implementation. */
@@ -185,6 +161,7 @@ export interface ReviewCanonProposalWithAIParams {
     readonly DecisionClass?: string | null;
     /** Explicit independent reviewer model ID — MUST NOT equal stored `Proposal.ProposingModelID` (Finding 594). */
     readonly ReviewerModelID: string;
+    readonly ReviewerVendorID?: string | null;
     readonly TargetSummary: string;
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
     readonly EvidenceLinksTruncated?: boolean;
@@ -213,6 +190,9 @@ export interface ReviewCanonProposalWithAIParams {
     readonly ContextUser: UserInfo;
     readonly Provider?: IMetadataProvider;
     readonly AbortSignal?: AbortSignal;
+    /** Optional durable review lease token verified under lock before stamping (Astra R5-H9 / Opus R5-M5). */
+    readonly ExpectedClaimToken?: string;
+    readonly ClaimNow?: () => Date;
 }
 
 /** Result returned by {@link ReviewCanonProposalWithAI}. */
@@ -598,10 +578,12 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
     }
 
     public async Review(input: CanonAIReviewModelInput): Promise<CanonAIReviewModelOutput> {
-        if (!AIEngine.Instance.Loaded) {
-            await AIEngine.Instance.Config(false, input.ContextUser);
-        }
-        const prompt = (AIEngine.Instance.Prompts ?? []).find(
+        const isSecondary = Boolean(input.Provider && !IsEngineBoundToProvider(AIEngine.Instance, input.Provider));
+        const aiEngine = isSecondary && input.Provider
+            ? await EnsureProviderScopedAICatalog(input.Provider, input.ContextUser)
+            : GetProviderScopedAIEngine(input.Provider, input.ContextUser);
+        if (!aiEngine.Loaded) { await aiEngine.Config(false, input.ContextUser, input.Provider); }
+        const prompt = (aiEngine.Prompts ?? []).find(
             (p) => (p.Name ?? '').trim().toLowerCase() === this.promptName.toLowerCase(),
         );
         if (!prompt) {
@@ -610,12 +592,15 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             );
         }
 
-        const reviewerConfig = (AIEngine.Instance.Configurations ?? []).find(
+        const reviewerConfig = (aiEngine.Configurations ?? []).find(
             (c) => (c.Name ?? '').trim().toLowerCase() === CANON_PROPOSAL_REVIEWER_CONFIG_NAME.toLowerCase(),
         );
         const promptParams = new AIPromptParams();
         promptParams.prompt = prompt;
         promptParams.contextUser = input.ContextUser;
+        if (input.Provider) {
+            promptParams.provider = input.Provider;
+        }
         if (reviewerConfig?.ID) {
             promptParams.configurationId = reviewerConfig.ID;
         }
@@ -623,9 +608,15 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             AssertCanonOperationNotAborted(input.AbortSignal, 'ManagedPromptCanonAIReviewerModel');
             promptParams.cancellationToken = input.AbortSignal;
         }
-        // Finding 772: never persist plaintext AI reviewer decision/rationale/messages in MJ: AI Prompt Runs for blind samples.
+        const binding = ResolveAndValidateProviderPromptOverride({
+            Prompt: prompt, ModelID: input.ReviewerModelID, VendorID: input.ReviewerVendorID,
+            ConfigurationID: reviewerConfig?.ID ?? null, Provider: input.Provider,
+            AIEngineCatalog: aiEngine, IsSecondaryProvider: isSecondary,
+        });
         promptParams.OmitResultAndMessagesInRunLog = input.IsBlindSample === true;
-        promptParams.override = { modelId: input.ReviewerModelID };
+        promptParams.override = binding.VendorID
+            ? { modelId: input.ReviewerModelID, vendorId: binding.VendorID }
+            : { modelId: input.ReviewerModelID };
         promptParams.data = {
             ProposalID: input.ProposalID,
             ProposalType: input.ProposalType,
@@ -644,23 +635,27 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
                 : null,
         };
 
+        if (isSecondary && input.Provider && prompt.TemplateID) {
+            const rendered = await RenderSecondaryProviderPromptTemplate({ Prompt: prompt, Provider: input.Provider, ContextUser: input.ContextUser, Data: promptParams.data as Record<string, unknown>, Autoescape: false });
+            if (rendered !== undefined) promptParams.systemPromptOverride = rendered;
+        }
         const runner = this.runnerFactory();
         let runResult: AIPromptRunResult<ManagedPromptReviewJsonPayload>;
         try {
             runResult = await runner.ExecutePrompt<ManagedPromptReviewJsonPayload>(promptParams);
         } catch (execErr: unknown) {
-            if (execErr instanceof CanonGovernanceError || input.AbortSignal?.aborted) {
-                throw execErr;
-            }
+            if (execErr instanceof CanonGovernanceError) { throw execErr; }
             const detail = execErr instanceof Error ? execErr.message : String(execErr);
             throw new LearningPromptExecutionError(
                 `ManagedPromptCanonAIReviewerModel: prompt '${this.promptName}' threw during execution: ${detail}`,
-                { CostUSD: null, ModelID: input.ReviewerModelID ?? null },
+                { CostUSD: null, HasUnknownCost: true, ModelID: input.ReviewerModelID ?? null },
             );
         }
         const preFlushCost = ExtractLearningPromptRunCostUSD(runResult.promptRun);
         const promptRunId = runResult.promptRun?.ID ?? null;
-        const actualModelId = runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? undefined;
+        // Opus R16-L6: Prefer the executed promptRun.ModelID (actual answering model after failover)
+        // over modelInfo.modelId (selected primary model), matching Round 15 M8 across dreaming/replay.
+        const actualModelId = runResult.promptRun?.ModelID ?? runResult.modelInfo?.modelId ?? undefined;
         // Opus HIGH-1 + Astra R3-H3: Flush queued prompt-run saves BEFORE reading final cost,
         // wrapping flush errors with captured cost metadata so spend is never lost.
         if (typeof runner.FlushPendingSaves === 'function') {
@@ -676,6 +671,21 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             }
         }
         const extractedCost = ExtractLearningPromptRunCostUSD(runResult.promptRun) ?? preFlushCost;
+        const actualVendorId = runResult.promptRun?.VendorID?.trim() || runResult.modelInfo?.vendorId?.trim() || null;
+        if (isSecondary && runResult.success) {
+            if (!actualModelId || !UUIDsEqual(actualModelId, input.ReviewerModelID)) {
+                throw new LearningPromptExecutionError(
+                    `ManagedPromptCanonAIReviewerModel: unverified secondary ModelID '${actualModelId ?? 'none'}' (expected '${input.ReviewerModelID}').`,
+                    { PromptRun: runResult.promptRun, PromptRunID: promptRunId, CostUSD: extractedCost, ModelID: actualModelId ?? null },
+                );
+            }
+            if (!actualVendorId || !binding.AllowedVendorIDs.some((v) => UUIDsEqual(v, actualVendorId))) {
+                throw new LearningPromptExecutionError(
+                    `ManagedPromptCanonAIReviewerModel: unverified secondary VendorID '${actualVendorId ?? 'none'}' outside provider binding.`,
+                    { PromptRun: runResult.promptRun, PromptRunID: promptRunId, CostUSD: extractedCost, ModelID: actualModelId ?? null },
+                );
+            }
+        }
         const costMeta = {
             PromptRun: runResult.promptRun,
             PromptRunID: promptRunId,
@@ -734,39 +744,6 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             CostUSD: extractedCost,
         };
     }
-}
-
-/** Auto-promotes non-blind approved graph proposals after AI review stamping (Slice 5.3 / Finding 753). */
-async function tryAutoPromoteAfterAIReview(
-    params: ReviewCanonProposalWithAIParams,
-    brief: CanonReviewBrief,
-    decision: CanonAIReviewerDecisionValue,
-): Promise<AutomaticProposalPromotionResult | null> {
-    // Finding 753: a D41 blind-sampled proposal MUST ALWAYS go to a person (never auto-promoted!).
-    if (brief.IsRecommendationHidden || params.SaveProposal === false || params.AutoPromoteAfterReview !== true) {
-        return null;
-    }
-    const proposal = params.Proposal;
-    const providerForAuto = params.Provider;
-    const providerSupportsEntityTx =
-        providerForAuto != null &&
-        'SupportsEntityTransactions' in providerForAuto &&
-        (providerForAuto as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
-        'BeginEntityTransaction' in providerForAuto;
-    if (
-        decision !== 'Approve' ||
-        proposal.Status !== 'Awaiting Approval' ||
-        (!proposal.AppliedGraphConceptID && !proposal.AppliedGraphEdgeID) ||
-        !providerSupportsEntityTx ||
-        !providerForAuto
-    ) {
-        return null;
-    }
-    return ApplyAutomaticProposalPromotion(
-        { Proposal: proposal, Now: params.ReviewedAt },
-        params.ContextUser,
-        providerForAuto,
-    );
 }
 
 /**
@@ -841,14 +818,24 @@ export async function ReviewCanonProposalWithAI(
             ExcerptsWithheldReason: params.ExcerptsWithheldReason ?? null,
             Dependents: params.Dependents ?? [],
             ReviewerModelID: params.ReviewerModelID,
+            ReviewerVendorID: params.ReviewerVendorID,
             OverruleFewShotExamples: calibrationContext.FewShotExamples,
             IsBlindSample: isBlindSample,
             ContextUser: params.ContextUser,
+            Provider: params.Provider,
             AbortSignal: params.AbortSignal,
         });
         promptExecuted = true;
         executedModelCostUSD = modelOutput.CostUSD;
-        AssertCanonOperationNotAborted(params.AbortSignal, 'ReviewCanonProposalWithAI');
+        if (params.AbortSignal?.aborted) {
+            throw new CanonGovernanceError(
+                'CANCELLED',
+                `ReviewCanonProposalWithAI: cancelled after AI review prompt executed on proposal '${proposal.ID}'.`,
+                'ReviewCanonProposalWithAI cancelled by AbortSignal.',
+                executedModelCostUSD ?? undefined,
+                executedModelCostUSD == null,
+            );
+        }
         const trimmedActualModelId = modelOutput.ActualModelID?.trim() ?? '';
         if (!trimmedActualModelId) {
             throw new LearningPromptExecutionError(
@@ -877,11 +864,13 @@ export async function ReviewCanonProposalWithAI(
             );
         }
     } catch (err: unknown) {
-        if (
-            params.AbortSignal?.aborted ||
-            err instanceof NoCredentialedReviewerModelError ||
-            (err instanceof Error && err.name === 'CanonGovernanceError')
-        ) {
+        if (err instanceof NoCredentialedReviewerModelError) {
+            throw err;
+        }
+        if (params.AbortSignal?.aborted || (err instanceof Error && err.name === 'CanonGovernanceError')) {
+            if (promptExecuted && err instanceof CanonGovernanceError && err.Code === 'CANCELLED' && err.AccruedCostUSD === undefined) {
+                throw new CanonGovernanceError('CANCELLED', err.message, err.SafeMessage, executedModelCostUSD ?? undefined, executedModelCostUSD == null);
+            }
             throw err;
         }
         const costMeta =
@@ -943,7 +932,12 @@ export async function ReviewCanonProposalWithAI(
     });
 
     if (params.SaveProposal !== false) {
-        AssertCanonOperationNotAborted(params.AbortSignal, 'ReviewCanonProposalWithAI');
+        if (params.AbortSignal?.aborted) {
+            throw new CanonGovernanceError(
+                'CANCELLED', `ReviewCanonProposalWithAI: cancelled before stamping proposal '${proposal.ID}'.`,
+                'ReviewCanonProposalWithAI cancelled by AbortSignal.', modelOutput.CostUSD ?? undefined, modelOutput.CostUSD == null,
+            );
+        }
         try {
             await PersistCanonAIReviewStampAtomically({
                 Proposal: proposal,
@@ -956,9 +950,16 @@ export async function ReviewCanonProposalWithAI(
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,
                 AbortSignal: params.AbortSignal,
+                ExpectedClaimToken: params.ExpectedClaimToken,
+                ClaimNow: params.ClaimNow,
             });
         } catch (err: unknown) {
             if (err instanceof CanonGovernanceError || params.AbortSignal?.aborted) {
+                const alreadyCostedCancel = err instanceof CanonGovernanceError && err.Code === 'CANCELLED' && (err.AccruedCostUSD !== undefined || err.HasUnknownCost);
+                if (!alreadyCostedCancel && (params.AbortSignal?.aborted || (err instanceof CanonGovernanceError && err.Code === 'CANCELLED'))) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    throw new CanonGovernanceError('CANCELLED', msg, 'ReviewCanonProposalWithAI cancelled by AbortSignal.', modelOutput.CostUSD ?? undefined, modelOutput.CostUSD == null);
+                }
                 throw err;
             }
             if (isBlindSample) {
@@ -977,7 +978,11 @@ export async function ReviewCanonProposalWithAI(
         }
     }
 
-    const autoPromotionResult = await tryAutoPromoteAfterAIReview(params, brief, modelOutput.Decision);
+    const autoPromotionResult = await TryAutoPromoteAfterAIReview({
+        Proposal: params.Proposal, Brief: brief, Decision: modelOutput.Decision,
+        SaveProposal: params.SaveProposal, AutoPromoteAfterReview: params.AutoPromoteAfterReview,
+        ReviewedAt: params.ReviewedAt, ContextUser: params.ContextUser, Provider: params.Provider,
+    });
 
     return {
         Proposal: proposal,

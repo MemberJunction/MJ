@@ -17,15 +17,19 @@
  * @module @memberjunction/inbox-server
  */
 
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJInboxCategoryEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
 import {
   AIDecisionParams,
   AIDecisionRunner,
   type AIDecisionRunResult,
+  type ModelSelectionPreviewItem,
 } from '@memberjunction/ai-prompts';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+  ResolveSecondaryProviderPromptIsolation,
+} from '@memberjunction/ai-agents';
 import {
   BuildResolvedEntityContextBlock,
   MAX_TRIAGE_SENDER_CHARS,
@@ -189,7 +193,7 @@ export function BuildInboxDecisionState(input: InboxFastDecisionInput): string {
   }
   lines.push(
     '<untrusted_message>',
-    `From: ${senderName ? `${senderName} <${senderAddress || 'unknown'}>` : senderAddress || 'unknown'}`,
+    `From: ${senderName ? `${senderName} (${senderAddress || 'unknown'})` : senderAddress || 'unknown'}`,
     `Subject: ${subject || '(no subject)'}`,
     'Body:',
     body || '(empty)',
@@ -600,8 +604,9 @@ export async function ExecuteInboxFastDecision(params: {
   decisionParams.State = BuildInboxDecisionState(Input);
   decisionParams.Questions = Questions;
 
-  // Opus R3-M10 / Astra R3-H14: Bound each Tier 2 Decision call well under the 45s action timeout
-  // and race against abort so a stalled Decision model fails over to Tier 3 cleanly.
+  // Opus R3-M10 / R4-L10 / Astra R3-H14: Bound the entire Tier 2 Decision call (including any
+  // model failover chain inside AIDecisionRunner.ExecuteDecision) well under the 45s action timeout
+  // so a stalled Decision model fails over to Tier 3 cleanly.
   const attemptTimeoutMs =
     typeof Input.TimeoutMs === 'number' && Number.isFinite(Input.TimeoutMs) && Input.TimeoutMs > 0
       ? Math.floor(Input.TimeoutMs)
@@ -613,6 +618,51 @@ export async function ExecuteInboxFastDecision(params: {
   decisionParams.cancellationToken = effectiveSignal;
 
   const runner = params.DecisionRunnerFactory ? params.DecisionRunnerFactory() : new AIDecisionRunner();
+  let secondaryIsolation: Awaited<ReturnType<typeof ResolveSecondaryProviderPromptIsolation>>;
+  try {
+    let preview: ModelSelectionPreviewItem[] | undefined;
+    const previewFn = (runner as { PreviewModelSelection?: (p: MJAIPromptEntityExtended, cfg?: string, params?: AIDecisionParams) => ModelSelectionPreviewItem[] }).PreviewModelSelection;
+    if (typeof previewFn === 'function') {
+      try {
+        const raw = previewFn.call(runner, prompt, decisionParams.configurationId, decisionParams);
+        if (Array.isArray(raw) && raw.length > 0) preview = raw;
+      } catch {
+        preview = undefined;
+      }
+    }
+    secondaryIsolation = await ResolveSecondaryProviderPromptIsolation({
+      Prompt: prompt,
+      Provider: Provider,
+      ContextUser: User,
+      Preview: preview,
+    });
+  } catch (isoErr: unknown) {
+    // Astra R10-H3: Refuse to transmit inbox content when secondary-provider model/vendor isolation cannot be guaranteed.
+    const escalation = EvaluateInboxFastDecisionEscalation({
+      Succeeded: false,
+      Priority: null,
+      CategoryName: null,
+      Confidence: null,
+      IsComplexOrAmbiguous: false,
+      ExceededCategoryLimit: ExceededCategoryLimit,
+      ...sharedEscalationFlags,
+    });
+    return {
+      Skipped: false,
+      Succeeded: false,
+      NeedsDeepLLM: escalation.NeedsDeepLLM,
+      EscalationReasons: escalation.EscalationReasons,
+      PromptID: prompt.ID,
+      Confidence: null,
+      ErrorMessage: isoErr instanceof Error ? isoErr.message : String(isoErr),
+    };
+  }
+  if (secondaryIsolation.IsSecondaryProvider && (secondaryIsolation.ModelID || secondaryIsolation.VendorID)) {
+    decisionParams.override = {
+      ...(secondaryIsolation.ModelID ? { modelId: secondaryIsolation.ModelID } : {}),
+      ...(secondaryIsolation.VendorID ? { vendorId: secondaryIsolation.VendorID } : {}),
+    };
+  }
   let runResult: AIDecisionRunResult;
   let timerHandle: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -661,6 +711,44 @@ export async function ExecuteInboxFastDecision(params: {
   } finally {
     if (timerHandle !== undefined) {
       clearTimeout(timerHandle);
+    }
+  }
+
+  if (secondaryIsolation.IsSecondaryProvider) {
+    const actualModelId = runResult.promptRun?.ModelID?.trim() || runResult.modelInfo?.modelId?.trim() || null;
+    const actualVendorId = runResult.promptRun?.VendorID?.trim() || runResult.modelInfo?.vendorId?.trim() || null;
+    // Astra R13-L1: Preserve original timeout/provider error when a failed run returns absent/partial
+    // model or vendor metadata; still fail closed on explicit divergence or missing metadata on success.
+    const modelMismatch = Boolean(
+      secondaryIsolation.ModelID &&
+        (actualModelId ? !UUIDsEqual(actualModelId, secondaryIsolation.ModelID) : runResult.success),
+    );
+    const vendorMismatch = Boolean(
+      secondaryIsolation.AllowedVendorIDs.length > 0 &&
+        (actualVendorId
+          ? !secondaryIsolation.AllowedVendorIDs.some((vid) => UUIDsEqual(vid, actualVendorId))
+          : runResult.success),
+    );
+    if (modelMismatch || vendorMismatch) {
+      const escalation = EvaluateInboxFastDecisionEscalation({
+        Succeeded: false,
+        Priority: null,
+        CategoryName: null,
+        Confidence: null,
+        IsComplexOrAmbiguous: false,
+        ExceededCategoryLimit: ExceededCategoryLimit,
+        ...sharedEscalationFlags,
+      });
+      return {
+        Skipped: false,
+        Succeeded: false,
+        NeedsDeepLLM: escalation.NeedsDeepLLM,
+        EscalationReasons: escalation.EscalationReasons,
+        PromptID: prompt.ID,
+        PromptRunID: runResult.promptRun?.ID ?? null,
+        Confidence: null,
+        ErrorMessage: `Decision prompt '${promptName}' executed on unapproved model/vendor ('${actualModelId ?? 'missing'}'/'${actualVendorId ?? 'missing'}') outside secondary provider catalog.`,
+      };
     }
   }
 
@@ -773,12 +861,17 @@ export async function ExecuteInboxFastDecision(params: {
       ? null
       : Math.min(...(requiredConfidences as number[]));
 
-  const needsReplyProbability =
+  // Opus R4-L9: Compare unrounded probability against threshold (matching priority/category/disposition/complexity).
+  const rawNeedsReplyProbability =
     needsReplyAns && needsReplyAns.Kind === 'Likelihood'
-      ? NormalizeTriageConfidence(needsReplyAns.Probability)
+      ? extractRawProbability(needsReplyAns.Probability)
       : null;
   const needsReply =
-    needsReplyProbability !== null ? needsReplyProbability >= DEFAULT_DECISION_NEEDS_REPLY_THRESHOLD : undefined;
+    rawNeedsReplyProbability !== null
+      ? rawNeedsReplyProbability >= DEFAULT_DECISION_NEEDS_REPLY_THRESHOLD
+      : undefined;
+  const needsReplyProbability =
+    rawNeedsReplyProbability !== null ? NormalizeTriageConfidence(rawNeedsReplyProbability) : null;
 
   const complexityProbability =
     complexityAns && complexityAns.Kind === 'Likelihood'

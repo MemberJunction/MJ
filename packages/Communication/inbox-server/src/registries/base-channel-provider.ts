@@ -51,7 +51,10 @@ import {
 } from '../crypto/inbox-crypto.js';
 import {
   IsPlaceholderProviderMessageId,
+  LockFreshInboxMessageMetadataJson,
   RunInInboxServerWriteScope,
+  RunInOptionalInboxMessageMetadataTx,
+  WithInboxMessageMetadataLock,
 } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
@@ -1676,31 +1679,46 @@ async function upsertSyncedMessage(
         nextRecipientsJson !== (existingExact.RecipientsJSON ?? '');
 
       if (needsAttachmentBackfill || needsSenderBackfill || needsMetaBackfill || needsRecipientsBackfill) {
-        const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
-          {
-            EntityName: 'MJ: Inbox Messages',
-            ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
-            MaxRows: 1,
-            ResultType: 'entity_object',
-          },
-          lookupUser,
+        // Astra R7-M14: Route provider metadata backfill through the same per-(database, messageId)
+        // lock + optional SQL row lock used by InboxService so concurrent automation reservations,
+        // escalation claims, or reactions committed between reads are NEVER erased!
+        await WithInboxMessageMetadataLock(ctx.Provider, existingExact.ID, () =>
+          RunInOptionalInboxMessageMetadataTx(ctx.Provider, async () => {
+            const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
+                MaxRows: 1,
+                BypassCache: true,
+                ResultType: 'entity_object',
+              },
+              lookupUser,
+            );
+            const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
+            if (!existingEntity) {
+              return;
+            }
+            if (needsAttachmentBackfill && data.Attachments) {
+              existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
+            }
+            if (needsSenderBackfill) {
+              existingEntity.SenderAddress = nextAddr || null;
+            }
+            if (needsRecipientsBackfill) {
+              existingEntity.RecipientsJSON = nextRecipientsJson;
+            }
+            if (needsMetaBackfill && nextExtraMeta) {
+              const freshMeta = await LockFreshInboxMessageMetadataJson(
+                ctx.Provider,
+                lookupUser,
+                existingEntity,
+                false,
+              );
+              existingEntity.MetadataJSON = MergeInboxMetadataJson(freshMeta, nextExtraMeta);
+            }
+            await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => existingEntity.Save());
+          }),
         );
-        const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
-        if (existingEntity) {
-          if (needsAttachmentBackfill && data.Attachments) {
-            existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
-          }
-          if (needsSenderBackfill) {
-            existingEntity.SenderAddress = nextAddr || null;
-          }
-          if (needsRecipientsBackfill) {
-            existingEntity.RecipientsJSON = nextRecipientsJson;
-          }
-          if (needsMetaBackfill && mergedMetaCandidate !== null) {
-            existingEntity.MetadataJSON = mergedMetaCandidate;
-          }
-          await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => existingEntity.Save());
-        }
       }
       if ((data.AuthoritativeIsExternal !== undefined || isTeamsChannel) && existingExact.ThreadID) {
         const existingThrRes = await rv.RunView<MJInboxThreadEntity>(

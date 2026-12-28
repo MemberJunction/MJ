@@ -9,6 +9,7 @@ import {
     EntityInfo,
     Metadata,
     ProviderBase,
+    RunView,
     WellKnownUserSource,
     type IMetadataProvider,
     type RunViewParams,
@@ -40,6 +41,8 @@ import {
     CanonGovernanceError,
     DEFAULT_AGENT_LEARNING_CYCLE_WORKFLOW_NAME,
     DefaultCanonLearningCycleWorkflowRunner,
+    DreamingCycleExecutionError,
+    EnsureProviderScopedAICatalog,
     FlowAgentType,
     ResolveAgentLearningCycleWorkflow,
     type CanonLearningCycleStewardNotificationContext,
@@ -50,6 +53,7 @@ import {
     type RunDreamingCycleResult,
 } from '@memberjunction/ai-agents';
 import * as AIAgentsModule from '@memberjunction/ai-agents';
+import { RunCanonDreamingCycleAction } from '../custom/data/run-canon-dreaming-cycle.action';
 import {
     CompileFlowToTaskGraph,
     ValidateTaskGraphSpec,
@@ -59,7 +63,11 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { NodeAsyncAgentExecutionContextTracker } from '@memberjunction/generic-database-provider';
 import { AgentLearningSyncMemoryAction } from '../custom/data/agent-learning-sync-memory.action';
-import { SanitizeStewardNotificationOutcome } from '../custom/data/canon-learning-auth.helpers';
+import {
+    MapGovernanceErrorToWorkflowCode,
+    ResolveAuthorizedGraphsForCaller,
+    SanitizeStewardNotificationOutcome,
+} from '../custom/data/canon-learning-auth.helpers';
 import {
     AgentLearningFinalizeCycleAction,
     AgentLearningNotifyStewardQueueAction,
@@ -1890,6 +1898,7 @@ describe('C2: Agent Learning Canon Cycle Flow Workflow', () => {
         harness = createRealLearningFlowHarness({
             MemoryEnabledTargetAgents: false,
             ActiveGraphs: [],
+            ExpiryBatchResult: makeExpiryBatchResult({ ExpiredProvisionalResults: [] }),
         });
         const freshScheduledRes = await new TestableRunAgentLearningCycleAction().RunForTest({
             Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
@@ -1905,12 +1914,21 @@ describe('C2: Agent Learning Canon Cycle Flow Workflow', () => {
         expect(freshScheduledRes.ResultCode).toBe('SUCCESS');
         expect(harness.MemorySyncRunSpy).not.toHaveBeenCalled();
         expect(harness.DreamingSpy).not.toHaveBeenCalled();
-        expect(harness.ReviewBatchSpy).not.toHaveBeenCalled();
+        // Opus R13-M4 / Astra R13-M9: Even with 0 active graphs, Step 3 still invokes the $0
+        // graphless Provisional note expiry sweep (RunAIReview: false, RunProvisionalExpiry: true).
+        expect(harness.ReviewBatchSpy).toHaveBeenCalledTimes(1);
+        expect(harness.ReviewBatchSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                GraphIDs: [],
+                RunAIReview: false,
+                RunProvisionalExpiry: true,
+            }),
+        );
         expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.NeedsStewardReview).toBe(false);
         expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.Summary.MemorySkipped).toBe(true);
         expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.Summary.DreamingSkipped).toBe(true);
         expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.Summary.ReviewSkipped).toBe(true);
-        expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.Summary.ExpirySkipped).toBe(true);
+        expect(freshScheduledRes.WorkflowResult?.FinalOutcome?.Summary.ExpirySkipped).toBe(false);
         harness.Restore();
 
         // 4d. Non-admin caller (Claire) cleanly skips Step 0 at $0 (Owner/Admin check runs BEFORE CanCreate),
@@ -2640,7 +2658,16 @@ describe('C2: Agent Learning Canon Cycle Flow Workflow', () => {
             expect(askSpy).not.toHaveBeenCalled();
             expect(harness.MemorySyncRunSpy).not.toHaveBeenCalled();
             expect(harness.DreamingSpy).not.toHaveBeenCalled();
-            expect(harness.ReviewBatchSpy).not.toHaveBeenCalled();
+            // Opus R13-M4 / Astra R13-M9: Non-Canon graphs are skipped for AI review, while the $0
+            // graphless Provisional note expiry sweep still runs cleanly with GraphIDs: [] & RunAIReview: false.
+            expect(harness.ReviewBatchSpy).toHaveBeenCalledTimes(1);
+            expect(harness.ReviewBatchSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    GraphIDs: [],
+                    RunAIReview: false,
+                    RunProvisionalExpiry: true,
+                }),
+            );
         } finally {
             askSpy.mockRestore();
         }
@@ -3443,5 +3470,586 @@ describe('C2: Agent Learning Canon Cycle Flow Workflow', () => {
         expect(sanitizedWebhook.Channel).toBe('custom');
         expect(sanitizedWebhook.Message).not.toContain('SECRET_TOKEN_999');
         expect(sanitizedWebhook.Message).not.toContain('hooks.slack.example');
+    });
+
+    it('16. Round 4 hardening (Astra H1/M4/M6/M14, Opus M4/M8/M10/L17): standalone Step 2 replay-before-review budget debit, hard-stopped cycle real spend & steward flag, memory abort during discovery, missing MJ: Graph Types fail-closed, and Knowledge Hub app-scoped workflow resolution', async () => {
+        // 16a. Astra R4-H1 / Opus R4-M4: Standalone Step 2 debits replay spend BEFORE AI review even without workflow scope!
+        let harness = createRealLearningFlowHarness({ MaxDreamCycleCostUSD: 0.10 });
+        harness.ReplaySpy.mockResolvedValueOnce({
+            Skipped: false,
+            SkipReason: null,
+            GraphID: GRAPH_ICF_CANON_ID,
+            GraphName: GRAPH_ICF_CANON_NAME,
+            LoaderSummary: {
+                Trials: [],
+                CapHit: false,
+                CapReason: null,
+                SettingsClamped: false,
+                MaxTrialsApplied: 2,
+                ScanLimitApplied: 10,
+                MaxTurnsPerConversationApplied: 10,
+                ScannedContextItemsCount: 1,
+                SkippedMissingQuestionCount: 0,
+                SkippedConversationTurnCapCount: 0,
+                SkippedUnauthorizedOrOtherGraphCount: 0,
+            },
+            VerificationResult: {
+                ProposalID: 'prop-standalone-replay',
+                VerificationMethod: 'Counterfactual Replay',
+                ReplayTrialsCount: 1,
+                ReplayWinsCount: 1,
+                ReplayLossesCount: 0,
+                ReplayWinDelta: 1,
+                Evidence: { Trials: [] },
+            },
+            TotalCostUSD: 0.08,
+            StoppedAtCostCap: false,
+            StoppedForUnknownCost: false,
+        } as never);
+        const step2Standalone = new AgentLearningVerifyAndReviewProposalsAction();
+        const step2Params: ActionParam[] = [
+            { Name: 'GraphName', Type: 'Input', Value: GRAPH_ICF_CANON_NAME },
+            { Name: 'ProposalID', Type: 'Input', Value: 'prop-standalone-replay' },
+            { Name: 'RunCounterfactualReplay', Type: 'Input', Value: true },
+            { Name: 'RunAIReview', Type: 'Input', Value: true },
+            { Name: 'MaxCostUSD', Type: 'Input', Value: 0.10 },
+        ];
+        const step2Res = await step2Standalone.Run({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.VerifyAndReviewProposals } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: step2Params,
+        });
+        expect(step2Res.Success).toBe(true);
+        // Replay received $0.10 and spent $0.08 -> Review MUST receive only $0.02 (NOT $0.10 again!)
+        expect(harness.ReplaySpy.mock.calls[0]?.[0]?.MaxCostUSD).toBeCloseTo(0.10, 6);
+        expect(harness.ReviewBatchSpy.mock.calls[0]?.[0]?.MaxCostUSD).toBeCloseTo(0.02, 6);
+        harness.Restore();
+
+        // 16b. Opus R4-M8: Hard-stopped cycle (Step 2 unknown cost after Step 1 spent $0.25) reports real TotalCostUSD & NeedsStewardReview=true!
+        harness = createRealLearningFlowHarness();
+        harness.DreamingSpy.mockResolvedValueOnce(
+            makeDreamingResult({
+                Executed: true,
+                TotalCostUSD: 0.25,
+                ProposalsGenerated: 2,
+                ProposalsAwaitingApproval: 2,
+            }),
+        );
+        harness.ReviewBatchSpy.mockResolvedValueOnce(
+            makeReviewBatchResult({
+                ReviewedCount: 1,
+                AutoPromotedCount: 1,
+                TotalCostUSD: 0.04,
+                StoppedForUnknownCost: true,
+                StoppedAtCostCap: true,
+            }),
+        );
+        const hardStopParams: ActionParam[] = [{ Name: 'AgentID', Type: 'Input', Value: TARGET_AGENT_ID }];
+        const hardStopRes = await new TestableRunAgentLearningCycleAction().RunForTest({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: hardStopParams,
+        });
+        expect(hardStopRes.Success).toBe(false);
+        expect(hardStopRes.ResultCode).toBe('UNKNOWN_COST_STOP');
+        expect(hardStopParams.find((p) => p.Name === 'TotalCostUSD')?.Value).toBeCloseTo(0.29, 6);
+        expect(hardStopParams.find((p) => p.Name === 'ProposalsGenerated')?.Value).toBe(2);
+        expect(hardStopParams.find((p) => p.Name === 'AutoPromotedCount')?.Value).toBe(1);
+        expect(hardStopParams.find((p) => p.Name === 'NeedsStewardReview')?.Value).toBe(true);
+        harness.Restore();
+
+        // 16c. Astra R4-M4: Step 0 aborts cleanly when AbortSignal fires DURING async discovery before launching Memory Manager!
+        harness = createRealLearningFlowHarness();
+        const abortDuringDiscovery = new AbortController();
+        const origGetSys = WellKnownUserSource.Instance.GetSystemUser;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockImplementationOnce(async (...args) => {
+            abortDuringDiscovery.abort();
+            return origGetSys.apply(WellKnownUserSource.Instance, args);
+        });
+        const step0AbortRes = await new AgentLearningSyncMemoryAction().Run({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.SyncAgentMemory } as RunActionParams['Action'],
+            ContextUser: harness.SystemUser,
+            Provider: harness.Provider,
+            Filters: [],
+            AbortSignal: abortDuringDiscovery.signal,
+            Params: [{ Name: 'RunMemoryConsolidation', Type: 'Input', Value: true }],
+        });
+        expect(step0AbortRes.Success).toBe(false);
+        expect(step0AbortRes.ResultCode).toBe('CANCELLED');
+        expect(harness.MemorySyncRunSpy).not.toHaveBeenCalled();
+        harness.Restore();
+
+        // 16d. Astra R4-M6: Named graph fails closed when MJ: Graph Types metadata is missing and cache is empty!
+        const emptyGraphTypesSpy = vi.spyOn(GraphEngine.Instance, 'GraphTypes', 'get').mockReturnValue([]);
+        const ensureCfgSpy = vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
+            ID: '11111111-1111-4111-8111-111111111199',
+            Name: 'Operational Graph',
+            GraphTypeID: '22222222-2222-4222-8222-222222222299',
+            Status: 'Active',
+        } as never);
+        try {
+            const noMetaProvider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+            const resolved = await ResolveAuthorizedGraphsForCaller(
+                'Operational Graph',
+                { ID: USER_CLAIRE_ID, Name: 'Claire Dubois' } as UserInfo,
+                noMetaProvider,
+            );
+            expect('ErrorMessage' in resolved).toBe(true);
+            if ('ErrorMessage' in resolved) {
+                expect(resolved.ErrorMessage).toContain('MJ: Graph Types');
+            }
+        } finally {
+            emptyGraphTypesSpy.mockRestore();
+            ensureCfgSpy.mockRestore();
+            getGraphSpy.mockRestore();
+        }
+    });
+
+    it('17. Round 5 hardening (Astra H12/M2/L3, Opus M8/M9): fallback preserves billed spend on pre-Finalize failure, per-(Agent,Company,Graph) overlap guard returns SKIPPED while distinct graphs run concurrently, durable SQL lock coordinates Step 0 across workers, and early returns populate spend fields', async () => {
+        // 17a. Astra R5-H12 / Opus R5-M8: Unseeded fallback failure AFTER Step 1 billed $0.27 MUST propagate
+        //      CumulativeSpentUSD = 0.27 and StoppedForUnknownCost on the returned result!
+        let harness = createRealLearningFlowHarness({ IncludeWorkflowAgent: false });
+        harness.DreamingSpy.mockResolvedValueOnce(
+            makeDreamingResult({
+                Executed: true,
+                TotalCostUSD: 0.27,
+                ProposalsGenerated: 1,
+                ProposalsAwaitingApproval: 1,
+            }),
+        );
+        harness.ReviewBatchSpy.mockRejectedValueOnce(new Error('Simulated unseeded review outage after dreaming spend'));
+        const unseededParams: ActionParam[] = [
+            { Name: 'AgentID', Type: 'Input', Value: TARGET_AGENT_ID },
+            { Name: 'RunMemoryConsolidation', Type: 'Input', Value: false },
+            { Name: 'RunProvisionalExpiry', Type: 'Input', Value: false },
+        ];
+        const unseededRes = await new TestableRunAgentLearningCycleAction().RunForTest({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: unseededParams,
+        });
+        expect(unseededRes.WorkflowResult?.CumulativeSpentUSD).toBeCloseTo(0.27, 6);
+        expect(unseededRes.WorkflowResult?.StoppedForUnknownCost).toBe(false);
+        expect(unseededParams.find((p) => p.Name === 'TotalCostUSD')?.Value).toBeCloseTo(0.27, 6);
+        harness.Restore();
+
+        // 17b. Opus R5-M9 + Astra R5-M2: Scheduled overlap guard is keyed by (DB, Agent, Company, Graph):
+        //      - Same scope overlapping scheduled call returns SKIPPED (SkippedForOverlap=true) at $0!
+        //      - Distinct GraphName scheduled call executes concurrently without being blocked!
+        harness = createRealLearningFlowHarness();
+        let releaseFirstGraph!: () => void;
+        const firstGraphGate = new Promise<void>((resolve) => {
+            releaseFirstGraph = resolve;
+        });
+        let dreamingCalls = 0;
+        harness.DreamingSpy.mockImplementation(async () => {
+            dreamingCalls++;
+            if (dreamingCalls === 1) {
+                await firstGraphGate;
+            }
+            return makeDreamingResult({ Executed: true, TotalCostUSD: 0.01 });
+        });
+        const runFirst = new TestableRunAgentLearningCycleAction().RunForTest({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: [
+                { Name: 'TriggerSource', Type: 'Input', Value: 'Scheduled' },
+                { Name: 'GraphName', Type: 'Input', Value: GRAPH_ICF_CANON_NAME },
+                { Name: 'RunMemoryConsolidation', Type: 'Input', Value: false },
+                { Name: 'RunAIReview', Type: 'Input', Value: false },
+                { Name: 'RunProvisionalExpiry', Type: 'Input', Value: false },
+            ],
+        });
+        await new Promise((r) => setTimeout(r, 20));
+
+        // Same GraphName overlapping scheduled call -> SKIPPED!
+        const overlappingSameGraph = await new TestableRunAgentLearningCycleAction().RunForTest({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: [
+                { Name: 'TriggerSource', Type: 'Input', Value: 'Scheduled' },
+                { Name: 'GraphName', Type: 'Input', Value: GRAPH_ICF_CANON_NAME },
+                { Name: 'RunMemoryConsolidation', Type: 'Input', Value: false },
+                { Name: 'RunAIReview', Type: 'Input', Value: false },
+                { Name: 'RunProvisionalExpiry', Type: 'Input', Value: false },
+            ],
+        });
+        expect(overlappingSameGraph.Success).toBe(true);
+        expect(overlappingSameGraph.ResultCode).toBe('SKIPPED');
+        expect(overlappingSameGraph.WorkflowResult?.SkippedForOverlap).toBe(true);
+        expect(overlappingSameGraph.WorkflowResult?.CumulativeSpentUSD).toBe(0);
+        expect(overlappingSameGraph.WorkflowResult?.StoppedForUnknownCost).toBe(false);
+
+        // Distinct AgentID scheduled call -> NOT skipped, executes concurrently!
+        const concurrentOtherAgent = await new TestableRunAgentLearningCycleAction().RunForTest({
+            Action: { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle } as RunActionParams['Action'],
+            ContextUser: harness.Claire,
+            Provider: harness.Provider,
+            Filters: [],
+            Params: [
+                { Name: 'TriggerSource', Type: 'Input', Value: 'Scheduled' },
+                { Name: 'AgentID', Type: 'Input', Value: TARGET_AGENT_ID },
+                { Name: 'RunMemoryConsolidation', Type: 'Input', Value: false },
+                { Name: 'RunAIReview', Type: 'Input', Value: false },
+                { Name: 'RunProvisionalExpiry', Type: 'Input', Value: false },
+            ],
+        });
+        expect(concurrentOtherAgent.Success).toBe(true);
+        expect(concurrentOtherAgent.ResultCode).toBe('SUCCESS');
+        expect(concurrentOtherAgent.WorkflowResult?.SkippedForOverlap).toBeUndefined();
+        releaseFirstGraph();
+        const firstRes = await runFirst;
+        expect(firstRes.Success).toBe(true);
+        harness.Restore();
+
+        // 17c. Astra R5-M2: Durable SQL lock (spAcquireScheduledJobLock / spReleaseScheduledJobLockIfTokenMatches)
+        //      coordinates Step 0 across two completely independent provider instances (simulating two workers)!
+        harness = createRealLearningFlowHarness();
+        let activeLockToken: string | null = null;
+        let acquireCalls = 0;
+        let releaseCalls = 0;
+        let releaseWorker1!: () => void;
+        const worker1Gate = new Promise<void>((resolve) => {
+            releaseWorker1 = resolve;
+        });
+        harness.MemorySyncRunSpy.mockImplementationOnce(async () => {
+            await worker1Gate;
+            return { Success: true, AgentRunID: 'mem-run-durable-1' };
+        });
+        const makeSqlWorkerProvider = (workerTag: string): IMetadataProvider => {
+            const base = harness.Provider;
+            return Object.assign(Object.create(base), {
+                InstanceConnectionString: `mssql://worker-${workerTag}.invalid/mj`,
+                MJCoreSchemaName: '__mj',
+                Dialect: {
+                    ParameterPlaceholder: (idx: number) => `@p${idx}`,
+                    ProcedureCallSyntax: (schema: string, name: string, ps: string[]) => `EXEC [${schema}].[${name}] ${ps.join(', ')}`,
+                },
+                EntityByName: (name: string) =>
+                    name === 'MJ: Scheduled Jobs'
+                        ? { ID: 'ent-sched-jobs', Name: name, SchemaName: '__mj' }
+                        : base.EntityByName(name),
+                RunView: async (p: RunViewParams) => {
+                    if (p.EntityName === 'MJ: Scheduled Jobs') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'DDFB765D-9266-4C25-B6B1-49BD42185FB2' }],
+                            UserViewRunID: '',
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                            ExecutionTime: 1,
+                            ErrorMessage: '',
+                        };
+                    }
+                    return base.RunView(p);
+                },
+                ExecuteSQL: async (sql: string, params?: unknown[]) => {
+                    if (sql.includes('spAcquireScheduledJobLock')) {
+                        acquireCalls++;
+                        if (activeLockToken !== null) {
+                            return [{ Acquired: 0 }];
+                        }
+                        activeLockToken = String(params?.[1] ?? '');
+                        return [{ Acquired: 1 }];
+                    }
+                    if (sql.includes('spReleaseScheduledJobLockIfTokenMatches')) {
+                        releaseCalls++;
+                        if (activeLockToken === String(params?.[1] ?? '')) {
+                            activeLockToken = null;
+                            return [{ Released: 1 }];
+                        }
+                        return [{ Released: 0 }];
+                    }
+                    return [];
+                },
+            }) as unknown as IMetadataProvider;
+        };
+        const worker1Provider = makeSqlWorkerProvider('w1');
+        const worker2Provider = makeSqlWorkerProvider('w2');
+        const step0 = new AgentLearningSyncMemoryAction();
+        const memMeta = { Name: AGENT_LEARNING_CYCLE_ACTION_NAMES.SyncAgentMemory } as RunActionParams['Action'];
+        const w1Promise = step0.Run({
+            Action: memMeta,
+            ContextUser: harness.SystemUser,
+            Provider: worker1Provider,
+            Filters: [],
+            Params: [
+                { Name: 'RunMemoryConsolidation', Type: 'Input', Value: true },
+                { Name: 'MemorySyncWaitMaxMs', Type: 'Input', Value: 0 },
+            ],
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        // Worker 2 on a DIFFERENT provider instance hits spAcquireScheduledJobLock -> Acquired=0 -> skips at $0!
+        const w2Res = await step0.Run({
+            Action: memMeta,
+            ContextUser: harness.SystemUser,
+            Provider: worker2Provider,
+            Filters: [],
+            Params: [
+                { Name: 'RunMemoryConsolidation', Type: 'Input', Value: true },
+                { Name: 'MemorySyncWaitMaxMs', Type: 'Input', Value: 0 },
+            ],
+        });
+        expect(w2Res.Success).toBe(true);
+        expect(w2Res.ResultCode).toBe('SKIPPED');
+        expect(harness.MemorySyncRunSpy).toHaveBeenCalledTimes(1);
+        releaseWorker1();
+        const w1Res = await w1Promise;
+        expect(w1Res.Success).toBe(true);
+        expect(w1Res.ResultCode).toBe('SUCCESS');
+        expect(acquireCalls).toBe(2);
+        expect(releaseCalls).toBe(1);
+        expect(activeLockToken).toBeNull();
+        harness.Restore();
+
+        // 17d. Astra R5-L3: Early workflow returns (DISABLED & WORKFLOW_MISCONFIGURED) always populate
+        //      CumulativeSpentUSD: 0 and StoppedForUnknownCost: false!
+        harness = createRealLearningFlowHarness({ SettingValue: 'disabled' });
+        const runner = new DefaultCanonLearningCycleWorkflowRunner();
+        const disabledOut = await runner.Execute({
+            User: harness.Claire,
+            Provider: harness.Provider,
+        });
+        expect(disabledOut.CumulativeSpentUSD).toBe(0);
+        expect(disabledOut.StoppedForUnknownCost).toBe(false);
+        harness.Restore();
+
+        harness = createRealLearningFlowHarness({ SettingValue: 'Nonexistent Custom Workflow' });
+        const misconfOut = await runner.Execute({
+            User: harness.Claire,
+            Provider: harness.Provider,
+        });
+        expect(misconfOut.ErrorCode).toBe('SETTING_WORKFLOW_NOT_FOUND');
+        expect(misconfOut.CumulativeSpentUSD).toBe(0);
+        expect(misconfOut.StoppedForUnknownCost).toBe(false);
+        harness.Restore();
+    });
+
+    it('18. Opus R10-L4: RunCanonDreamingCycleAction resolves AIConfigurationName from secondary provider B catalog', async () => {
+        const secCfgId = 'fa000000-0000-4000-8000-000000000010';
+        const secAgentId = 'fa000000-0000-4000-8000-000000000020';
+        const claire = { ID: 'fa000000-0000-4000-8000-000000000001', Name: 'Claire Dubois' } as unknown as UserInfo;
+        const instSpy = vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            ProviderToUse: { InstanceConnectionString: 'postgres://primary-a.invalid/mj' },
+            Configurations: [],
+        } as unknown as typeof AIEngine.Instance);
+        const secProviderB = {
+            InstanceConnectionString: 'postgres://secondary-b-opus-l4.invalid/mj',
+            EntityByName: (n: string) => ({
+                ID: n,
+                Name: n,
+                GetUserPermisions: () => ({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true }),
+            }),
+        } as unknown as IMetadataProvider;
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: AI Configurations') {
+                    return { Success: true, Results: [{ ID: secCfgId, Name: 'ICF Secondary Config' }] };
+                }
+                if (p.EntityName === 'MJ: AI Agents') {
+                    return { Success: true, Results: [{ ID: secAgentId, Name: 'ICF Secondary Agent', Status: 'Active' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+        const capturedConfigIds: Array<string | null | undefined> = [];
+        const runCycleSpy = vi.spyOn(CanonDreamingCycleService.prototype, 'RunCycle').mockImplementation(async (input) => {
+            capturedConfigIds.push(input.AIConfigurationID);
+            return {
+                Executed: true,
+                LearningCycleID: 'cyc-l4',
+                SamplesProcessed: 0,
+                ProposalsGenerated: 0,
+                ProposalsFilteredOut: 0,
+                TotalCostUSD: 0,
+                MaxCostUSD: 1,
+                StoppedAtCostCap: false,
+                StoppedForUnknownCost: false,
+                SampleScanLimitHit: false,
+                MaxSampleScanRows: 40,
+                CapsHit: [],
+                PromptRunIDs: [],
+                Outcomes: [],
+            };
+        });
+        try {
+            await EnsureProviderScopedAICatalog(secProviderB, claire, true);
+            const action = new RunCanonDreamingCycleAction();
+            const res = await action.Run({
+                Action: { Name: 'Run Canon Dreaming Cycle' } as RunActionParams['Action'],
+                ContextUser: claire,
+                Provider: secProviderB,
+                Filters: [],
+                Params: [
+                    { Name: 'AgentID', Type: 'Input', Value: secAgentId },
+                    { Name: 'AIConfigurationName', Type: 'Input', Value: 'ICF Secondary Config' },
+                ],
+            });
+            expect(res.Success).toBe(true);
+            expect(capturedConfigIds).toEqual([secCfgId]);
+        } finally {
+            runCycleSpy.mockRestore();
+            rvSpy.mockRestore();
+            instSpy.mockRestore();
+        }
+    });
+
+    it('19. Round 11 hardening (Opus M2 + Astra M5): maps PROVIDER_MODEL_BINDING_UNSUPPORTED to INVALID_CONFIGURATION and preserves spend/unknown-cost on multi-agent cancel', async () => {
+        // 19a. Opus R11-M2: Explicit governance code mapping covers PROVIDER_MODEL_BINDING_UNSUPPORTED and default fallback!
+        expect(MapGovernanceErrorToWorkflowCode('PROVIDER_MODEL_BINDING_UNSUPPORTED')).toBe('INVALID_CONFIGURATION');
+        expect(MapGovernanceErrorToWorkflowCode('INVALID_CONFIGURATION')).toBe('INVALID_CONFIGURATION');
+        expect(MapGovernanceErrorToWorkflowCode('CANCELLED')).toBe('CANCELLED');
+        expect(MapGovernanceErrorToWorkflowCode('MODEL_SEPARATION_VIOLATION')).toBe('MODEL_SEPARATION_VIOLATION');
+        expect(MapGovernanceErrorToWorkflowCode('ACCESS_DENIED')).toBe('ACCESS_DENIED');
+        expect(MapGovernanceErrorToWorkflowCode('NOT_FOUND')).toBe('WORKFLOW_EXECUTION_FAILED');
+
+        // 19b. Astra R11-M5: When agent #2 cancels mid-dispatch with unknown cost during multi-agent dreaming,
+        //      BOTH agent #1's spend AND agent #2's unknown-cost flag are preserved on shared state before returning CANCELLED!
+        const harness = createRealLearningFlowHarness({ SettingValue: null, IncludeSecondMemoryAgent: true });
+        const ctrl = new AbortController();
+        let cycleCall = 0;
+        harness.DreamingSpy.mockImplementation(async (inp) => {
+            cycleCall++;
+            if (cycleCall === 1) {
+                return {
+                    Executed: true,
+                    LearningCycleID: LEARNING_CYCLE_ID,
+                    SamplesProcessed: 1,
+                    ProposalsGenerated: 0,
+                    ProposalsFilteredOut: 0,
+                    TotalCostUSD: 0.15,
+                    MaxCostUSD: 1.0,
+                    StoppedAtCostCap: false,
+                    StoppedForUnknownCost: false,
+                    SampleScanLimitHit: false,
+                    MaxSampleScanRows: 40,
+                    CapsHit: [],
+                    PromptRunIDs: ['pr-ag1'],
+                    Outcomes: [],
+                };
+            }
+            ctrl.abort();
+            throw new DreamingCycleExecutionError(`Dreaming cancelled mid-dispatch on agent ${inp.AgentID}`, {
+                SpentCostUSD: 0.08,
+                StoppedForUnknownCost: true,
+                PromptRunIDs: ['pr-ag2'],
+            });
+        });
+        try {
+            const runner = new DefaultCanonLearningCycleWorkflowRunner();
+            const out = await runner.Execute({
+                User: harness.Claire,
+                Provider: harness.Provider,
+                TriggerSource: 'Scheduled',
+                MaxCostUSD: 1.0,
+                RunMemorySync: false,
+                RunAIReview: false,
+                RunProvisionalExpiry: false,
+                AbortSignal: ctrl.signal,
+            });
+            expect(out.Success).toBe(false);
+            expect(out.ErrorCode).toBe('CANCELLED');
+            expect(out.CumulativeSpentUSD).toBeCloseTo(0.23, 5);
+            expect(out.StoppedForUnknownCost).toBe(true);
+        } finally {
+            harness.Restore();
+        }
+    });
+
+    it('20. Opus R16-M4: dreaming infrastructure error on first agent, last agent, or single agent NEVER blocks Steps 2-5 (review, expiry, finalize) and always ends Success=false / PARTIAL_FAILURE', async () => {
+        const makeInfraResult = () => ({
+            Executed: false,
+            SkippedCode: 'INFRASTRUCTURE_ERROR' as const,
+            SkippedReason: 'Dreaming lease table temporarily unavailable.',
+            InfrastructureError: true,
+            LearningCycleID: null,
+            SamplesProcessed: 0,
+            ProposalsGenerated: 0,
+            ProposalsFilteredOut: 0,
+            TotalCostUSD: 0,
+            MaxCostUSD: 1.0,
+            StoppedAtCostCap: false,
+            StoppedForUnknownCost: false,
+            SampleScanLimitHit: false,
+            MaxSampleScanRows: 40,
+            CapsHit: [],
+            PromptRunIDs: [],
+            Outcomes: [],
+        });
+        const makeNoOpResult = () => ({
+            Executed: false,
+            SkippedCode: 'NO_NEW_ACTIVITY' as const,
+            SkippedReason: 'No new activity ($0 no-op).',
+            LearningCycleID: null,
+            SamplesProcessed: 0,
+            ProposalsGenerated: 0,
+            ProposalsFilteredOut: 0,
+            TotalCostUSD: 0,
+            MaxCostUSD: 1.0,
+            StoppedAtCostCap: false,
+            StoppedForUnknownCost: false,
+            SampleScanLimitHit: false,
+            MaxSampleScanRows: 40,
+            CapsHit: [],
+            PromptRunIDs: [],
+            Outcomes: [],
+        });
+
+        const scenarios: Array<{ label: string; twoAgents: boolean; failAtCall: number }> = [
+            { label: 'infra error on FIRST agent of two', twoAgents: true, failAtCall: 1 },
+            { label: 'infra error on LAST agent of two', twoAgents: true, failAtCall: 2 },
+            { label: 'infra error on SINGLE agent', twoAgents: false, failAtCall: 1 },
+        ];
+        for (const sc of scenarios) {
+            const harness = createRealLearningFlowHarness({
+                SettingValue: null,
+                IncludeSecondMemoryAgent: sc.twoAgents,
+            });
+            let callNum = 0;
+            harness.DreamingSpy.mockImplementation(async () => {
+                callNum++;
+                return callNum === sc.failAtCall ? makeInfraResult() : makeNoOpResult();
+            });
+            try {
+                const runner = new DefaultCanonLearningCycleWorkflowRunner();
+                const out = await runner.Execute({
+                    User: harness.Claire,
+                    Provider: harness.Provider,
+                    TriggerSource: 'Scheduled',
+                    MaxCostUSD: 1.0,
+                    RunMemorySync: false,
+                    RunAIReview: true,
+                    RunProvisionalExpiry: true,
+                });
+                expect(out.Success, sc.label).toBe(false);
+                // Steps 2 (Verify & Review), 3 (Provisional Expiry), and 4 (Finalize) MUST all execute!
+                expect(harness.ExecutedStepActionNames, sc.label).toContain(
+                    AGENT_LEARNING_CYCLE_ACTION_NAMES.VerifyAndReviewProposals,
+                );
+                expect(harness.ExecutedStepActionNames, sc.label).toContain(
+                    AGENT_LEARNING_CYCLE_ACTION_NAMES.ProcessProvisionalExpiry,
+                );
+                expect(harness.ExecutedStepActionNames, sc.label).toContain(
+                    AGENT_LEARNING_CYCLE_ACTION_NAMES.FinalizeLearningCycle,
+                );
+                expect(out.Payload?.CycleFinalized, sc.label).toBe(true);
+                expect(out.Payload?.NeedsStewardReview, sc.label).toBe(true);
+                expect(out.ErrorCode, sc.label).toBe('PARTIAL_FAILURE');
+            } finally {
+                harness.Restore();
+            }
+        }
     });
 });

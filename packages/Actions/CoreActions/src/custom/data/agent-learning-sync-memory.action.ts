@@ -10,22 +10,21 @@
  * @module @memberjunction/core-actions
  */
 
+import crypto from 'node:crypto';
+import os from 'node:os';
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { AIEngine } from '@memberjunction/aiengine';
 import type { ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     AGENT_LEARNING_CYCLE_ACTION_NAMES,
     AgentRunner,
     GetActiveCanonLearningCycleWorkflowScope,
+    GetProviderScopedAIEngine,
     IsAgentMemoryEligible,
-    MatchActiveCanonLearningCycleWorkflowScope,
-    UNSEEDED_AGENT_LEARNING_CYCLE_SCOPE_ID,
     type CanonLearningCycleWorkflowErrorCode,
     type CanonLearningCycleWorkflowScopeFrame,
 } from '@memberjunction/ai-agents';
 import {
-    AgentExecutionContext,
     RunView,
     type IMetadataProvider,
     type UserInfo,
@@ -50,12 +49,67 @@ import {
 } from './graph-action-params';
 
 const MEMORY_MANAGER_AGENT_NAME = 'Memory Manager';
+const MEMORY_MANAGER_SCHEDULED_JOB_ID = 'DDFB765D-9266-4C25-B6B1-49BD42185FB2';
+const MEMORY_MANAGER_SCHEDULED_JOB_NAME = 'Agent Memory Manager - Every 15 Minutes';
+const SCHEDULED_JOBS_ENTITY = 'MJ: Scheduled Jobs';
 const AGENT_RUNS_ENTITY = 'MJ: AI Agent Runs';
 const DEFAULT_MEMORY_SYNC_COOLDOWN_MINUTES = 10; // Prevents overlap with 15-minute .memory-manager-job.json cron
 const DEFAULT_MEMORY_SYNC_WAIT_MAX_MS = 30_000; // Bounded wait when external Memory Manager run is already in progress
 const MEMORY_SYNC_WAIT_POLL_INTERVAL_MS = 2_000; // Polling interval during bounded wait for external in-flight run
 const STALE_RUNNING_CUTOFF_MINUTES = 60; // Ignore abandoned 'Running' records older than 60 minutes
 const MILLISECONDS_PER_MINUTE = 60_000; // Converts minutes to milliseconds
+
+type DurableMemorySyncLockResult =
+    | { readonly Mode: 'acquired'; readonly JobID: string; readonly Token: string }
+    | { readonly Mode: 'held'; readonly JobID: string }
+    | { readonly Mode: 'non_sql_skip' }
+    | { readonly Mode: 'lock_unavailable'; readonly Reason: string };
+
+interface ExecuteSQLCapableProvider extends IMetadataProvider {
+    ExecuteSQL<T = Record<string, unknown>>(
+        sql: string,
+        params?: unknown[],
+        options?: { isMutation?: boolean; description?: string; ignoreLogging?: boolean },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
+    Dialect?: {
+        ParameterPlaceholder(index: number): string;
+        ProcedureCallSyntax(schema: string, name: string, params: string[]): string;
+    };
+    MJCoreSchemaName?: string;
+}
+
+function asExecuteSQLProvider(provider: IMetadataProvider): ExecuteSQLCapableProvider | null {
+    const candidate = provider as Partial<ExecuteSQLCapableProvider>;
+    if (
+        typeof candidate.ExecuteSQL === 'function' &&
+        candidate.Dialect &&
+        typeof candidate.Dialect.ParameterPlaceholder === 'function' &&
+        typeof candidate.Dialect.ProcedureCallSyntax === 'function'
+    ) {
+        return candidate as ExecuteSQLCapableProvider;
+    }
+    return null;
+}
+
+function buildScheduledJobLockSprocSql(
+    provider: ExecuteSQLCapableProvider,
+    sprocName: string,
+    paramNames: readonly string[],
+): string | null {
+    const schema =
+        provider.EntityByName?.(SCHEDULED_JOBS_ENTITY)?.SchemaName?.trim() ||
+        provider.MJCoreSchemaName?.trim() ||
+        provider.ConfigData?.MJCoreSchemaName?.trim();
+    if (!schema || !provider.Dialect) {
+        return null;
+    }
+    const placeholders = paramNames.map((name, idx) => {
+        const ph = provider.Dialect!.ParameterPlaceholder(idx);
+        return ph.startsWith('@') ? `@${name}=${ph}` : ph;
+    });
+    return provider.Dialect.ProcedureCallSyntax(schema, sprocName, placeholders);
+}
 
 /** Result returned by {@link AgentLearningSyncMemoryAction.RunMemoryManagerAgent}. */
 export interface MemoryManagerSyncExecutionResult {
@@ -119,20 +173,34 @@ async function awaitInFlightWithCancellationAndTimeout(
     waitMaxMs: number,
     allowZeroWaitTimeout: boolean,
     abortSignal?: AbortSignal,
+    callerAlreadyCounted = false,
 ): Promise<AwaitFlightRaceResult> {
+    const releaseIfAlreadyCounted = (shouldAbortOnZero: boolean): void => {
+        if (!callerAlreadyCounted) return;
+        flight.ActiveCallers = Math.max(0, flight.ActiveCallers - 1);
+        if (shouldAbortOnZero && flight.ActiveCallers === 0 && !flight.Controller.signal.aborted) {
+            flight.Controller.abort();
+        }
+    };
     if (abortSignal?.aborted) {
+        releaseIfAlreadyCounted(true);
         return { Kind: 'Aborted' };
     }
     if (allowZeroWaitTimeout && waitMaxMs <= 0) {
+        releaseIfAlreadyCounted(true);
         return { Kind: 'TimedOut' };
     }
-    flight.ActiveCallers++;
+    if (!callerAlreadyCounted) {
+        flight.ActiveCallers++;
+    }
     let released = false;
-    const releaseCaller = (wasAbort: boolean): void => {
+    const releaseCaller = (shouldAbortOnZero: boolean): void => {
         if (released) return;
         released = true;
         flight.ActiveCallers = Math.max(0, flight.ActiveCallers - 1);
-        if (wasAbort && flight.ActiveCallers === 0 && !flight.Controller.signal.aborted) {
+        // Opus R4-L5 / Astra R4-M4: Abort the shared controller whenever the last active caller
+        // cancels OR times out so no orphaned background run continues running with zero listeners.
+        if (shouldAbortOnZero && flight.ActiveCallers === 0 && !flight.Controller.signal.aborted) {
             flight.Controller.abort();
         }
     };
@@ -159,7 +227,7 @@ async function awaitInFlightWithCancellationAndTimeout(
                 if (settled) return;
                 settled = true;
                 cleanup();
-                releaseCaller(false);
+                releaseCaller(true);
                 resolve({ Kind: 'TimedOut' });
             }, waitMaxMs);
         }
@@ -191,18 +259,12 @@ function hasExplicitParam(params: RunActionParams, name: string): boolean {
 }
 
 function resolveMatchingScope(user: UserInfo): CanonLearningCycleWorkflowScopeFrame | null {
+    // Opus R4-L16: Honor the AsyncLocalStorage workflow scope for matching principal across nested steps/sub-agents.
     const activeScope = GetActiveCanonLearningCycleWorkflowScope();
     if (!activeScope || !UUIDsEqual(activeScope.UserID, user.ID)) {
         return null;
     }
-    if (UUIDsEqual(activeScope.WorkflowAgentID, UNSEEDED_AGENT_LEARNING_CYCLE_SCOPE_ID)) {
-        return activeScope;
-    }
-    const currentAgentId = AgentExecutionContext.Instance.GetCurrent()?.AgentID ?? null;
-    return MatchActiveCanonLearningCycleWorkflowScope({
-        AgentID: currentAgentId,
-        UserID: user.ID,
-    });
+    return activeScope;
 }
 
 /**
@@ -216,7 +278,8 @@ function resolveMatchingScope(user: UserInfo): CanonLearningCycleWorkflowScopeFr
 export class AgentLearningSyncMemoryAction extends BaseAction {
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const user = params.ContextUser;
-        const provider = params.Provider ?? user?.OwningProvider;
+        const scope = user ? resolveMatchingScope(user) : null;
+        const provider = params.Provider ?? scope?.Provider ?? user?.OwningProvider;
         if (!user || !provider) {
             return {
                 Success: false,
@@ -224,7 +287,6 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
                 Message: `${AGENT_LEARNING_CYCLE_ACTION_NAMES.SyncAgentMemory} requires an authenticated ContextUser with an OwningProvider.`,
             };
         }
-        const scope = resolveMatchingScope(user);
         const abortSignal = CombineAbortSignals(params.AbortSignal, scope?.AbortSignal);
 
         if (abortSignal?.aborted) {
@@ -328,10 +390,11 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
         provider: IMetadataProvider,
         excludeAgentId?: string | null,
     ): Promise<{ readonly Agent: MJAIAgentEntityExtended | null; readonly HasMemoryEnabledAgents: boolean }> {
-        if (!AIEngine.Instance.Loaded) {
-            await AIEngine.Instance.Config(false, contextUser, provider);
+        const aiEngine = GetProviderScopedAIEngine(provider, contextUser);
+        if (!aiEngine.Loaded) {
+            await aiEngine.Config(false, contextUser, provider);
         }
-        const agents = (AIEngine.Instance.Agents ?? []) as MJAIAgentEntityExtended[];
+        const agents = (aiEngine.Agents ?? []) as MJAIAgentEntityExtended[];
         const memoryAgent =
             agents.find(
                 (a) =>
@@ -342,6 +405,8 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
             IsAgentMemoryEligible(a, {
                 ExcludeAgentIDs: [memoryAgent?.ID, excludeAgentId],
                 ExcludeSystemLearningAgents: true,
+                Provider: provider,
+                ContextUser: contextUser,
             }),
         );
         return { Agent: memoryAgent, HasMemoryEnabledAgents: hasMemoryEnabledAgents };
@@ -522,6 +587,9 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
         abortSignal?: AbortSignal,
     ): Promise<ActionResultSimple> {
         const systemUser = await ResolveSystemExecutionUser(user, provider);
+        if (abortSignal?.aborted) {
+            return this.blockStep0(params, scope, 'CANCELLED', 'Memory synchronization stage cancelled by AbortSignal.');
+        }
         if (!systemUser) {
             return this.skipStep0(
                 params,
@@ -530,6 +598,10 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
             );
         }
         const resolved = await this.ResolveActiveMemoryManager(systemUser, provider, scope?.WorkflowAgentID ?? null);
+        // Astra R4-M4: Re-check AbortSignal AFTER async discovery and before touching single-flight registry.
+        if (abortSignal?.aborted) {
+            return this.blockStep0(params, scope, 'CANCELLED', 'Memory synchronization stage cancelled by AbortSignal.');
+        }
         if (!resolved.Agent) {
             return this.skipStep0(
                 params,
@@ -545,11 +617,12 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
             );
         }
 
-        // Opus R3-M1 / Astra R3-M3: Database-keyed atomic single-flight coalescing across per-request
-        // MJAPI providers, explicit zero-wait handling for joiners, and shared abort when ALL callers cancel.
+        // Opus R3-M1 & R4-L5 / Astra R3-M3 & R4-M4: Database-keyed atomic single-flight coalescing across
+        // per-request MJAPI providers, skipping already-aborted flights, explicit zero-wait handling for
+        // joiners, and shared abort when the last active caller cancels or times out.
         const lockKey = resolveProviderCoalesceKey(provider, resolved.Agent.ID);
         const existingInFlight = inFlightMemorySyncRegistryByDbKey.get(lockKey);
-        if (existingInFlight) {
+        if (existingInFlight && !existingInFlight.Controller.signal.aborted) {
             const race = await awaitInFlightWithCancellationAndTimeout(existingInFlight, waitMaxMs, true, abortSignal);
             if (race.Kind === 'Aborted') {
                 return this.blockStep0(params, scope, 'CANCELLED', 'Memory synchronization stage cancelled by AbortSignal.');
@@ -586,7 +659,13 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
             );
         }
 
+        if (abortSignal?.aborted) {
+            return this.blockStep0(params, scope, 'CANCELLED', 'Memory synchronization stage cancelled by AbortSignal.');
+        }
+
         const sharedController = new AbortController();
+        // Initialize ActiveCallers = 1 BEFORE starting flightPromise so initiator cancellation or
+        // synchronous settlement never leaves an unowned flight running (Astra R4-M4 / Opus R4-L5).
         const flightPromise = this.executeSingleFlightMemorySync(
             resolved.Agent,
             cooldownMinutes,
@@ -598,7 +677,7 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
         const sharedFlight: SharedMemorySyncFlight = {
             Promise: flightPromise,
             Controller: sharedController,
-            ActiveCallers: 0,
+            ActiveCallers: 1,
         };
         inFlightMemorySyncRegistryByDbKey.set(lockKey, sharedFlight);
         void flightPromise
@@ -609,7 +688,7 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
             })
             .catch(() => undefined);
 
-        const initiatorRace = await awaitInFlightWithCancellationAndTimeout(sharedFlight, 0, false, abortSignal);
+        const initiatorRace = await awaitInFlightWithCancellationAndTimeout(sharedFlight, 0, false, abortSignal, true);
         if (initiatorRace.Kind === 'Aborted') {
             return this.blockStep0(params, scope, 'CANCELLED', 'Memory synchronization stage cancelled by AbortSignal.');
         }
@@ -658,6 +737,137 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
         };
     }
 
+    /**
+     * Atomically acquires the durable cross-worker SQL lock (`spAcquireScheduledJobLock`) on the
+     * `'Agent Memory Manager - Every 15 Minutes'` scheduled job row so separate worker processes
+     * AND the 15-minute cron never race between checking `MJ: AI Agent Runs` and starting
+     * `MemoryManagerAgent` (Astra R5-M2 / R6-M9 / R7-L5 / Opus R7-L12). Returns `{ Mode: 'non_sql_skip' }`
+     * ONLY for non-SQL unit-test providers lacking `ExecuteSQL`, and `{ Mode: 'lock_unavailable' }`
+     * ($0 fail-closed skip) whenever a SQL provider lacks dialect helpers, scheduled-job metadata/row,
+     * or the `spAcquireScheduledJobLock` procedure.
+     */
+    protected async AcquireDurableMemoryManagerLock(
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<DurableMemorySyncLockResult> {
+        const hasExecuteSql = typeof (provider as Partial<ExecuteSQLCapableProvider>).ExecuteSQL === 'function';
+        if (!hasExecuteSql) {
+            return { Mode: 'non_sql_skip' };
+        }
+        const sqlProvider = asExecuteSQLProvider(provider);
+        if (!sqlProvider) {
+            return {
+                Mode: 'lock_unavailable',
+                Reason: 'Durable lock unavailable: SQL provider exposes ExecuteSQL without required Dialect lock helpers (Astra R7-L5).',
+            };
+        }
+        if (!provider.EntityByName?.(SCHEDULED_JOBS_ENTITY)) {
+            return {
+                Mode: 'lock_unavailable',
+                Reason: `Durable lock unavailable: '${SCHEDULED_JOBS_ENTITY}' metadata is missing on SQL provider (Astra R6-M9).`,
+            };
+        }
+        const sprocSql = buildScheduledJobLockSprocSql(sqlProvider, 'spAcquireScheduledJobLock', [
+            'JobID',
+            'Token',
+            'Instance',
+            'ExpectedCompletionAt',
+            'DueBefore',
+        ]);
+        if (!sprocSql) {
+            return {
+                Mode: 'lock_unavailable',
+                Reason: 'Durable lock unavailable: SQL dialect could not build spAcquireScheduledJobLock statement (Astra R6-M9).',
+            };
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const jobRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: SCHEDULED_JOBS_ENTITY,
+                Fields: ['ID'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(MEMORY_MANAGER_SCHEDULED_JOB_ID)}' OR [Name] = '${EscapeSQLString(MEMORY_MANAGER_SCHEDULED_JOB_NAME)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!jobRes.Success) {
+            throw new Error(
+                `AgentLearningSyncMemoryAction: failed resolving '${MEMORY_MANAGER_SCHEDULED_JOB_NAME}' lock row: ${jobRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        const jobId = jobRes.Results?.[0]?.ID?.trim();
+        if (!jobId) {
+            return {
+                Mode: 'lock_unavailable',
+                Reason: `Durable lock unavailable: '${MEMORY_MANAGER_SCHEDULED_JOB_NAME}' scheduled job row is not seeded on SQL provider (Astra R6-M9).`,
+            };
+        }
+        const token = crypto.randomUUID();
+        const instance = `agent-learning-sync-memory:${os.hostname()}:${process.pid}`;
+        const expectedCompletion = new Date(Date.now() + STALE_RUNNING_CUTOFF_MINUTES * MILLISECONDS_PER_MINUTE);
+        let rows: Array<{ Acquired?: number }>;
+        try {
+            rows = await sqlProvider.ExecuteSQL<{ Acquired?: number }>(
+                sprocSql,
+                [jobId, token, instance, expectedCompletion, null],
+                { isMutation: true, description: 'spAcquireScheduledJobLock (Memory Manager coordination)' },
+                contextUser,
+            );
+        } catch (sprocErr: unknown) {
+            const detail = sprocErr instanceof Error ? sprocErr.message : String(sprocErr);
+            // Astra R7-L5: Missing lock stored procedure/function converts to explicit $0 lock_unavailable skip.
+            if (/could not find stored procedure|does not exist|invalid object name|no such function|undefined function|spAcquireScheduledJobLock/i.test(detail)) {
+                return {
+                    Mode: 'lock_unavailable',
+                    Reason: `Durable lock unavailable: spAcquireScheduledJobLock is not installed on SQL provider (Astra R7-L5).`,
+                };
+            }
+            throw sprocErr;
+        }
+        if (rows?.[0]?.Acquired === 1) {
+            return { Mode: 'acquired', JobID: jobId, Token: token };
+        }
+        return { Mode: 'held', JobID: jobId };
+    }
+
+    /**
+     * Releases a durable lock acquired by {@link AcquireDurableMemoryManagerLock} if and only if
+     * the DB `LockToken` still matches our `token` (lost-mutex protection).
+     */
+    protected async ReleaseDurableMemoryManagerLock(
+        jobId: string,
+        token: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        const sqlProvider = asExecuteSQLProvider(provider);
+        if (!sqlProvider) {
+            return;
+        }
+        const sprocSql = buildScheduledJobLockSprocSql(sqlProvider, 'spReleaseScheduledJobLockIfTokenMatches', [
+            'JobID',
+            'ExpectedToken',
+        ]);
+        if (!sprocSql) {
+            return;
+        }
+        try {
+            await sqlProvider.ExecuteSQL<{ Released?: number }>(
+                sprocSql,
+                [jobId, token],
+                { isMutation: true, description: 'spReleaseScheduledJobLockIfTokenMatches (Memory Manager coordination)' },
+                contextUser,
+            );
+        } catch (err: unknown) {
+            LogAndSanitizeStepError(
+                err,
+                'AgentLearningSyncMemoryAction.ReleaseDurableMemoryManagerLock',
+                'Failed releasing durable Memory Manager lock (lease will expire automatically)',
+            );
+        }
+    }
+
     private async executeSingleFlightMemorySync(
         memoryAgent: MJAIAgentEntityExtended,
         cooldownMinutes: number,
@@ -666,14 +876,18 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
         provider: IMetadataProvider,
         abortSignal?: AbortSignal,
     ): Promise<CoalescedMemorySyncOutcome> {
-        const recentCheck = await this.CheckRecentOrActiveMemoryManagerRun(
-            memoryAgent.ID,
-            cooldownMinutes,
-            systemUser,
-            provider,
-        );
-        if (recentCheck.Skip) {
-            if (recentCheck.InFlightExternal && waitMaxMs > 0 && !abortSignal?.aborted) {
+        // Astra R5-M2: Acquire the durable cross-worker SQL lock on the Memory Manager scheduled
+        // job row BEFORE checking MJ: AI Agent Runs and launching RunMemoryManagerAgent so
+        // separate worker processes and the 15-minute cron never race.
+        const durableLock = await this.AcquireDurableMemoryManagerLock(systemUser, provider);
+        if (durableLock.Mode === 'lock_unavailable') {
+            return {
+                Skipped: true,
+                SkipReason: `${durableLock.Reason} Refusing uncoordinated concurrent Memory Manager run ($0 fail-closed skip).`,
+            };
+        }
+        if (durableLock.Mode === 'held') {
+            if (waitMaxMs > 0 && !abortSignal?.aborted) {
                 const finished = await this.WaitForInFlightMemoryManagerRun(
                     memoryAgent.ID,
                     waitMaxMs,
@@ -684,18 +898,52 @@ export class AgentLearningSyncMemoryAction extends BaseAction {
                 return {
                     Skipped: true,
                     SkipReason: finished
-                        ? 'Waited for in-flight Memory Manager run to complete before Dreaming ($0 idempotent skip).'
-                        : 'External Memory Manager run still in progress after bounded wait ($0 idempotent skip).',
+                        ? 'Waited for external Memory Manager holder to finish before Dreaming ($0 cross-worker lock skip).'
+                        : 'External Memory Manager holder still owns durable lock after bounded wait ($0 cross-worker lock skip).',
                 };
             }
             return {
                 Skipped: true,
-                SkipReason: recentCheck.Reason ?? 'Memory Manager recently synced ($0 no-op).',
+                SkipReason: 'External Memory Manager execution currently holds the durable lock ($0 cross-worker lock skip).',
             };
         }
 
-        const runResult = await this.RunMemoryManagerAgent(memoryAgent, systemUser, provider, abortSignal);
-        return { Skipped: false, RunResult: runResult };
+        try {
+            const recentCheck = await this.CheckRecentOrActiveMemoryManagerRun(
+                memoryAgent.ID,
+                cooldownMinutes,
+                systemUser,
+                provider,
+            );
+            if (recentCheck.Skip) {
+                if (recentCheck.InFlightExternal && waitMaxMs > 0 && !abortSignal?.aborted) {
+                    const finished = await this.WaitForInFlightMemoryManagerRun(
+                        memoryAgent.ID,
+                        waitMaxMs,
+                        systemUser,
+                        provider,
+                        abortSignal,
+                    );
+                    return {
+                        Skipped: true,
+                        SkipReason: finished
+                            ? 'Waited for in-flight Memory Manager run to complete before Dreaming ($0 idempotent skip).'
+                            : 'External Memory Manager run still in progress after bounded wait ($0 idempotent skip).',
+                    };
+                }
+                return {
+                    Skipped: true,
+                    SkipReason: recentCheck.Reason ?? 'Memory Manager recently synced ($0 no-op).',
+                };
+            }
+
+            const runResult = await this.RunMemoryManagerAgent(memoryAgent, systemUser, provider, abortSignal);
+            return { Skipped: false, RunResult: runResult };
+        } finally {
+            if (durableLock.Mode === 'acquired') {
+                await this.ReleaseDurableMemoryManagerLock(durableLock.JobID, durableLock.Token, systemUser, provider);
+            }
+        }
     }
 
     private skipStep0(

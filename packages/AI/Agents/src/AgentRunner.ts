@@ -31,6 +31,8 @@ import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } fr
 import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
+import { AssertSameDatabaseForAgentExecution, EnsureAgentExecutionCatalog, EnsureProviderScopedAICatalog, GetProviderScopedAIEngine, GetProviderScopedAgentTypes, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties, ResolveSecondaryProviderPromptIsolation, RunInProviderCatalogExecutionScope } from './learning/CanonLearningPromptUtils';
+import { GenerateIsolatedConversationName, LoadProviderScopedArtifactTypes, ResolveProviderScopedArtifactTypeForMime } from './learning/CanonProviderSecondaryTemplate';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
@@ -323,6 +325,7 @@ export class AgentRunner {
      * @throws {Error} Throws if agent type loading fails or agent instantiation fails
      */
     public async RunAgent<C = object, R = AgentRunnerJsonObject>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentResult<R>> {
+        return RunInProviderCatalogExecutionScope(async () => {
         try {
             LogStatusEx({
                 message: `AgentRunner: Starting execution for agent: ${params.agent.Name} (ID: ${params.agent.ID})`,
@@ -330,21 +333,22 @@ export class AgentRunner {
                 isVerboseEnabled: () => params.verbose === true || IsVerboseLoggingEnabled()
             });
             
-            // Ensure AIEngine is configured
-            await AIEngine.Instance.Config(false, params.contextUser);
-            
+            // Opus R15 / Astra R15: Refuse cross-database agent execution fail-closed when the
+            // executing provider targets a different DB than process-wide AIEngine.Instance.
+            const effectiveProvider = params.provider ?? this._provider;
+            AssertSameDatabaseForAgentExecution(effectiveProvider, 'AgentRunner');
+            await EnsureAgentExecutionCatalog(effectiveProvider, params.contextUser);
+
             // Resolve effective TypeID and DriverClass along the BaseAgentID inheritance chain when derived
-            const effectiveProps = typeof AIEngine.Instance.ResolveEffectiveAgentProperties === 'function'
-                ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
-                : null;
+            const effectiveProps = ResolveProviderScopedEffectiveAgentProperties(params.agent, effectiveProvider, params.contextUser);
             const effectiveTypeID = effectiveProps?.TypeID ?? params.agent.TypeID;
 
-            // The agent must have a known type
-            const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, effectiveTypeID));
+            // The agent must have a known type in the executing provider's catalog
+            const agentType = GetProviderScopedAgentTypes(effectiveProvider, params.contextUser).find(at => UUIDsEqual(at.ID, effectiveTypeID));
             if (!agentType) {
                 throw new Error(`Agent type not found for ID: ${effectiveTypeID}`);
             }
-            
+
             // The agent's own (or inherited) DriverClass, or the plain BaseAgent when neither declares one.
             // Never the agent type's DriverClass (a BaseAgentType key), and an unregistered key throws (#4112).
             const effectiveDriverClass = effectiveProps?.DriverClass?.trim() || params.agent.DriverClass?.trim() || 'BaseAgent';
@@ -353,7 +357,7 @@ export class AgentRunner {
                 verboseOnly: true,
                 isVerboseEnabled: () => params.verbose === true || IsVerboseLoggingEnabled()
             });
-            const agentInstance = await CreateAgentInstance(params.agent);
+            const agentInstance = await CreateAgentInstance(params.agent, effectiveProvider, params.contextUser);
 
             // Ensure caller params carries the shared AgentTreeBudget reference before any shallow
             // clone occurs in hydrateConversationArtifacts or Execute.
@@ -408,6 +412,7 @@ export class AgentRunner {
             // BaseAgent.Execute will handle creating a proper error result with an agent run
             throw error;
         }
+        });
     }
 
     /**
@@ -915,10 +920,7 @@ export class AgentRunner {
                     return [];
                 }
                 if (agentResult.success && agentResponseDetailId && agentResult.fileOutputs?.length) {
-                    const effectiveFileProps =
-                        typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
-                            ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
-                            : null;
+                    const effectiveFileProps = ResolveProviderScopedEffectiveAgentProperties(params.agent, md, contextUser);
                     return this.ProcessFileArtifacts(
                         agentResult.fileOutputs,
                         agentResponseDetailId,
@@ -1111,11 +1113,7 @@ export class AgentRunner {
                 }
                 throw replySaveError;
             }
-            const deferSystemOnlyPayloadArtifact = await this.shouldDeferSystemOnlyPayloadArtifact(
-                params.agent,
-                agentResult,
-                contextUser
-            );
+            const deferSystemOnlyPayloadArtifact = await this.shouldDeferSystemOnlyPayloadArtifact(params.agent, agentResult, contextUser, params.provider || this._provider);
             let payloadArtifact: CreatedArtifactInfo | undefined;
             if (!deferSystemOnlyPayloadArtifact) {
                 payloadArtifact = await processArtifacts(true);
@@ -1221,13 +1219,18 @@ export class AgentRunner {
 
             // 1. Re-resolve target agent
             const trustedData = WithAgentRunDataTrustApplied(currentParams).Params.data;
+            const handoffAgents =
+                md && !IsEngineBoundToProvider(AIEngine.Instance, md)
+                    ? (GetProviderScopedAIEngine(md, contextUser).Agents ?? [])
+                    : AIEngine.Instance.Agents;
             const resolution = await ResolveHandoffTarget({
                 AgentName: handoff.targetAgentName,
                 SourceAgentID: currentParams.agent.ID,
                 HandoffChain: currentParams.handoffChain ?? [],
                 HostAllowedIDs: HostAllowedAgentIDs(trustedData),
                 ContextUser: contextUser,
-                Agents: AIEngine.Instance.Agents,
+                Agents: handoffAgents,
+                Provider: md,
             });
 
             if (resolution.Refusal) {
@@ -1957,12 +1960,14 @@ export class AgentRunner {
     private async resolveEffectiveArtifactCreationConfig(
         fallbackAgent: MJAIAgentEntityExtended | undefined,
         agentRun: MJAIAgentRunEntityExtended | undefined,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<{ agent: MJAIAgentEntityExtended | undefined; creationMode: MJAIAgentEntityExtended['ArtifactCreationMode'] | undefined }> {
-        await AIEngine.Instance.Config(false, contextUser);
-        const agentsById = IndexByUUID(AIEngine.Instance.Agents);
+        const effectiveProvider = provider || this._provider;
+        const catalog = await EnsureAgentExecutionCatalog(effectiveProvider, contextUser);
+        const agentsById = IndexByUUID((catalog.Agents ?? []) as MJAIAgentEntityExtended[]);
         let agent = (agentRun?.AgentID ? agentsById.Get(agentRun.AgentID) : undefined) ?? fallbackAgent;
-        const initEff = agent ? SafeResolveEffectiveAgentProperties(agent) : undefined;
+        const initEff = agent ? SafeResolveEffectiveAgentProperties(agent, false, effectiveProvider, contextUser) : undefined;
         let creationMode = initEff?.ArtifactCreationMode ?? agent?.ArtifactCreationMode;
         if ((creationMode === 'Never' || creationMode === 'System Only' || !(initEff?.DefaultArtifactTypeID ?? agent?.DefaultArtifactTypeID)) && agentRun?.Steps?.length) {
             for (let i = agentRun.Steps.length - 1; i >= 0; i--) {
@@ -1970,7 +1975,7 @@ export class AgentRunner {
                 if (step.StepType === 'Sub-Agent' && step.Success && !AgentRunner.isRelatedSubAgentStep(step)) {
                     const subAgentId = step.TargetID || step.SubAgentRun?.AgentID;
                     const delegatedAgent = subAgentId ? agentsById.Get(subAgentId) : undefined;
-                    const delEff = delegatedAgent ? SafeResolveEffectiveAgentProperties(delegatedAgent) : undefined;
+                    const delEff = delegatedAgent ? SafeResolveEffectiveAgentProperties(delegatedAgent, false, effectiveProvider, contextUser) : undefined;
                     const delMode = delEff?.ArtifactCreationMode ?? delegatedAgent?.ArtifactCreationMode;
                     const delTypeId = delEff?.DefaultArtifactTypeID ?? delegatedAgent?.DefaultArtifactTypeID;
                     if (delegatedAgent && delMode !== 'Never' && (delTypeId != null || delMode === 'Always')) {
@@ -1990,15 +1995,11 @@ export class AgentRunner {
      * artifact persistence off the reply critical path: the run carries no explicit `artifactDirective`
      * and the effective artifact creation mode (after sub-agent delegation resolution) is `'System Only'`.
      */
-    private async shouldDeferSystemOnlyPayloadArtifact<R>(
-        agent: MJAIAgentEntityExtended,
-        agentResult: ExecuteAgentResult<R>,
-        contextUser: UserInfo
-    ): Promise<boolean> {
+    private async shouldDeferSystemOnlyPayloadArtifact<R>(agent: MJAIAgentEntityExtended, agentResult: ExecuteAgentResult<R>, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
         if (!agentResult.success || !agentResult.payload || agentResult.artifactDirective != null) {
             return false;
         }
-        const { creationMode } = await this.resolveEffectiveArtifactCreationConfig(agent, agentResult.agentRun, contextUser);
+        const { creationMode } = await this.resolveEffectiveArtifactCreationConfig(agent, agentResult.agentRun, contextUser, provider || this._provider);
         return creationMode === 'System Only';
     }
 
@@ -2019,7 +2020,7 @@ export class AgentRunner {
         }
 
         // Check agent's ArtifactCreationMode (including delegated specialist promotion)
-        const { agent, creationMode } = await this.resolveEffectiveArtifactCreationConfig(undefined, agentRun, contextUser);
+        const { agent, creationMode } = await this.resolveEffectiveArtifactCreationConfig(undefined, agentRun, contextUser, provider || this._provider);
 
         if (creationMode === 'Never') {
             LogStatus(`Skipping artifact creation - agent "${agent?.Name}" has ArtifactCreationMode='Never'`);
@@ -2282,7 +2283,8 @@ export class AgentRunner {
             // fires for payload artifacts (#4597).
             version.MimeType = await this.ResolvePayloadVersionMimeType(
                 artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider),
-                contextUser
+                contextUser,
+                provider
             );
 
             const directiveName = AgentRunner.safeDirectiveText(directive?.name, AgentRunner.ARTIFACT_NAME_MAX_LENGTH);
@@ -2799,13 +2801,13 @@ export class AgentRunner {
      * @param contextUser - User the run executes as.
      * @returns The MIME type to store, or `null`.
      */
-    protected async ResolvePayloadVersionMimeType(artifactTypeId: string | null, contextUser: UserInfo): Promise<string | null> {
+    protected async ResolvePayloadVersionMimeType(artifactTypeId: string | null, contextUser: UserInfo, provider?: IMetadataProvider): Promise<string | null> {
         if (!artifactTypeId) {
             return null;
         }
         try {
-            await ArtifactMetadataEngine.Instance.Config(false, contextUser);
-            const artifactType = ArtifactMetadataEngine.Instance.ArtifactTypes.find(t => UUIDsEqual(t.ID, artifactTypeId));
+            const artifactTypes = await LoadProviderScopedArtifactTypes(provider ?? this._provider, contextUser);
+            const artifactType = artifactTypes.find(t => UUIDsEqual(t.ID, artifactTypeId));
             return AgentRunner.PayloadVersionMimeType(artifactType?.ContentType);
         } catch (error) {
             LogError(`Could not resolve artifact type ${artifactTypeId} for payload version MIME type: ${(error as Error)?.message ?? 'unknown error'}`);
@@ -2893,7 +2895,7 @@ export class AgentRunner {
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
         artifact.TypeID = payloadArtifactTypeID
-            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
+            || (agent ? (SafeResolveEffectiveAgentProperties(agent, false, md, contextUser)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
             || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
 
         artifact.UserID = contextUser.ID;
@@ -2933,49 +2935,14 @@ export class AgentRunner {
         provider?: IMetadataProvider,
         scope?: ExecuteAgentParams
     ): Promise<{ name: string; description: string } | null> {
-        try {
-            await AIEngine.Instance.Config(false, contextUser, provider ?? this._provider);
-
-            // Find the "Name Conversation" prompt (same as UI)
-            const prompt = AIEngine.Instance.Prompts.find(p => p.Name === 'Name Conversation');
-            if (!prompt) {
-                LogStatus('Name Conversation prompt not found - using fallback naming');
-                return null;
-            }
-
-            // Execute the prompt using AIPromptRunner
-            const promptParams = new AIPromptParams();
-            if (scope) Object.assign(promptParams, AgentPromptExecutionScope(scope));
-            promptParams.prompt = prompt;
-            promptParams.contextUser = contextUser;
-            promptParams.UserID = ResolvePromptRunUserID({ ContextUser: contextUser }) ?? undefined;
-            promptParams.conversationMessages = [{ role: 'user', content: userMessage }];
-            promptParams.provider = provider ?? scope?.provider ?? this._provider;
-
-            const runner = new AIPromptRunner();
-            const result = await runner.ExecutePrompt(promptParams);
-
-            if (result && result.success && result.result) {
-                // Try to parse the result as JSON to extract name and description
-                const parsed = typeof result.result === 'string'
-                    ? JSON.parse(result.result)
-                    : result.result;
-
-                const { name, description } = parsed;
-                if (name) {
-                    LogStatus('Generated conversation name via AI');
-                    return {
-                        name,
-                        description: description || ''
-                    };
-                }
-            }
-
-            return null;
-        } catch (error) {
-            LogError(`Error generating conversation name: ${(error as Error).message}`);
-            return null;
-        }
+        return GenerateIsolatedConversationName({
+            UserMessage: userMessage,
+            ContextUser: contextUser,
+            Provider: provider ?? this._provider,
+            Scope: scope,
+            ResolveCatalogAndIsolation: (args) => ResolveSecondaryProviderPromptIsolation(args),
+            EnsureSecondaryCatalog: (p, u) => EnsureProviderScopedAICatalog(p, u),
+        });
     }
 
     /**
@@ -3428,19 +3395,22 @@ export class AgentRunner {
     ): Promise<CreatedArtifactInfo> {
         const { mimeType, fileName, sizeBytes, conversationDetailId, contextUser, provider, acceptUnregisteredFiles, setVersionFields, label, visibility } = params;
 
-        // Resolve the artifact type using the wildcard-aware resolver with an
-        // extension hint for application/octet-stream uploads.
+        // Resolve the artifact type using the provider-scoped wildcard-aware resolver with an
+        // extension hint for application/octet-stream uploads (Astra R13-M2).
         const fileExtension = fileName.includes('.') ? fileName.split('.').pop() : undefined;
-        const artifactType = ArtifactMetadataEngine.Instance.GetArtifactTypeByMimeType(mimeType, fileExtension);
+        const { Matched: artifactType, AllTypes: providerArtifactTypes } = await ResolveProviderScopedArtifactTypeForMime(
+            provider ?? this._provider,
+            contextUser,
+            mimeType,
+            fileExtension
+        );
 
         let artifactTypeId: string;
         if (artifactType) {
             artifactTypeId = artifactType.ID;
         } else if (acceptUnregisteredFiles) {
-            // Per-agent opt-in: resolve to the Generic Binary fallback.
-            const genericBinary = ArtifactMetadataEngine.Instance.ArtifactTypes.find(
-                t => t.Name === 'Generic Binary'
-            );
+            // Per-agent opt-in: resolve to the Generic Binary fallback strictly from the active provider.
+            const genericBinary = providerArtifactTypes.find(t => t.Name === 'Generic Binary');
             if (!genericBinary) {
                 throw new Error(
                     `Cannot create artifact for ${label} "${fileName}": MIME type "${mimeType}" is not registered and the Generic Binary fallback type is missing from the artifact registry.`
@@ -3798,8 +3768,10 @@ export class AgentRunner {
                                 }
                             }
                         }
-                        await ArtifactMetadataEngine.Instance.Config(false, contextUser, effectiveProvider);
-                        const artifactTypesById = IndexByUUID(ArtifactMetadataEngine.Instance.ArtifactTypes, (t) => t.ID);
+                        const artifactTypesById = IndexByUUID(
+                            await LoadProviderScopedArtifactTypes(effectiveProvider, contextUser),
+                            (t) => t.ID
+                        );
                         for (const vr of missingRes.Results) {
                             const art = artMap.get(NormalizeUUID(vr.ArtifactID));
                             const artType = art?.TypeID

@@ -347,6 +347,8 @@ async function runUnseededSixStepGraph(
             ReviewBatchResult: state.ReviewBatchResult,
             ReplayVerificationResult: state.ReplayVerificationResult,
             ExpiryBatchResult: state.ExpiryBatchResult,
+            CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+            StoppedForUnknownCost: state.StoppedForUnknownCost === true,
             Errors: errors,
         };
     }
@@ -362,6 +364,8 @@ async function runUnseededSixStepGraph(
         ReviewBatchResult: state.ReviewBatchResult,
         ReplayVerificationResult: state.ReplayVerificationResult,
         ExpiryBatchResult: state.ExpiryBatchResult,
+        CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+        StoppedForUnknownCost: state.StoppedForUnknownCost === true,
         Errors: errors,
     };
 }
@@ -472,6 +476,8 @@ async function runFallbackVerifyAndReview(
     payload.ReviewPartialFailure = findOutputValue<boolean>(res.Params, 'ReviewPartialFailure');
     payload.ReviewExecuted = findOutputValue<boolean>(res.Params, 'ReviewExecuted');
     payload.ReviewSkipped = findOutputValue<boolean>(res.Params, 'ReviewSkipped');
+    payload.ReviewCostUSD = findOutputValue<number>(res.Params, 'ReviewCostUSD') ?? 0;
+    payload.ReviewStoppedAtCostCap = findOutputValue<boolean>(res.Params, 'ReviewStoppedAtCostCap') ?? false;
     payload.ReviewedCount = findOutputValue<number>(res.Params, 'ReviewedCount') ?? 0;
     payload.AutoPromotedCount = findOutputValue<number>(res.Params, 'AutoPromotedCount') ?? 0;
     payload.AutoPromotionErrorCount = findOutputValue<number>(res.Params, 'AutoPromotionErrorCount') ?? 0;
@@ -561,6 +567,8 @@ async function runFallbackFinalize(
             ReviewPartialFailure: payload.ReviewPartialFailure,
             ReviewExecuted: payload.ReviewExecuted,
             ReviewSkipped: payload.ReviewSkipped,
+            ReviewCostUSD: payload.ReviewCostUSD,
+            ReviewStoppedAtCostCap: payload.ReviewStoppedAtCostCap,
             ReviewedCount: payload.ReviewedCount,
             AutoPromotedCount: payload.AutoPromotedCount,
             AutoPromotionErrorCount: payload.AutoPromotionErrorCount,
@@ -592,6 +600,7 @@ async function runFallbackFinalize(
         res.Params,
         'TotalExpiredProvisionalRaised',
     );
+    payload.TotalCostUSD = findOutputValue<number>(res.Params, 'TotalCostUSD') ?? 0;
     payload.CycleSummary = findOutputValue<CanonLearningCycleStageSummary>(res.Params, 'CycleSummary');
     if (!res.Success) {
         const msg = res.Message ?? 'Failed to finalize learning cycle.';
@@ -662,6 +671,8 @@ function failFallback(
         ReviewBatchResult: state.ReviewBatchResult,
         ReplayVerificationResult: state.ReplayVerificationResult,
         ExpiryBatchResult: state.ExpiryBatchResult,
+        CumulativeSpentUSD: state.CumulativeSpentUSD ?? 0,
+        StoppedForUnknownCost: state.StoppedForUnknownCost === true,
         Errors: errors,
     };
 }

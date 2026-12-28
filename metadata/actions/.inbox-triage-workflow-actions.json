@@ -181,6 +181,39 @@
           "primaryKey": {
             "ID": "8FB5436E-2839-42F0-9CBB-77E82AABB6AF"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "D17AF25E-721B-47E6-94F5-27777D6D7B77"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RULE_LOAD_FAILED",
+            "IsSuccess": false,
+            "Description": "Active MJ: Inbox Rules could not be loaded; refusing to proceed with triage without hard policies."
+          },
+          "primaryKey": {
+            "ID": "E3B25B0E-6B70-412E-965B-E097444CC55E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error while loading triage context."
+          },
+          "primaryKey": {
+            "ID": "76D2687A-4804-48C7-8248-6C5B87E419FC"
+          }
         }
       ]
     },
@@ -381,6 +414,39 @@
           },
           "primaryKey": {
             "ID": "0FA84C86-1E8B-4638-8A0A-5BF7AA47CD98"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "D04A6E51-148C-44FE-BE5E-66BDBD1A13A1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RULE_LOAD_FAILED",
+            "IsSuccess": false,
+            "Description": "Active MJ: Inbox Rules could not be loaded; refusing to evaluate rules without hard policies."
+          },
+          "primaryKey": {
+            "ID": "EC6BEFEE-B3B8-42EB-808C-F82C82D93991"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error while evaluating deterministic rules."
+          },
+          "primaryKey": {
+            "ID": "3053214E-282A-42ED-AA35-C2C90F12A287"
           }
         }
       ]
@@ -633,6 +699,39 @@
           "primaryKey": {
             "ID": "14002E47-962A-48EF-B88C-B04A0008AE02"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "EE3BDA48-C5A7-41BF-9D56-6263989C68F0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RULE_LOAD_FAILED",
+            "IsSuccess": false,
+            "Description": "Active MJ: Inbox Rules could not be loaded when hydrating context for fast decision triage."
+          },
+          "primaryKey": {
+            "ID": "2BF64515-5F91-40D5-A171-47AC8BD47614"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error during fast decision triage."
+          },
+          "primaryKey": {
+            "ID": "0E36FB9D-1826-4A32-8634-4E381B05AA23"
+          }
         }
       ]
     },
@@ -830,6 +929,39 @@
           },
           "primaryKey": {
             "ID": "0E7A7F7F-9D4F-4495-9F18-0447B8A2CDDC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "A8B782DA-C958-4274-A159-CF65189C0004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RULE_LOAD_FAILED",
+            "IsSuccess": false,
+            "Description": "Active MJ: Inbox Rules could not be loaded when hydrating context for AI classification."
+          },
+          "primaryKey": {
+            "ID": "F1F27FC1-DA42-4DCF-BDA3-A11B2D64B61F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error during AI thread classification."
+          },
+          "primaryKey": {
+            "ID": "11CEB6D9-DC4D-44B9-8F78-EECED4E36E7D"
           }
         }
       ]
@@ -1100,6 +1232,39 @@
           "primaryKey": {
             "ID": "C637A5E7-5140-474B-BF00-382EF3CD383C"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "3ED11851-8497-4C9D-843E-A51CA751F9E0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RULE_LOAD_FAILED",
+            "IsSuccess": false,
+            "Description": "Active MJ: Inbox Rules could not be loaded when hydrating context to apply outcomes."
+          },
+          "primaryKey": {
+            "ID": "9917D4D7-8A10-40B9-97F9-5BD3F9CEA826"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error while applying triage outcomes."
+          },
+          "primaryKey": {
+            "ID": "F1F1B3E5-53B9-4BBF-8202-673F595C36B6"
+          }
         }
       ]
     },
@@ -1301,6 +1466,50 @@
           },
           "primaryKey": {
             "ID": "9D67ABD2-16B8-4111-86C1-813F3490A34A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONFIG_ERROR",
+            "IsSuccess": false,
+            "Description": "Required provider context was missing; refusing fallback to global Metadata.Provider."
+          },
+          "primaryKey": {
+            "ID": "D54151D5-C08E-4A72-9A59-67AE71C140AB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MARKER_SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Escalation hook executed, but persisting the durable triageEscalation deduplication marker failed."
+          },
+          "primaryKey": {
+            "ID": "9767CEB2-F150-41BF-94F2-66EB39361DBB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RETRYABLE_CONFLICT",
+            "IsSuccess": false,
+            "Description": "Escalation reservation conflicted with a live concurrent worker claim; retryable on the next sync."
+          },
+          "primaryKey": {
+            "ID": "4DF21C18-E647-4FB1-B301-05CA71988D4D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected server error during urgent/VIP escalation."
+          },
+          "primaryKey": {
+            "ID": "9835A38A-7B41-41AC-B282-86666FD71B33"
           }
         }
       ]

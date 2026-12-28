@@ -134,6 +134,8 @@ export interface ModelSelectionPreviewItem {
   VendorName?: string;
   /** Driver class used to invoke the model-vendor pair */
   DriverClass: string;
+  /** Effective provider/model API name used to invoke the model-vendor pair */
+  APIName?: string;
   /** Whether platform or environment credentials are available for this candidate */
   HasCredentials: boolean;
 }
@@ -252,6 +254,18 @@ export abstract class BaseModelRunner {
   }
   public set Provider(value: IMetadataProvider | null) {
     this._provider = value;
+  }
+
+  /**
+   * Resolves the single authoritative metadata provider override for a request:
+   * explicit per-call `params.provider` first, then the runner-level `this._provider`
+   * set via `runner.Provider = providerB` (Astra R13-H3). Returns `undefined` when
+   * neither is explicitly specified so single-DB callers retain default behavior.
+   */
+  protected resolveEffectiveProvider(
+    params?: { readonly provider?: IMetadataProvider | null },
+  ): IMetadataProvider | undefined {
+    return params?.provider ?? this._provider ?? undefined;
   }
 
   /**
@@ -806,7 +820,8 @@ export abstract class BaseModelRunner {
    */
   public PreviewModelSelection(
     prompt: MJAIPromptEntityExtended,
-    configurationId?: string
+    configurationId?: string,
+    params?: AIPromptParams
   ): ModelSelectionPreviewItem[] {
     const candidates = this.BuildModelVendorCandidates(prompt, undefined, configurationId);
     return candidates.map(candidate => ({
@@ -814,11 +829,13 @@ export abstract class BaseModelRunner {
       ModelName: candidate.model.Name,
       ...(candidate.vendorName != null ? { VendorName: candidate.vendorName } : {}),
       DriverClass: candidate.driverClass,
+      ...(candidate.apiName != null ? { APIName: candidate.apiName } : {}),
       HasCredentials: this.HasCredentialsAvailable(
         candidate.driverClass,
         prompt.ID,
         candidate.model.ID,
-        candidate.vendorId
+        candidate.vendorId,
+        params
       ),
     }));
   }
@@ -2275,7 +2292,7 @@ export abstract class BaseModelRunner {
     modelSelectionInfo?: AIModelSelectionInfo,
     applyRequestFields?: (promptRun: MJAIPromptRunEntityExtended) => void
   ): Promise<MJAIPromptRunEntityExtended> {
-    const provider: IMetadataProvider = params.provider ?? Metadata.Provider;
+    const provider: IMetadataProvider = this.resolveEffectiveProvider(params) ?? Metadata.Provider;
     // Written as the system user so the INSERT can read its row back under RLS (MJ#7634);
     // UserID below still records who ran the prompt.
     const promptRun = await GetPromptRunLogEntityObject(provider, params.contextUser);

@@ -53,21 +53,9 @@
                 "fields": {
                   "OriginStepID": "@parent:ID",
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Run Dreaming Stage&AgentID=@parent:AgentID",
-                  "Condition": "payload.MemoryCompleted === true && payload.MemoryBlocked !== true",
-                  "Priority": 200,
-                  "Description": "Normal path: proceed to offline Dreaming after Memory Manager sync completed or skipped cleanly."
-                },
-                "primaryKey": {
-                  "ID": "CE71CBC3-C93A-4B4E-87C0-DF7293829EC0"
-                }
-              },
-              {
-                "fields": {
-                  "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Run Dreaming Stage&AgentID=@parent:AgentID",
                   "Condition": "payload.MemoryBlocked !== true",
                   "Priority": 100,
-                  "Description": "Recovery path: if Memory Manager sync hits a runtime error (not an auth or cancellation block), still proceed to Dreaming, Review, and Expiry while recording partial failure."
+                  "Description": "Proceed to offline Dreaming after Memory Manager sync completes, skips cleanly, or records a non-blocking partial failure."
                 },
                 "primaryKey": {
                   "ID": "EF9DFB5A-A786-4756-BBB0-CB21F30FA558"
@@ -109,6 +97,7 @@
               "LearningCycleID": "LearningCycleID",
               "SamplesProcessed": "SamplesProcessed",
               "ProposalsGenerated": "ProposalsGenerated",
+              "ProposalsAwaitingApproval": "ProposalsAwaitingApproval",
               "ProposalsFilteredOut": "ProposalsFilteredOut",
               "DreamingCostUSD": "DreamingCostUSD",
               "StoppedAtCostCap": "StoppedAtCostCap"
@@ -128,21 +117,9 @@
                 "fields": {
                   "OriginStepID": "@parent:ID",
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Verify and Review Proposals&AgentID=@parent:AgentID",
-                  "Condition": "payload.DreamingCompleted === true && payload.DreamingBlocked !== true",
-                  "Priority": 200,
-                  "Description": "Normal path: proceed to AI proposal review and replay verification whenever dreaming completed or skipped cleanly."
-                },
-                "primaryKey": {
-                  "ID": "FFC952DB-67B1-499B-A349-62F38850B2BF"
-                }
-              },
-              {
-                "fields": {
-                  "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Verify and Review Proposals&AgentID=@parent:AgentID",
                   "Condition": "payload.DreamingBlocked !== true",
                   "Priority": 100,
-                  "Description": "Recovery path: if dreaming hits a non-governance per-agent or per-sample runtime error (not ACCESS_DENIED, AGENT_NOT_FOUND, INVALID_CONFIGURATION, MODEL_SEPARATION_VIOLATION, UNKNOWN_COST_STOP, or CANCELLED), still proceed to Review, Expiry, and Finalize while recording partial failure."
+                  "Description": "Proceed to proposal verification and AI review unless dreaming halted on a hard auth, scope, model-separation, unknown-cost, or cancellation block."
                 },
                 "primaryKey": {
                   "ID": "20180638-065F-43CB-8451-B0116C806462"
@@ -168,7 +145,8 @@
               "ProposalID": "payload.ProposalID",
               "ResetProposalID": "payload.ResetProposalID",
               "MaxProposals": "payload.MaxProposals",
-              "ReplayMaxTrials": "payload.ReplayMaxTrials"
+              "ReplayMaxTrials": "payload.ReplayMaxTrials",
+              "MaxCostUSD": "payload.MaxCostUSD"
             },
             "ActionOutputMapping": {
               "ReviewCompleted": "ReviewCompleted",
@@ -207,21 +185,9 @@
                 "fields": {
                   "OriginStepID": "@parent:ID",
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Process Provisional Expiry&AgentID=@parent:AgentID",
-                  "Condition": "payload.ReviewCompleted === true && payload.ReviewBlocked !== true",
-                  "Priority": 200,
-                  "Description": "Normal path: advance to D28 provisional expiry sweep after review/replay completed (including partial item failures)."
-                },
-                "primaryKey": {
-                  "ID": "321B2F82-3949-4F90-B371-5FFDD0F4AC29"
-                }
-              },
-              {
-                "fields": {
-                  "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Process Provisional Expiry&AgentID=@parent:AgentID",
                   "Condition": "payload.DreamingBlocked !== true && payload.ReviewBlocked !== true",
                   "Priority": 100,
-                  "Description": "Recovery path: if AI review hits a runtime error (not an auth or missing-graph block), still run D28 provisional expiry sweep and finalize with partial failure status."
+                  "Description": "Advance to D28 provisional expiry sweep unless dreaming or proposal review halted on a hard governance or cancellation block."
                 },
                 "primaryKey": {
                   "ID": "214B16A2-C2A7-4CEC-854E-6F9A3E6B2479"
@@ -267,21 +233,9 @@
                 "fields": {
                   "OriginStepID": "@parent:ID",
                   "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Learning Cycle&AgentID=@parent:AgentID",
-                  "Condition": "payload.ExpiryCompleted === true && payload.ExpiryBlocked !== true",
-                  "Priority": 200,
-                  "Description": "Normal path: finalize cycle summary after provisional expiry sweep finishes."
-                },
-                "primaryKey": {
-                  "ID": "BB763437-476E-49F9-AA21-C00027F936D3"
-                }
-              },
-              {
-                "fields": {
-                  "OriginStepID": "@parent:ID",
-                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Learning Cycle&AgentID=@parent:AgentID",
                   "Condition": "payload.DreamingBlocked !== true && payload.ExpiryBlocked !== true",
                   "Priority": 100,
-                  "Description": "Recovery path: if provisional expiry hits a runtime error (not an auth or missing-graph block), still finalize the cycle summary so dreaming and review outcomes and errors are reported."
+                  "Description": "Finalize the cycle summary unless dreaming or provisional expiry halted on a hard governance or cancellation block."
                 },
                 "primaryKey": {
                   "ID": "A2239C8B-3663-481C-9DBC-A0D5001D6C55"
@@ -318,6 +272,7 @@
               "LearningCycleID": "payload.LearningCycleID",
               "SamplesProcessed": "payload.SamplesProcessed",
               "ProposalsGenerated": "payload.ProposalsGenerated",
+              "ProposalsAwaitingApproval": "payload.ProposalsAwaitingApproval",
               "ProposalsFilteredOut": "payload.ProposalsFilteredOut",
               "DreamingCostUSD": "payload.DreamingCostUSD",
               "StoppedAtCostCap": "payload.StoppedAtCostCap",
@@ -396,10 +351,13 @@
               "DryRun": "payload.DryRun",
               "LearningCycleID": "payload.LearningCycleID",
               "ProposalsGenerated": "payload.ProposalsGenerated",
+              "ProposalsAwaitingApproval": "payload.ProposalsAwaitingApproval",
               "ReviewedCount": "payload.ReviewedCount",
               "AutoPromotedCount": "payload.AutoPromotedCount",
               "AutoPromotionErrorCount": "payload.AutoPromotionErrorCount",
               "PendingHumanReviewCount": "payload.PendingHumanReviewCount",
+              "NonGraphScopeCount": "payload.NonGraphScopeCount",
+              "AIReviewBacklogCount": "payload.AIReviewBacklogCount",
               "ExpiredProvisionalRaisedCount": "payload.ExpiredProvisionalRaisedCount",
               "FailedReviewCount": "payload.FailedReviewCount",
               "AttemptCapBacklogCount": "payload.AttemptCapBacklogCount",

@@ -3283,8 +3283,8 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT250 - MJ Core Workflows Dogfood (Inbox Triage and Agent Learning Canon Cycle)",
-            "Sequence": 92,
+            "TestID": "@lookup:MJ: Tests.Name=IT251 - MJ Core Workflows Dogfood (Inbox Triage and Agent Learning Canon Cycle)",
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {

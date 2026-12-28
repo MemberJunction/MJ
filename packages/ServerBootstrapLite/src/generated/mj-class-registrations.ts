@@ -3536,21 +3536,17 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CSVParserAction,
     CalculateExpressionAction,
     CancelAgentWakeAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     CensusDataLookupAction,
     CheckUserPermissionAction,
     CloneRecordAction,
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     ConditionalAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
@@ -3744,6 +3740,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ShareListAction,
     SlackWebhookAction,
     SuggestFieldChangeAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
@@ -3751,10 +3751,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     TextAnalyzerAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
@@ -3887,7 +3883,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1713;
+export const CLASS_REGISTRATIONS_COUNT = 1720;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

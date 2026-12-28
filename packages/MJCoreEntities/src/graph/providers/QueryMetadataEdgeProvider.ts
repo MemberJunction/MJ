@@ -1,11 +1,14 @@
-import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { BaseEntity, RunView, type IMetadataProvider, type QueryInfo, type UserInfo } from '@memberjunction/core';
+import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { QueryEngine } from '../../engines/QueryEngine';
+import { GraphEngine } from '../GraphEngine';
 import type { MJQueryDependencyEntity, MJQueryEntityEntity } from '../../generated/entity_subclasses';
 import {
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
     type BaseCanonMemberAdapter,
     type CanonMemberEvaluation,
+    type CanonMemberRecord,
     type StaleMemberPolicy,
 } from '../canon-members/BaseCanonMemberAdapter';
 import { CanonFingerprintRecording } from '../canon-members/CanonFingerprintRecording';
@@ -123,6 +126,46 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         };
     }
 
+    private async loadQueryEntitiesForContext(ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>): Promise<MJQueryEntityEntity[]> {
+        if (!GraphEngine.Instance.IsSecondaryQueryProvider(ctx.Provider)) {
+            return QueryEngine.Instance.QueryEntities ?? [];
+        }
+        if (!ctx.Provider.EntityByName?.('MJ: Query Entities')) {
+            return [];
+        }
+        const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJQueryEntityEntity>(
+            {
+                EntityName: 'MJ: Query Entities',
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        return res.Success && Array.isArray(res.Results) ? res.Results : [];
+    }
+
+    private async loadQueryDependenciesForContext(ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>): Promise<MJQueryDependencyEntity[]> {
+        if (!GraphEngine.Instance.IsSecondaryQueryProvider(ctx.Provider)) {
+            return QueryEngine.Instance.QueryDependencies ?? [];
+        }
+        if (!ctx.Provider.EntityByName?.('MJ: Query Dependencies')) {
+            return [];
+        }
+        const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJQueryDependencyEntity>(
+            {
+                EntityName: 'MJ: Query Dependencies',
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        return res.Success && Array.isArray(res.Results) ? res.Results : [];
+    }
+
     private async collectReadsEdges(
         frontier: QueryFrontierSets,
         ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
@@ -130,7 +173,7 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         evalCache: UUIDMap<CanonMemberEvaluation | null>,
         edges: GraphEdgeView[],
     ): Promise<void> {
-        const queryEntities: MJQueryEntityEntity[] = QueryEngine.Instance.QueryEntities ?? [];
+        const queryEntities: MJQueryEntityEntity[] = await this.loadQueryEntitiesForContext(ctx);
         for (const qe of queryEntities) {
             const matches = this.readsEdgeMatchesFrontier(qe, frontier);
             if (!matches) {
@@ -219,7 +262,7 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         evalCache: UUIDMap<CanonMemberEvaluation | null>,
         edges: GraphEdgeView[],
     ): Promise<void> {
-        const dependencies: MJQueryDependencyEntity[] = QueryEngine.Instance.QueryDependencies ?? [];
+        const dependencies: MJQueryDependencyEntity[] = await this.loadQueryDependenciesForContext(ctx);
         for (const dep of dependencies) {
             if (!dep.QueryID || !dep.DependsOnQueryID) {
                 continue;
@@ -296,12 +339,32 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         if (evalCache.Has(queryId)) {
             return evalCache.Get(queryId) ?? null;
         }
-        const query = QueryEngine.Instance.FindQueryByID(queryId);
+        // Opus R15-H7: On a secondary provider, resolve queries strictly from ctx.Provider.Queries
+        // (never falling back to primary QueryEngine.Instance).
+        const isSecondary = GraphEngine.Instance.IsSecondaryQueryProvider(ctx.Provider);
+        const query = isSecondary
+            ? (ctx.Provider.Queries ?? []).find((q) => UUIDsEqual(q.ID, queryId))
+            : QueryEngine.Instance.FindQueryByID(queryId);
         if (!query) {
             evalCache.Set(queryId, null);
             return null;
         }
-        const evaluation = await adapter.Evaluate(query, { Provider: ctx.Provider });
+        let queryRecord: CanonMemberRecord;
+        let secondaryQueryRows: Parameters<BaseCanonMemberAdapter['Evaluate']>[1] | undefined;
+        if (isSecondary) {
+            const secondaryInput = await GraphEngine.Instance.LoadSecondaryQueryEvaluationInput(
+                query,
+                ctx.Provider,
+                ctx.User,
+                adapter.RequiredFields,
+            );
+            queryRecord = secondaryInput.Record;
+            secondaryQueryRows = { Provider: ctx.Provider, QueryRows: secondaryInput.QueryRows };
+        } else {
+            queryRecord = query as CanonMemberRecord;
+            secondaryQueryRows = { Provider: ctx.Provider };
+        }
+        const evaluation = await adapter.Evaluate(queryRecord, secondaryQueryRows);
         CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, adapter.EntityName, query.ID, ctx.Provider);
         evalCache.Set(queryId, evaluation);
         return evaluation;

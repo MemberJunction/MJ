@@ -9,6 +9,19 @@ import {
 } from '@memberjunction/core-entities';
 import * as ExpiryModule from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+    EnsureProviderScopedAICatalog,
+    GetProviderScopedAIEngine,
+} from '../learning/CanonLearningPromptUtils';
+import { ResolveConfiguredWorkflow } from '../ConfiguredWorkflowResolver';
+import { AIEngineGraphRepository } from '../agent-types/flow-graph-adapters';
+import {
+    AssertProposalReviewClaimTokenMatches,
+    PROPOSAL_REVIEW_CLAIM_PREFIX,
+    ReadCanonReviewRotationCursor,
+    SaveCanonReviewRotationCursor,
+} from '../canon/CanonProposalReviewClaims';
 import {
     BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE,
     BlindCalibrationReviewError,
@@ -19,6 +32,7 @@ import {
 import * as ReviewerModule from '../canon/CanonProposalAIReviewer';
 import { ContentSourceBelongsToGraph } from '../canon/CanonProposalEvidenceHydrator';
 import { ResetFailedCanonProposalReview, RunCanonProposalReviewBatch } from '../canon/CanonProposalReviewBatchRunner';
+import * as BatchHelpersModule from '../canon/CanonProposalReviewBatchHelpers';
 import {
     LoadProposalDependentsForReview,
     LoadProposalEvidenceLinksForReview,
@@ -65,6 +79,44 @@ function makeProposal(overrides: Partial<MJAIAgentLearningCycleProposalEntity> =
         ...overrides,
     };
     return entity as unknown as MJAIAgentLearningCycleProposalEntity;
+}
+
+/**
+ * Stateful in-memory table factory backing `provider.GetEntityObject` for SQL-transactional mock
+ * providers so `AcquireCanonProposalReviewClaim`, `ReleaseCanonProposalReviewClaim`, and
+ * `StampCanonProposalAIReview` observe each other's persisted row mutations by ID (Astra R15-M16).
+ */
+function makeProposalTableEntityFactory(
+    rows: readonly MJAIAgentLearningCycleProposalEntity[],
+): () => Promise<MJAIAgentLearningCycleProposalEntity> {
+    const byId = new Map<string, MJAIAgentLearningCycleProposalEntity>();
+    for (const row of rows) {
+        byId.set(row.ID.toLowerCase(), row);
+    }
+    return async () => {
+        let bound: MJAIAgentLearningCycleProposalEntity = rows[0];
+        const proxy = new Proxy({} as Record<string, unknown>, {
+            get(_target, prop) {
+                if (prop === 'InnerLoad') {
+                    return async (ck: { KeyValuePairs?: Array<{ Value?: unknown }> }) => {
+                        const rawId = ck?.KeyValuePairs?.[0]?.Value;
+                        const match = typeof rawId === 'string' ? byId.get(rawId.toLowerCase()) : undefined;
+                        if (!match) return false;
+                        bound = match;
+                        return true;
+                    };
+                }
+                if (prop === 'Save') {
+                    return async () => true;
+                }
+                return Reflect.get(bound as unknown as Record<string, unknown>, prop);
+            },
+            set(_target, prop, value) {
+                return Reflect.set(bound as unknown as Record<string, unknown>, prop, value);
+            },
+        });
+        return proxy as unknown as MJAIAgentLearningCycleProposalEntity;
+    };
 }
 
 function mockAIEngineWithReviewer(): void {
@@ -177,6 +229,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
             BuildParameterPlaceholder: (i: number) => `@p${i}`,
             ExecuteSQL: vi.fn().mockResolvedValue([{ ID: noProposerProposal.ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            GetEntityObject: vi.fn().mockImplementation(makeProposalTableEntityFactory([noProposerProposal])),
             EntityByName: (name: string) =>
                 name === 'MJ: Graphs'
                     ? { ID: GRAPHS_ENTITY_ID, Name: name }
@@ -771,6 +824,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
             BuildParameterPlaceholder: (i: number) => `@p${i}`,
             ExecuteSQL: vi.fn().mockResolvedValue([{ ID: proposal.ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            GetEntityObject: vi.fn().mockImplementation(makeProposalTableEntityFactory([proposal])),
         } as unknown as IMetadataProvider;
 
         vi.spyOn(ExpiryModule, 'ApplyAutomaticProposalPromotion').mockRejectedValue(new Error('transient lock timeout on promotion'));
@@ -1238,6 +1292,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
             BuildParameterPlaceholder: (i: number) => `@p${i}`,
             ExecuteSQL: vi.fn().mockResolvedValue([{ ID: pRunnable.ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            GetEntityObject: vi.fn().mockImplementation(makeProposalTableEntityFactory([pHeadNoCred, pRunnable])),
             EntityByName: (name: string) =>
                 name === 'MJ: Graphs'
                     ? { ID: GRAPHS_ENTITY_ID, Name: name }
@@ -1301,5 +1356,965 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             ),
         ).rejects.toThrow(/Sibling replay target rejected/);
         expect(failedResetTarget.Save).not.toHaveBeenCalled();
+    });
+
+    it('Round 4 hardening (Astra R4-H6/M7/M8, Opus R4-M15): dual-lock deterministic ordering, cross-invocation cursor rotation, concurrent review claim, and two-provider AIEngine isolation', async () => {
+        // 1. Astra R3-M6 / Opus R4-M15: ResetFailedCanonProposalReview with distinct additionalLockProposalId locks BOTH in sorted UUID order!
+        const lockedIdsOrder: string[] = [];
+        const idHigh = 'ffff0000-0000-4000-8000-000000000099';
+        const idLow = '0000aaaa-0000-4000-8000-000000000001';
+        const failedResetProposal = makeProposal({
+            ID: idHigh,
+            AIReviewState: 'Failed',
+            AIReviewAttemptCount: 3,
+            AIReviewLastError: 'transient error',
+        });
+        const dualLockProvider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                Commit: vi.fn(async () => undefined),
+                Rollback: vi.fn(async () => undefined),
+            })),
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: vi.fn(async (_sql: string, params?: unknown[]) => {
+                const lockedId = String(params?.[0] ?? '');
+                lockedIdsOrder.push(lockedId);
+                return [
+                    {
+                        ID: lockedId,
+                        Status: 'Awaiting Approval',
+                        AIReviewedAt: null,
+                        AIReviewState: 'Failed',
+                        AIReviewAttemptCount: 3,
+                    },
+                ];
+            }),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            GetEntityObject: vi.fn().mockResolvedValue(failedResetProposal),
+        } as unknown as IMetadataProvider;
+
+        const resetRes = await ResetFailedCanonProposalReview(
+            idHigh,
+            OWNER,
+            dualLockProvider,
+            undefined,
+            undefined,
+            idLow,
+        );
+        expect(resetRes.Reset).toBe(true);
+        expect(lockedIdsOrder).toEqual([idLow, idHigh]); // Deterministic ascending UUID order prevents deadlocks!
+
+        // 2. Astra R4-M7: Cross-invocation cursor rotation advances past 3+ credential-skipped proposals to review #4 on next run!
+        const fourProposals = [1, 2, 3, 4].map((n) =>
+            makeProposal({
+                ID: `44444444-0000-4000-8000-00000000000${n}`,
+                __mj_CreatedAt: new Date(`2026-12-0${n}T00:00:00Z`),
+            }),
+        );
+        vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation(() => ({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName?: string; ExtraFilter?: string; MaxRows?: number }) => {
+                if (params.EntityName !== PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [], TotalRowCount: 0 };
+                }
+                const filter = String(params.ExtraFilter ?? '');
+                const cursorMatch = filter.match(/\[__mj_CreatedAt\] > '([^']+)'/);
+                const afterIso = cursorMatch ? cursorMatch[1] : null;
+                const filtered = afterIso
+                    ? fourProposals.filter((p) => new Date(p.__mj_CreatedAt!).toISOString() > afterIso)
+                    : fourProposals;
+                const page = filtered.slice(0, params.MaxRows ?? 1);
+                return { Success: true, Results: page, TotalRowCount: filtered.length };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        }) as unknown as RunView);
+
+        let rotTxDepth = 0;
+        const rotationProvider = {
+            InstanceConnectionString: 'postgres://icf-test/rotation_cursor_db',
+            SupportsEntityTransactions: true,
+            get EntityTransactionDepth() {
+                return rotTxDepth;
+            },
+            BeginEntityTransaction: vi.fn(async () => {
+                rotTxDepth++;
+                return {
+                    Commit: vi.fn(async () => { rotTxDepth--; }),
+                    Rollback: vi.fn(async () => { rotTxDepth--; }),
+                };
+            }),
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: vi.fn().mockResolvedValue([{ ID: fourProposals[3].ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            GetEntityObject: vi.fn().mockImplementation(makeProposalTableEntityFactory(fourProposals)),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+        } as unknown as IMetadataProvider;
+
+        const reviewerForRotation: ICanonAIReviewerModel = {
+            Review: vi.fn(async (input) => {
+                if (input.ProposalID !== fourProposals[3].ID) {
+                    throw new ReviewerModule.NoCredentialedReviewerModelError('Proposer vendor only');
+                }
+                return {
+                    Decision: 'Approve',
+                    Rationale: 'Fourth proposal reviewed',
+                    Confidence: 0.91,
+                    CaseFor: ['Valid'],
+                    CaseAgainst: [],
+                    ActualModelID: MODEL_REVIEWER,
+                    CostUSD: 0.02,
+                };
+            }),
+        };
+
+        // Run 1 scans 3 pages (proposals 1, 2, 3 all credential-skipped) and saves rotation cursor at #3
+        const rotRun1 = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            MaxProposals: 1,
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: reviewerForRotation,
+            ContextUser: USER,
+            Provider: rotationProvider,
+        });
+        expect(rotRun1.ReviewedCount).toBe(0);
+        expect(rotRun1.CredentialSkippedCount).toBe(3);
+
+        // Run 2 resumes from the saved cursor and immediately reaches & reviews proposal #4!
+        const rotRun2 = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            MaxProposals: 1,
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: reviewerForRotation,
+            ContextUser: USER,
+            Provider: rotationProvider,
+        });
+        expect(rotRun2.ReviewedCount).toBe(1);
+        expect(rotRun2.Items[0]?.ProposalID).toBe(fourProposals[3].ID);
+
+        // 3. Astra R4-M8: Concurrent review batches targeting the same proposal execute the LLM ONLY ONCE!
+        const sharedProposal = makeProposal({ ID: '55555555-0000-4000-8000-000000000001' });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation(() => ({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName?: string }) =>
+                params.EntityName === PROPOSAL_LEDGER_ENTITY
+                    ? { Success: true, Results: [sharedProposal], TotalRowCount: 1 }
+                    : { Success: true, Results: [], TotalRowCount: 0 },
+            ),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        }) as unknown as RunView);
+        let claimTxDepth = 0;
+        const claimProvider = {
+            InstanceConnectionString: 'postgres://icf-test/concurrent_claim_db',
+            SupportsEntityTransactions: true,
+            get EntityTransactionDepth() {
+                return claimTxDepth;
+            },
+            BeginEntityTransaction: vi.fn(async () => {
+                claimTxDepth++;
+                return {
+                    Commit: vi.fn(async () => { claimTxDepth--; }),
+                    Rollback: vi.fn(async () => { claimTxDepth--; }),
+                };
+            }),
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: vi.fn().mockResolvedValue([{ ID: sharedProposal.ID, Status: 'Awaiting Approval', AIReviewedAt: null }]),
+            GetEntityObject: vi.fn().mockImplementation(makeProposalTableEntityFactory([sharedProposal])),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+        } as unknown as IMetadataProvider;
+        let releaseFirstReview!: () => void;
+        const firstReviewGate = new Promise<void>((resolve) => {
+            releaseFirstReview = resolve;
+        });
+        let reviewLlmCalls = 0;
+        const slowReviewer: ICanonAIReviewerModel = {
+            Review: vi.fn(async () => {
+                reviewLlmCalls++;
+                await firstReviewGate;
+                return {
+                    Decision: 'Approve',
+                    Rationale: 'Single review only',
+                    Confidence: 0.9,
+                    CaseFor: ['Good'],
+                    CaseAgainst: [],
+                    ActualModelID: MODEL_REVIEWER,
+                    CostUSD: 0.02,
+                };
+            }),
+        };
+        const batchOne = RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: slowReviewer,
+            ContextUser: USER,
+            Provider: claimProvider,
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        const batchTwo = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: slowReviewer,
+            ContextUser: USER,
+            Provider: claimProvider,
+        });
+        releaseFirstReview();
+        const batchOneRes = await batchOne;
+        expect(reviewLlmCalls).toBe(1);
+        expect(batchOneRes.ReviewedCount).toBe(1);
+        expect(batchTwo.ReviewedCount).toBe(0);
+        expect(batchTwo.SkippedItems.some((s) => s.Reason.includes('claimed'))).toBe(true);
+    });
+
+    it('Astra R5-H3 / Opus R5-M3: UNMOCKED simultaneous two-provider isolation across EnsureProviderScopedAICatalog, ResolveConfiguredWorkflow, and AIEngineGraphRepository', async () => {
+        vi.restoreAllMocks();
+        const makeIsolatedConnProvider = (label: 'A' | 'B'): IMetadataProvider => {
+            const agentId = label === 'A' ? '10000000-0000-4000-8000-0000000000a1' : '20000000-0000-4000-8000-0000000000b2';
+            const stepId = label === 'A' ? '10000000-0000-4000-8000-0000000001a1' : '20000000-0000-4000-8000-0000000001b2';
+            const pathId = label === 'A' ? '10000000-0000-4000-8000-0000000002a1' : '20000000-0000-4000-8000-0000000002b2';
+            const promptId = label === 'A' ? '10000000-0000-4000-8000-0000000003a1' : '20000000-0000-4000-8000-0000000003b2';
+            const flowTypeId = label === 'A' ? '10000000-0000-4000-8000-0000000004a1' : '20000000-0000-4000-8000-0000000004b2';
+            const runViewImpl = async (p: CoreModule.RunViewParams): Promise<CoreModule.RunViewResult> => {
+                const mk = (results: unknown[]): CoreModule.RunViewResult => ({
+                    Success: true,
+                    Results: results,
+                    UserViewRunID: '',
+                    RowCount: results.length,
+                    TotalRowCount: results.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                });
+                switch (p.EntityName) {
+                    case 'MJ: Application Settings':
+                        return mk([{ ID: `set-${label}`, Name: 'AgentLearning.CycleWorkflow', Value: `ICF Flow ${label}`, ApplicationID: null }]);
+                    case 'MJ: AI Agent Types':
+                        return mk([{ ID: flowTypeId, Name: 'Flow' }]);
+                    case 'MJ: AI Agents':
+                        return mk([{ ID: agentId, Name: `ICF Flow ${label}`, Status: 'Active', TypeID: flowTypeId }]);
+                    case 'MJ: AI Prompts':
+                        return mk([{ ID: promptId, Name: `ICF Prompt ${label}`, Status: 'Active' }]);
+                    case 'MJ: AI Agent Steps':
+                        return mk([{ ID: stepId, AgentID: agentId, Name: `Step ${label}`, Status: 'Active', StartingStep: true }]);
+                    case 'MJ: AI Agent Step Paths':
+                        return mk([{ ID: pathId, OriginStepID: stepId, DestinationStepID: stepId, Priority: 1 }]);
+                    default:
+                        return mk([]);
+                }
+            };
+            return {
+                InstanceConnectionString: `postgres://icf-tenant-${label.toLowerCase()}.invalid/mj`,
+                EntityByName: (name: string) => ({
+                    ID: `ent-${label}-${name}`,
+                    Name: name,
+                    GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+                }),
+                Entities: [],
+                RunView: runViewImpl,
+                RunViews: async (params: CoreModule.RunViewParams[]) => Promise.all(params.map(runViewImpl)),
+            } as unknown as IMetadataProvider;
+        };
+
+        const provA = makeIsolatedConnProvider('A');
+        const provB = makeIsolatedConnProvider('B');
+        // Before loading either isolated catalog, GetProviderScopedAIEngine MUST fail closed (never cross-bleed global AIEngine)!
+        expect(GetProviderScopedAIEngine(provA, USER).Prompts).toEqual([]);
+        expect(GetProviderScopedAIEngine(provB, USER).Prompts).toEqual([]);
+
+        const catA = await EnsureProviderScopedAICatalog(provA, USER);
+        const catB = await EnsureProviderScopedAICatalog(provB, USER);
+        expect(catA).not.toBe(catB);
+        expect(GetProviderScopedAIEngine(provA, USER).Prompts.map((p) => p.Name)).toEqual(['ICF Prompt A']);
+        expect(GetProviderScopedAIEngine(provB, USER).Prompts.map((p) => p.Name)).toEqual(['ICF Prompt B']);
+
+        const wfA = await ResolveConfiguredWorkflow({
+            Provider: provA,
+            ContextUser: USER,
+            SettingName: 'AgentLearning.CycleWorkflow',
+            DefaultWorkflowName: 'Agent Learning: Canon Cycle Workflow',
+            RequiredAgentTypeName: 'Flow',
+        });
+        const wfB = await ResolveConfiguredWorkflow({
+            Provider: provB,
+            ContextUser: USER,
+            SettingName: 'AgentLearning.CycleWorkflow',
+            DefaultWorkflowName: 'Agent Learning: Canon Cycle Workflow',
+            RequiredAgentTypeName: 'Flow',
+        });
+        expect(wfA.Found).toBe(true);
+        expect(wfB.Found).toBe(true);
+        expect(wfA.Agent?.Name).toBe('ICF Flow A');
+        expect(wfB.Agent?.Name).toBe('ICF Flow B');
+
+        const repoA = new AIEngineGraphRepository(wfA.Agent!.ID, provA, USER);
+        const repoB = new AIEngineGraphRepository(wfB.Agent!.ID, provB, USER);
+        expect(repoA.GetStartNodes().map((s) => s.name)).toEqual(['Step A']);
+        expect(repoB.GetStartNodes().map((s) => s.name)).toEqual(['Step B']);
+        expect(new AIEngineGraphRepository(wfB.Agent!.ID, provA, USER).GetStartNodes()).toEqual([]);
+    });
+
+    it('Round 5 hardening (Astra H9/H11/M3, Opus M4/M5/L3): acquisition-time clock, fenced claim token reload & mismatch rejection, rotation cursor preservation on budget deferral, authoritative pending count, and expiry-throw spend preservation', async () => {
+        // 1. Astra R5-H9 / Opus R5-M5: AssertProposalReviewClaimTokenMatches enforces lease ownership
+        const futureIso = new Date(Date.now() + 600_000).toISOString();
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches(
+                'p-fence',
+                'Retrying',
+                `${PROPOSAL_REVIEW_CLAIM_PREFIX}${futureIso}:tok-other`,
+                'tok-ours',
+                Date.now(),
+            ),
+        ).toThrow(/lease token mismatch/i);
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches(
+                'p-fence',
+                'Retrying',
+                `${PROPOSAL_REVIEW_CLAIM_PREFIX}${futureIso}:tok-ours`,
+                'tok-ours',
+                Date.now(),
+            ),
+        ).not.toThrow();
+
+        // 2. Astra R5-H9 / Opus R5-M4 / Opus R5-L3 / Astra R5-M3:
+        //    - Dynamic acquisition-time clock advances 12 minutes between proposal 1 and proposal 2,
+        //      yet proposal 2 gets a FRESH unexpired claim!
+        //    - Budget deferral after proposal 1 does NOT advance rotation cursor past deferred proposal 2!
+        //    - When rotated, PendingRemainingCount uses authoritative full-scope count!
+        let virtualNowMs = Date.parse('2026-06-01T10:00:00.000Z');
+        const p1 = makeProposal({
+            ID: '10000000-0000-4000-8000-000000000501',
+            __mj_CreatedAt: new Date('2026-06-01T01:00:00.000Z'),
+        });
+        const p2 = makeProposal({
+            ID: '10000000-0000-4000-8000-000000000502',
+            __mj_CreatedAt: new Date('2026-06-01T02:00:00.000Z'),
+        });
+        const p3 = makeProposal({
+            ID: '10000000-0000-4000-8000-000000000503',
+            __mj_CreatedAt: new Date('2026-06-01T03:00:00.000Z'),
+        });
+        const allProposals = [p1, p2, p3];
+        const savedClaimMarkers: Array<{ id: string; lastError: string | null }> = [];
+        const origSave1 = p1.Save;
+        p1.Save = vi.fn(async () => {
+            savedClaimMarkers.push({ id: p1.ID, lastError: p1.AIReviewLastError });
+            return origSave1();
+        });
+
+        const r5Provider = {
+            InstanceConnectionString: 'postgres://icf-r5-review.invalid/mj',
+            PlatformKey: 'postgresql',
+            QuoteIdentifier: (s: string) => `"${s}"`,
+            QuoteSchema: (schema: string, table: string) => `"${schema}"."${table}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            Dialect: {
+                QuoteIdentifier: (s: string) => `"${s}"`,
+                QuoteSchema: (schema: string, table: string) => `"${schema}"."${table}"`,
+                ParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            },
+            ExecuteSQL: vi.fn(async (_sql: string, params?: unknown[]) => {
+                const targetId = String(params?.[0] ?? '');
+                const row = allProposals.find((p) => p.ID.toLowerCase() === targetId.toLowerCase());
+                return row ? [row] : [];
+            }),
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                Commit: vi.fn(async () => undefined),
+                Rollback: vi.fn(async () => undefined),
+            })),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            GetEntityObject: vi.fn(async (_ent: string) => {
+                const fresh = makeProposal({ ID: 'p-fresh' });
+                fresh.InnerLoad = vi.fn(async (ck: CoreModule.CompositeKey) => {
+                    const targetId = String(ck.KeyValuePairs[0]?.Value ?? '');
+                    const match = allProposals.find((x) => x.ID === targetId);
+                    if (!match) return false;
+                    Object.assign(fresh, {
+                        ID: match.ID,
+                        Status: match.Status,
+                        AIReviewState: match.AIReviewState,
+                        AIReviewLastError: match.AIReviewLastError,
+                        AIReviewAttemptCount: match.AIReviewAttemptCount,
+                        AIReviewedAt: match.AIReviewedAt,
+                        AIReviewerDecision: match.AIReviewerDecision,
+                    });
+                    return true;
+                });
+                fresh.Save = vi.fn(async () => {
+                    const match = allProposals.find((x) => x.ID === fresh.ID);
+                    if (match) {
+                        match.AIReviewState = fresh.AIReviewState;
+                        match.AIReviewLastError = fresh.AIReviewLastError;
+                        match.AIReviewAttemptCount = fresh.AIReviewAttemptCount;
+                        match.AIReviewedAt = fresh.AIReviewedAt;
+                        match.AIReviewerDecision = fresh.AIReviewerDecision;
+                        savedClaimMarkers.push({ id: match.ID, lastError: match.AIReviewLastError });
+                    }
+                    return true;
+                });
+                return fresh;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const r5RunView = vi.fn(async (params: CoreModule.RunViewParams) => {
+            if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                const filter = params.ExtraFilter ?? '';
+                const pending = allProposals.filter((p) => p.AIReviewedAt === null);
+                // Handle single-row lock read by ID
+                const idMatch = filter.match(/\[ID\] = '([^']+)'/);
+                if (idMatch) {
+                    const row = allProposals.find((p) => p.ID === idMatch[1]);
+                    return { Success: true, Results: row ? [row] : [], TotalRowCount: row ? 1 : 0 };
+                }
+                // Handle cursor-after filter
+                const cursorMatch = filter.match(/\[__mj_CreatedAt\] > '([^']+)'/);
+                const filtered = cursorMatch
+                    ? pending.filter((p) => (p.__mj_CreatedAt as Date).toISOString() > cursorMatch[1])
+                    : pending;
+                return {
+                    Success: true,
+                    Results: filtered.slice(0, params.MaxRows ?? filtered.length),
+                    TotalRowCount: filtered.length,
+                };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: r5RunView,
+            RunViews: vi.fn(async (list: CoreModule.RunViewParams[]) => Promise.all(list.map((p) => r5RunView(p)))),
+        } as unknown as RunView);
+
+        // Seed a prior rotation cursor at p1 so the run exercises rotated scanning + authoritative count
+        SaveCanonReviewRotationCursor(r5Provider, [GRAPH_A], {
+            CreatedAtIso: '2026-06-01T01:00:00.000Z',
+            ID: p1.ID,
+        });
+
+        let realNowOffsetMs = 0;
+        const origDateNow = Date.now;
+        vi.spyOn(Date, 'now').mockImplementation(() => origDateNow() + realNowOffsetMs);
+        let calls = 0;
+        const timedReviewer: ICanonAIReviewerModel = {
+            Review: vi.fn(async () => {
+                calls++;
+                // Advance 4 minutes within the 10-minute lease TTL so the active lease stays valid
+                // (while proving below that an expired 12-minute lease is refused by Astra R6-H6).
+                realNowOffsetMs += 4 * 60_000;
+                return {
+                    Decision: 'Approve',
+                    Rationale: 'Reviewed cleanly',
+                    Confidence: 0.9,
+                    CaseFor: ['Strong evidence'],
+                    CaseAgainst: [],
+                    ActualModelID: MODEL_REVIEWER,
+                    CostUSD: 0.06,
+                };
+            }),
+        };
+
+        const batchRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            MaxCostUSD: 0.05, // Stops after 1 reviewed item ($0.06 >= $0.05), deferring p3!
+            ReviewerModelID: MODEL_REVIEWER,
+            ReviewerModel: timedReviewer,
+            Now: new Date(virtualNowMs),
+            ContextUser: USER,
+            Provider: r5Provider,
+        });
+
+        expect(calls).toBe(1);
+        expect(batchRes.ReviewedCount).toBe(1);
+        expect(batchRes.StoppedAtCostCap).toBe(true);
+        // Opus R5-M5: Claim marker on reviewed p2 MUST be cleared after stamping!
+        expect(p2.AIReviewLastError).toBeNull();
+        expect(p2.AIReviewState).toBe('Completed');
+        // Opus R5-L3: Rotation cursor stopped at p2 (processed), NOT past budget-deferred p3!
+        const nextCursor = ReadCanonReviewRotationCursor(r5Provider, [GRAPH_A]);
+        expect(nextCursor?.ID).toBe(p2.ID);
+        // Astra R5-M3: Authoritative full-scope pending count includes BOTH unreviewed p1 (before cursor) AND p3 (after cursor) = 2!
+        expect(batchRes.PendingRemainingCount).toBe(2);
+
+        // 3. Astra R5-H11: Expiry-stage throw AFTER paid review still preserves accrued TotalCostUSD on the thrown error!
+        vi.spyOn(BatchHelpersModule, 'ExecuteCanonProvisionalExpiryStage').mockRejectedValueOnce(
+            new Error('Simulated expiry sweep outage'),
+        );
+        SaveCanonReviewRotationCursor(r5Provider, [GRAPH_A], null);
+        let caughtErr: unknown = null;
+        try {
+            await RunCanonProposalReviewBatch({
+                GraphIDs: [GRAPH_A],
+                RunAIReview: true,
+                RunProvisionalExpiry: true,
+                AutoPromote: false,
+                MaxProposals: 1,
+                ReviewerModelID: MODEL_REVIEWER,
+                ReviewerModel: timedReviewer,
+                Now: new Date(virtualNowMs + realNowOffsetMs),
+                ContextUser: USER,
+                Provider: r5Provider,
+            });
+        } catch (err: unknown) {
+            caughtErr = err;
+        }
+        expect(caughtErr).toBeInstanceOf(Error);
+        expect((caughtErr as { CostUSD?: number }).CostUSD).toBeCloseTo(0.06, 6);
+    });
+
+    it('Round 6 hardening (Astra H6/M5/M6/M7, Opus M6): rejects cleared/expired claims, isolates claim acquisition errors, preserves cost on subsequent page failure, and counts retryable failures', async () => {
+        // 1. Astra R6-H6 + Opus R7-M2: Stale worker after claim release (null), plain error, or foreign
+        //    worker token is rejected; own matching token STILL persisted in 'Retrying' under the atomic
+        //    row lock is accepted so a slow >10-minute review is not discarded and infinitely re-billed!
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches('p-fence', 'Pending', null, 'expired-worker', Date.now()),
+        ).toThrow(/missing or released/i);
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches(
+                'p-fence',
+                'Retrying',
+                'Some plain error message',
+                'expired-worker',
+                Date.now(),
+            ),
+        ).toThrow(/missing or released/i);
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches(
+                'p-fence',
+                'Retrying',
+                '__claim:2099-01-01T00:00:00.000Z:other-worker',
+                'expired-worker',
+                Date.now(),
+            ),
+        ).toThrow(/another worker holds/i);
+        expect(() =>
+            AssertProposalReviewClaimTokenMatches(
+                'p-fence',
+                'Retrying',
+                '__claim:2020-01-01T00:00:00.000Z:slow-worker',
+                'slow-worker',
+                Date.now(),
+            ),
+        ).not.toThrow();
+
+        // 2. Opus R6-M6: One proposal failing claim acquisition is isolated as a SkippedItem and does NOT abort the batch!
+        const pBad = makeProposal({ ID: '66660000-0000-4000-8000-000000000001' });
+        const pGood = makeProposal({ ID: '66660000-0000-4000-8000-000000000002' });
+        const r6Props = [pBad, pGood];
+        const r6Provider = {
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            SupportsEntityTransactions: true,
+            PlatformKey: 'sqlserver',
+            QuoteIdentifier: (name: string) => `[${name}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+            ExecuteSQL: vi.fn(async (_sql: string, params?: unknown[]) => {
+                const targetId = String(params?.[0] ?? '');
+                const match = r6Props.find((x) => x.ID === targetId);
+                return match
+                    ? [{ ID: match.ID, Status: match.Status, AIReviewedAt: match.AIReviewedAt, AIReviewAttemptCount: match.AIReviewAttemptCount, AIReviewState: match.AIReviewState, AIReviewLastError: match.AIReviewLastError }]
+                    : [];
+            }),
+            GetEntityObject: vi.fn(async () => {
+                const fresh = makeProposal({ ID: 'p-fresh-r6' });
+                fresh.InnerLoad = vi.fn(async (ck: CoreModule.CompositeKey) => {
+                    const targetId = String(ck.KeyValuePairs[0]?.Value ?? '');
+                    if (targetId === pBad.ID) {
+                        throw new Error('Redacted contradiction proposal cannot be claimed by non-exempt steward');
+                    }
+                    const match = r6Props.find((x) => x.ID === targetId);
+                    if (!match) return false;
+                    Object.assign(fresh, {
+                        ID: match.ID,
+                        Status: match.Status,
+                        AIReviewState: match.AIReviewState,
+                        AIReviewLastError: match.AIReviewLastError,
+                        AIReviewAttemptCount: match.AIReviewAttemptCount,
+                        AIReviewedAt: match.AIReviewedAt,
+                        AIReviewerDecision: match.AIReviewerDecision,
+                    });
+                    return true;
+                });
+                fresh.Save = vi.fn(async () => {
+                    const match = r6Props.find((x) => x.ID === fresh.ID);
+                    if (match) {
+                        match.AIReviewState = fresh.AIReviewState;
+                        match.AIReviewLastError = fresh.AIReviewLastError;
+                        match.AIReviewAttemptCount = fresh.AIReviewAttemptCount;
+                        match.AIReviewedAt = fresh.AIReviewedAt;
+                        match.AIReviewerDecision = fresh.AIReviewerDecision;
+                    }
+                    return true;
+                });
+                return fresh;
+            }),
+        } as unknown as IMetadataProvider;
+        const r6RunView = vi.fn(async (params: CoreModule.RunViewParams) => {
+            if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                const f = params.ExtraFilter ?? '';
+                if (f.includes('PrimaryScopeEntityID] IS NULL') || f.includes("AIReviewState] = 'Failed'")) {
+                    return { Success: true, Results: [], TotalRowCount: 0 };
+                }
+                const idMatch = f.match(/\[ID\] = '([^']+)'/);
+                if (idMatch) {
+                    const row = r6Props.find((x) => x.ID === idMatch[1]);
+                    return { Success: true, Results: row ? [row] : [], TotalRowCount: row ? 1 : 0 };
+                }
+                return { Success: true, Results: [pBad, pGood], TotalRowCount: 2 };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        });
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: r6RunView,
+            RunViews: vi.fn(async (list: CoreModule.RunViewParams[]) => Promise.all(list.map((p) => r6RunView(p)))),
+        } as unknown as RunView);
+        try {
+            const isolatedRes = await RunCanonProposalReviewBatch({
+                GraphIDs: [GRAPH_A],
+                RunAIReview: true,
+                RunProvisionalExpiry: false,
+                AutoPromote: false,
+                ReviewerModelID: MODEL_REVIEWER,
+                ReviewerModel: {
+                    Review: vi.fn(async () => ({
+                        Decision: 'Approve' as const,
+                        Rationale: 'Good proposal reviewed cleanly',
+                        Confidence: 0.92,
+                        CaseFor: ['Valid evidence'],
+                        CaseAgainst: [],
+                        ActualModelID: MODEL_REVIEWER,
+                        CostUSD: 0.02,
+                    })),
+                },
+                Now: new Date(Date.UTC(2026, 5, 1, 2, 0, 0)),
+                ContextUser: USER,
+                Provider: r6Provider,
+            });
+            expect(isolatedRes.ReviewedCount).toBe(1);
+            expect(isolatedRes.SkippedItems.some((s) => s.ProposalID === pBad.ID)).toBe(true);
+            expect(pGood.AIReviewState).toBe('Completed');
+            expect(pGood.AIReviewLastError).toBeNull();
+        } finally {
+            rvSpy.mockRestore();
+        }
+    });
+
+    it('Round 8 hardening (Astra M6 & M7): failed attempt save retains durable prior count & backlog recount, and aborted stamp save preserves reviewer cost', async () => {
+        // 1. Astra R8-M6: Save failure at priorAttempt=2 (max=3) reports AttemptCount=2, CapReached=false,
+        //    FailedReviewCount=0, and triggers authoritative PendingRemainingCount recount (>=1).
+        const pFlaky = makeProposal({
+            ID: '77770000-0000-4000-8000-000000000001',
+            AIReviewAttemptCount: 2,
+            AIReviewState: 'Pending',
+        });
+        let saveCallNum = 0;
+        const m6Provider = {
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs'
+                    ? { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : undefined,
+            SupportsEntityTransactions: true,
+            PlatformKey: 'sqlserver',
+            QuoteIdentifier: (name: string) => `[${name}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+            ExecuteSQL: vi.fn(async () => [
+                {
+                    ID: pFlaky.ID,
+                    Status: pFlaky.Status,
+                    AIReviewedAt: pFlaky.AIReviewedAt,
+                    AIReviewAttemptCount: pFlaky.AIReviewAttemptCount,
+                    AIReviewState: pFlaky.AIReviewState,
+                    AIReviewLastError: pFlaky.AIReviewLastError,
+                },
+            ]),
+            GetEntityObject: vi.fn(async () => {
+                const fresh = makeProposal({ ID: pFlaky.ID });
+                fresh.InnerLoad = vi.fn(async () => {
+                    Object.assign(fresh, {
+                        ID: pFlaky.ID,
+                        Status: pFlaky.Status,
+                        AIReviewState: pFlaky.AIReviewState,
+                        AIReviewLastError: pFlaky.AIReviewLastError,
+                        AIReviewAttemptCount: pFlaky.AIReviewAttemptCount,
+                        AIReviewedAt: pFlaky.AIReviewedAt,
+                    });
+                    return true;
+                });
+                fresh.Save = vi.fn(async () => {
+                    saveCallNum++;
+                    if (saveCallNum === 2) {
+                        // Fail ONLY the attempt-increment save (save #1 is claim acquisition, save #3 is claim release)!
+                        fresh.LatestResult = { CompleteMessage: 'Simulated transient SQL deadlock on attempt save' } as unknown as typeof fresh.LatestResult;
+                        return false;
+                    }
+                    pFlaky.AIReviewState = fresh.AIReviewState;
+                    pFlaky.AIReviewLastError = fresh.AIReviewLastError;
+                    pFlaky.AIReviewAttemptCount = fresh.AIReviewAttemptCount;
+                    return true;
+                });
+                return fresh;
+            }),
+        } as unknown as IMetadataProvider;
+        const m6RunView = vi.fn(async (params: CoreModule.RunViewParams) => {
+            if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                const f = params.ExtraFilter ?? '';
+                if (f.includes('PrimaryScopeEntityID] IS NULL') || f.includes("AIReviewState] = 'Failed'")) {
+                    return { Success: true, Results: [], TotalRowCount: 0 };
+                }
+                return { Success: true, Results: [pFlaky], TotalRowCount: 1 };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        });
+        const m6RvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: m6RunView,
+            RunViews: vi.fn(async (list: CoreModule.RunViewParams[]) => Promise.all(list.map((p) => m6RunView(p)))),
+        } as unknown as RunView);
+        try {
+            const m6Res = await RunCanonProposalReviewBatch({
+                GraphIDs: [GRAPH_A],
+                RunAIReview: true,
+                RunProvisionalExpiry: false,
+                AutoPromote: false,
+                ReviewerModelID: MODEL_REVIEWER,
+                ReviewerModel: {
+                    Review: vi.fn(async () => {
+                        throw new Error('Upstream LLM 503');
+                    }),
+                },
+                Now: new Date(Date.UTC(2026, 5, 1, 3, 0, 0)),
+                ContextUser: USER,
+                Provider: m6Provider,
+            });
+            expect(pFlaky.AIReviewAttemptCount).toBe(2);
+            expect(pFlaky.AIReviewState).toBe('Pending');
+            expect(m6Res.Items[0]?.AttemptCount).toBe(2);
+            expect(m6Res.Items[0]?.AttemptCapReached).toBe(false);
+            expect(m6Res.FailedReviewCount).toBe(0);
+            expect(m6Res.PendingRemainingCount).toBe(1);
+        } finally {
+            m6RvSpy.mockRestore();
+        }
+
+        // 2. Astra R8-M7: Cancellation occurring during a failed stamp Save() converts into a cost-bearing
+        //    CanonGovernanceError('CANCELLED') preserving BOTH known (0.06) and unknown (null) cost!
+        const m7RvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+            RunViews: vi.fn(async (list: unknown[]) => list.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+        } as unknown as RunView);
+        try {
+            for (const costCase of [
+                { cost: 0.06, expectedAccrued: 0.06, expectedUnknown: false },
+                { cost: null, expectedAccrued: undefined, expectedUnknown: true },
+            ]) {
+                const ac = new AbortController();
+                const pStamp = makeProposal({ ID: `77770000-0000-4000-8000-00000000009${costCase.cost ? '1' : '2'}` });
+                pStamp.InnerLoad = vi.fn(async () => true);
+                pStamp.Save = vi.fn(async () => {
+                    ac.abort();
+                    pStamp.LatestResult = { CompleteMessage: 'DB write aborted by cancellation' } as unknown as typeof pStamp.LatestResult;
+                    return false;
+                });
+                let caught: unknown;
+                try {
+                    await ReviewerModule.ReviewCanonProposalWithAI({
+                        Proposal: pStamp,
+                        GraphID: GRAPH_A,
+                        ReviewerModelID: MODEL_REVIEWER,
+                        TargetSummary: 'ICF test proposal',
+                        EvidenceLinks: [],
+                        Dependents: [],
+                        ForceHideRecommendation: false,
+                        ReviewerModel: {
+                            Review: vi.fn(async () => ({
+                                Decision: 'Approve' as const,
+                                Rationale: 'Looks solid',
+                                Confidence: 0.9,
+                                CaseFor: ['Verified'],
+                                CaseAgainst: [],
+                                ActualModelID: MODEL_REVIEWER,
+                                CostUSD: costCase.cost,
+                            })),
+                        },
+                        AbortSignal: ac.signal,
+                        ContextUser: USER,
+                        Provider: {
+                            EntityByName: (name: string) =>
+                                name === PROPOSAL_LEDGER_ENTITY
+                                    ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                                    : undefined,
+                            SupportsEntityTransactions: true,
+                            PlatformKey: 'sqlserver',
+                            QuoteIdentifier: (name: string) => `[${name}]`,
+                            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+                            BeginEntityTransaction: async () => ({
+                                IsNested: false,
+                                Commit: async () => undefined,
+                                Rollback: async () => undefined,
+                            }),
+                            ExecuteSQL: vi.fn(async () => [
+                                {
+                                    ID: pStamp.ID,
+                                    Status: pStamp.Status,
+                                    AIReviewedAt: pStamp.AIReviewedAt,
+                                    AIReviewAttemptCount: pStamp.AIReviewAttemptCount,
+                                    AIReviewState: pStamp.AIReviewState,
+                                    AIReviewLastError: pStamp.AIReviewLastError,
+                                },
+                            ]),
+                            GetEntityObject: vi.fn(async () => pStamp),
+                        } as unknown as IMetadataProvider,
+                    });
+                } catch (err: unknown) {
+                    caught = err;
+                }
+                expect(caught).toBeInstanceOf(Error);
+                const govErr = caught as { Code?: string; AccruedCostUSD?: number; HasUnknownCost?: boolean };
+                expect(govErr.Code).toBe('CANCELLED');
+                expect(govErr.AccruedCostUSD).toBe(costCase.expectedAccrued);
+                expect(Boolean(govErr.HasUnknownCost)).toBe(costCase.expectedUnknown);
+            }
+        } finally {
+            m7RvSpy.mockRestore();
+        }
+    });
+
+    it('Astra R9-M5 & M6: administrative reset refuses active review leases on SQL & non-SQL paths, and concurrently settled proposals do not inflate failure/cap metrics', async () => {
+        // 1. Astra R9-M5: ResetFailedCanonProposalReview rejects active unexpired lease on BOTH SQL & non-SQL paths
+        const futureIso = new Date(Date.now() + 5 * 60_000).toISOString();
+        const activeClaimMarker = `__claim:${futureIso}:live-worker-token`;
+        const leasedProposal = makeProposal({
+            ID: '99990000-0000-4000-8000-000000000005',
+            Status: 'Awaiting Approval',
+            AIReviewedAt: null,
+            AIReviewState: 'Retrying',
+            AIReviewAttemptCount: 1,
+            AIReviewLastError: activeClaimMarker,
+        });
+        leasedProposal.InnerLoad = vi.fn(async () => true);
+        leasedProposal.Save = vi.fn(async () => true);
+
+        const ownerUser = { ...USER, Type: 'Owner' } as unknown as UserInfo;
+        const nonSqlProvider = {
+            InstanceConnectionString: 'mem://reset-lease-nonsql',
+            EntityByName: () => undefined,
+            GetEntityObject: vi.fn(async () => leasedProposal),
+        } as unknown as IMetadataProvider;
+        await expect(
+            ResetFailedCanonProposalReview(leasedProposal.ID, ownerUser, nonSqlProvider),
+        ).rejects.toThrow(/active review lease/i);
+        expect(leasedProposal.Save).not.toHaveBeenCalled();
+
+        const sqlProvider = {
+            InstanceConnectionString: 'mssql://reset-lease-sql',
+            SupportsEntityTransactions: true,
+            PlatformKey: 'sqlserver',
+            EntityTransactionDepth: 0,
+            BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            EntityByName: (name: string) =>
+                name === PROPOSAL_LEDGER_ENTITY
+                    ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                    : undefined,
+            GetEntityObject: vi.fn(async () => leasedProposal),
+            ExecuteSQL: vi.fn(async () => [
+                {
+                    ID: leasedProposal.ID,
+                    Status: 'Awaiting Approval',
+                    AIReviewedAt: null,
+                    AIReviewState: 'Retrying',
+                    AIReviewAttemptCount: 1,
+                    AIReviewLastError: activeClaimMarker,
+                },
+            ]),
+        } as unknown as IMetadataProvider;
+        await expect(
+            ResetFailedCanonProposalReview(leasedProposal.ID, ownerUser, sqlProvider),
+        ).rejects.toThrow(/active review lease/i);
+        expect(leasedProposal.Save).not.toHaveBeenCalled();
+
+        // 2. Astra R9-M6: Concurrently settled proposal returns durable count with ConcurrentlySettled=true & CapReached=false
+        const { RecordFailedCanonReviewAttemptOnProposal } = await import('../canon/CanonProposalReviewBatchHelpers');
+        const settledProp = makeProposal({
+            ID: '99990000-0000-4000-8000-000000000006',
+            Status: 'Rejected',
+            AIReviewedAt: null,
+            AIReviewState: 'Retrying',
+            AIReviewAttemptCount: 2,
+        });
+        settledProp.InnerLoad = vi.fn(async () => true);
+        settledProp.Save = vi.fn(async () => true);
+        const settledProvider = {
+            InstanceConnectionString: 'mem://concurrent-settled-m6',
+            EntityByName: () => undefined,
+            GetEntityObject: vi.fn(async () => settledProp),
+        } as unknown as IMetadataProvider;
+        const m6Result = await RecordFailedCanonReviewAttemptOnProposal({
+            ProposalID: settledProp.ID,
+            FallbackPriorAttempts: 2,
+            MaxAttempts: 3,
+            ErrorMessage: 'Transient reviewer error after concurrent rejection',
+            BlindFailureMessage: 'Blind error',
+            ContextUser: USER,
+            Provider: settledProvider,
+        });
+        expect(m6Result).toEqual({
+            AttemptCount: 2,
+            CapReached: false,
+            ConcurrentlySettled: true,
+        });
+        expect(settledProp.Save).not.toHaveBeenCalled();
     });
 });

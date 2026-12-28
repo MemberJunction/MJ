@@ -9,6 +9,10 @@
 import crypto from 'node:crypto';
 import {
     CanonGovernanceError,
+    FindProviderActiveGraphByNameOrID,
+    IsEngineBoundToProvider,
+    LoadProviderActiveCanonGraphs,
+    ResolveProviderCanonGraphTypeIDs,
     type CanonLearningCycleStewardNotificationOutcome,
     type CanonLearningCycleStewardReason,
     type CanonLearningCycleWorkflowErrorCode,
@@ -147,41 +151,54 @@ export async function ResolveAuthorizedGraphsForCaller(
     | { readonly GraphIDs: string[]; readonly NoActiveGraphsInDeployment?: boolean }
     | { readonly ErrorMessage: string }
 > {
-    await CanonGraphEngine.Instance.EnsureConfigured(user, provider);
-    let graphTypes = GraphEngine.Instance.GraphTypes ?? [];
-    if (graphTypes.length === 0 && provider.EntityByName?.('MJ: Graph Types')) {
-        const gtRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; IsCanon?: boolean }>(
-            {
-                EntityName: 'MJ: Graph Types',
-                Fields: ['ID', 'IsCanon'],
-                IgnoreMaxRows: true,
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-            },
-            user,
-        );
-        if (!gtRes.Success) {
-            return {
-                ErrorMessage: `Failed verifying Canon graph types: ${gtRes.ErrorMessage ?? 'unknown error'}.`,
-            };
-        }
-        graphTypes = (gtRes.Results ?? []) as typeof graphTypes;
+    if (IsEngineBoundToProvider(GraphEngine.Instance, provider)) {
+        await CanonGraphEngine.Instance.EnsureConfigured(user, provider);
     }
-    const canonTypeIds = new UUIDSet(graphTypes.filter((gt) => gt.IsCanon).map((gt) => gt.ID));
+    const graphTypeRes = await ResolveProviderCanonGraphTypeIDs(
+        provider,
+        user,
+        'ResolveAuthorizedGraphsForCaller',
+    );
+    if (graphTypeRes.Ok === false) {
+        if (!graphName) {
+            // Fresh deployment with zero active graphs remains a clean $0 no-op ONLY if there are
+            // genuinely zero active graphs on this provider; otherwise fail closed!
+            const anyGraphRes = provider.EntityByName?.('MJ: Graphs')
+                ? await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+                      {
+                          EntityName: 'MJ: Graphs',
+                          Fields: ['ID'],
+                          ExtraFilter: `Status = 'Active'`,
+                          MaxRows: 1,
+                          ResultType: 'simple',
+                      },
+                      user,
+                  )
+                : null;
+            if (anyGraphRes?.Success && (anyGraphRes.Results?.length ?? 0) === 0) {
+                return { GraphIDs: [], NoActiveGraphsInDeployment: true };
+            }
+        }
+        return { ErrorMessage: graphTypeRes.ErrorMessage };
+    }
+    const canonTypeIds = graphTypeRes.CanonTypeIDs;
     if (graphName) {
-        const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, 'Execute');
+        const graph = IsEngineBoundToProvider(GraphEngine.Instance, provider)
+            ? await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, 'Execute')
+            : await (async () => {
+                  const found = await FindProviderActiveGraphByNameOrID(graphName, provider, user);
+                  if (!found) {
+                      return null;
+                  }
+                  const canUse = await GraphEngine.Instance.CanUserUseGraph(user, found.ID, provider);
+                  return canUse ? found : null;
+              })();
         if (!graph) {
             return {
                 ErrorMessage: `Graph '${graphName}' was not found, is not active, or caller lacks Use permission.`,
             };
         }
-        // Astra R3-M5: Always require positive Canon-graph classification (never skip when cache empty).
-        if (graphTypes.length === 0 && provider.EntityByName?.('MJ: Graph Types')) {
-            return {
-                ErrorMessage: `Cannot verify whether graph '${graphName}' is a Canon graph because MJ: Graph Types metadata is empty.`,
-            };
-        }
-        if (graphTypes.length > 0 && !IsCanonGraph(graph, canonTypeIds)) {
+        if (!IsCanonGraph(graph, canonTypeIds)) {
             return {
                 ErrorMessage: `Graph '${graphName}' is not a Canon graph and cannot be processed by Canon learning stages.`,
             };
@@ -189,9 +206,11 @@ export async function ResolveAuthorizedGraphsForCaller(
         return { GraphIDs: [graph.ID] };
     }
 
-    const activeGraphs = (GraphEngine.Instance.Graphs ?? []).filter(
-        (g) => g.Status === 'Active' && IsCanonGraph(g, canonTypeIds),
-    );
+    const activeGraphsRes = await LoadProviderActiveCanonGraphs(provider, user, canonTypeIds);
+    if (activeGraphsRes.Ok === false) {
+        return { ErrorMessage: activeGraphsRes.ErrorMessage };
+    }
+    const activeGraphs = activeGraphsRes.Graphs;
     if (activeGraphs.length === 0) {
         return { GraphIDs: [], NoActiveGraphsInDeployment: true };
     }
@@ -451,7 +470,7 @@ export function LogAndSanitizeStepError(
     };
 }
 
-/** Maps a typed {@link CanonGovernanceError['Code']} to a hard-block workflow error code (M2). */
+/** Maps a typed {@link CanonGovernanceError['Code']} to a hard-block workflow error code (M2 / Opus R11-M2). */
 export function MapGovernanceErrorToWorkflowCode(
     code: CanonGovernanceError['Code'],
 ): CanonLearningCycleWorkflowErrorCode {
@@ -465,9 +484,11 @@ export function MapGovernanceErrorToWorkflowCode(
         case 'OUT_OF_SCOPE':
             return 'ACCESS_DENIED';
         case 'INVALID_CONFIGURATION':
+        case 'PROVIDER_MODEL_BINDING_UNSUPPORTED':
             return 'INVALID_CONFIGURATION';
         case 'NOT_FOUND':
         case 'INVALID_PROPOSAL_STATE':
+        default:
             return 'WORKFLOW_EXECUTION_FAILED';
     }
 }

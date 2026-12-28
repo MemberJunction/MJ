@@ -18,6 +18,17 @@ import type {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { CanonGovernanceError } from '../canon/CanonGovernanceError';
+import {
+    FormatDreamingScanCursor,
+    FormatFailedSampleAttempts,
+    FormatNoteContentHashes,
+    NormalizeDreamingNoteScopeKey,
+    ParseDreamingScanCursor,
+    ParseFailedSampleAttempts,
+    ParseNoteContentHashes,
+} from './CanonDreamingD61Screener';
+
+export { FormatDreamingScanCursor, ParseDreamingScanCursor };
 import type { MonotonicTrustCeilingVerdict } from './CanonVerificationRouter';
 import {
     ExtractLearningPromptRunCostUSD,
@@ -42,6 +53,8 @@ export interface DreamingSamplePair {
     readonly Key: string;
     readonly Summary: string;
     readonly Sources: readonly CanonProposalSourceInput[];
+    /** Canonical source/content material (status, conversation, full note text) bound into sample signatures (Astra R4-M2). */
+    readonly SignatureMaterial?: string;
 }
 
 /** Allowed proposal types emitted by dreaming synthesis that have valid settlable persistence targets (R2-H3, Opus HIGH-4). */
@@ -185,13 +198,16 @@ export type CanonDreamingSkippedCode =
     | 'INSUFFICIENT_MODELS'
     | 'NO_NEW_ACTIVITY'
     | 'NO_ELIGIBLE_SAMPLES'
-    | 'NO_ACTIVE_AGENTS';
+    | 'NO_ACTIVE_AGENTS'
+    | 'INFRASTRUCTURE_ERROR';
 
 /** Aggregate result returned by {@link CanonDreamingCycleService.RunCycle}. */
 export interface RunDreamingCycleResult {
     readonly Executed: boolean;
     readonly SkippedCode?: CanonDreamingSkippedCode;
     readonly SkippedReason?: string;
+    /** True when the dreaming cycle could not run due to a lease/storage/transaction infrastructure error (Astra R15-M17 / Opus R15-M10). */
+    readonly InfrastructureError?: boolean;
     readonly LearningCycleID: string | null;
     readonly LearningCycleIDs?: readonly string[];
     readonly SamplesProcessed: number;
@@ -217,14 +233,15 @@ export interface RunDreamingCycleResult {
  * without changing note content, type, or status (R2-H1).
  */
 export function ComputeDreamingSampleFingerprint(
-    notes: ReadonlyArray<Pick<NoteSampleRow, 'ID' | 'Type' | 'Status' | 'Note' | 'SourceConversationID'>>,
+    notes: ReadonlyArray<NoteSampleRow>,
     failedRuns: ReadonlyArray<Pick<FailedRunRow, 'ID' | 'ErrorMessage'>>,
 ): string {
     const hash = crypto.createHash('sha256');
     const sortedNotes = [...notes].sort((a, b) => a.ID.localeCompare(b.ID));
     for (const n of sortedNotes) {
+        const scopeKey = NormalizeDreamingNoteScopeKey(n, true);
         hash.update(
-            `N|${n.ID}|${n.Type ?? ''}|${n.Status ?? ''}|${n.SourceConversationID ?? ''}|${(n.Note ?? '').trim()}\n`,
+            `N|${n.ID}|${n.Type ?? ''}|${n.Status ?? ''}|${n.SourceConversationID ?? ''}|${(n.Note ?? '').trim()}${scopeKey ? `|S:${scopeKey}` : ''}\n`,
         );
     }
     const sortedRuns = [...failedRuns].sort((a, b) => a.ID.localeCompare(b.ID));
@@ -270,7 +287,14 @@ interface RawFalsifierPayload {
 export type NoteSampleRow = Pick<
     MJAIAgentNoteEntity,
     'ID' | 'Type' | 'Note' | 'Status' | 'SourceConversationID'
->;
+> & {
+    readonly AgentID?: string | null;
+    readonly CompanyID?: string | null;
+    readonly UserID?: string | null;
+    readonly PrimaryScopeEntityID?: string | null;
+    readonly PrimaryScopeRecordID?: string | null;
+    readonly SecondaryScopes?: string | null;
+};
 export type FailedRunRow = Pick<MJAIAgentRunEntity, 'ID' | 'ErrorMessage' | 'Status'>;
 
 /**
@@ -322,34 +346,68 @@ export function ComputeDreamingPromptRunMetrics(
 
 /**
  * Pure sampler pairing active notes from distinct types/conversations for dreaming juxtaposition.
+ * When `anchorNotes` from the preceding page are supplied, also pairs each window note against
+ * anchors (never pairing anchor-with-anchor) so singleton last pages and cross-page notes are
+ * never permanently orphaned (Astra R4-M1 / Opus R4-M6).
  */
 export function BuildDistantNotePairs(
     notes: readonly NoteSampleRow[],
     maxPairs: number = DEFAULT_DREAMING_MAX_SAMPLES,
+    anchorNotes: readonly NoteSampleRow[] = [],
 ): DreamingSamplePair[] {
     const pairs: DreamingSamplePair[] = [];
+    const seenKeys = new Set<string>();
+    const makePair = (a: NoteSampleRow, b: NoteSampleRow): DreamingSamplePair | null => {
+        const sameConv =
+            Boolean(a.SourceConversationID) &&
+            Boolean(b.SourceConversationID) &&
+            UUIDsEqual(a.SourceConversationID!, b.SourceConversationID!);
+        if (sameConv && a.Type === b.Type) {
+            return null;
+        }
+        const [first, second] = a.ID.localeCompare(b.ID) <= 0 ? [a, b] : [b, a];
+        const key = `note-pair:${first.ID}:${second.ID}`;
+        if (seenKeys.has(key)) {
+            return null;
+        }
+        seenKeys.add(key);
+        const trustFirst = first.Status === 'Active' ? 'Verified Active' : 'Provisional User';
+        const trustSecond = second.Status === 'Active' ? 'Verified Active' : 'Provisional User';
+        const firstScope = NormalizeDreamingNoteScopeKey(first, true);
+        const secondScope = NormalizeDreamingNoteScopeKey(second, true);
+        const signatureMaterial =
+            `N|${first.ID}|${first.Type ?? ''}|${first.Status ?? ''}|${trustFirst}|${first.SourceConversationID ?? ''}|${(first.Note ?? '').trim()}${firstScope ? `|S:${firstScope}` : ''}` +
+            `\0N|${second.ID}|${second.Type ?? ''}|${second.Status ?? ''}|${trustSecond}|${second.SourceConversationID ?? ''}|${(second.Note ?? '').trim()}${secondScope ? `|S:${secondScope}` : ''}`;
+        return {
+            SamplerStrategy: 'Distant Note Pair',
+            Key: key,
+            Summary: `[${first.Type}] ${(first.Note ?? '').slice(0, 200)} <-> [${second.Type}] ${(second.Note ?? '').slice(0, 200)}`,
+            SignatureMaterial: signatureMaterial,
+            Sources: [
+                { Kind: 'Note', NoteID: first.ID, Role: 'Supporting Note', TrustTier: trustFirst },
+                { Kind: 'Note', NoteID: second.ID, Role: 'Supporting Note', TrustTier: trustSecond },
+            ],
+        };
+    };
+
+    // Prioritize new-window notes paired with preceding overlap anchors first so newly arrived notes
+    // (including singleton tail pages) are sampled immediately!
+    const noteIdSet = new Set(notes.map((n) => n.ID.toLowerCase()));
+    const distinctAnchors = anchorNotes.filter((a) => !noteIdSet.has(a.ID.toLowerCase()));
+    for (let i = 0; i < notes.length && pairs.length < maxPairs; i++) {
+        for (let k = 0; k < distinctAnchors.length && pairs.length < maxPairs; k++) {
+            const pair = makePair(notes[i], distinctAnchors[k]);
+            if (pair) {
+                pairs.push(pair);
+            }
+        }
+    }
     for (let i = 0; i < notes.length && pairs.length < maxPairs; i++) {
         for (let j = i + 1; j < notes.length && pairs.length < maxPairs; j++) {
-            const a = notes[i];
-            const b = notes[j];
-            const sameConv =
-                Boolean(a.SourceConversationID) &&
-                Boolean(b.SourceConversationID) &&
-                UUIDsEqual(a.SourceConversationID!, b.SourceConversationID!);
-            if (sameConv && a.Type === b.Type) {
-                continue;
+            const pair = makePair(notes[i], notes[j]);
+            if (pair) {
+                pairs.push(pair);
             }
-            const trustA = a.Status === 'Active' ? 'Verified Active' : 'Provisional User';
-            const trustB = b.Status === 'Active' ? 'Verified Active' : 'Provisional User';
-            pairs.push({
-                SamplerStrategy: 'Distant Note Pair',
-                Key: `note-pair:${a.ID}:${b.ID}`,
-                Summary: `[${a.Type}] ${(a.Note ?? '').slice(0, 200)} <-> [${b.Type}] ${(b.Note ?? '').slice(0, 200)}`,
-                Sources: [
-                    { Kind: 'Note', NoteID: a.ID, Role: 'Supporting Note', TrustTier: trustA },
-                    { Kind: 'Note', NoteID: b.ID, Role: 'Supporting Note', TrustTier: trustB },
-                ],
-            });
         }
     }
     return pairs;
@@ -360,13 +418,42 @@ export function HashDreamingSampleKey(sampleKey: string): string {
     return crypto.createHash('sha256').update(sampleKey).digest('hex').slice(0, 8);
 }
 
+function serializeSampleSourceForSignature(source: CanonProposalSourceInput): string {
+    const tier = source.TrustTier ?? '';
+    switch (source.Kind) {
+        case 'Note':
+            return `Note:${source.NoteID}:${tier}`;
+        case 'AgentRun':
+            return `AgentRun:${source.AgentRunID}:${tier}`;
+        case 'GraphConcept':
+            return `GraphConcept:${source.GraphConceptID}:${tier}`;
+        case 'GraphEdge':
+            return `GraphEdge:${source.GraphEdgeID}:${tier}`;
+        case 'ConversationDetail':
+            return `ConvDetail:${source.ConversationDetailID}:${tier}`;
+        case 'Record':
+            return `Record:${source.EntityID}:${source.RecordID}:${tier}`;
+    }
+}
+
 /**
- * Computes a compact 12-hex content-bound signature for one dreaming sample (key + content summary).
- * Because each signature binds only to its own sample's content, adding a new note never invalidates
- * previously evaluated pairs (Opus R3-H1 / Astra R3-H7).
+ * Computes a compact 12-hex content-bound signature for one dreaming sample incorporating key,
+ * canonical source identities, trust-relevant status, conversation identity, and content (Astra R4-M2).
  */
-export function HashDreamingSampleSignature(sample: Pick<DreamingSamplePair, 'Key' | 'Summary'>): string {
-    return crypto.createHash('sha256').update(`${sample.Key}\0${sample.Summary}`).digest('hex').slice(0, 12);
+export function HashDreamingSampleSignature(
+    sample: Pick<DreamingSamplePair, 'Key' | 'Summary' | 'SignatureMaterial'> & {
+        readonly Sources?: readonly CanonProposalSourceInput[];
+    },
+): string {
+    const sourcesPart = sample.Sources
+        ? sample.Sources.map(serializeSampleSourceForSignature).sort().join('|')
+        : '';
+    const material = sample.SignatureMaterial ?? '';
+    return crypto
+        .createHash('sha256')
+        .update(`${sample.Key}\0${sample.Summary}\0${material}\0${sourcesPart}`)
+        .digest('hex')
+        .slice(0, 12);
 }
 
 /** Computes a compact deterministic scope tag isolating org-shared vs per-user dreaming progress. */
@@ -408,6 +495,10 @@ export function BuildFailedRunClusters(
             SamplerStrategy: 'Failed Run Cluster',
             Key: `failed-cluster:${opaqueHash}`,
             Summary: `${group.length} failed runs sharing signature: ${sig}`,
+            SignatureMaterial: group
+                .map((r) => `R|${r.ID}|${(r.ErrorMessage ?? '').trim()}`)
+                .sort()
+                .join('\0'),
             Sources: group.map((r) => ({
                 Kind: 'AgentRun' as const,
                 AgentRunID: r.ID,
@@ -547,13 +638,14 @@ export function BuildSkippedDreamingCycleResult(
         Executed: false,
         SkippedCode: skippedCode,
         SkippedReason: skippedReason,
+        ...(skippedCode === 'INFRASTRUCTURE_ERROR' ? { InfrastructureError: true } : {}),
         LearningCycleID: null,
         LearningCycleIDs: [],
         SamplesProcessed: 0,
         ProposalsGenerated: 0,
         ProposalsAwaitingApproval: 0,
         ProposalsFilteredOut: 0,
-        PartialFailureCount: 0,
+        PartialFailureCount: skippedCode === 'INFRASTRUCTURE_ERROR' ? 1 : 0,
         TotalCostUSD: 0,
         MaxCostUSD: effectiveCap,
         StoppedAtCostCap: skippedCode === 'ZERO_COST_CAP',
@@ -566,52 +658,43 @@ export function BuildSkippedDreamingCycleResult(
     };
 }
 
-/** Keyset cursor pointing to the last scanned row in `[__mj_CreatedAt] ASC, [ID] ASC` order. */
+/** Keyset cursor pointing to the last scanned row in `[__mj_CreatedAt|__mj_UpdatedAt] ASC, [ID] ASC` order. */
 export interface DreamingScanKeysetCursor {
     readonly CreatedAtIso: string;
     readonly ID: string;
+    /** Row IDs sharing the exact same millisecond floor as `CreatedAtIso` (Opus R5-H2). */
+    readonly SameMsIDs?: readonly string[];
 }
 
-/** Progress state extracted from prior completed automatic dreaming cycles for a scope. */
+/** Progress state extracted from prior completed or partial automatic dreaming cycles for a scope. */
 export interface PriorDreamingProgress {
     readonly AllCompleted: boolean;
-    /** Cumulative per-sample content signatures (`12-hex`) or legacy key hashes (`8-hex`). */
+    /** Active-window per-sample content signatures (`12-hex`) or legacy key hashes (`8-hex`). */
     readonly CompletedSampleHashes: ReadonlySet<string>;
+    /** Aggregated 12-hex content signatures across recent matching-scope V4 cycles for mutation dedup. */
+    readonly HistoricalCompletedSignatures: ReadonlySet<string>;
+    /** Per-note semantic content hashes (`nh:`) for filtering metadata-only saves (Opus R6-H1 / Astra R6-M2). */
+    readonly NoteContentHashes: ReadonlyMap<string, string>;
+    /** Per-sample failure attempt counts (`fa:`) preventing infinite re-billing of bad pairs (Opus R7-M4). */
+    readonly FailedSampleAttempts: ReadonlyMap<string, number>;
     readonly NoteScanCursor: DreamingScanKeysetCursor | null;
     readonly RunScanCursor: DreamingScanKeysetCursor | null;
+    readonly MutationScanCursor: DreamingScanKeysetCursor | null;
+    readonly CompletedNoteWatermark: DreamingScanKeysetCursor | null;
+    readonly CompletedRunWatermark: DreamingScanKeysetCursor | null;
+    readonly CompletedMutationWatermark: DreamingScanKeysetCursor | null;
+    /** Original lower bound of an in-progress multi-page mutation pass (`ms:`, Astra R11-M7). */
+    readonly MutationPassStartIso?: string | null;
+    readonly PriorContentFingerprint: string | null;
+    readonly LastCycleEndedAtIso: string | null;
 }
 
-const MAX_CARRIED_SIGNATURE_COUNT = 5000; // Bounds serialized cumulative per-sample signature memory inside AgentSummary
-
-/** Encodes a keyset cursor token (`iso~id`) for checkpoint tags. */
-export function FormatDreamingScanCursor(cursor: DreamingScanKeysetCursor | null): string {
-    if (!cursor || !cursor.CreatedAtIso || !cursor.ID) {
-        return '';
-    }
-    return `${cursor.CreatedAtIso}~${cursor.ID}`;
-}
-
-/** Parses an encoded keyset cursor token (`iso~id`) safely. */
-export function ParseDreamingScanCursor(raw: string | null | undefined): DreamingScanKeysetCursor | null {
-    const trimmed = raw?.trim() ?? '';
-    if (!trimmed) {
-        return null;
-    }
-    const tildeIdx = trimmed.indexOf('~');
-    if (tildeIdx <= 0 || tildeIdx >= trimmed.length - 1) {
-        return null;
-    }
-    const iso = trimmed.slice(0, tildeIdx).trim();
-    const id = trimmed.slice(tildeIdx + 1).trim();
-    if (!iso || !id || Number.isNaN(new Date(iso).getTime())) {
-        return null;
-    }
-    return { CreatedAtIso: iso, ID: id };
-}
+const MAX_CARRIED_SIGNATURE_COUNT = 25_000; // Losslessly retains full 200-note window (C(200,2)=19,900) & Astra R5-M1 5,050-signature invariant
 
 /**
- * Builds the canonical V3 checkpoint tag persisting cumulative per-sample completion signatures
- * and durable keyset scan cursors isolated by `(AgentID, CompanyID, ScopedUserID)`.
+ * Builds the canonical V4 checkpoint tag persisting durable completed-window watermarks
+ * (`wm`/`rwm`/`mwm`), active-window cursors (`nc`/`rc`/`mc`), and active-window sample completion
+ * signatures isolated by `(AgentID, CompanyID, ScopedUserID)`.
  */
 export function FormatDreamingCheckpointTag(params: {
     readonly ScopedUserTag: string;
@@ -619,6 +702,13 @@ export function FormatDreamingCheckpointTag(params: {
     readonly CompletedSignatures: readonly string[];
     readonly NoteScanCursor: DreamingScanKeysetCursor | null;
     readonly RunScanCursor: DreamingScanKeysetCursor | null;
+    readonly MutationScanCursor?: DreamingScanKeysetCursor | null;
+    readonly CompletedNoteWatermark?: DreamingScanKeysetCursor | null;
+    readonly CompletedRunWatermark?: DreamingScanKeysetCursor | null;
+    readonly CompletedMutationWatermark?: DreamingScanKeysetCursor | null;
+    readonly MutationPassStartIso?: string | null;
+    readonly NoteContentHashes?: ReadonlyMap<string, string>;
+    readonly FailedSampleAttempts?: ReadonlyMap<string, number>;
     readonly AllWindowCompleted: boolean;
     readonly Capped: boolean;
     readonly Partial: boolean;
@@ -629,33 +719,64 @@ export function FormatDreamingCheckpointTag(params: {
             : params.CompletedSignatures;
     const nc = FormatDreamingScanCursor(params.NoteScanCursor);
     const rc = FormatDreamingScanCursor(params.RunScanCursor);
+    const wm = FormatDreamingScanCursor(params.CompletedNoteWatermark ?? null);
+    const rwm = FormatDreamingScanCursor(params.CompletedRunWatermark ?? null);
+    const mc = FormatDreamingScanCursor(params.MutationScanCursor ?? null);
+    const mwm = FormatDreamingScanCursor(params.CompletedMutationWatermark ?? null);
+    const ms = params.MutationPassStartIso?.trim() ?? '';
+    const nh = FormatNoteContentHashes(params.NoteContentHashes);
+    const fa = FormatFailedSampleAttempts(params.FailedSampleAttempts);
+    const mutSegment = mc || mwm ? `|mc:${mc}|mwm:${mwm}${ms ? `|ms:${ms}` : ''}` : '';
+    const nhSegment = nh ? `|nh:${nh}` : '';
+    const faSegment = fa ? `|fa:${fa}` : '';
     return (
-        ` [v3|u:${params.ScopedUserTag}|fp:${params.ContentFingerprint}|all:${params.AllWindowCompleted ? 1 : 0}` +
-        `|nc:${nc}|rc:${rc}|capped:${params.Capped ? 1 : 0}|partial:${params.Partial ? 1 : 0}` +
+        ` [v4|u:${params.ScopedUserTag}|fp:${params.ContentFingerprint}|all:${params.AllWindowCompleted ? 1 : 0}` +
+        `|nc:${nc}|rc:${rc}|wm:${wm}|rwm:${rwm}${mutSegment}${nhSegment}${faSegment}|capped:${params.Capped ? 1 : 0}|partial:${params.Partial ? 1 : 0}` +
         `|done:${bounded.join(',')}|custom:0]`
     );
 }
 
+function extractCycleEndedAtIso(
+    row: Pick<MJAIAgentLearningCycleEntity, 'EndedAt' | 'StartedAt'>,
+): string | null {
+    const raw = row.EndedAt ?? row.StartedAt;
+    if (!raw) {
+        return null;
+    }
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 /**
- * Pure cumulative per-sample progress extractor (Opus R3-H1,H2 / Astra R3-H7,M1):
+ * Pure per-scope progress extractor (Astra R4-H5/M1/M2 / Opus R4-M6/L4):
  * - Isolates org-shared (`u:shared`) vs per-user (`u:<8hex>`) cycles so user runs never reset shared progress.
- * - Reads V3 cumulative signature sets from the latest matching-scope cycle (surviving >25 cycles and
- *   remaining intact when new notes arrive, since signatures hash each sample's own key + content).
- * - Preserves backward compatibility with V1/V2 tags and pre-tag timestamp watermarks.
+ * - Reads V4 durable watermarks (`wm`/`rwm`) + active-window signatures (with backward compatibility for V3/V2/V1).
  */
 export function ExtractPriorDreamingProgress(
-    priorRows: ReadonlyArray<Pick<MJAIAgentLearningCycleEntity, 'ID' | 'EndedAt' | 'StartedAt' | 'AgentSummary'>>,
+    priorRows: ReadonlyArray<Pick<MJAIAgentLearningCycleEntity, 'ID' | 'EndedAt' | 'StartedAt' | 'AgentSummary'> & { Status?: MJAIAgentLearningCycleEntity['Status'] }>,
     currentContentFingerprint: string,
     notes: ReadonlyArray<{ __mj_UpdatedAt?: Date | string | null }>,
     runs: ReadonlyArray<{ __mj_UpdatedAt?: Date | string | null }>,
     expectedScopeTag = 'shared',
 ): PriorDreamingProgress {
     const completedHashes = new Set<string>();
+    const historicalSignatures = new Set<string>();
+    const noteContentHashes = new Map<string, string>();
+    const failedSampleAttempts = new Map<string, number>();
     const emptyResult = (allCompleted = false): PriorDreamingProgress => ({
         AllCompleted: allCompleted,
         CompletedSampleHashes: completedHashes,
+        HistoricalCompletedSignatures: historicalSignatures,
+        NoteContentHashes: noteContentHashes,
+        FailedSampleAttempts: failedSampleAttempts,
         NoteScanCursor: null,
         RunScanCursor: null,
+        MutationScanCursor: null,
+        CompletedNoteWatermark: null,
+        CompletedRunWatermark: null,
+        CompletedMutationWatermark: null,
+        PriorContentFingerprint: null,
+        LastCycleEndedAtIso: null,
     });
     if (priorRows.length === 0) {
         return emptyResult(false);
@@ -665,8 +786,72 @@ export function ExtractPriorDreamingProgress(
         return emptyResult(false);
     }
 
+    const v4Re =
+        /\[v4\|u:([a-z0-9]+)\|fp:([0-9a-f]{16})\|all:([01])\|nc:([^|\]]*)\|rc:([^|\]]*)\|wm:([^|\]]*)\|rwm:([^|\]]*)(?:\|mc:([^|\]]*)\|mwm:([^|\]]*)(?:\|ms:([^|\]]*))?)?(?:\|nh:([^|\]]*))?(?:\|fa:([^|\]]*))?\|capped:([01])\|partial:([01])\|done:([a-z0-9,]*)\|custom:0\]/;
+    // Pre-collect historical signatures & note content hashes across matching V4 rows (oldest -> newest).
+    for (let i = autoRows.length - 1; i >= 0; i--) {
+        const m = (autoRows[i].AgentSummary ?? '').match(v4Re);
+        if (!m || m[1] !== expectedScopeTag) continue;
+        if (m[11]) {
+            for (const [k, h] of ParseNoteContentHashes(m[11])) noteContentHashes.set(k, h);
+        }
+        if (m[12]) {
+            for (const [k, cnt] of ParseFailedSampleAttempts(m[12])) failedSampleAttempts.set(k, cnt);
+        }
+        if (m[15]) {
+            for (const sig of m[15].split(',')) {
+                if (/^[0-9a-f]{12}$/.test(sig)) historicalSignatures.add(sig);
+            }
+        }
+    }
+
     for (const row of autoRows) {
         const summary = row.AgentSummary ?? '';
+        const v4Match = summary.match(v4Re);
+        if (v4Match) {
+            const [, scopeTag, priorFp, allFlag, ncRaw, rcRaw, wmRaw, rwmRaw, mcRaw, mwmRaw, msRaw, , , cappedFlag, partialFlag, doneToken] = v4Match;
+            if (scopeTag !== expectedScopeTag) {
+                continue;
+            }
+            if (doneToken) {
+                for (const sig of doneToken.split(',')) {
+                    if (/^[0-9a-f]{8,12}$/.test(sig)) {
+                        completedHashes.add(sig);
+                    }
+                }
+            }
+            const noteCursor = ParseDreamingScanCursor(ncRaw);
+            const runCursor = ParseDreamingScanCursor(rcRaw);
+            const noteWatermark = ParseDreamingScanCursor(wmRaw);
+            const runWatermark = ParseDreamingScanCursor(rwmRaw);
+            const mutationCursor = ParseDreamingScanCursor(mcRaw);
+            const mutationWatermark = ParseDreamingScanCursor(mwmRaw);
+            const allCompleted =
+                priorFp === currentContentFingerprint &&
+                allFlag === '1' &&
+                cappedFlag === '0' &&
+                partialFlag === '0' &&
+                noteCursor === null &&
+                runCursor === null &&
+                mutationCursor === null;
+            return {
+                AllCompleted: allCompleted,
+                CompletedSampleHashes: completedHashes,
+                HistoricalCompletedSignatures: historicalSignatures,
+                NoteContentHashes: noteContentHashes,
+                FailedSampleAttempts: failedSampleAttempts,
+                NoteScanCursor: noteCursor,
+                RunScanCursor: runCursor,
+                MutationScanCursor: mutationCursor,
+                CompletedNoteWatermark: noteWatermark,
+                CompletedRunWatermark: runWatermark,
+                CompletedMutationWatermark: mutationWatermark,
+                MutationPassStartIso: msRaw?.trim() || null,
+                PriorContentFingerprint: priorFp,
+                LastCycleEndedAtIso: extractCycleEndedAtIso(row),
+            };
+        }
+
         const v3Match = summary.match(
             /\[v3\|u:([a-z0-9]+)\|fp:([0-9a-f]{16})\|all:([01])\|nc:([^|\]]*)\|rc:([^|\]]*)\|capped:([01])\|partial:([01])\|done:([a-z0-9,]*)\|custom:0\]/,
         );
@@ -696,8 +881,17 @@ export function ExtractPriorDreamingProgress(
         return {
             AllCompleted: allCompleted,
             CompletedSampleHashes: completedHashes,
+            HistoricalCompletedSignatures: historicalSignatures,
+            NoteContentHashes: noteContentHashes,
+            FailedSampleAttempts: failedSampleAttempts,
             NoteScanCursor: noteCursor,
             RunScanCursor: runCursor,
+            MutationScanCursor: null,
+            CompletedNoteWatermark: null,
+            CompletedRunWatermark: null,
+            CompletedMutationWatermark: null,
+            PriorContentFingerprint: priorFp,
+            LastCycleEndedAtIso: extractCycleEndedAtIso(row),
         };
     }
 
@@ -708,6 +902,11 @@ export function ExtractPriorDreamingProgress(
     let sawMatchingFpTag = false;
     for (const row of autoRows) {
         const summary = row.AgentSummary ?? '';
+        // Opus R7-M3: NEVER fall through on rows explicitly tagged for another user/scope, and NEVER
+        // treat untagged base-format rows as completed watermarks for the first shared dreaming cycle!
+        if (/\[v[34]\|u:[a-z0-9]+\|/.test(summary)) {
+            continue;
+        }
         const v2Match = summary.match(
             /\[fp:([0-9a-f]{16})\|done:([a-z0-9,]*)\|capped:([01])\|partial:([01])\|custom:0\]/,
         );
@@ -752,29 +951,6 @@ export function ExtractPriorDreamingProgress(
         if (sawMatchingFpTag) {
             break;
         }
-        if (summary.startsWith('Stopped at MaxDreamCycleCostUSD cap')) {
-            return emptyResult(false);
-        }
-        const timestamps: number[] = [];
-        for (const item of [...notes, ...runs]) {
-            if (item.__mj_UpdatedAt == null) {
-                return emptyResult(false);
-            }
-            const ms = new Date(item.__mj_UpdatedAt).getTime();
-            if (!Number.isFinite(ms)) {
-                return emptyResult(false);
-            }
-            timestamps.push(ms);
-        }
-        if (timestamps.length === 0) {
-            return emptyResult(false);
-        }
-        const watermarkRaw = row.StartedAt ?? row.EndedAt;
-        if (!watermarkRaw) {
-            return emptyResult(false);
-        }
-        const watermarkMs = new Date(watermarkRaw).getTime();
-        return emptyResult(Number.isFinite(watermarkMs) && Math.max(...timestamps) <= watermarkMs);
     }
     return emptyResult(false);
 }

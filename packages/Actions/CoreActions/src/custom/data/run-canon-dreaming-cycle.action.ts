@@ -15,9 +15,12 @@
 
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { AIEngine } from '@memberjunction/aiengine';
 import {
     CanonDreamingCycleService,
+    CanonGovernanceError,
+    DreamingCycleExecutionError,
+    EnsureProviderScopedAICatalog,
+    GetProviderScopedAIEngine,
     type RunDreamingCycleResult,
 } from '@memberjunction/ai-agents';
 import { RegisterClass } from '@memberjunction/global';
@@ -97,8 +100,9 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             const aiConfigName = GetGraphActionString(params, 'AIConfigurationName');
             let aiConfigId: string | null = null;
             if (aiConfigName) {
-                await AIEngine.Instance.Config(false, user, provider);
-                const match = AIEngine.Instance.Configurations?.find(
+                await EnsureProviderScopedAICatalog(provider, user);
+                const aiEngine = GetProviderScopedAIEngine(provider, user);
+                const match = aiEngine.Configurations?.find(
                     (c) => (c.Name ?? '').trim().toLowerCase() === aiConfigName.toLowerCase(),
                 );
                 if (!match) {
@@ -161,9 +165,9 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 provider,
             );
 
-            // H8 / R2-M8: Serialize an allowlisted, privacy-safe summary into ResultJSON (omitting
-            // candidate titles, filter critiques, and private note excerpts) while preserving the
-            // full RunDreamingCycleResult strictly in memory on the returned action result object.
+            // H8 / R2-M8 / Opus R4-M12: Serialize an allowlisted, privacy-safe summary into ResultJSON
+            // (including ProposalID + Kept only — omitting candidate titles, critiques, and note excerpts)
+            // while preserving the full RunDreamingCycleResult strictly in memory on the action result.
             const safeResultSummary = {
                 Executed: result.Executed,
                 SkippedCode: result.SkippedCode ?? null,
@@ -181,6 +185,10 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 CapsHit: result.CapsHit,
                 PromptRunIDs: result.PromptRunIDs,
                 PartialFailureCount: result.PartialFailureCount ?? 0,
+                Outcomes: result.Outcomes.map((o) => ({
+                    ProposalID: o.ProposalID,
+                    Kept: o.Kept,
+                })),
             };
 
             SetGraphActionOutput(params, 'Executed', result.Executed);
@@ -192,6 +200,16 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             SetGraphActionOutput(params, 'StoppedAtCostCap', result.StoppedAtCostCap);
             SetGraphActionOutput(params, 'PromptRunIDsJSON', JSON.stringify(result.PromptRunIDs));
             SetGraphActionOutput(params, 'ResultJSON', JSON.stringify(safeResultSummary));
+
+            // Astra R15-M17 / Opus R15-M10: Surface lease/storage infrastructure failures explicitly instead of SKIPPED!
+            if (result.InfrastructureError || result.SkippedCode === 'INFRASTRUCTURE_ERROR') {
+                return {
+                    Success: false,
+                    ResultCode: 'INFRASTRUCTURE_ERROR',
+                    Message: result.SkippedReason ?? 'Canon dreaming cycle failed due to lease or storage infrastructure error.',
+                    DreamingResult: result,
+                };
+            }
 
             if (!result.Executed) {
                 const isDisabled =
@@ -240,6 +258,16 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 DreamingResult: result,
             };
         } catch (err: unknown) {
+            // Opus R4-L2: Report any spend accrued prior to error/cancellation via TotalCostUSD output.
+            const accruedSpend =
+                err instanceof DreamingCycleExecutionError
+                    ? err.SpentCostUSD
+                    : err instanceof CanonGovernanceError && typeof err.AccruedCostUSD === 'number'
+                      ? err.AccruedCostUSD
+                      : 0;
+            if (accruedSpend > 0) {
+                SetGraphActionOutput(params, 'TotalCostUSD', accruedSpend);
+            }
             if (params.AbortSignal?.aborted) {
                 return {
                     Success: false,
