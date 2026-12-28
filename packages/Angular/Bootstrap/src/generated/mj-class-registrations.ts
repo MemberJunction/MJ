@@ -137,8 +137,8 @@ import {
     GraphConceptProvenancePolicy,
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
-    InboxEntityLinkEdgeProvider,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1367,8 +1367,8 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GraphConceptProvenancePolicy,
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
-    InboxEntityLinkEdgeProvider,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1463,11 +1463,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
-    MJAPIScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
@@ -1667,11 +1667,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
-    MJExternalDataSourceTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJExternalDataSourceTypeEntity,
     MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
@@ -1871,11 +1871,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
-    MJScopedPromptConfigEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
@@ -2075,11 +2075,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
-    RealtimeAvatarChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    RealtimeAvatarChannel,
     RealtimeCameraChannel,
     RealtimeCardsChannel,
     RealtimeMediaChannel,
@@ -2279,11 +2279,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     ConnectorAnalyticsComponent,
-    CredentialsAuditResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
     CredentialsListResourceComponent,
@@ -2426,7 +2426,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1126;
+export const CLASS_REGISTRATIONS_COUNT = 1127;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
