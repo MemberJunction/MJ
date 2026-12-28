@@ -4,7 +4,7 @@
  * right-click context menu with nested submenu support (e.g. Snooze presets), using strictly semantic `--mj-*` tokens.
  */
 
-import { ClearEl, CreateEl, InboxDomListenerBag } from './dom-helpers.js';
+import { ClearEl, CreateEl, InboxDomListenerBag, InboxIdsEqual } from './dom-helpers.js';
 
 /** Viewport margin kept around open context menus so edges never clip off-screen. */
 const CONTEXT_MENU_VIEWPORT_MARGIN_PX = 8;
@@ -238,7 +238,7 @@ export class MJInboxContextMenuController {
     focusFirstChild: boolean,
   ): void {
     if (!this.container) return;
-    if (this.openSubmenuId === item.ID && this.submenuEl) {
+    if (InboxIdsEqual(this.openSubmenuId, item.ID) && this.submenuEl) {
       if (focusFirstChild) {
         this.getEnabledMenuItems(this.submenuEl)[0]?.focus();
       }
