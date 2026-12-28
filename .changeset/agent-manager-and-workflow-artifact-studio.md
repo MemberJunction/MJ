@@ -8,6 +8,7 @@
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/core-entities-server": minor
+"@memberjunction/integration-test-suite": minor
 "@memberjunction/ng-ai-test-harness": minor
 "@memberjunction/ng-artifacts": minor
 "@memberjunction/ng-bootstrap": minor

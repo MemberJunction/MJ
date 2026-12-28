@@ -3380,6 +3380,28 @@
           "lastModified": "2026-12-26T17:28:16.317Z",
           "checksum": "90f6ecd9edeea92b9bf55cb0d4ee73497ca024749f9516023734a44a4f6276fa"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T194 - Workflows Studio Basic Pro Preview and Agent Manager Drawer",
+          "Sequence": 225,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "A9801A24-881F-40BF-85E7-1E689EE6A54A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T195 - Workflow Artifact Studio Viewer in Chat",
+          "Sequence": 226,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "476B4778-8A3A-496E-9C68-C720AACA2B95"
+        }
       }
     ]
   },
