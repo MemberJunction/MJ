@@ -74,7 +74,8 @@
       [class.tree-dropdown-panel--below]="!Position?.renderAbove"
       [class]="StyleConfig.DropdownClass || ''"
       [ngStyle]="IsOpen ? getDropdownStyles() : {}"
-      role="tree">
+      role="tree"
+      (keydown)="OnPanelKeyDown($event)">
       <!-- Search Input -->
       @if (EnableSearch) {
         <div class="tree-dropdown-search">
