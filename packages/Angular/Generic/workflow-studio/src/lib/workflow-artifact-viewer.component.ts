@@ -33,6 +33,7 @@ export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginCom
         return this.ViewOnly ? 'view-' + this.artifactVersion.ID : 'edit-' + this.sessionVersion;
     }
     public override get SupportsInlineEdit(): boolean { return true; }
+    public override get hasDisplayContent(): boolean { return this.Draft !== null; }
     protected override onArtifactVersionChanged(_before: MJArtifactVersionEntity | undefined, version: MJArtifactVersionEntity): void {
         if (!UUIDsEqual(this.studio?.Version?.VersionID,version.ID)) this.sessionVersion = version.ID;
         try { this.Draft = ParseWorkflow(version.Content); }

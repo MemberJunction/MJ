@@ -44,7 +44,7 @@
                       [Conversation]="ChatConversation" [ConversationId]="ChatConversation?.ID || null" [IsNewConversation]="!ChatConversation"
                       [ComposerDraft]="ComposerBrief" (ComposerDraftConsumed)="ComposerBrief = null"
                       [PendingAttachments]="ChatAttachments" [PendingMessage]="ChatPendingMessage"
-                      [SuppressNewConversationEmptyState]="true" [AllowMentions]="false" [AllowRealtime]="false"
+                      [SuppressNewConversationEmptyState]="false" [AllowMentions]="false" [AllowRealtime]="false"
                       [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
                       [ShowAgentPicker]="false" [ShowAgentModePicker]="false" [appContext]="ChatContext"
                       [LinkedEntityId]="ArtifactEntityID" [LinkedRecordId]="Context!.ArtifactID"

@@ -158,7 +158,8 @@ async function simulate(
     if (link) catalog.Agent(link.RecordID, 'Preview');
     for (const key of Object.keys(draft.FixtureRefsByStepID)) {
         if (options.TestStepID && !UUIDsEqual(options.TestStepID, key)) continue;
-        if (!options.Fixtures?.[key]) throw new Error('Supply the pinned sample for step ' + key + ' to preview.');
+        const stepLabel = draft.StepsByID[key]?.Name?.trim() || key;
+        if (!options.Fixtures?.[key]) throw new Error(`Supply the pinned sample for step "${stepLabel}" to preview.`);
     }
     const children = await loadChildren(store, catalog, Spec);
     const ai = new PreviewAI(store);

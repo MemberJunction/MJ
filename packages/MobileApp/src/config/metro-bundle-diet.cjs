@@ -604,6 +604,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/AI\/CorePlus\/dist\/workflow-budget\.js$/,
       /\/packages\/AI\/CorePlus\/dist\/egress-governance\//,
       /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
+      /\/packages\/AI\/CorePlus\/dist\/workflow-draft\//,
     ],
     rationale:
       'Server-side AI agent governance, policy, workflow, and task-graph modules are executed solely in MJAPI.',

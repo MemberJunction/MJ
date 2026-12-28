@@ -11,8 +11,49 @@ export interface WorkflowConditionOptions {
 
 type Rule = { field: string; operator: string; literal: string };
 const operators = ['===', '!==', '>=', '<=', '>', '<'];
-const fieldPattern = /^payload(?:\.[A-Za-z_$][\w$]*)+$/;
-const comparison = /(payload(?:\.[A-Za-z_$][\w$]*)+)\s*(===|!==|>=|<=|>|<)\s*("(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?)/y;
+const fieldSegment = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const numberPattern = /^-?\d+(?:\.\d+)?/;
+
+function isValidFieldPath(value: string): boolean {
+    if (!value.startsWith('payload.')) return false;
+    const segments = value.slice('payload.'.length).split('.');
+    return segments.length > 0 && segments.every((segment) => fieldSegment.test(segment));
+}
+
+function readFieldToken(source: string): { field: string; rest: string } | null {
+    if (!source.startsWith('payload.')) return null;
+    let i = 'payload.'.length;
+    while (i < source.length && /[A-Za-z0-9_$.]/.test(source.charAt(i))) i++;
+    const field = source.slice(0, i);
+    if (!isValidFieldPath(field)) return null;
+    return { field, rest: source.slice(i).trimStart() };
+}
+
+function readLiteralToken(source: string): { literal: string; rest: string } | null {
+    if (source.startsWith('"')) {
+        let i = 1;
+        while (i < source.length) {
+            if (source[i] === '\\') { i += 2; continue; }
+            if (source[i] === '"') {
+                const literal = source.slice(0, i + 1);
+                try { JSON.parse(literal); } catch { return null; }
+                return { literal, rest: source.slice(i + 1).trimStart() };
+            }
+            i++;
+        }
+        return null;
+    }
+    for (const kw of ['true', 'false', 'null']) {
+        if (source.startsWith(kw) && (source.length === kw.length || /[\s&|]/.test(source.charAt(kw.length)))) {
+            return { literal: kw, rest: source.slice(kw.length).trimStart() };
+        }
+    }
+    const num = numberPattern.exec(source);
+    if (num) {
+        return { literal: num[0], rest: source.slice(num[0].length).trimStart() };
+    }
+    return null;
+}
 
 /** Parse only the dialect we emit. Never evaluate expressions or approximate mixed boolean precedence. */
 function parse(source: string): { rules: Rule[]; join: string } | null {
@@ -20,18 +61,20 @@ function parse(source: string): { rules: Rule[]; join: string } | null {
     let join = '';
     let rest = source.trim();
     while (rest) {
-        comparison.lastIndex = 0;
-        const match = comparison.exec(rest);
-        if (!match) return null;
-        const [, field = '', operator = '', literal = ''] = match;
-        try { JSON.parse(literal); } catch { return null; }
-        rules.push({ field, operator, literal });
-        rest = rest.slice(match[0].length).trim();
+        const fieldTok = readFieldToken(rest);
+        if (!fieldTok) return null;
+        const operator = operators.find((op) => fieldTok.rest.startsWith(op));
+        if (!operator) return null;
+        const afterOp = fieldTok.rest.slice(operator.length).trimStart();
+        const litTok = readLiteralToken(afterOp);
+        if (!litTok) return null;
+        rules.push({ field: fieldTok.field, operator, literal: litTok.literal });
+        rest = litTok.rest;
         if (!rest) break;
         const separator = rest.slice(0, 2);
         if (!['&&', '||'].includes(separator) || (join && join !== separator)) return null;
         join = separator;
-        rest = rest.slice(2).trim();
+        rest = rest.slice(2).trimStart();
         if (!rest) return null;
     }
     return { rules, join: join === '||' ? 'OR' : 'AND' };
@@ -81,7 +124,7 @@ export class MJWorkflowConditionBuilderController {
         for (const rule of model.rules) {
             const field = Input(rule.field, v => {
                 const path = v.startsWith('payload.') ? v : 'payload.' + v;
-                if (!fieldPattern.test(path)) {
+                if (!isValidFieldPath(path)) {
                     field.setCustomValidity('Enter a payload field such as payload.score.');
                     field.reportValidity();
                     return;

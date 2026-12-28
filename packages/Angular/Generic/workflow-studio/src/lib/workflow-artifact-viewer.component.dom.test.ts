@@ -18,6 +18,7 @@ it('renders saved ICF workflow content and respects read-only and historical ver
     fixture.detectChanges();
     const viewer = fixture.componentInstance;
     expect(viewer.SupportsInlineEdit).toBe(true);
+    expect(viewer.hasDisplayContent).toBe(true);
     expect(fixture.nativeElement.querySelector('mj-workflow-studio')).toBeTruthy();
     const save = vi.fn();
     viewer.ContentCommitted.subscribe(save);
@@ -31,6 +32,7 @@ it('renders saved ICF workflow content and respects read-only and historical ver
     expect(save).toHaveBeenCalledTimes(1);
     fixture.componentRef.setInput('artifactVersion',{Content:'{}',ID:'v2'});
     fixture.detectChanges();
+    expect(viewer.hasDisplayContent).toBe(false);
     expect(fixture.nativeElement.querySelector('[role=alert]').textContent).toContain('valid workflow');
 });
 

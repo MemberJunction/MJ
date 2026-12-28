@@ -1,0 +1,102 @@
+import { UUIDsEqual } from '@memberjunction/global';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { ActionOutputTrustLevel } from '@memberjunction/actions-base';
+import type {
+    ArtifactToolArgs,
+    ArtifactToolResult,
+    GovernedRunArtifactSummary,
+    InputArtifact,
+} from '@memberjunction/ai-core-plus';
+import { GovernedArtifactService } from '../GovernedArtifactService';
+import { WorkflowToolLibrary } from './WorkflowToolLibrary';
+
+export interface WorkflowDraftRegistrationHost {
+    WorkspaceEnabled: boolean;
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
+    AgentName?: string;
+    AgentRunId?: string;
+    InheritedTrust: { trustLevel?: ActionOutputTrustLevel; sourceName?: string };
+    FindExistingAlphaId: (artifactId: string) => string | undefined;
+    RegisterArtifact: (artifact: InputArtifact) => string;
+    GetAvailableToolNames: (alphaId: string) => string[] | undefined;
+    RecordTouchedSummary: (summary: GovernedRunArtifactSummary) => void;
+}
+
+/**
+ * Opens or creates a Workflow Artifact draft via `WorkflowToolLibrary.OpenDraft`
+ * and registers it in the active `ArtifactToolManager` workspace.
+ */
+export async function ExecuteOpenWorkflowDraftTool(
+    input: ArtifactToolArgs | undefined,
+    host: WorkflowDraftRegistrationHost,
+): Promise<{ Result: ArtifactToolResult; Trust?: WorkflowDraftRegistrationHost['InheritedTrust'] }> {
+    try {
+        if (!host.WorkspaceEnabled) {
+            throw new Error('The artifact workspace is disabled.');
+        }
+        const args = input ?? {};
+        const result = await WorkflowToolLibrary.OpenDraft(args, {
+            contextUser: host.ContextUser,
+            provider: host.Provider,
+            agentName: host.AgentName,
+        });
+        const { ArtifactID, ArtifactVersionID, Draft, VersionNumber } = result;
+        const name = Draft.Agent.Name;
+        const inherited = host.InheritedTrust;
+        // fls-guard: OpenDraft checks the caller's access and returns only their authorized version.
+        const content = JSON.stringify(Draft);
+        const alphaId =
+            host.FindExistingAlphaId(ArtifactID) ??
+            host.RegisterArtifact({
+                name,
+                artifactId: ArtifactID,
+                versionId: ArtifactVersionID,
+                versionNumber: VersionNumber,
+                typeName: 'Workflow',
+                toolLibraryClass: 'WorkflowToolLibrary',
+                mimeType: 'application/json',
+                content,
+                ...inherited,
+            });
+        const summary: GovernedRunArtifactSummary = {
+            ArtifactID,
+            ArtifactVersionID,
+            VersionNumber: VersionNumber ?? 1,
+            Name: name,
+            ArtifactTypeName: 'Workflow',
+            DriverClass: 'WorkflowArtifactViewerPlugin',
+            Operation: args.AgentID ? 'mutated' : 'created',
+        };
+        host.RecordTouchedSummary(summary);
+        GovernedArtifactService.Instance.RecordTouchedArtifact(host.AgentRunId, summary);
+        return {
+            Trust: inherited,
+            Result: {
+                success: true,
+                data: {
+                    alphaId,
+                    artifactId: ArtifactID,
+                    versionId: ArtifactVersionID,
+                    title: name,
+                    artifactTypeName: 'Workflow',
+                    persisted: true,
+                    Revision: Draft.Revision,
+                    availableTools: host.GetAvailableToolNames(alphaId),
+                },
+            },
+        };
+    } catch (error) {
+        return {
+            Result: {
+                success: false,
+                data: null,
+                errorMessage: error instanceof Error ? error.message : 'Unable to open workflow draft.',
+            },
+        };
+    }
+}
+
+export function MatchesArtifactId(candidate: string | undefined, target: string): boolean {
+    return Boolean(candidate && UUIDsEqual(candidate, target));
+}
