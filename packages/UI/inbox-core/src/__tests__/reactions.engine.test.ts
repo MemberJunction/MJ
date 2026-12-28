@@ -171,6 +171,12 @@ describe('Inbox Reactions L0 Engine', () => {
 
       const rejectedAngry = ValidateReactionAgainstCapabilities(outlookCaps, '😡', 'add');
       expect(rejectedAngry.Valid).toBe(false);
+
+      // M1: Removing a legacy/external reaction outside AllowedEmojis is still permitted when SupportsRemove is true.
+      expect(ValidateReactionAgainstCapabilities(outlookCaps, '🔥', 'remove')).toEqual({
+        Valid: true,
+        CanonicalEmoji: '🔥',
+      });
     });
 
     it('allows any non-empty emoji on unrestricted providers', () => {

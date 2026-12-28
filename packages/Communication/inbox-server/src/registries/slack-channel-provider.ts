@@ -21,6 +21,7 @@ import {
   type InboxMessageReactionInput,
   type InboxToggleReactionResult,
 } from './base-channel-provider.js';
+import { ParseSlackThreadProviderId } from './local-json-multisource-helpers.js';
 
 /** Base URL for Slack Web API RPC endpoints (`reactions.add`, `reactions.remove`, etc.). */
 export const SLACK_WEB_API_BASE_URL = 'https://slack.com/api';
@@ -183,25 +184,39 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     _ctx: InboxChannelProviderContext,
     _forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
-    return {
-      SyncedThreads: 0,
-      SyncedMessages: 0,
-      NewMessageIDs: [],
-    };
+    throw new InboxChannelError(
+      'SlackInboxProvider.SyncAccount is not yet implemented for live Slack workspaces.',
+      'Healthy',
+      'Definite',
+    );
   }
 
   public async DispatchMessage(
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
+    if (input.Attachments && input.Attachments.length > 0) {
+      throw new InboxChannelError(
+        'SlackInboxProvider.DispatchMessage does not yet support outbound file attachments.',
+        'Healthy',
+        'Definite',
+      );
+    }
     const token = await this.resolveSlackAccessToken(ctx);
+    const parsedThread = input.ThreadProviderID ? ParseSlackThreadProviderId(input.ThreadProviderID) : null;
     const target = parseSlackReactionTarget({
       ThreadProviderID: input.ThreadProviderID ?? '',
       ProviderMessageID: input.ReplyToProviderMessageID ?? '',
       Emoji: '',
     });
     const channelId =
-      input.ComposeTarget?.Source === 'Slack' ? input.ComposeTarget.ChannelID.trim() : target.Channel;
+      input.ComposeTarget?.Source === 'Slack'
+        ? input.ComposeTarget.ChannelID.trim()
+        : parsedThread?.ChannelID || target.Channel;
+    const threadTs =
+      input.ComposeTarget?.Source === 'Slack'
+        ? input.ComposeTarget.ThreadTs ?? null
+        : parsedThread?.ThreadTs ?? null;
     if (!channelId) {
       throw new InboxChannelError('Slack dispatch requires a target Slack channel ID.', 'Healthy', 'Definite');
     }
@@ -214,9 +229,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       body: JSON.stringify({
         channel: channelId,
         text: input.BodyPlainText,
-        ...(input.ComposeTarget?.Source === 'Slack' && input.ComposeTarget.ThreadTs
-          ? { thread_ts: input.ComposeTarget.ThreadTs }
-          : {}),
+        ...(threadTs ? { thread_ts: threadTs } : {}),
       }),
     });
     const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };

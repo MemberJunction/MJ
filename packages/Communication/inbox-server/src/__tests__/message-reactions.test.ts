@@ -11,6 +11,7 @@ import type {
   MJInboxChannelTypeEntity,
 } from '@memberjunction/core-entities';
 import {
+  ApplyMessageReactionToggle,
   BaseInboxChannelProvider,
   GmailOAuthInboxProvider,
   InboxService,
@@ -21,6 +22,7 @@ import {
   OutlookGraphInboxProvider,
   ParseOutlookGraphReactions,
   ParseSlackReactions,
+  ProjectReactionsForViewer,
   SharedMailboxInboxProvider,
   SlackInboxProvider,
   TeamsDelegatedChatInboxProvider,
@@ -806,6 +808,106 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       });
       expect(outlookChannelMap.Default.AllowedEmojis).toEqual([...OUTLOOK_EMAIL_ALLOWED_EMOJIS]);
       expect(outlookChannelMap.ByChannel['Calendar' as InboxChannelType]?.Supported).toBe(false);
+    });
+
+    it('Round 1 adversarial regressions (H1 400 fallback, H2 Org Shared viewer projection, M2 serialization, M4 mismatched identity removal, M5 Slack guards)', async () => {
+      // H1: Graph HTTP 400 on v1.0 falls back to beta and handles unsupported cleanly without raw OData error
+      const outlook = new OutlookGraphInboxProvider();
+      const outlookCtx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
+      const origFetch = globalThis.fetch;
+      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+        AccessToken: 'fake-token',
+        ConnectedAccountID: 'uca-icf-1',
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      try {
+        const urls: string[] = [];
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+          urls.push(String(input));
+          return new Response('{"error":{"code":"BadRequest","message":"Unknown action"}}', { status: 400 });
+        }) as typeof fetch;
+        const res400 = await outlook.AddMessageReaction(outlookCtx, {
+          ThreadProviderID: 'conv-1',
+          ProviderMessageID: 'AAMk-400',
+          Emoji: '👍',
+          ChannelType: 'Email',
+        });
+        expect(res400.Success).toBe(false);
+        expect(res400.ErrorMessage).toContain('HTTP 400');
+        expect(res400.ErrorMessage).not.toContain('Unknown action');
+        expect(urls).toHaveLength(2);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      // H2: Org Shared mailbox projects ReactedByMe strictly per viewer (Marco does not see Claire's reaction as his own)
+      const sharedReactions = [
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 1,
+          Users: [{ ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' }],
+          ReactedByMe: true,
+        },
+      ];
+      const forMarco = ProjectReactionsForViewer(
+        sharedReactions,
+        { UserID: USER_MARCO_ID, Email: 'marco@cheese-federation.org', Name: 'Marco Bellini' },
+        { IsOrgShared: true },
+      );
+      expect(forMarco[0]!.ReactedByMe).toBe(false);
+      const forClaire = ProjectReactionsForViewer(
+        sharedReactions,
+        { UserID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+        { IsOrgShared: true },
+      );
+      expect(forClaire[0]!.ReactedByMe).toBe(true);
+
+      // M4: Removing own reaction succeeds even when Entra display name differs from MJ name (via IsSelf/Email)
+      const syncedPersonal = [
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 1,
+          Users: [{ ID: 'entra-guid-claire', Email: 'claire@cheese-federation.org', Name: 'Dubois, Claire', IsSelf: true }],
+          ReactedByMe: true,
+        },
+      ];
+      const afterRemove = ApplyMessageReactionToggle(
+        syncedPersonal,
+        '👍',
+        'remove',
+        { UserID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+        { IsOrgShared: false },
+      );
+      expect(afterRemove).toEqual([]);
+
+      // M2: Overlapping concurrent toggles on the same message serialize cleanly without dropping either reaction
+      const { provider, service } = buildServiceAndTables();
+      const claire = makeUser(USER_CLAIRE_ID, 'Claire Dubois', 'claire@cheese-federation.org');
+      const [r1, r2] = await Promise.all([
+        service.ToggleMessageReaction(provider, claire, { MessageID: MSG_COLLAB_ID, ReactionType: '🧀', Action: 'add' }),
+        service.ToggleMessageReaction(provider, claire, { MessageID: MSG_COLLAB_ID, ReactionType: '🚀', Action: 'add' }),
+      ]);
+      expect(r1.Success).toBe(true);
+      expect(r2.Success).toBe(true);
+      expect(r2.Reactions.map((r) => r.Emoji).sort()).toEqual(['🚀', '🧀'].sort());
+
+      // M5: SlackInboxProvider.SyncAccount fails loudly and DispatchMessage preserves thread_ts & rejects attachments
+      const slack = new SlackInboxProvider();
+      const slackCtx = makeChannelContext({ DriverClass: 'Slack', AccountID: ACCT_OUTLOOK_ID });
+      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/not yet implemented/i);
+      await expect(
+        slack.DispatchMessage(slackCtx, {
+          ThreadProviderID: 'slack-C01CHEESE::1700000123.000100',
+          MessageKind: 'Reply',
+          Recipients: [],
+          Subject: '',
+          BodyPlainText: 'With file',
+          Attachments: [{ ID: 'a1', FileName: 'notes.txt', ContentType: 'text/plain', SizeBytes: 4, ContentBase64: 'dGVzdA==' }],
+        }),
+      ).rejects.toThrow(/attachments/i);
     });
   });
 });

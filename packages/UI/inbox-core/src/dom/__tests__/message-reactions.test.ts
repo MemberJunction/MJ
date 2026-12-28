@@ -364,4 +364,74 @@ describe('Provider-capability-driven Message Reactions DOM behavior', () => {
       host.remove();
     }
   });
+
+  it('M1 & M2: allows removing own legacy reaction outside AllowedEmojis, disables joining disallowed pills, and serializes per-message toggles', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    let resolveFirst!: (res: InboxToggleReactionResult) => void;
+    const onToggle = vi.fn(
+      (_req: InboxToggleReactionRequest) =>
+        new Promise<InboxToggleReactionResult>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const thread = makeThread({
+      ID: 'thr-teams-m1',
+      DriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      Shape: 'Conversation',
+      ReactionCapabilities: {
+        Supported: true,
+        AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+        SupportsRemove: true,
+      },
+      Reactions: [
+        // Legacy own 🎉 reaction (outside Teams 6-emoji AllowedEmojis) must still be removable!
+        { Emoji: '🎉', ReactionType: 'celebrate', Count: 1, Users: [{ Name: 'Claire Dubois' }], ReactedByMe: true },
+        // Colleague's 🔥 reaction (outside Teams AllowedEmojis, not reacted by me) must be disabled for joining!
+        { Emoji: '🔥', ReactionType: '🔥', Count: 1, Users: [{ Name: 'Marco Bellini' }], ReactedByMe: false },
+      ],
+    });
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: thread,
+      OnToggleMessageReaction: onToggle,
+    });
+    ctrl.Mount(host);
+
+    try {
+      const celebratePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-thr-teams-m1-celebrate"]');
+      expect(celebratePill).not.toBeNull();
+      expect(celebratePill?.disabled).toBe(false);
+
+      const firePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-thr-teams-m1-🔥"]');
+      expect(firePill).not.toBeNull();
+      expect(firePill?.disabled).toBe(true);
+
+      // Click remove on legacy 🎉, then immediately click 👍 while first request is still in flight -> M2 blocks overlapping click!
+      celebratePill!.click();
+      const likeBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-quick-react-msg-thr-teams-m1-like"]');
+      likeBtn!.click();
+      expect(onToggle).toHaveBeenCalledTimes(1);
+      expect(onToggle).toHaveBeenCalledWith({
+        MessageID: 'msg-thr-teams-m1',
+        ReactionType: 'celebrate',
+        Action: 'remove',
+      });
+
+      resolveFirst({
+        Success: true,
+        MessageID: 'msg-thr-teams-m1',
+        Reactions: [{ Emoji: '🔥', ReactionType: '🔥', Count: 1, Users: [{ Name: 'Marco Bellini' }], ReactedByMe: false }],
+      });
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-testid="inbox-reaction-pill-msg-thr-teams-m1-celebrate"]')).toBeNull();
+      });
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

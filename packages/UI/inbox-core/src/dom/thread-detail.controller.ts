@@ -2721,8 +2721,8 @@ export class MJInboxThreadDetailController {
       return;
     }
     const msgKey = message.ID.toLowerCase();
-    const pendingKey = `${msgKey}::${reactionType.toLowerCase()}`;
-    if (this.pendingReactionKeys.has(pendingKey)) return;
+    // Serialize per message (not per emoji) so rapid consecutive clicks cannot corrupt rollback snapshots (M2).
+    if (this.pendingReactionKeys.has(msgKey)) return;
 
     const prev = this.getEffectiveReactions(message);
     const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
@@ -2731,11 +2731,11 @@ export class MJInboxThreadDetailController {
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
     this.reactionErrorByMsgId.delete(msgKey);
     this.openMoreReactionsMsgId = null;
-    this.pendingReactionKeys.add(pendingKey);
+    this.pendingReactionKeys.add(msgKey);
     this.Render();
 
     if (!this.options.OnToggleMessageReaction) {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       return;
     }
 
@@ -2765,7 +2765,7 @@ export class MJInboxThreadDetailController {
         this.options.OnNotifyError?.(errMessage);
       }
     } finally {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       if (!this.isDestroyed && this.container) {
         this.Render();
       }

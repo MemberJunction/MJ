@@ -218,12 +218,20 @@ export function BuildMessageReactionsBar(options: MessageReactionsBarOptions): H
       const names = r.Users.map((u) => u.Name).filter(Boolean);
       const tooltipBase = names.length > 0 ? names.join(', ') : GetReactionEmojiLabel(r.Emoji);
       const blockedRemove = Boolean(r.ReactedByMe) && !canRemove;
-      pill.title = blockedRemove ? `${tooltipBase} (cannot remove on this provider)` : tooltipBase;
+      const blockedJoin =
+        !r.ReactedByMe &&
+        Array.isArray(caps.AllowedEmojis) &&
+        !caps.AllowedEmojis.some((allowed) => ReactionEmojisEqual(allowed, r.Emoji));
+      pill.title = blockedRemove
+        ? `${tooltipBase} (cannot remove on this provider)`
+        : blockedJoin
+          ? `${tooltipBase} (not available to add on this provider)`
+          : tooltipBase;
       pill.append(
         CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
         CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
       );
-      if (canReact && !blockedRemove) {
+      if (canReact && !blockedRemove && !blockedJoin) {
         options.Listeners.Add(pill, 'click', (evt) => {
           evt.stopPropagation();
           options.OnToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');

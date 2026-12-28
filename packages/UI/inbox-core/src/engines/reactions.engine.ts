@@ -353,7 +353,9 @@ export function ValidateReactionAgainstCapabilities(
   }
 
   const canonical = NormalizeReactionEmoji(trimmed);
-  if (Array.isArray(caps.AllowedEmojis)) {
+  // Enforce AllowedEmojis strictly on 'add' so users can always remove legacy or external
+  // reactions that already exist on a message without getting permanently stuck (M1).
+  if (action === 'add' && Array.isArray(caps.AllowedEmojis)) {
     const matched = caps.AllowedEmojis.find((allowed) => ReactionEmojisEqual(allowed, canonical));
     if (!matched) {
       return {
@@ -362,6 +364,10 @@ export function ValidateReactionAgainstCapabilities(
       };
     }
     return { Valid: true, CanonicalEmoji: matched };
+  }
+  if (action === 'remove' && Array.isArray(caps.AllowedEmojis)) {
+    const matched = caps.AllowedEmojis.find((allowed) => ReactionEmojisEqual(allowed, canonical));
+    return { Valid: true, CanonicalEmoji: matched ?? canonical };
   }
 
   return { Valid: true, CanonicalEmoji: canonical };

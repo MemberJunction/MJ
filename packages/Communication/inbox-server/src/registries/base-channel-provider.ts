@@ -524,7 +524,10 @@ export interface InboxSourceCorrelationResult {
 /** Single reactor descriptor inside a persisted message reaction bucket. */
 export interface InboxMessageReactionUser {
   ID?: string;
+  Email?: string;
   Name: string;
+  /** Stable self-identity flag set during personal-mailbox sync so identity mismatches still allow removal. */
+  IsSelf?: boolean;
 }
 
 /** Canonical message emoji reaction aggregate persisted in `MJ: Inbox Messages.MetadataJSON`. */
@@ -2394,7 +2397,7 @@ interface ExtractedSourceItemMetadata {
  */
 export function ParseOutlookGraphReactions(
   sourceItem: unknown,
-  selfContext: { Email?: string | null; DisplayName?: string | null } = {},
+  selfContext: { Email?: string | null; DisplayName?: string | null; IsOrgShared?: boolean } = {},
 ): InboxMessageReaction[] {
   if (!sourceItem || typeof sourceItem !== 'object') {
     return [];
@@ -2403,6 +2406,7 @@ export function ParseOutlookGraphReactions(
     reactions?: unknown;
     singleValueExtendedProperties?: unknown;
   };
+  const isOrgShared = Boolean(selfContext.IsOrgShared);
   const selfEmailLower = (selfContext.Email ?? '').trim().toLowerCase();
   const selfNameLower = (selfContext.DisplayName ?? '').trim().toLowerCase();
   const selfDisplay = (selfContext.DisplayName ?? selfContext.Email ?? 'You').trim() || 'You';
@@ -2429,12 +2433,18 @@ export function ParseOutlookGraphReactions(
     const displayName = (reactor.Name ?? reactor.Email ?? 'Someone').trim() || 'Someone';
     const uid = (reactor.ID ?? '').trim();
     const isMe =
-      forceIsMe ||
-      (selfEmailLower.length > 0 && emailLower === selfEmailLower) ||
-      (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+      !isOrgShared &&
+      (forceIsMe ||
+        (selfEmailLower.length > 0 && emailLower === selfEmailLower) ||
+        (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower));
     const key = (isMe && selfEmailLower ? selfEmailLower : uid || emailLower || displayName).toLowerCase();
     if (!bucket.Users.has(key)) {
-      bucket.Users.set(key, { ...(uid ? { ID: uid } : {}), Name: displayName });
+      bucket.Users.set(key, {
+        ...(uid ? { ID: uid } : {}),
+        ...(reactor.Email?.trim() ? { Email: reactor.Email.trim() } : {}),
+        Name: displayName,
+        ...(isMe ? { IsSelf: true } : {}),
+      });
     }
     if (isMe) {
       bucket.ReactedByMe = true;
@@ -2489,29 +2499,50 @@ export function ParseOutlookGraphReactions(
       if (!propId || !propVal) continue;
 
       if (propId.includes('ownerreactiontype')) {
-        addReaction(propVal, { Name: selfDisplay, Email: selfContext.Email ?? undefined }, true);
-      } else if (propId.includes('reactionssummary') && propVal.startsWith('{')) {
-        try {
-          const parsed = JSON.parse(propVal) as {
-            ReactionsSummary?: Array<{
-              ReactionType?: unknown;
-              Reactors?: Array<{ Name?: unknown; Email?: unknown }>;
-            }>;
-          };
-          if (Array.isArray(parsed.ReactionsSummary)) {
-            for (const summaryItem of parsed.ReactionsSummary) {
-              const rType = typeof summaryItem?.ReactionType === 'string' ? summaryItem.ReactionType : '';
-              if (!rType.trim() || !Array.isArray(summaryItem.Reactors)) continue;
-              for (const reactor of summaryItem.Reactors) {
-                addReaction(rType, {
-                  Name: typeof reactor?.Name === 'string' ? reactor.Name : undefined,
-                  Email: typeof reactor?.Email === 'string' ? reactor.Email : undefined,
-                });
+        // On Org Shared mailboxes, attribute the mailbox owner reaction to the shared mailbox address rather than the syncing user (H2).
+        addReaction(
+          propVal,
+          {
+            Name: isOrgShared ? (selfContext.Email?.trim() || selfDisplay) : selfDisplay,
+            Email: selfContext.Email ?? undefined,
+          },
+          !isOrgShared,
+        );
+      } else if (propId.includes('reactionssummary')) {
+        let jsonText: string | null = propVal.startsWith('{') ? propVal : null;
+        if (!jsonText && propId.startsWith('binary')) {
+          try {
+            const decoded = Buffer.from(propVal, 'base64').toString('utf8').trim();
+            if (decoded.startsWith('{')) {
+              jsonText = decoded;
+            }
+          } catch {
+            jsonText = null;
+          }
+        }
+        if (jsonText) {
+          try {
+            const parsed = JSON.parse(jsonText) as {
+              ReactionsSummary?: Array<{
+                ReactionType?: unknown;
+                Reactors?: Array<{ Name?: unknown; Email?: unknown }>;
+              }>;
+            };
+            if (Array.isArray(parsed.ReactionsSummary)) {
+              for (const summaryItem of parsed.ReactionsSummary) {
+                const rType = typeof summaryItem?.ReactionType === 'string' ? summaryItem.ReactionType : '';
+                if (!rType.trim() || !Array.isArray(summaryItem.Reactors)) continue;
+                for (const reactor of summaryItem.Reactors) {
+                  addReaction(rType, {
+                    Name: typeof reactor?.Name === 'string' ? reactor.Name : undefined,
+                    Email: typeof reactor?.Email === 'string' ? reactor.Email : undefined,
+                  });
+                }
               }
             }
+          } catch {
+            // Ignore non-JSON or opaque Exchange extended property blobs safely.
           }
-        } catch {
-          // Ignore non-JSON or opaque Exchange extended property blobs safely.
         }
       }
     }
@@ -2529,6 +2560,8 @@ export function ParseOutlookGraphReactions(
 interface PagedFetchResult {
   Messages: GetMessageMessage[];
   SourceMetadataByMessageId: Map<string, ExtractedSourceItemMetadata>;
+  /** True when reaction fields were requested via `$expand` or returned directly by Graph so removals clear stale state (M3). */
+  ReactionsSynced?: boolean;
 }
 
 /**
@@ -2546,6 +2579,7 @@ async function fetchAllMessagesPaged(
   excludeFolders?: ReadonlyArray<string>,
   includeFolders?: ReadonlyArray<string>,
   selfDisplayName?: string | null,
+  isOrgShared: boolean = false,
 ): Promise<PagedFetchResult> {
   const seen = new Set<string>();
   const collected: GetMessageMessage[] = [];
@@ -2606,6 +2640,7 @@ async function fetchAllMessagesPaged(
       const reactions = ParseOutlookGraphReactions(sourceArr[i], {
         Email: mailbox,
         DisplayName: selfDisplayName,
+        IsOrgShared: isOrgShared,
       });
       if (
         declaredBody.ContentType !== 'unknown' ||
@@ -3004,6 +3039,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
       attachmentsByMessageId,
+      Boolean(fetched.ReactionsSynced),
     );
   }
 
@@ -3141,9 +3177,10 @@ async function fetchOutlookMessagesWithReactionExpandFallback(
   excludeFolders: ReadonlyArray<string>,
   includeFolders?: ReadonlyArray<string>,
   selfDisplayName?: string | null,
+  isOrgShared: boolean = false,
 ): Promise<PagedFetchResult> {
   try {
-    return await fetchAllMessagesPaged(
+    const res = await fetchAllMessagesPaged(
       driver,
       credentials,
       mailbox,
@@ -3153,12 +3190,14 @@ async function fetchOutlookMessagesWithReactionExpandFallback(
       excludeFolders,
       includeFolders,
       selfDisplayName,
+      isOrgShared,
     );
+    return { ...res, ReactionsSynced: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // Retry cleanly without `$expand` if the tenant or mock provider does not support extended property expansion.
     if (/expand|extendedpropert|bad\s*request|\b400\b|\b501\b/i.test(msg)) {
-      return fetchAllMessagesPaged(
+      const res = await fetchAllMessagesPaged(
         driver,
         credentials,
         mailbox,
@@ -3168,7 +3207,9 @@ async function fetchOutlookMessagesWithReactionExpandFallback(
         excludeFolders,
         includeFolders,
         selfDisplayName,
+        isOrgShared,
       );
+      return { ...res, ReactionsSynced: false };
     }
     throw err;
   }
@@ -3233,7 +3274,8 @@ async function graphToggleOutlookEmailReaction(
     if (res.ok) {
       return { Success: true, PropagatedToSource: true };
     }
-    if (res.status === 404 || res.status === 405 || res.status === 501) {
+    // Graph returns 400 (unknown OData action), 404, 405, or 501 when mail reactions are unsupported on v1.0.
+    if (res.status === 400 || res.status === 404 || res.status === 405 || res.status === 501) {
       const betaUrl = v1Url.startsWith(GRAPH_V1_BASE_URL)
         ? `${GRAPH_BETA_BASE_URL}${v1Url.slice(GRAPH_V1_BASE_URL.length)}`
         : null;
@@ -4333,13 +4375,18 @@ export function ParseTeamsGraphReactions(
       r.user?.application?.displayName?.trim() ||
       'Someone';
     const userKey = (uid || displayName).toLowerCase();
-    if (!bucket.Users.has(userKey)) {
-      bucket.Users.set(userKey, { ...(uid ? { ID: uid } : {}), Name: displayName });
-    }
     const isMe =
       (selfIdLower.length > 0 && uid.toLowerCase() === selfIdLower) ||
       (selfEmailLower.length > 0 && (member?.Address ?? '').toLowerCase() === selfEmailLower) ||
       (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+    if (!bucket.Users.has(userKey)) {
+      bucket.Users.set(userKey, {
+        ...(uid ? { ID: uid } : {}),
+        ...(member?.Address?.trim() ? { Email: member.Address.trim() } : {}),
+        Name: displayName,
+        ...(isMe ? { IsSelf: true } : {}),
+      });
+    }
     if (isMe) {
       bucket.ReactedByMe = true;
     }
@@ -5786,9 +5833,16 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
       undefined,
-      ctx.Principal.ContextUser.Name,
+      ctx.Account.DisplayLabel || mailbox,
+      true,
     );
-    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
+    return persistFetchedMessages(
+      ctx,
+      fetched.Messages,
+      fetched.SourceMetadataByMessageId,
+      undefined,
+      Boolean(fetched.ReactionsSynced),
+    );
   }
 
   public async DispatchMessage(
@@ -7496,6 +7550,7 @@ async function persistFetchedMessages(
   messages: ReadonlyArray<GetMessageMessage>,
   sourceMetadataByMessageId?: Map<string, ExtractedSourceItemMetadata>,
   attachmentsByMessageId?: Map<string, PersistedInboxAttachmentMetadata[]>,
+  reactionsSynced: boolean = false,
 ): Promise<InboxChannelSyncResult> {
   const internalDomains = ctx.InternalDomains ?? [];
 
@@ -7545,8 +7600,8 @@ async function persistFetchedMessages(
       ...(sourceMeta?.SourceTags && sourceMeta.SourceTags.length > 0
         ? { SourceTags: sourceMeta.SourceTags }
         : {}),
-      ...(sourceMeta?.Reactions && sourceMeta.Reactions.length > 0
-        ? { ExtraMetadata: { reactions: sourceMeta.Reactions } }
+      ...(reactionsSynced || (sourceMeta?.Reactions && sourceMeta.Reactions.length > 0)
+        ? { ExtraMetadata: { reactions: sourceMeta?.Reactions ?? [] } }
         : {}),
       CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : null,
     });
