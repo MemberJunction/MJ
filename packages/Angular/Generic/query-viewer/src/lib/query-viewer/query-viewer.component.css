@@ -29,6 +29,7 @@
     display: flex;
     justify-content: flex-end;
     align-items: center;
+    gap: 8px;
     padding: 6px 10px;
     background: var(--mj-bg-surface);
     border-bottom: 1px solid var(--mj-border-subtle);

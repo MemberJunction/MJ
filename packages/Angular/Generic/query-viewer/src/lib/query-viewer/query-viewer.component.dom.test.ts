@@ -193,6 +193,7 @@ interface State {
   ShowExecutionMetadata?: boolean;
   ShowToolbar?: boolean;
   ExecutionTimeMs?: number | null;
+  QueryData?: Record<string, unknown>[];
   QueryTotalRowCount?: number;
   ActiveViewType?: string;
   SelectionMode?: QueryGridSelectionMode;
@@ -219,6 +220,7 @@ const render = (state: State = {}) =>
       if (state.ShowExecutionMetadata !== undefined) c.ShowExecutionMetadata = state.ShowExecutionMetadata;
       if (state.ShowToolbar !== undefined) c.ShowToolbar = state.ShowToolbar;
       if (state.ExecutionTimeMs !== undefined) c.ExecutionTimeMs = state.ExecutionTimeMs;
+      if (state.QueryData !== undefined) c.QueryData = state.QueryData;
       if (state.QueryTotalRowCount !== undefined) c.QueryTotalRowCount = state.QueryTotalRowCount;
       if (state.ActiveViewType !== undefined) c.ActiveViewType = state.ActiveViewType;
       if (state.SelectionMode !== undefined) c.SelectionMode = state.SelectionMode;
@@ -790,6 +792,54 @@ describe('QueryViewerComponent (DOM)', () => {
     });
     expect(query(f, '.query-header')).not.toBeNull();
     expect(query(f, '.execution-stats')).toBeNull();
+  });
+
+  it('shows the Export button in the compact bar without the title when ShowHeader is false and ShowToolbar is true', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: true,
+      ShowExecutionMetadata: false,
+      QueryData: [{ ID: 1 }],
+    });
+
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    const exportBtn = query(f, '.query-header-compact-params .qv-export-snapshot-btn') as HTMLButtonElement | null;
+    expect(exportBtn).not.toBeNull();
+    expect(exportBtn!.disabled).toBe(false);
+
+    const openExportSpy = vi.spyOn(f.componentInstance, 'OpenExportDialog');
+    exportBtn!.click();
+    expect(openExportSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the Excel export dropdown in the compact bar when ShowHeader is false, ShowToolbar is true, and CanOpenInExcel is true', () => {
+    vi.spyOn(QueryViewerComponent.prototype, 'CanOpenInExcel', 'get').mockReturnValue(true);
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: true,
+      ShowExecutionMetadata: false,
+    });
+
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-header-compact-params .qv-excel-trigger')).not.toBeNull();
+  });
+
+  it('hides the compact bar and Export button when ShowHeader, ShowToolbar, and ShowExecutionMetadata are all false', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: false,
+      ShowExecutionMetadata: false,
+    });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-header-compact-params')).toBeNull();
+    expect(query(f, '.qv-export-snapshot-btn')).toBeNull();
   });
 
   it('F-8c: aborts persistDisplayState without writing when queryId changes mid-await', async () => {
