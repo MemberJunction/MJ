@@ -245,8 +245,8 @@ export class AgentSubAgentHelper extends BaseAgentSubAgentHelper {
         return this._relatedAndTasks.ApplySubAgentInputMapping(ctx, parentPayload, mappingConfig);
     }
 
-    public override PrepareRelatedSubAgentContextMessage(ctx: AgentRunContext, parentPayload: Record<string, unknown>, contextPaths: string[], params?: ExecuteAgentParams): ChatMessage | null {
-        return this._relatedAndTasks.PrepareRelatedSubAgentContextMessage(ctx, parentPayload, contextPaths, params);
+    public override PrepareRelatedSubAgentContextMessage(ctx: AgentRunContext, parentPayload: Record<string, unknown>, contextPaths: string[], params?: ExecuteAgentParams, subAgentId?: string): ChatMessage | null {
+        return this._relatedAndTasks.PrepareRelatedSubAgentContextMessage(ctx, parentPayload, contextPaths, params, subAgentId);
     }
 
     public override ExecuteTasksStep(ctx: AgentRunContext, params: ExecuteAgentParams, previousDecision: BaseAgentNextStep): Promise<BaseAgentNextStep> {
