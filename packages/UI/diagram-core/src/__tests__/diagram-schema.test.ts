@@ -123,6 +123,28 @@ const extended: DiagramDocument = {
 };
 
 describe('extended graph', () => {
+    it('exports authored cardinalities over canvas defaults without changing the stored markers', () => {
+        const store = new DiagramDocumentStore({
+            ...extended,
+            Edges: [{ ID: 'e', SourceNodeID: 'A', TargetNodeID: 'page', StartMarker: 'none', EndMarker: 'arrow' }],
+        });
+        const original = ExportDiagramToSvg(store.Document);
+        expect(original).not.toContain('marker-start=');
+        expect(original).toContain('marker-end="url(#mj-exp-arrow)"');
+
+        store.UpdateEdge('e', { SourceCardinality: 'one', TargetCardinality: 'zero-or-many' });
+        const saved = ImportDiagramFromJson(ExportDiagramToJson(store.Document));
+        expect(saved.Edges[0]).toMatchObject({ StartMarker: 'none', EndMarker: 'arrow' });
+        const svg = ExportDiagramToSvg(saved);
+        expect(svg).toContain('marker-end="url(#mj-exp-zero-or-many)"');
+        expect(svg).toContain('marker-start="url(#mj-exp-one)"');
+
+        store.UpdateEdge('e', { StartMarker: 'diamond', EndMarker: 'open-triangle' });
+        const explicit = ExportDiagramToSvg(store.Document);
+        expect(explicit).toContain('marker-start="url(#mj-exp-diamond)"');
+        expect(explicit).toContain('marker-end="url(#mj-exp-open-triangle)"');
+    });
+
     it('keeps all authored fields while normalizing order and inherited placements', () => {
         const doc = read(extended);
         expect(doc).toMatchObject({
@@ -631,6 +653,34 @@ describe('inert legacy fields', () => {
         expect(doc[collection][0]).toHaveProperty(key, value);
         expect(() => read({ ...doc, SchemaVersion: 2 })).toThrow(key);
     });
+});
+
+describe('semantic member and card names', () => {
+    const card = { Kind: 'EntityView', ViewID: 'view-1', EntityName: 'Orders', Display: 'kpi' } as const;
+
+    it.each(['\x00', '\x1f', '\x7f'])('rejects embedded control character %j in members and display names', (control) => {
+        const name = 'Order' + control + 'ID';
+        const semantic = { Kind: 'class', Classes: { page: [{ Name: name }] }, Relationships: {} };
+        expect(() => read({ ...base, SemanticModel: semantic })).toThrow('Classes.page[0].Name');
+        expect(() => read({ ...base, Nodes: [{ ...node, Card: { ...card, EntityName: name } }] })).toThrow('Card.EntityName');
+        expect(() => read({ ...base, Nodes: [{ ...node, Card: { ...card, ValueField: name } }] })).toThrow('Card.ValueField');
+    });
+
+    it.each(['User Profile: Settings', 'Metadata: X', 'Customer Data: EMEA'])('round-trips card names containing %s', (name) => {
+        const store = new DiagramDocumentStore(base);
+        const namedCard = { ...card, EntityName: name, ValueField: name };
+        store.AddNode({ ...node, ID: 'orders', Kind: 'card', Card: namedCard });
+        const saved = ImportDiagramFromJson(ExportDiagramToJson(store.Document));
+        expect(saved.Nodes.find(n => n.ID === 'orders')?.Card).toEqual(namedCard);
+    });
+
+    it.each(['  JavaScript:alert(1)', 'data:text/plain,x', 'https://example.org', 'Field <script>'])(
+        'rejects leading schemes and markup in card names (%s)',
+        (name) => {
+            expect(() => read({ ...base, Nodes: [{ ...node, Card: { ...card, EntityName: name } }] })).toThrow('Card.EntityName');
+            expect(() => read({ ...base, Nodes: [{ ...node, Card: { ...card, ValueField: name } }] })).toThrow('Card.ValueField');
+        },
+    );
 });
 
 describe('PR1-S03 Cycle 6 review regressions (F-1..F-4)', () => {

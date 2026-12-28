@@ -6,7 +6,10 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from
 import { EstimateDiagramEdgeLabelSize } from './layout.js';
 import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
 import { DIAGRAM_SCHEMA_VERSION } from './types.js';
-import type { DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup, DiagramLayoutDirection, DiagramNode, DiagramShapeKind } from './types.js';
+import type {
+    DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup,
+    DiagramLayoutDirection, DiagramMarkerKind, DiagramNode, DiagramShapeKind,
+} from './types.js';
 import { CheckDiagramColor, DiagramPaintComparator, NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from './model-validation.js';
 export { ValidateDiagramDocument } from './model-validation.js';
 import { ComputeDocumentBounds, ComputeFitViewport, type DiagramFitViewportOptions } from './viewport.js';
@@ -160,15 +163,10 @@ function buildSvgDefs(theme: DiagramSvgExportTheme): string {
     ].join('');
 }
 
-function markerUrl(kind: DiagramEdge['EndMarker'], isEnd: boolean): string {
-    const resolved = kind ?? (isEnd ? 'arrow' : 'none');
-    switch (resolved) {
-        case 'arrow': return 'url(#mj-exp-arrow)';
-        case 'open-arrow': return 'url(#mj-exp-open)';
-        case 'diamond': return 'url(#mj-exp-diamond)';
-        case 'circle': return 'url(#mj-exp-circle)';
-        default: return Object.hasOwn(markerPaths, resolved) ? `url(#mj-exp-${resolved})` : '';
-    }
+function markerUrl(kind: DiagramMarkerKind, cardinality?: DiagramCardinality): string {
+    const resolved = kind === 'arrow' || kind === 'none' ? cardinality ?? kind : kind;
+    if (resolved === 'none') return '';
+    return `url(#mj-exp-${resolved === 'open-arrow' ? 'open' : resolved})`;
 }
 
 function renderSvgGroup(group: DiagramGroup, theme: DiagramSvgExportTheme): string {
@@ -190,8 +188,8 @@ function renderSvgEdge(edge: DiagramEdge, route: DiagramRouteResult, theme: Diag
     const stroke = escapeXml(edge.Color ?? theme.EdgeStroke);
     const width = edge.StrokeWidth ?? 2;
     const dash = edge.LineStyle === 'dashed' ? ' stroke-dasharray="7 4"' : edge.LineStyle === 'dotted' ? ' stroke-dasharray="2.5 3.5"' : '';
-    const startAttr = markerUrl(edge.StartMarker ?? edge.SourceCardinality, false);
-    const endAttr = markerUrl(edge.EndMarker ?? edge.TargetCardinality, true);
+    const startAttr = markerUrl(edge.StartMarker ?? 'none', edge.SourceCardinality);
+    const endAttr = markerUrl(edge.EndMarker ?? 'arrow', edge.TargetCardinality);
     const markers = `${startAttr ? ` marker-start="${startAttr}"` : ''}${endAttr ? ` marker-end="${endAttr}"` : ''}`;
 
     const elements: string[] = [

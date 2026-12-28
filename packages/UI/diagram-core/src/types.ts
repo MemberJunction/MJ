@@ -255,6 +255,7 @@ export interface DiagramEdge extends Partial<DiagramPlacement> {
     Animated?: boolean;
     StartMarker?: DiagramMarkerKind;
     EndMarker?: DiagramMarkerKind;
+    /** SVG uses each endpoint's cardinality in place of an omitted, 'none' or 'arrow' marker. */
     SourceCardinality?: DiagramCardinality;
     TargetCardinality?: DiagramCardinality;
     Waypoints?: DiagramPoint[];
