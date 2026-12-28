@@ -34,7 +34,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { BrandKitEngine } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
 import type {
     VideoAsset,
@@ -49,7 +49,12 @@ import {
     DEFAULT_VIDEO_STUDIO_SETTINGS,
     type VideoStudioSettings,
 } from '../settings.js';
-import { IsTerminalStorageError, ReadStoredFileWithType, StoreFile } from '../storage.js';
+import {
+    IsTerminalStorageError,
+    ReadStoredFileWithType,
+    StoreFile,
+    VerifyDurableStorageAvailable,
+} from '../storage.js';
 import {
     ResolveGenerationPolicy,
     type ResolvedGenerationPolicy,
@@ -149,6 +154,7 @@ export interface GenerateRequestedAssetsResult {
 
 interface ResolvedReferenceMedia {
     Key: string;
+    FileID: string;
     Data: Buffer;
     MimeType: string;
 }
@@ -189,19 +195,55 @@ function detectImageMimeType(bytes: Buffer, fallbackMime?: string | null): strin
     return 'image/png';
 }
 
+/**
+ * Bounded FIFO capacity for the in-process anchor-still fingerprint map (~50 KB memory ceiling
+ * across long-lived MJAPI processes; oldest entries evict when a single server generates more
+ * than 500 distinct Case-2 still anchors).
+ */
+const MAX_CACHED_ANCHOR_FINGERPRINTS = 500; // memory ceiling (~50 KB) for in-process anchor fingerprint FIFO cache
+
+interface GeneratedAnchorFingerprint {
+    AspectRatio: string;
+    ReferenceFileIDs: string[];
+}
+
+/**
+ * Bounded in-process registry recording exact generation inputs (`AspectRatio` and reference
+ * `FileID`s) for generated Case-2 still anchors so retry reuse never accepts an anchor whose
+ * reference binary or aspect ratio changed (R11-M6).
+ */
+const generatedAnchorFingerprints = new Map<string, GeneratedAnchorFingerprint>();
+
+function recordGeneratedAnchorFingerprint(
+    fileId: string,
+    aspectRatio: string,
+    references: ReadonlyArray<{ FileID: string }>,
+): void {
+    const key = NormalizeUUID(fileId);
+    if (generatedAnchorFingerprints.size >= MAX_CACHED_ANCHOR_FINGERPRINTS && !generatedAnchorFingerprints.has(key)) {
+        const oldestKey = generatedAnchorFingerprints.keys().next().value;
+        if (oldestKey !== undefined) {
+            generatedAnchorFingerprints.delete(oldestKey);
+        }
+    }
+    generatedAnchorFingerprints.set(key, {
+        AspectRatio: aspectRatio,
+        ReferenceFileIDs: references.map((r) => NormalizeUUID(r.FileID)),
+    });
+}
+
 async function resolveHasStorage(ctx: GenerateRequestedAssetsContext): Promise<boolean> {
     if (typeof ctx.HasStorage === 'boolean') {
         return ctx.HasStorage;
     }
-    if (ctx.StorageAccountID?.trim()) {
-        return true;
-    }
-    const systemUser =
-        ctx.Provider && typeof WellKnownUserSource?.Instance?.GetSystemUser === 'function'
-            ? await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)
-            : null;
-    await FileStorageEngine.Instance.Config(false, systemUser ?? ctx.ContextUser, ctx.Provider);
-    return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
+    // R11-M7: Verify durable storage availability AND caller read/write authorization BEFORE paid
+    // generation begins (never short-circuit on StorageAccountID or HasStorageAccounts alone).
+    const status = await VerifyDurableStorageAvailable({
+        StorageAccountID: ctx.StorageAccountID,
+        ContextUser: ctx.ContextUser,
+        Provider: ctx.Provider,
+    });
+    return status.Available;
 }
 
 async function resolvePromptRunCost(
@@ -533,6 +575,7 @@ async function resolveReferencesForRequest(
             const mimeType = detectImageMimeType(stored.Bytes, stored.ContentType);
             resolved.push({
                 Key: candidate.Key,
+                FileID: candidate.FileID,
                 Data: stored.Bytes,
                 MimeType: mimeType,
             });
@@ -830,6 +873,7 @@ async function runAndStoreImageAsset(params: {
             MustUse: false,
             Generation: generationMeta,
         };
+        recordGeneratedAnchorFingerprint(fileId, aspectRatio, references);
 
         return {
             Asset: asset,
@@ -1283,40 +1327,63 @@ export async function GenerateRequestedAssets(
 
                 const expectedUsage = request.Purpose ?? '';
                 const expectedRefKeys = resolvedRefs.map((r) => r.Key);
+                const expectedRefFileIds = resolvedRefs.map((r) => NormalizeUUID(r.FileID));
+                const reservedGenerateKeys = new Set(
+                    requests
+                        .map((r) => r?.Key?.trim())
+                        .filter((k): k is string => Boolean(k)),
+                );
+                const isGeneratedStillOwnedByRequest = (asset: VideoAsset | undefined): boolean =>
+                    Boolean(
+                        asset &&
+                            asset.Kind === 'Image' &&
+                            asset.Provenance === 'Generated' &&
+                            !isKnownUnflaggedBrandKitAsset(workingSpec, policy, asset) &&
+                            (asset.Usage ?? '') === expectedUsage &&
+                            Boolean(asset.Generation) &&
+                            !reservedGenerateKeys.has(asset.Key),
+                    );
                 const isReusableGeneratedStillAnchor = (asset: VideoAsset | undefined): boolean => {
-                    if (
-                        !asset ||
-                        asset.Kind !== 'Image' ||
-                        asset.Provenance !== 'Generated' ||
-                        isKnownUnflaggedBrandKitAsset(workingSpec, policy, asset) ||
-                        !asset.FileID?.trim()
-                    ) {
+                    if (!isGeneratedStillOwnedByRequest(asset) || !asset?.FileID?.trim()) {
                         return false;
                     }
-                    if ((asset.Usage ?? '') !== expectedUsage) {
+                    if (asset.Generation!.Prompt !== composedPrompt) {
                         return false;
                     }
-                    if (!asset.Generation || asset.Generation.Prompt !== composedPrompt) {
-                        return false;
-                    }
-                    const recordedRefs = Array.isArray(asset.Generation.ReferenceKeys)
-                        ? asset.Generation.ReferenceKeys
+                    const recordedRefs = Array.isArray(asset.Generation!.ReferenceKeys)
+                        ? asset.Generation!.ReferenceKeys
                         : [];
                     if (recordedRefs.length !== expectedRefKeys.length) {
                         return false;
                     }
-                    return recordedRefs.every((refKey, idx) => refKey === expectedRefKeys[idx]);
+                    if (!recordedRefs.every((refKey, idx) => refKey === expectedRefKeys[idx])) {
+                        return false;
+                    }
+                    // R11-M6: Verify recorded aspect ratio AND reference binary identity (FileIDs)
+                    // match so changing format (16:9 -> 9:16) or replacing a reference under the
+                    // same key generates a fresh anchor still.
+                    const fingerprint = generatedAnchorFingerprints.get(NormalizeUUID(asset.FileID));
+                    if (!fingerprint || fingerprint.AspectRatio !== aspectRatio) {
+                        return false;
+                    }
+                    if (fingerprint.ReferenceFileIDs.length !== expectedRefFileIds.length) {
+                        return false;
+                    }
+                    return fingerprint.ReferenceFileIDs.every((fid, idx) => fid === expectedRefFileIds[idx]);
                 };
 
-                // R10-H7: Only reuse a prior generated still anchor whose provenance, reference
-                // eligibility, prompt, usage, and reference keys match this exact request; if an
-                // unrelated asset (e.g. a BrandKit image) occupies `<key>-still`, pick a non-colliding
-                // anchor key so we neither reuse nor overwrite the unrelated asset.
+                // R10-H7 + R11-M5 + R11-M6: Pick a collision-free anchor key that never collides
+                // with unrelated BrandKit/Uploaded/other-request assets OR pending Generate keys,
+                // reusing only an exact-matching generated still anchor.
                 const baseStillKey = `${request.Key}-still`;
                 let stillKey = baseStillKey;
                 let existingStill: VideoAsset | undefined;
+                let replacedGeneratedStill: VideoAsset | undefined;
                 for (let suffix = 1; ; suffix++) {
                     const candidateKey = suffix === 1 ? baseStillKey : `${baseStillKey}-${suffix}`;
+                    if (reservedGenerateKeys.has(candidateKey)) {
+                        continue;
+                    }
                     const occupant = workingSpec.Assets.Approved.find((a) => a && a.Key === candidateKey);
                     if (!occupant) {
                         stillKey = candidateKey;
@@ -1325,6 +1392,13 @@ export async function GenerateRequestedAssets(
                     if (isReusableGeneratedStillAnchor(occupant)) {
                         stillKey = candidateKey;
                         existingStill = occupant;
+                        break;
+                    }
+                    if (isGeneratedStillOwnedByRequest(occupant)) {
+                        // Earlier generated still for this same request whose inputs changed:
+                        // replace in place while carrying forward its previously incurred cost (R11-H9).
+                        stillKey = candidateKey;
+                        replacedGeneratedStill = occupant;
                         break;
                     }
                 }
@@ -1341,9 +1415,12 @@ export async function GenerateRequestedAssets(
                                 Bytes: loadedStill.Bytes,
                                 MimeType: loadedStill.ContentType || 'image/png',
                             };
+                        } else {
+                            replacedGeneratedStill = existingStill;
                         }
                     } catch {
                         // Fall through to generating a fresh reference still if prior bytes are unavailable.
+                        replacedGeneratedStill = existingStill;
                     }
                 }
 
@@ -1382,6 +1459,21 @@ export async function GenerateRequestedAssets(
                             imageRunner,
                         });
 
+                        // R11-H9: Preserve previously incurred anchor spend when replacing an
+                        // unreadable or superseded generated still at `stillKey` so cumulative
+                        // recorded spend never undercounts across retries.
+                        const replacedPriorStillCost =
+                            typeof replacedGeneratedStill?.Generation?.Cost === 'number' &&
+                            Number.isFinite(replacedGeneratedStill.Generation.Cost) &&
+                            replacedGeneratedStill.Generation.Cost > 0
+                                ? replacedGeneratedStill.Generation.Cost
+                                : 0;
+                        if (replacedPriorStillCost > 0 && stillOutcome.Asset.Generation) {
+                            stillOutcome.Asset.Generation = {
+                                ...stillOutcome.Asset.Generation,
+                                Cost: (stillOutcome.Asset.Generation.Cost ?? 0) + replacedPriorStillCost,
+                            };
+                        }
                         upsertApprovedAsset(workingSpec.Assets.Approved, stillOutcome.Asset);
                         if (typeof stillOutcome.Cost === 'number') {
                             spendSoFar += stillOutcome.Cost;

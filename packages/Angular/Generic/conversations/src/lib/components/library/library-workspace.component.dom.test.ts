@@ -1322,6 +1322,14 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     fixture.detectChanges();
     expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=settled-p2');
 
+    // Drain earlier unresolved mock promises from previous sub-checks so the strict component-wide
+    // 6-slot semaphore (R11-M14) has capacity for principal-3's fresh poster mint.
+    for (const staleResolve of resolvers.values()) {
+      staleResolve({ CreateMediaAccessToken: { Success: false, ErrorMessage: 'stale' } });
+    }
+    resolvers.clear();
+    await flushAsync();
+
     Object.defineProperty(provider, 'CurrentUser', {
       value: new UserInfo(undefined, { ID: 'principal-3', Name: 'P3', Email: 'p3@example.com' }),
       configurable: true,
@@ -1514,8 +1522,9 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     const resolvedScopeBCountBeforeLateA = comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length;
     expect(resolvedScopeBCountBeforeLateA).toBeGreaterThan(0);
 
-    // Now let the late scope-A requests settle — they MUST NOT wipe scope B's posters or trigger extra scope-B mints!
-    const callsBeforeLateA = executeGqlMock.mock.calls.length;
+    // Now let the late scope-A requests settle — they MUST NOT wipe scope B's already-resolved
+    // posters, MUST NOT exceed the strict component-wide cap of 6 (R11-M14), and MUST NOT
+    // re-mint scope-B posters that already succeeded (R10-M15)!
     const lateScopeACalls = pendingByCall.filter((c) => c.userId === 'scope-a-user');
     for (const aCall of lateScopeACalls) {
       aCall.resolve({
@@ -1528,10 +1537,13 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
       });
     }
     await flushAsync();
+    expect(maxInFlightCount).toBe(6);
     expect(comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length).toBe(
       resolvedScopeBCountBeforeLateA,
     );
-    expect(executeGqlMock.mock.calls.length).toBe(callsBeforeLateA);
+    // Scope B must have minted each unique poster at most once (no duplicate batch triggered by late scope-A workers)
+    const scopeBCallFileIds = pendingByCall.filter((c) => c.userId === 'scope-b-user').map((c) => c.fileId);
+    expect(new Set(scopeBCallFileIds).size).toBe(scopeBCallFileIds.length);
     fixture.destroy();
   });
 });

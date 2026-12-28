@@ -807,6 +807,8 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       ...videoArtifact,
       ID: '66666666-6666-4666-8666-666666666666',
     } as MJArtifactEntity);
+    // Let the coalesced microtask dispatch Provider A's in-flight request before switching to Provider B.
+    await Promise.resolve();
     const secondProvider = {
       Entities: [],
       EntityByName: () => undefined,
@@ -1026,8 +1028,47 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     expect(f.componentInstance.CapturedDataCheckState).toBe('captured');
     expect(createNotifSpy).toHaveBeenCalledWith(expect.stringContaining('Captured data status changed'), 'warning', 5000);
 
-    // Second click after reviewing the refreshed warning succeeds:
+    // R11-M10: Adding a malformed version alongside an already-captured version sets HasUninspectableVersion
+    // and requires re-confirmation before granting!
+    versions = [{ VersionNumber: 3, Content: 'not-valid-json{{{' }, ...versions];
+    await f.componentInstance.OnAddUser();
+    expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+    expect(f.componentInstance.CapturedDataWarning?.HasUninspectableVersion).toBe(true);
+
+    // R11-H12: Clicking Cancel (OnClearSelection) while OnAddUser is in flight MUST abort before grantPermission!
+    const pendingAdd = f.componentInstance.OnAddUser();
+    f.componentInstance.OnClearSelection();
+    await pendingAdd;
+    expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+
+    // Re-selecting user and confirming without cancellation succeeds and uses BypassCache: true (R11-H11):
+    f.componentInstance.SelectedUser = {
+      id: 'user-target-10',
+      name: 'Recipient',
+      email: 'r@example.com',
+      firstName: 'Recipient',
+      lastName: 'User',
+    };
     await f.componentInstance.OnAddUser();
     expect(permissionServiceMock.grantPermission).toHaveBeenCalledTimes(1);
+    const runViewSpy = vi.mocked(RunView.prototype.RunView);
+    expect(runViewSpy.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ BypassCache: true }));
+
+    // R11-H10: Switching TenantContext.TenantID on the same provider & user invalidates scope and reloads!
+    const tenantUserA = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Amith', Email: 'amith@example.com' });
+    Object.defineProperty(tenantUserA, 'TenantContext', { value: { TenantID: 'tenant-1' }, configurable: true });
+    Object.defineProperty(mockProvider, 'CurrentUser', { value: tenantUserA, configurable: true, writable: true });
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    await flushMicrotasks();
+
+    const loadCallsBeforeTenantSwitch = permissionServiceMock.loadPermissions.mock.calls.length;
+    const tenantUserB = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Amith', Email: 'amith@example.com' });
+    Object.defineProperty(tenantUserB, 'TenantContext', { value: { TenantID: 'tenant-2' }, configurable: true });
+    Object.defineProperty(mockProvider, 'CurrentUser', { value: tenantUserB, configurable: true, writable: true });
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    await flushMicrotasks();
+    expect(permissionServiceMock.loadPermissions.mock.calls.length).toBeGreaterThan(loadCallsBeforeTenantSwitch);
   });
 });

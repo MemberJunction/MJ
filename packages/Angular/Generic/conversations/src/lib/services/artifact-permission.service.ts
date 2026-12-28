@@ -260,13 +260,19 @@ export class ArtifactPermissionService {
         permissions: ArtifactPermissionSet,
         sharedByUserId: string,
         currentUser: UserInfo,
-        provider?: IMetadataProvider
-    ): Promise<MJArtifactPermissionEntity> {
+        provider?: IMetadataProvider,
+        shouldContinue?: () => boolean
+    ): Promise<MJArtifactPermissionEntity | null> {
         const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        // R11-M15: Re-verify caller context right before Save() so cancelled/closed/switched
+        // modals cannot persist a permission after awaiting GetEntityObject().
+        if (shouldContinue && !shouldContinue()) {
+            return null;
+        }
 
         permission.ArtifactID = artifactId;
         permission.UserID = userId;
@@ -290,9 +296,10 @@ export class ArtifactPermissionService {
         permissions: ArtifactPermissionSet,
         sharedByUserId: string,
         currentUser: UserInfo,
-        provider?: IMetadataProvider
-    ): Promise<MJArtifactPermissionEntity> {
-        return this.GrantPermission(artifactId, userId, permissions, sharedByUserId, currentUser, provider);
+        provider?: IMetadataProvider,
+        shouldContinue?: () => boolean
+    ): Promise<MJArtifactPermissionEntity | null> {
+        return this.GrantPermission(artifactId, userId, permissions, sharedByUserId, currentUser, provider, shouldContinue);
     }
 
     /**
@@ -303,16 +310,23 @@ export class ArtifactPermissionService {
         permissions: ArtifactPermissionSet,
         currentUser: UserInfo,
         provider?: IMetadataProvider,
-        expectedArtifactId?: string
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
         const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
 
         const loaded = await permission.Load(permissionId);
         if (!loaded) {
+            return false;
+        }
+        if (shouldContinue && !shouldContinue()) {
             return false;
         }
         if (expectedArtifactId && !UUIDsEqual(permission.ArtifactID, expectedArtifactId)) {
@@ -331,9 +345,10 @@ export class ArtifactPermissionService {
         permissions: ArtifactPermissionSet,
         currentUser: UserInfo,
         provider?: IMetadataProvider,
-        expectedArtifactId?: string
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
-        return this.UpdatePermission(permissionId, permissions, currentUser, provider, expectedArtifactId);
+        return this.UpdatePermission(permissionId, permissions, currentUser, provider, expectedArtifactId, shouldContinue);
     }
 
     /**
@@ -343,16 +358,23 @@ export class ArtifactPermissionService {
         permissionId: string,
         currentUser: UserInfo,
         provider?: IMetadataProvider,
-        expectedArtifactId?: string
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
         const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
 
         const loaded = await permission.Load(permissionId);
         if (!loaded) {
+            return false;
+        }
+        if (shouldContinue && !shouldContinue()) {
             return false;
         }
         if (expectedArtifactId && !UUIDsEqual(permission.ArtifactID, expectedArtifactId)) {
@@ -366,9 +388,10 @@ export class ArtifactPermissionService {
         permissionId: string,
         currentUser: UserInfo,
         provider?: IMetadataProvider,
-        expectedArtifactId?: string
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
-        return this.RevokePermission(permissionId, currentUser, provider, expectedArtifactId);
+        return this.RevokePermission(permissionId, currentUser, provider, expectedArtifactId, shouldContinue);
     }
 
     /**

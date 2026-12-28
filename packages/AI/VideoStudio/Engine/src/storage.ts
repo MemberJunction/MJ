@@ -791,6 +791,28 @@ async function createEntityRecordLinkInternal(
  *   `MJ: Artifact Versions` row (`Content` JSON or `FileID` column) still references them,
  *   leaving unrelated attachments untouched.
  */
+const syncArtifactLinkMutexes = new Map<string, Promise<void>>();
+
+async function withSyncArtifactLinkMutex<T>(artifactId: string, fn: () => Promise<T>): Promise<T> {
+    const key = NormalizeUUID(artifactId);
+    const previous = syncArtifactLinkMutexes.get(key) ?? Promise.resolve();
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+    });
+    const tail = previous.then(() => gate);
+    syncArtifactLinkMutexes.set(key, tail);
+    await previous;
+    try {
+        return await fn();
+    } finally {
+        releaseGate();
+        if (syncArtifactLinkMutexes.get(key) === tail) {
+            syncArtifactLinkMutexes.delete(key);
+        }
+    }
+}
+
 export async function SyncArtifactFileLinks(
     input: SyncArtifactFileLinksInput,
 ): Promise<SyncArtifactFileLinksResult> {
@@ -800,6 +822,12 @@ export async function SyncArtifactFileLinks(
     if (!IsValidUUID(input.ArtifactID)) {
         throw new Error(`Invalid ArtifactID for SyncArtifactFileLinks: "${input.ArtifactID}".`);
     }
+    return withSyncArtifactLinkMutex(input.ArtifactID, () => syncArtifactFileLinksLocked(input));
+}
+
+async function syncArtifactFileLinksLocked(
+    input: SyncArtifactFileLinksInput,
+): Promise<SyncArtifactFileLinksResult> {
 
     const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
     const artifactsEntity = md.EntityByName('MJ: Artifacts');
@@ -908,10 +936,28 @@ export async function SyncArtifactFileLinks(
             }
         }
     } catch (error) {
-        // R10-M9: Compensate newly created links if a later insert, lookup, or delete fails so
-        // partial failures never strand unmanaged file links on the artifact.
+        // R10-M9 + R11-M9: Compensate newly created links if a later insert, lookup, or delete
+        // fails, while checking live retained artifact versions so compensation never removes a
+        // link actively relied on by another writer.
+        let retainedOnFailure = new UUIDSet();
+        if (createdLinks.length > 0) {
+            try {
+                const live = await loadRetainedAndManagedArtifactFileIds(
+                    input.ArtifactID,
+                    [],
+                    linkActor,
+                    md,
+                );
+                retainedOnFailure = live.Retained;
+            } catch {
+                // Best-effort check: proceed with compensating our newly created links.
+            }
+        }
         for (let idx = createdLinks.length - 1; idx >= 0; idx--) {
             const link = createdLinks[idx];
+            if (link.FileID && retainedOnFailure.Has(link.FileID)) {
+                continue;
+            }
             try {
                 const deleted = await link.Delete();
                 if (!deleted) {

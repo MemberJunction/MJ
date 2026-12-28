@@ -2520,7 +2520,7 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
                 );
             }
             return {
-                ID: entity.Get('ID') || versionId,
+                ID: (entity as Partial<MJArtifactVersionEntity>).ID || versionId,
                 ArtifactID: artifactId,
                 VersionNumber: 1,
                 Content: snap.Content ?? specJson,
@@ -2581,10 +2581,10 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         Object.defineProperty(ent, 'ProviderToUse', { value: provider, configurable: true });
         ent.ContextCurrentUser = owner;
         ent.NewRecord();
-        ent.Set('ID', versionId);
-        ent.Set('ArtifactID', artifactId);
-        ent.Set('VersionNumber', 1);
-        ent.Set('Content', specJson);
+        ent.ID = versionId;
+        ent.ArtifactID = artifactId;
+        ent.VersionNumber = 1;
+        ent.Content = specJson;
         vi.spyOn(ent, 'Validate').mockReturnValue({ Success: true, Errors: [] });
 
         // First save fails during link reconciliation -> transaction rolls back AND entity state reverts!
@@ -2757,6 +2757,9 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
             };
 
             if (cancel) {
+                // R11-H4: Re-saving the same content (coalescing) and THEN cancelling the replacement
+                // MUST still cancel the carried-forward dependent link insert!
+                expect(await save(before + '  ')).toBe(true);
                 expect(g.CancelPendingTransaction(ent)).toBe(true);
                 expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(0);
                 g.Abort();
@@ -2768,6 +2771,88 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
             expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(1);
             g.Abort();
         }
+
+        // R11-H5 + R11-H7 + R11-H8:
+        // (1) Throwing GetEntityObject on 2nd link rolls back 1st queued link insert (zero leak).
+        // (2) Saving a second clean entity instance of the same version cancels instance A's queued update & link.
+        // (3) Mutating Content while super.Save() awaits does not diverge reconciliation from persisted Content.
+        const gExtra = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        const f1 = '18888888-8888-4888-8888-888888888881';
+        const f2 = '18888888-8888-4888-8888-888888888882';
+        vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+            Success: true,
+            Results:
+                p.EntityName === 'MJ: Files'
+                    ? [{ ID: f1 }, { ID: f2 }]
+                    : p.EntityName === 'MJ: Artifacts'
+                      ? [{ Type: 'Video Production' }]
+                      : [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        }));
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.TransactionGroup = gExtra;
+        let getLinkCalls = 0;
+        const firstLinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(firstLinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(firstLinkRow, 'Save').mockImplementation(async () => {
+            gExtra.AddTransaction(new TransactionItem(firstLinkRow, 'Create', 'LINK1', {}, {}, () => {}));
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockImplementation((async () => {
+            getLinkCalls++;
+            if (getLinkCalls === 1) {
+                return firstLinkRow;
+            }
+            throw new Error('Simulated GetEntityObject throw on 2nd link');
+        }) as IMetadataProvider['GetEntityObject']);
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1, CaptionsFileID: f2 } });
+        MarkTrustedCompactionVersionSave(ent);
+        await expect(ent.Save()).rejects.toThrow(/Simulated GetEntityObject throw/);
+        // R11-H5: Both the version item AND the 1st queued link insert MUST be rolled back!
+        expect(gExtra.GetAllPendingItemsSnapshot()).toHaveLength(0);
+
+        // R11-H7: Instance A queues an update adding f1; clean Instance B for the SAME versionId reverts it!
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(firstLinkRow);
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(true);
+        expect(gExtra.GetPendingItemsForEntity(ent)).toHaveLength(1);
+        expect(gExtra.GetPendingItemsForEntity(firstLinkRow)).toHaveLength(1);
+
+        const entB = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(entB, 'ProviderToUse', { value: provider, configurable: true });
+        entB.ContextCurrentUser = owner;
+        await entB.LoadFromData(
+            {
+                ID: versionId,
+                ArtifactID: artifactId,
+                VersionNumber: 1,
+                Content: '{}',
+                Configuration: null,
+                ContentHash: createHash('sha256').update('{}', 'utf8').digest('hex'),
+                ContentSizeBytes: 2,
+            },
+            true,
+        );
+        vi.spyOn(entB, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        entB.TransactionGroup = gExtra;
+        MarkTrustedCompactionVersionSave(entB);
+        expect(await entB.Save()).toBe(true);
+        // Instance A's queued update AND f1's link insert MUST BOTH be cancelled!
+        expect(gExtra.GetPendingItemsForEntity(ent)).toHaveLength(0);
+        expect(gExtra.GetPendingItemsForEntity(firstLinkRow)).toHaveLength(0);
+        expect(gExtra.GetAllPendingItemsSnapshot()).toHaveLength(0);
+        gExtra.Abort();
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

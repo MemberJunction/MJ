@@ -754,4 +754,65 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
         expect(beforeSubmitCalls).toBe(2);
         expect(widget.Dirty).toBe(false);
     });
+
+    it('restores conditionally skipped items across failed Submit() retries and lets Abort() clean up a Failed group (Round 11 H3 + M4)', async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const conditionalWidget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777701',
+            'conditional',
+        );
+        const siblingWidget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777702',
+            'sibling',
+        );
+
+        conditionalWidget.TransactionGroup = group;
+        siblingWidget.TransactionGroup = group;
+        expect(await conditionalWidget.Save()).toBe(true);
+        expect(await siblingWidget.Save()).toBe(true);
+
+        let shouldRunConditional = false;
+        const [condItem] = group.GetPendingItemsForEntity(conditionalWidget);
+        condItem.ShouldExecuteBeforeSubmit = async () => shouldRunConditional;
+
+        // First Submit() skips condItem, then fails on sibling's concurrency check.
+        provider.RejectName = 'sibling';
+        expect(await group.Submit()).toBe(false);
+        expect(group.Status).toBe('Failed');
+        // Skipped conditional item MUST be restored to pending transactions so retry can execute it!
+        expect(group.GetPendingItemsForEntity(conditionalWidget)).toHaveLength(1);
+
+        // Retry with condition now true -> BOTH items execute and finalize!
+        shouldRunConditional = true;
+        provider.RejectName = null;
+        provider.Group.PlannedOutcomes = [
+            { Row: { ID: conditionalWidget.ID, Name: 'conditional' }, Success: true },
+            { Row: { ID: siblingWidget.ID, Name: 'sibling' }, Success: true },
+        ];
+        expect(await group.Submit(true)).toBe(true);
+        expect(conditionalWidget.Dirty).toBe(false);
+        expect(siblingWidget.Dirty).toBe(false);
+
+        // R11-M4: Abandoning a Failed group via Abort() detaches entities and runs lifecycle cleanup!
+        const provider2 = useProvider();
+        const failedGroup = await provider2.CreateTransactionGroup();
+        const doomed = await loadedWidget('77777777-7777-4777-8777-777777777703', 'doomed');
+        let cleanedUp = false;
+        failedGroup.RegisterLifecycleCleanup(() => {
+            cleanedUp = true;
+        });
+        doomed.TransactionGroup = failedGroup;
+        expect(await doomed.Save()).toBe(true);
+        provider2.RejectName = 'doomed';
+        expect(await failedGroup.Submit()).toBe(false);
+        expect(failedGroup.Status).toBe('Failed');
+        expect(cleanedUp).toBe(false);
+        expect(doomed.TransactionGroup).toBe(failedGroup);
+
+        failedGroup.Abort();
+        expect(cleanedUp).toBe(true);
+        expect(doomed.TransactionGroup).toBeNull();
+        expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
+    });
 });

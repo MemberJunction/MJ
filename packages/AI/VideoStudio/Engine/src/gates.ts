@@ -1365,10 +1365,29 @@ export function RequestRegeneration(
         return { Spec: cloned, Allowed: false };
     }
 
-    const stillKey = `${trimmedKey}-still`;
+    // R11-M5: Identify the actual generated anchor still(s) owned by `approvedAsset` (which may
+    // have a collision-avoiding suffix such as `<key>-still-2`) rather than blindly removing any
+    // unrelated generated asset named `<key>-still`.
+    const explicitAnchorKeys = new Set(
+        Array.isArray(approvedAsset.Generation?.ReferenceKeys)
+            ? approvedAsset.Generation.ReferenceKeys.filter(
+                  (k): k is string => typeof k === 'string' && k.startsWith(`${trimmedKey}-still`),
+              )
+            : [],
+    );
+    const hasExplicitAnchor = explicitAnchorKeys.size > 0;
+    const isOwnedAnchorStill = (a: VideoAsset | undefined): boolean => {
+        if (!a || a.Provenance !== 'Generated' || a.Kind !== 'Image') {
+            return false;
+        }
+        if (hasExplicitAnchor) {
+            return explicitAnchorKeys.has(a.Key);
+        }
+        return a.Key === `${trimmedKey}-still` && (a.Usage ?? '') === (approvedAsset.Usage ?? '');
+    };
     let removedCost = 0;
     for (const a of approved) {
-        if (a?.Key === trimmedKey || (a?.Key === stillKey && a.Provenance === 'Generated')) {
+        if (a?.Key === trimmedKey || isOwnedAnchorStill(a)) {
             const c = a?.Generation?.Cost;
             if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
                 removedCost += c;
@@ -1376,7 +1395,7 @@ export function RequestRegeneration(
         }
     }
     cloned.Assets!.Approved = approved.filter(
-        (a) => a?.Key !== trimmedKey && !(a?.Key === stillKey && a.Provenance === 'Generated'),
+        (a) => a?.Key !== trimmedKey && !isOwnedAnchorStill(a),
     );
     if (removedCost > 0) {
         request.Cost =

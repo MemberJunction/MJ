@@ -75,6 +75,8 @@ export interface VideoProductionCapturedDataSummary {
     AsOf: string | null;
     Sources: string[];
     AffectedVersionNumbers: number[];
+    /** True when one or more additional versions could not be parsed/inspected (R11-M10). */
+    HasUninspectableVersion?: boolean;
 }
 
 export type CapturedDataCheckState = 'idle' | 'loading' | 'clear' | 'captured' | 'unavailable';
@@ -280,6 +282,11 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                         This production defines data bindings. Verify recipients are authorized to view any data rendered into this video before sharing.
                                     }
                                 </p>
+                                @if (dataWarning.HasUninspectableVersion) {
+                                    <p class="video-data-share-warning__desc" data-testid="video-production-data-share-partial-uninspectable">
+                                        Additionally, one or more saved versions could not be inspected and may contain additional author-captured data.
+                                    </p>
+                                }
                                 @if (dataWarning.Sources.length > 0 || dataWarning.AsOf || dataWarning.AffectedVersionNumbers.length > 0) {
                                     <div class="video-data-share-warning__meta">
                                         @if (dataWarning.AffectedVersionNumbers.length > 0) {
@@ -639,7 +646,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             this.sessionCreatedUrls.clear();
             this.resetArtifactScopedState(Boolean(this._artifact));
             if (this.isInitialized && this._artifact && this._isOpen) {
-                void this.reloadModalData();
+                this.scheduleCoalescedReload();
             }
         }
     }
@@ -668,7 +675,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             this.RevokingGuestLinkId = null;
         }
         if (this.isInitialized && this._isOpen && !wasOpen && this._artifact) {
-            void this.reloadModalData();
+            this.scheduleCoalescedReload();
         }
     }
     public get IsOpen(): boolean {
@@ -695,7 +702,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             this.resetArtifactScopedState(Boolean(value));
         }
         if (this.isInitialized && this._artifact && (this._isOpen || changed)) {
-            void this.reloadModalData();
+            this.scheduleCoalescedReload();
         }
     }
     public get Artifact(): MJArtifactEntity | null {
@@ -721,7 +728,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             this.sessionCreatedUrls.clear();
             this.resetArtifactScopedState(Boolean(this._artifact));
             if (this.isInitialized && this._artifact && this._isOpen) {
-                void this.reloadModalData();
+                this.scheduleCoalescedReload();
             }
         }
     }
@@ -941,10 +948,39 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         currentUser: UserInfo | undefined = this._currentUser,
     ): string {
         const providerId = this.getProviderIdentity(provider);
-        const providerUser = (provider as { CurrentUser?: { ID?: string | null } }).CurrentUser;
+        const providerUser = (provider as { CurrentUser?: { ID?: string | null; TenantContext?: { TenantID?: string | null } | null } }).CurrentUser;
         const providerUserId = typeof providerUser?.ID === 'string' ? providerUser.ID.trim().toLowerCase() : '';
+        const providerTenantId =
+            typeof providerUser?.TenantContext?.TenantID === 'string'
+                ? providerUser.TenantContext.TenantID.trim().toLowerCase()
+                : '';
         const explicitUserId = typeof currentUser?.ID === 'string' ? currentUser.ID.trim().toLowerCase() : '';
-        return `${providerId}|${providerUserId}|${explicitUserId}`;
+        const explicitTenantId =
+            typeof currentUser?.TenantContext?.TenantID === 'string'
+                ? currentUser.TenantContext.TenantID.trim().toLowerCase()
+                : '';
+        // R11-H10: Include TenantID alongside provider + user ID so switching tenants invalidates scope cleanly.
+        return `${providerId}|${providerUserId}|${providerTenantId}|${explicitUserId}|${explicitTenantId}`;
+    }
+
+    private coalescedReloadQueued = false;
+
+    /**
+     * Coalesces synchronous `@Input()` updates (e.g., `[Artifact]` bound before `[Provider]`) into
+     * one microtask reload so requests never dispatch through a stale provider (R11-M11).
+     */
+    private scheduleCoalescedReload(): void {
+        if (this.isDestroyed || !this.isInitialized || this.coalescedReloadQueued) {
+            return;
+        }
+        this.coalescedReloadQueued = true;
+        queueMicrotask(() => {
+            this.coalescedReloadQueued = false;
+            if (this.isDestroyed || !this.isInitialized || !this._artifact) {
+                return;
+            }
+            void this.reloadModalData();
+        });
     }
 
     private isCurrentLoad(token: number, artifactId: string, contextScope: string): boolean {
@@ -961,11 +997,13 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         artifactId: string,
         provider: IMetadataProvider,
         contextScope: string,
+        mutationToken?: number,
     ): boolean {
         return (
             this.IsOpen &&
             this.isCurrentLoad(token, artifactId, contextScope) &&
             this.ProviderToUse === provider &&
+            (mutationToken === undefined || this.activeMutationToken === mutationToken) &&
             !this.IsCapturedDataCheckPending &&
             !this.IsLoadingPermissions
         );
@@ -1049,6 +1087,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                     Fields: ['VersionNumber', 'Content'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
+                    BypassCache: true,
                     ResultType: 'simple',
                 },
                 currentUser,
@@ -1064,7 +1103,11 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             const { Summary: aggregated, HasUninspectableVersion: hasUninspectable } =
                 this.aggregateCapturedDataAcrossVersions(res.Results);
             if (aggregated) {
-                this.CapturedDataWarning = aggregated;
+                // R11-M10: Preserve uncertainty when malformed versions coexist with captured-data versions.
+                this.CapturedDataWarning = {
+                    ...aggregated,
+                    HasUninspectableVersion: hasUninspectable,
+                };
                 this.CapturedDataCheckState = 'captured';
             } else if (hasUninspectable) {
                 // Fail conservative: null, non-JSON, or malformed historical versions cannot be proven clear (M6).
@@ -1154,6 +1197,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         provider: IMetadataProvider,
         currentUser: UserInfo,
         contextScope: string,
+        mutationToken: number,
     ): Promise<boolean> {
         if (!this.isVideoProductionArtifact(artifact)) {
             return true;
@@ -1165,6 +1209,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         let nextWarning: VideoProductionCapturedDataSummary | null = null;
         try {
             const rv = RunView.FromMetadataProvider(provider);
+            // R11-H11: BypassCache: true bypasses ProviderBase's 5s dedup linger cache so newly
+            // created versions are always inspected before granting/updating share permissions.
             const res = await rv.RunView<{ VersionNumber?: number | null; Content?: string | null }>(
                 {
                     EntityName: 'MJ: Artifact Versions',
@@ -1173,18 +1219,24 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                     Fields: ['VersionNumber', 'Content'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
+                    BypassCache: true,
                     ResultType: 'simple',
                 },
                 currentUser,
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) {
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) {
                 return false;
             }
             if (res?.Success && Array.isArray(res.Results)) {
                 const { Summary: aggregated, HasUninspectableVersion: hasUninspectable } =
                     this.aggregateCapturedDataAcrossVersions(res.Results);
                 if (aggregated) {
-                    nextWarning = aggregated;
+                    // R11-M10: Carry HasUninspectableVersion on the summary so newly added malformed
+                    // versions change the warning signature and require re-confirmation.
+                    nextWarning = {
+                        ...aggregated,
+                        HasUninspectableVersion: hasUninspectable,
+                    };
                     nextState = 'captured';
                 } else if (hasUninspectable) {
                     nextWarning = null;
@@ -1195,7 +1247,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 }
             }
         } catch {
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) {
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) {
                 return false;
             }
             nextWarning = null;
@@ -1348,6 +1400,9 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
     }
 
     OnClearSelection(): void {
+        // R11-H12: Invalidate any in-flight Add User mutation immediately when the user cancels.
+        this.activeMutationToken++;
+        this.IsMutatingPermissions = false;
         this.SelectedUser = null;
         this.NewPermissions = {
             canRead: true,
@@ -1380,7 +1435,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
 
         try {
             const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const canShare = await this.permissionService.checkPermission(
                 artifact.ID,
@@ -1389,7 +1444,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 currentUser,
                 provider
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const canEdit = await this.permissionService.checkPermission(
                 artifact.ID,
@@ -1398,7 +1453,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 currentUser,
                 provider
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const userPerms: ArtifactPermissionSet = {
                 canRead: true,
@@ -1411,23 +1466,26 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 return;
             }
 
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
             const capturedDataOk = await this.verifyCapturedDataBeforeShareMutation(
                 token,
                 artifact,
                 provider,
                 currentUser,
                 contextScope,
+                mutationToken,
             );
-            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
-            await this.permissionService.grantPermission(
+            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
+            const granted = await this.permissionService.grantPermission(
                 artifact.ID,
                 selectedUser.id,
                 requestedPermissions,
                 currentUser.ID,
                 currentUser,
-                provider
+                provider,
+                () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken),
             );
+            if (granted === null || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
@@ -1463,6 +1521,9 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
     }
 
     OnCancelEdit(permission: PermissionDisplay): void {
+        // R11-H12: Invalidate any in-flight permission edit save when the user clicks Cancel.
+        this.activeMutationToken++;
+        this.IsMutatingPermissions = false;
         permission.isEditing = false;
         permission.editingPermissions = {
             canRead: permission.canRead,
@@ -1495,7 +1556,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
 
         try {
             const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const canShare = await this.permissionService.checkPermission(
                 artifact.ID,
@@ -1504,7 +1565,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 currentUser,
                 provider
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const canEdit = await this.permissionService.checkPermission(
                 artifact.ID,
@@ -1513,7 +1574,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 currentUser,
                 provider
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
             const userPerms: ArtifactPermissionSet = {
                 canRead: true,
@@ -1526,24 +1587,26 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 return;
             }
 
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
             const capturedDataOk = await this.verifyCapturedDataBeforeShareMutation(
                 token,
                 artifact,
                 provider,
                 currentUser,
                 contextScope,
+                mutationToken,
             );
-            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
             const updated = await this.permissionService.updatePermission(
                 permission.id,
                 requestedPermissions,
                 currentUser,
                 provider,
-                artifact.ID
+                artifact.ID,
+                () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken),
             );
 
-            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
             if (!updated) {
                 MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
                 return;
@@ -1586,10 +1649,16 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             if (!(await this.confirmService.ConfirmDelete({ title: 'Remove Access', message: `Remove ${permission.userName}'s access to this artifact?`, confirmText: 'Remove' }))) {
                 return;
             }
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
 
-            const revoked = await this.permissionService.revokePermission(permission.id, currentUser, provider, artifact.ID);
-            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            const revoked = await this.permissionService.revokePermission(
+                permission.id,
+                currentUser,
+                provider,
+                artifact.ID,
+                () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken),
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, mutationToken)) return;
             if (!revoked) {
                 MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
                 return;
@@ -1810,6 +1879,21 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             };
             const op = new RevokeGuestShareLinkOperation();
             const opResult = await op.Execute(input, { provider });
+            if (opResult.Success) {
+                // R11-M12: Always purge cached one-time URL & banner for the revoked link even if
+                // the modal closed mid-revocation so reopening never shows a revoked URL banner.
+                const revokedUrlKey = this.getSessionGuestUrlKey(contextScope, link.ID);
+                const cachedRevokedUrl = this.sessionCreatedUrls.get(revokedUrlKey);
+                this.sessionCreatedUrls.delete(revokedUrlKey);
+                if (
+                    this._newlyCreatedGuestLinkUrl &&
+                    (this._newlyCreatedGuestLinkUrl === link.CreatedShareUrl ||
+                        (cachedRevokedUrl && this._newlyCreatedGuestLinkUrl === cachedRevokedUrl))
+                ) {
+                    this._newlyCreatedGuestLinkUrl = null;
+                    this.newlyCreatedGuestLinkScope = null;
+                }
+            }
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
                 return;
             }
@@ -1823,14 +1907,16 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             // Invalidate any earlier in-flight LoadGuestShareLinks response so it cannot resurrect
             // the revoked row (R9-M11), and clear IsLoadingGuestLinks since the invalidated request
             // will no longer clear its own loading flag (R10-M11).
+            const hadOverlappingCreate = this.IsCreatingGuestLink;
             this.guestLinksLoadToken++;
             this.IsLoadingGuestLinks = false;
-            this.sessionCreatedUrls.delete(this.getSessionGuestUrlKey(contextScope, link.ID));
-            if (this.NewlyCreatedGuestLinkUrl && link.CreatedShareUrl === this.NewlyCreatedGuestLinkUrl) {
-                this.NewlyCreatedGuestLinkUrl = null;
-            }
             this.GuestLinks = this.GuestLinks.filter((item) => !UUIDsEqual(item.ID, link.ID));
             MJNotificationService.Instance.CreateSimpleNotification('Guest link revoked', 'success', 3000);
+            if (hadOverlappingCreate) {
+                // R11-M12: Refresh the guest link list when a concurrent CreateGuestShareLink was
+                // in flight so the newly created link is never lost when its earlier list was invalidated.
+                void this.LoadGuestShareLinks(token, contextScope, provider);
+            }
         } catch (err) {
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
                 return;

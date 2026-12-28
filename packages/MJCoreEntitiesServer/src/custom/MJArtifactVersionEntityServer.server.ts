@@ -1,13 +1,15 @@
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
-    CancelVersionDependentLinksInGroup,
+    AttachVersionDependentCancellationInGroup,
+    FindPendingVersionTxItemsInGroup,
     HasPendingVideoProductionVersionInGroup,
     IsVideoProductionArtifact,
     PrepareVideoProductionVersionSaveConfig,
     ReconcileVideoProductionArtifactFileLinks,
-    RestoreGroupArtifactTxState,
-    SnapshotGroupArtifactTxState,
+    RollbackGroupVersionTxOperation,
+    SnapshotGroupVersionTxState,
+    WithVideoProductionArtifactLock,
 } from './videoProductionFileLinks.js';
 import {
     BaseEntity,
@@ -1180,204 +1182,316 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             }
 
             let preVerifiedVideoFileIDs: string[] | undefined;
+            const fileIdField = this.hasInitializedFields() ? this.Fields.find((f) => f.Name === 'FileID') : undefined;
+            const previousFileIdValue = typeof fileIdField?.OldValue === 'string' ? fileIdField.OldValue : null;
+            const currentFileIdValue = this.safeReadStringProp('FileID');
+            const fileIdChanged = Boolean(
+                fileIdField?.Dirty ||
+                    hasPendingVideoVersionInGroup ||
+                    (saveType === 'create' && Boolean(currentFileIdValue?.trim())),
+            );
             const needsVideoProductionReconcile = Boolean(
                 videoProduction &&
-                    effectiveContentChanged &&
-                    currentContentMode !== 'File' &&
                     provider &&
-                    IsValidUUID(this.ArtifactID),
-            );
-            if (needsVideoProductionReconcile && provider) {
-                const effectiveContent = this.safeReadStringProp('Content') ?? '';
-                const prep = await PrepareVideoProductionVersionSaveConfig({
-                    ArtifactID: this.ArtifactID,
-                    RawConfiguration: this.safeReadStringProp('Configuration'),
-                    PreviousConfiguration: previousConfigValue,
-                    Content: effectiveContent,
-                    Provider: provider,
-                    Actor: actor,
-                    IsSystemActor: isServerSystemUser(actor),
-                    TransactionGroup: group ?? null,
-                    InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
-                });
-                if (!prep.Success) {
-                    return this.recordPermissionFailure(
-                        saveType,
-                        prep.ErrorMessage ?? 'Failed preparing Video Production file links and poster configuration.',
-                    );
-                }
-                preVerifiedVideoFileIDs = prep.DesiredFileIDs;
-                if (prep.Configuration !== this.safeReadStringProp('Configuration') && this.hasInitializedFields()) {
-                    this.Configuration = prep.Configuration;
-                }
-            }
-
-            // Enclose standalone Video Production persistence + link reconciliation in a single
-            // atomic transaction so failed linking rolls back BOTH the DB transaction AND the
-            // entity's in-memory IsSaved/Dirty state for safe retry (H1).
-            const ownVideoTx =
-                needsVideoProductionReconcile && !group && db
-                    ? await db.BeginEntityTransaction()
-                    : null;
-            const preSaveSnapshot =
-                (ownVideoTx || group) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
-            const priorPendingItems =
-                hasPendingVideoVersionInGroup && group ? group.GetPendingItemsForEntity(this) : [];
-            const beforeOwnEntityItems = group ? new Set(group.GetPendingItemsForEntity(this)) : null;
-            const beforeGroupLinkState =
-                group && IsValidUUID(this.ArtifactID) ? SnapshotGroupArtifactTxState(group, this.ArtifactID) : null;
-            const operationOwnedItems: TransactionItem[] = [];
-            const rollbackFailedGroupSave = (): void => {
-                if (group) {
-                    // R10-H3: Cancel ONLY items owned by this failed Save() + its link reconciliation
-                    // so unrelated concurrent sibling items queued in the same group survive intact.
-                    if (operationOwnedItems.length > 0) {
-                        group.CancelPendingItems(operationOwnedItems, false);
-                    }
-                    if (IsValidUUID(this.ArtifactID)) {
-                        RestoreGroupArtifactTxState(group, this.ArtifactID, beforeGroupLinkState);
-                    }
-                    this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
-                }
-            };
-
-            // R9-H1: Never force IgnoreDirtyState: true on coalesced grouped saves (which would
-            // disable explicit ConcurrencyCheck: 'enforce' and delta updates). When every field
-            // reverted cleanly to its persisted DB baseline (!this.Dirty && !options?.IgnoreDirtyState),
-            // reconcile file links and cancel the superseded queued UPDATE directly.
-            const isCompleteGroupedReversal = Boolean(
-                hasPendingVideoVersionInGroup &&
-                    group &&
-                    !this.Dirty &&
-                    !options?.IgnoreDirtyState,
+                    IsValidUUID(this.ArtifactID) &&
+                    ((effectiveContentChanged && currentContentMode !== 'File') ||
+                        (currentContentMode === 'File' && fileIdChanged)),
             );
 
-            let saveResult = false;
-            let queuedVersionTxItem: TransactionItem | undefined;
-            const createdLinkTxItems: TransactionItem[] = [];
-            try {
-                if (isCompleteGroupedReversal) {
-                    saveResult = true;
-                } else {
-                    saveResult = await super.Save(options);
-                }
-
-                if (saveResult && group && beforeOwnEntityItems) {
-                    const newlyQueuedForEntity = group
-                        .GetPendingItemsForEntity(this)
-                        .filter((item) => !beforeOwnEntityItems.has(item));
-                    operationOwnedItems.push(...newlyQueuedForEntity);
-                    queuedVersionTxItem = newlyQueuedForEntity.at(-1);
-                }
-
-                if (saveResult && needsVideoProductionReconcile && provider) {
-                    const reconcileResult = await ReconcileVideoProductionArtifactFileLinks({
+            // R11-H2: For standalone Video Production saves, hold the reentrant per-artifact mutex
+            // across preparation, DB transaction begin, super.Save(), reconciliation, and commit/rollback
+            // so concurrent requests targeting the same database serialize cleanly.
+            const executeSavePersistence = async (): Promise<{
+                saveResult: boolean;
+                isCompleteGroupedReversal: boolean;
+                queuedVersionTxItem: TransactionItem | undefined;
+                capturedArtifactId: string;
+                capturedVersionId: string | null;
+                capturedVersionNumber: number;
+                capturedContent: string | null;
+                capturedDescription: string | null;
+                capturedComments: string | null;
+                capturedUpdatedByUserId: string | undefined;
+                failedEarly: boolean;
+            }> => {
+                if (needsVideoProductionReconcile && provider) {
+                    const effectiveContent = currentContentMode === 'File' ? null : (this.safeReadStringProp('Content') ?? '');
+                    const prep = await PrepareVideoProductionVersionSaveConfig({
                         ArtifactID: this.ArtifactID,
-                        CurrentContent: typeof this.Content === 'string' ? this.Content : null,
-                        PreviousContent: previousContentValue,
-                        CurrentConfiguration: this.safeReadStringProp('Configuration'),
+                        RawConfiguration: this.safeReadStringProp('Configuration'),
                         PreviousConfiguration: previousConfigValue,
-                        CurrentVersionID: this.safeReadId(),
-                        CurrentVersionFileID: this.safeReadStringProp('FileID'),
+                        Content: effectiveContent,
+                        CurrentVersionFileID: currentContentMode === 'File' ? currentFileIdValue : null,
                         Provider: provider,
                         Actor: actor,
                         IsSystemActor: isServerSystemUser(actor),
                         TransactionGroup: group ?? null,
-                        PreVerifiedAuthorizedFileIDs: preVerifiedVideoFileIDs,
                         InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
                     });
-                    if (reconcileResult.CreatedTxItems?.length) {
-                        operationOwnedItems.push(...reconcileResult.CreatedTxItems);
-                        createdLinkTxItems.push(...reconcileResult.CreatedTxItems);
-                    }
-                    if (reconcileResult.DeletedTxItems?.length) {
-                        operationOwnedItems.push(...reconcileResult.DeletedTxItems);
-                    }
-                    if (!reconcileResult.Success) {
-                        if (ownVideoTx) {
-                            await ownVideoTx.Rollback();
-                            this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
-                        } else {
-                            // R9-H3 / R10-H3 / R10-H4: Cancel ONLY this failed operation's items
-                            // and restore group link state while preserving prior accepted work & siblings.
-                            rollbackFailedGroupSave();
-                        }
-                        return this.recordPermissionFailure(
+                    if (!prep.Success) {
+                        this.recordPermissionFailure(
                             saveType,
-                            reconcileResult.ErrorMessage ?? 'Failed reconciling MJ: File Entity Record Links for Video Production.',
+                            prep.ErrorMessage ?? 'Failed preparing Video Production file links and poster configuration.',
                         );
+                        return {
+                            saveResult: false,
+                            isCompleteGroupedReversal: false,
+                            queuedVersionTxItem: undefined,
+                            capturedArtifactId: this.ArtifactID,
+                            capturedVersionId: this.safeReadId(),
+                            capturedVersionNumber: 0,
+                            capturedContent: null,
+                            capturedDescription: null,
+                            capturedComments: null,
+                            capturedUpdatedByUserId: undefined,
+                            failedEarly: true,
+                        };
+                    }
+                    preVerifiedVideoFileIDs = prep.DesiredFileIDs;
+                    if (prep.Configuration !== this.safeReadStringProp('Configuration') && this.hasInitializedFields()) {
+                        this.Configuration = prep.Configuration;
                     }
                 }
 
-                if (saveResult && priorPendingItems.length > 0 && group) {
-                    // Mark superseded items as coalesced so their external-cancellation link-cleanup
-                    // hooks do not undo the replacement save's reconciled links (R10-H6).
-                    for (const priorItem of priorPendingItems) {
-                        coalescedVersionTxItems.add(priorItem);
-                    }
-                    group.CancelPendingItems(priorPendingItems, false);
-                }
+                // R11-H8: Capture immutable entity values BEFORE super.Save() so reconciliation
+                // and collaboration events always describe the exact state persisted by super.Save(),
+                // even if caller code mutates entity properties while super.Save() awaits I/O.
+                const hasFields = this.hasInitializedFields();
+                const capturedArtifactId = this.ArtifactID;
+                const capturedVersionIdBeforeSave = this.safeReadId();
+                const capturedContent = this.safeReadStringProp('Content');
+                const capturedConfiguration = this.safeReadStringProp('Configuration');
+                const capturedFileId = this.safeReadStringProp('FileID');
+                const rawVerNum = hasFields
+                    ? this.VersionNumber
+                    : Object.getOwnPropertyDescriptor(this, 'VersionNumber')?.value;
+                const capturedVersionNumber = typeof rawVerNum === 'number' ? rawVerNum : 0;
+                const capturedDescription = this.safeReadStringProp('Description');
+                const capturedComments = this.safeReadStringProp('Comments');
+                const capturedUpdatedByUserId =
+                    this.safeReadStringProp('UserID') || this.ContextCurrentUser?.ID;
 
-                if (saveResult && queuedVersionTxItem && group && createdLinkTxItems.length > 0 && IsValidUUID(this.ArtifactID)) {
-                    // R10-H6: If an external caller cancels this version transaction directly, also
-                    // cancel dependent link Create items not required by another pending version.
-                    const capturedGroup = group;
-                    const capturedArtifactId = this.ArtifactID;
-                    const capturedVersionId = this.safeReadId();
-                    const capturedItem = queuedVersionTxItem;
-                    const capturedLinkItems = [...createdLinkTxItems];
-                    capturedItem.AddCancelHook(() => {
-                        if (coalescedVersionTxItems.has(capturedItem)) {
-                            return;
+                // Enclose standalone Video Production persistence + link reconciliation in a single
+                // atomic transaction so failed linking rolls back BOTH the DB transaction AND the
+                // entity's in-memory IsSaved/Dirty state for safe retry (H1).
+                const ownVideoTx =
+                    needsVideoProductionReconcile && !group && db
+                        ? await db.BeginEntityTransaction()
+                        : null;
+                const preSaveSnapshot =
+                    (ownVideoTx || group) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+                // R11-H7: Match prior pending version items by version ID (not only JS entity object
+                // identity) so saving a second instance of the same version coalesces cleanly.
+                const priorPendingItems =
+                    hasPendingVideoVersionInGroup && group
+                        ? (capturedVersionIdBeforeSave
+                              ? FindPendingVersionTxItemsInGroup(group, capturedVersionIdBeforeSave)
+                              : group.GetPendingItemsForEntity(this))
+                        : [];
+                const beforeOwnEntityItems = group ? new Set(group.GetPendingItemsForEntity(this)) : null;
+                const beforeVersionLinkState =
+                    group && IsValidUUID(capturedArtifactId)
+                        ? SnapshotGroupVersionTxState(group, capturedArtifactId, capturedVersionIdBeforeSave)
+                        : null;
+                const operationOwnedItems: TransactionItem[] = [];
+                const rollbackFailedGroupSave = (): void => {
+                    if (group) {
+                        // R10-H3 / R11-H5 / R11-M1: Cancel ONLY items owned by this failed Save() +
+                        // its link reconciliation and restore ONLY this version's pending state so
+                        // unrelated concurrent siblings in the same group survive completely intact.
+                        if (operationOwnedItems.length > 0) {
+                            group.CancelPendingItems(operationOwnedItems, false);
                         }
-                        CancelVersionDependentLinksInGroup(
-                            capturedGroup,
-                            capturedArtifactId,
-                            capturedVersionId,
-                            capturedLinkItems,
-                        );
-                    });
-                }
-
-                if (ownVideoTx) {
-                    if (saveResult) {
-                        await ownVideoTx.Commit();
-                    } else {
-                        await ownVideoTx.Rollback();
+                        if (IsValidUUID(capturedArtifactId) && beforeVersionLinkState) {
+                            RollbackGroupVersionTxOperation(
+                                group,
+                                capturedArtifactId,
+                                beforeVersionLinkState,
+                                operationOwnedItems,
+                            );
+                        }
                         this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
                     }
-                } else if (!saveResult) {
-                    rollbackFailedGroupSave();
+                };
+
+                // R9-H1 / R11-H7: Never force IgnoreDirtyState: true on coalesced grouped saves.
+                // When every field matches the persisted DB baseline (!this.Dirty && !options?.IgnoreDirtyState),
+                // reconcile file links and cancel the superseded queued UPDATE(s) (including from any
+                // other entity instance representing the same version).
+                const isCompleteGroupedReversal = Boolean(
+                    hasPendingVideoVersionInGroup &&
+                        group &&
+                        !this.Dirty &&
+                        !options?.IgnoreDirtyState,
+                );
+
+                let saveResult = false;
+                let queuedVersionTxItem: TransactionItem | undefined;
+                const createdLinkTxItems: TransactionItem[] = [];
+                const deletedLinkTxItems: TransactionItem[] = [];
+                try {
+                    if (isCompleteGroupedReversal) {
+                        saveResult = true;
+                    } else {
+                        saveResult = await super.Save(options);
+                    }
+
+                    const capturedVersionIdAfterSave = this.safeReadId() ?? capturedVersionIdBeforeSave;
+
+                    if (saveResult && group && beforeOwnEntityItems) {
+                        const newlyQueuedForEntity = group
+                            .GetPendingItemsForEntity(this)
+                            .filter((item) => !beforeOwnEntityItems.has(item));
+                        operationOwnedItems.push(...newlyQueuedForEntity);
+                        queuedVersionTxItem = newlyQueuedForEntity.at(-1);
+                    }
+
+                    if (saveResult && needsVideoProductionReconcile && provider) {
+                        const reconcileResult = await ReconcileVideoProductionArtifactFileLinks({
+                            ArtifactID: capturedArtifactId,
+                            CurrentContent: currentContentMode === 'File' ? null : capturedContent,
+                            PreviousContent: previousContentValue,
+                            CurrentConfiguration: capturedConfiguration,
+                            PreviousConfiguration: previousConfigValue,
+                            CurrentVersionID: capturedVersionIdAfterSave,
+                            CurrentVersionFileID: capturedFileId,
+                            PreviousVersionFileID: previousFileIdValue,
+                            Provider: provider,
+                            Actor: actor,
+                            IsSystemActor: isServerSystemUser(actor),
+                            TransactionGroup: group ?? null,
+                            PreVerifiedAuthorizedFileIDs: preVerifiedVideoFileIDs,
+                            QueuedItemsOut: operationOwnedItems,
+                            InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
+                        });
+                        if (reconcileResult.CreatedTxItems?.length) {
+                            createdLinkTxItems.push(...reconcileResult.CreatedTxItems);
+                        }
+                        if (reconcileResult.DeletedTxItems?.length) {
+                            deletedLinkTxItems.push(...reconcileResult.DeletedTxItems);
+                        }
+                        if (!reconcileResult.Success) {
+                            if (ownVideoTx) {
+                                await ownVideoTx.Rollback();
+                                this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                            } else {
+                                rollbackFailedGroupSave();
+                            }
+                            this.recordPermissionFailure(
+                                saveType,
+                                reconcileResult.ErrorMessage ?? 'Failed reconciling MJ: File Entity Record Links for Video Production.',
+                            );
+                            return {
+                                saveResult: false,
+                                isCompleteGroupedReversal,
+                                queuedVersionTxItem,
+                                capturedArtifactId,
+                                capturedVersionId: capturedVersionIdAfterSave,
+                                capturedVersionNumber,
+                                capturedContent,
+                                capturedDescription,
+                                capturedComments,
+                                capturedUpdatedByUserId,
+                                failedEarly: true,
+                            };
+                        }
+                    }
+
+                    if (saveResult && priorPendingItems.length > 0 && group) {
+                        // Mark superseded items as coalesced so their external-cancellation link-cleanup
+                        // hooks do not undo the replacement save's reconciled links (R10-H6, R11-H4).
+                        for (const priorItem of priorPendingItems) {
+                            coalescedVersionTxItems.add(priorItem);
+                        }
+                        group.CancelPendingItems(priorPendingItems, false);
+                    }
+
+                    if (saveResult && queuedVersionTxItem && group && needsVideoProductionReconcile && IsValidUUID(capturedArtifactId)) {
+                        // R10-H6 / R11-H4: Always attach dependent link cancellation (carrying forward
+                        // prior coalesced creates + new creates + new deletes) so externally cancelling
+                        // ANY queued Video Production version save cleans up every dependent operation.
+                        AttachVersionDependentCancellationInGroup(
+                            group,
+                            capturedArtifactId,
+                            capturedVersionIdAfterSave,
+                            queuedVersionTxItem,
+                            createdLinkTxItems,
+                            deletedLinkTxItems,
+                            [],
+                            coalescedVersionTxItems,
+                        );
+                    }
+
+                    if (ownVideoTx) {
+                        if (saveResult) {
+                            await ownVideoTx.Commit();
+                        } else {
+                            await ownVideoTx.Rollback();
+                            this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                        }
+                    } else if (!saveResult) {
+                        rollbackFailedGroupSave();
+                    }
+
+                    return {
+                        saveResult,
+                        isCompleteGroupedReversal,
+                        queuedVersionTxItem,
+                        capturedArtifactId,
+                        capturedVersionId: capturedVersionIdAfterSave,
+                        capturedVersionNumber,
+                        capturedContent,
+                        capturedDescription,
+                        capturedComments,
+                        capturedUpdatedByUserId,
+                        failedEarly: false,
+                    };
+                } catch (txErr) {
+                    if (ownVideoTx) {
+                        await ownVideoTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                    } else {
+                        rollbackFailedGroupSave();
+                    }
+                    throw txErr;
                 }
-            } catch (txErr) {
-                if (ownVideoTx) {
-                    await ownVideoTx.Rollback();
-                    this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
-                } else {
-                    rollbackFailedGroupSave();
-                }
-                throw txErr;
+            };
+
+            const persisted =
+                !group && needsVideoProductionReconcile && IsValidUUID(this.ArtifactID)
+                    ? await WithVideoProductionArtifactLock(this.ArtifactID, executeSavePersistence)
+                    : await executeSavePersistence();
+            if (persisted.failedEarly) {
+                return false;
             }
+            const {
+                saveResult,
+                isCompleteGroupedReversal,
+                queuedVersionTxItem,
+                capturedArtifactId,
+                capturedVersionId,
+                capturedVersionNumber,
+                capturedContent,
+                capturedDescription,
+                capturedComments,
+                capturedUpdatedByUserId,
+            } = persisted;
 
             // Notify ArtifactCollaborationServer when a version's content is saved so active Yjs rooms
             // or persisted working states reconcile out-of-band version writes (REST save, Restore, Library edit).
-            if (saveResult && !isCompleteGroupedReversal && effectiveContentChanged && typeof this.Content === 'string' && this.ArtifactID) {
+            if (saveResult && !isCompleteGroupedReversal && effectiveContentChanged && typeof capturedContent === 'string' && capturedArtifactId) {
                 try {
-                    const versionId = typeof this.ID === 'string' ? this.ID : '';
-                    const versionNumber = typeof this.VersionNumber === 'number' ? this.VersionNumber : 0;
-                    const descriptionValue = typeof this.Description === 'string' ? this.Description : null;
-                    const commentsValue = typeof this.Comments === 'string' ? this.Comments : null;
-                    const updatedByUserId = this.UserID || this.ContextCurrentUser?.ID;
+                    const versionId = capturedVersionId ?? '';
                     const payload: ArtifactVersionSavedEventPayload = {
-                        ArtifactID: this.ArtifactID,
+                        ArtifactID: capturedArtifactId,
                         VersionID: versionId,
-                        VersionNumber: versionNumber,
-                        Content: this.Content,
+                        VersionNumber: capturedVersionNumber,
+                        Content: capturedContent,
                         PreviousContent: previousContentValue,
-                        Description: descriptionValue,
-                        Comments: commentsValue,
+                        Description: capturedDescription,
+                        Comments: capturedComments,
                         IsRestore: isTrustedRestore,
-                        UpdatedByUserID: updatedByUserId
+                        UpdatedByUserID: capturedUpdatedByUserId
                     };
                     const publish = async () => {
                         MJGlobal.Instance.RaiseEvent({
@@ -1609,6 +1723,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
 
         const versionIdForCascade = this.safeReadId();
         let deletedContentForCleanup = this.safeReadStringProp('Content');
+        let deletedFileIdForCleanup = this.safeReadStringProp('FileID');
         let deletedConfigForCleanup = this.safeReadStringProp('Configuration');
         let artifactIdForCleanup = authorizedArtifactId;
         let mimeForCleanup = this.hasInitializedFields() ? this.MimeType : null;
@@ -1640,7 +1755,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     EntityName: ARTIFACT_VERSION_ENTITY_NAME,
                     ExtraFilter: 'ID=@id',
                     Parameters: { id: versionIdForCascade },
-                    Fields: ['ID', 'ArtifactID', 'Content', 'Configuration', 'MimeType'],
+                    Fields: ['ID', 'ArtifactID', 'Content', 'Configuration', 'MimeType', 'FileID'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple',
@@ -1652,6 +1767,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     Content?: string | null;
                     Configuration?: string | null;
                     MimeType?: string | null;
+                    FileID?: string | null;
                 }>(persistedParams, cleanupSystemActor);
                 if (!persistedRes.Success || !persistedRes.Results?.[0]) {
                     if (provider.ProviderType === 'Database' || IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup)) {
@@ -1684,6 +1800,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     }
                     deletedContentForCleanup = row.Content ?? null;
                     deletedConfigForCleanup = row.Configuration ?? null;
+                    if (row.FileID) {
+                        deletedFileIdForCleanup = row.FileID;
+                    }
                     if (row.MimeType) {
                         mimeForCleanup = row.MimeType;
                     }
@@ -1731,135 +1850,178 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup),
         );
         const deleteDb = this.ProviderToUse instanceof DatabaseProviderBase ? this.ProviderToUse : undefined;
-        // Enclose dependent cascade deletes, version delete, and Video Production file-link cleanup
-        // in one atomic transaction so failure at any step rolls back every mutation (H2).
-        const ownDeleteTx =
-            !deleteGroup && deleteDb && (needsVideoDeleteCleanup || Boolean(versionIdForCascade && IsValidUUID(versionIdForCascade)))
-                ? await deleteDb.BeginEntityTransaction()
-                : null;
-        const preDeleteSnapshot =
-            (ownDeleteTx || deleteGroup) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
-        const beforeOwnDeleteItems = deleteGroup ? new Set(deleteGroup.GetPendingItemsForEntity(this)) : null;
-        const beforeDeleteGroupLinkState =
-            deleteGroup && IsValidUUID(artifactIdForCleanup)
-                ? SnapshotGroupArtifactTxState(deleteGroup, artifactIdForCleanup)
-                : null;
-        const deleteOwnedItems: TransactionItem[] = [];
-        const rollbackFailedGroupDelete = (): void => {
-            if (deleteGroup) {
-                // R10-H3: Cancel ONLY items owned by this failed Delete() + its cascades/cleanup.
-                if (deleteOwnedItems.length > 0) {
-                    deleteGroup.CancelPendingItems(deleteOwnedItems, false);
-                }
-                if (IsValidUUID(artifactIdForCleanup)) {
-                    RestoreGroupArtifactTxState(deleteGroup, artifactIdForCleanup, beforeDeleteGroupLinkState);
-                }
-                this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
-            }
-        };
-        try {
-            if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
-                const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
-                    provider,
-                    'ArtifactVersionID=@artifactVersionId',
-                    actor,
-                    { artifactVersionId: versionIdForCascade },
-                    deleteGroup ?? null,
-                    deleteOwnedItems
-                );
-                if (!cascadeRes.Success) {
-                    if (ownDeleteTx) {
-                        await ownDeleteTx.Rollback();
-                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
-                    } else {
-                        rollbackFailedGroupDelete();
+        const executeDeletePersistence = async (): Promise<boolean> => {
+            // Enclose dependent cascade deletes, version delete, and Video Production file-link cleanup
+            // in one atomic transaction so failure at any step rolls back every mutation (H2).
+            const ownDeleteTx =
+                !deleteGroup && deleteDb && (needsVideoDeleteCleanup || Boolean(versionIdForCascade && IsValidUUID(versionIdForCascade)))
+                    ? await deleteDb.BeginEntityTransaction()
+                    : null;
+            const preDeleteSnapshot =
+                (ownDeleteTx || deleteGroup) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+            const beforeOwnDeleteItems = deleteGroup ? new Set(deleteGroup.GetPendingItemsForEntity(this)) : null;
+            const beforeDeleteVersionState =
+                deleteGroup && IsValidUUID(artifactIdForCleanup)
+                    ? SnapshotGroupVersionTxState(deleteGroup, artifactIdForCleanup, versionIdForCascade)
+                    : null;
+            const deleteOwnedItems: TransactionItem[] = [];
+            const cascadeOwnedItems: TransactionItem[] = [];
+            const rollbackFailedGroupDelete = (): void => {
+                if (deleteGroup) {
+                    // R10-H3 / R11-H5 / R11-M1: Cancel ONLY items owned by this failed Delete() +
+                    // its cascades/cleanup and restore ONLY this version's pending state.
+                    if (deleteOwnedItems.length > 0) {
+                        deleteGroup.CancelPendingItems(deleteOwnedItems, false);
                     }
-                    return this.recordPermissionFailure(
-                        'delete',
-                        cascadeRes.ErrorMessage ?? 'Failed to clean up guest share links before deleting artifact version.'
-                    );
-                }
-                const attrCascadeRes = await CascadeDeleteArtifactVersionAttributes(
-                    provider,
-                    versionIdForCascade,
-                    actor,
-                    deleteGroup ?? null,
-                    deleteOwnedItems
-                );
-                if (!attrCascadeRes.Success) {
-                    if (ownDeleteTx) {
-                        await ownDeleteTx.Rollback();
-                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
-                    } else {
-                        rollbackFailedGroupDelete();
+                    if (IsValidUUID(artifactIdForCleanup) && beforeDeleteVersionState) {
+                        RollbackGroupVersionTxOperation(
+                            deleteGroup,
+                            artifactIdForCleanup,
+                            beforeDeleteVersionState,
+                            deleteOwnedItems,
+                        );
                     }
-                    return this.recordPermissionFailure(
-                        'delete',
-                        attrCascadeRes.ErrorMessage ?? 'Failed to clean up artifact version attributes before deleting artifact version.'
-                    );
-                }
-            }
-
-            const deleted = await super.Delete(options);
-            if (deleted && deleteGroup && beforeOwnDeleteItems) {
-                for (const item of deleteGroup.GetPendingItemsForEntity(this)) {
-                    if (!beforeOwnDeleteItems.has(item)) {
-                        deleteOwnedItems.push(item);
-                    }
-                }
-            }
-            if (deleted && needsVideoDeleteCleanup && provider) {
-                const cleanupResult = await ReconcileVideoProductionArtifactFileLinks({
-                    ArtifactID: artifactIdForCleanup,
-                    CurrentContent: null,
-                    PreviousContent: deletedContentForCleanup,
-                    PreviousConfiguration: deletedConfigForCleanup,
-                    Provider: provider,
-                    Actor: actor,
-                    IsSystemActor: isServerSystemUser(actor),
-                    DeletedVersionID: versionIdForCascade,
-                    TransactionGroup: deleteGroup ?? null,
-                    InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
-                });
-                if (cleanupResult.CreatedTxItems?.length) {
-                    deleteOwnedItems.push(...cleanupResult.CreatedTxItems);
-                }
-                if (cleanupResult.DeletedTxItems?.length) {
-                    deleteOwnedItems.push(...cleanupResult.DeletedTxItems);
-                }
-                if (!cleanupResult.Success) {
-                    if (ownDeleteTx) {
-                        await ownDeleteTx.Rollback();
-                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
-                    } else {
-                        rollbackFailedGroupDelete();
-                    }
-                    return this.recordPermissionFailure(
-                        'delete',
-                        cleanupResult.ErrorMessage ?? 'Failed cleaning up Video Production file links after version delete.',
-                    );
-                }
-            }
-            if (ownDeleteTx) {
-                if (deleted) {
-                    await ownDeleteTx.Commit();
-                } else {
-                    await ownDeleteTx.Rollback();
                     this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
                 }
-            } else if (!deleted) {
-                rollbackFailedGroupDelete();
+            };
+            try {
+                if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
+                    const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
+                        provider,
+                        'ArtifactVersionID=@artifactVersionId',
+                        actor,
+                        { artifactVersionId: versionIdForCascade },
+                        deleteGroup ?? null,
+                        cascadeOwnedItems
+                    );
+                    deleteOwnedItems.push(...cascadeOwnedItems);
+                    if (!cascadeRes.Success) {
+                        if (ownDeleteTx) {
+                            await ownDeleteTx.Rollback();
+                            this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                        } else {
+                            rollbackFailedGroupDelete();
+                        }
+                        return this.recordPermissionFailure(
+                            'delete',
+                            cascadeRes.ErrorMessage ?? 'Failed to clean up guest share links before deleting artifact version.'
+                        );
+                    }
+                    const attrCascadeStart = cascadeOwnedItems.length;
+                    const attrCascadeRes = await CascadeDeleteArtifactVersionAttributes(
+                        provider,
+                        versionIdForCascade,
+                        actor,
+                        deleteGroup ?? null,
+                        cascadeOwnedItems
+                    );
+                    if (cascadeOwnedItems.length > attrCascadeStart) {
+                        deleteOwnedItems.push(...cascadeOwnedItems.slice(attrCascadeStart));
+                    }
+                    if (!attrCascadeRes.Success) {
+                        if (ownDeleteTx) {
+                            await ownDeleteTx.Rollback();
+                            this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                        } else {
+                            rollbackFailedGroupDelete();
+                        }
+                        return this.recordPermissionFailure(
+                            'delete',
+                            attrCascadeRes.ErrorMessage ?? 'Failed to clean up artifact version attributes before deleting artifact version.'
+                        );
+                    }
+                }
+
+                const deleted = await super.Delete(options);
+                let queuedVersionDeleteItem: TransactionItem | undefined;
+                if (deleted && deleteGroup && beforeOwnDeleteItems) {
+                    for (const item of deleteGroup.GetPendingItemsForEntity(this)) {
+                        if (!beforeOwnDeleteItems.has(item)) {
+                            deleteOwnedItems.push(item);
+                            queuedVersionDeleteItem = item;
+                        }
+                    }
+                }
+                const cleanupCreatedLinkItems: TransactionItem[] = [];
+                const cleanupDeletedLinkItems: TransactionItem[] = [];
+                if (deleted && needsVideoDeleteCleanup && provider) {
+                    const cleanupResult = await ReconcileVideoProductionArtifactFileLinks({
+                        ArtifactID: artifactIdForCleanup,
+                        CurrentContent: null,
+                        PreviousContent: deletedContentForCleanup,
+                        PreviousConfiguration: deletedConfigForCleanup,
+                        DeletedVersionFileID: deletedFileIdForCleanup,
+                        Provider: provider,
+                        Actor: actor,
+                        IsSystemActor: isServerSystemUser(actor),
+                        DeletedVersionID: versionIdForCascade,
+                        TransactionGroup: deleteGroup ?? null,
+                        QueuedItemsOut: deleteOwnedItems,
+                        InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
+                    });
+                    if (cleanupResult.CreatedTxItems?.length) {
+                        cleanupCreatedLinkItems.push(...cleanupResult.CreatedTxItems);
+                    }
+                    if (cleanupResult.DeletedTxItems?.length) {
+                        cleanupDeletedLinkItems.push(...cleanupResult.DeletedTxItems);
+                    }
+                    if (!cleanupResult.Success) {
+                        if (ownDeleteTx) {
+                            await ownDeleteTx.Rollback();
+                            this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                        } else {
+                            rollbackFailedGroupDelete();
+                        }
+                        return this.recordPermissionFailure(
+                            'delete',
+                            cleanupResult.ErrorMessage ?? 'Failed cleaning up Video Production file links after version delete.',
+                        );
+                    }
+                }
+                if (
+                    deleted &&
+                    queuedVersionDeleteItem &&
+                    deleteGroup &&
+                    (needsVideoDeleteCleanup || cascadeOwnedItems.length > 0)
+                ) {
+                    // R11-H4: Externally cancelling a queued version Delete() cancels its dependent
+                    // guest-link/attribute cascades and Video Production unlink operations too.
+                    AttachVersionDependentCancellationInGroup(
+                        deleteGroup,
+                        artifactIdForCleanup,
+                        versionIdForCascade,
+                        queuedVersionDeleteItem,
+                        cleanupCreatedLinkItems,
+                        cleanupDeletedLinkItems,
+                        cascadeOwnedItems,
+                        coalescedVersionTxItems,
+                    );
+                }
+                if (ownDeleteTx) {
+                    if (deleted) {
+                        await ownDeleteTx.Commit();
+                    } else {
+                        await ownDeleteTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    }
+                } else if (!deleted) {
+                    rollbackFailedGroupDelete();
+                }
+                return deleted;
+            } catch (txErr) {
+                if (ownDeleteTx) {
+                    await ownDeleteTx.Rollback();
+                    this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                } else {
+                    rollbackFailedGroupDelete();
+                }
+                throw txErr;
             }
-            return deleted;
-        } catch (txErr) {
-            if (ownDeleteTx) {
-                await ownDeleteTx.Rollback();
-                this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
-            } else {
-                rollbackFailedGroupDelete();
-            }
-            throw txErr;
-        }
+        };
+
+        return !deleteGroup && needsVideoDeleteCleanup && IsValidUUID(artifactIdForCleanup)
+            ? await WithVideoProductionArtifactLock(artifactIdForCleanup, executeDeletePersistence)
+            : await executeDeletePersistence();
     }
 
     private hasInitializedFields(): boolean {
@@ -1874,7 +2036,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         return typeof own === 'string' && own.trim().length > 0 ? own.trim() : null;
     }
 
-    private safeReadStringProp(propName: 'Content' | 'Configuration' | 'FileID' | 'ContentMode' | 'UserID'): string | null {
+    private safeReadStringProp(
+        propName: 'Content' | 'Configuration' | 'FileID' | 'ContentMode' | 'UserID' | 'Description' | 'Comments',
+    ): string | null {
         const val = this.hasInitializedFields()
             ? this[propName]
             : Object.getOwnPropertyDescriptor(this, propName)?.value;

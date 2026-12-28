@@ -21,6 +21,7 @@
  *   attachments are never adopted or deleted, while managed links inherit cleanly across v1 -> v2+.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     BaseEntity,
     DatabaseProviderBase,
@@ -64,6 +65,8 @@ export interface PrepareVideoProductionSaveParams {
     RawConfiguration: string | null | undefined;
     PreviousConfiguration?: string | null;
     Content: string | null | undefined;
+    /** Optional `FileID` column value on file-backed Video Production versions (R11-M3). */
+    CurrentVersionFileID?: string | null;
     Provider: IMetadataProvider;
     Actor: UserInfo | undefined | null;
     IsSystemActor: boolean;
@@ -92,6 +95,10 @@ export interface ReconcileVideoProductionFileLinksParams {
     CurrentVersionID?: string | null;
     /** Optional `FileID` column value on the version being created or updated. */
     CurrentVersionFileID?: string | null;
+    /** Optional previous `FileID` column value before an update (R11-M3). */
+    PreviousVersionFileID?: string | null;
+    /** Optional `FileID` column value of a deleted version (R11-M3). */
+    DeletedVersionFileID?: string | null;
     Provider: IMetadataProvider;
     Actor: UserInfo | undefined | null;
     IsSystemActor: boolean;
@@ -100,6 +107,11 @@ export interface ReconcileVideoProductionFileLinksParams {
     InternalVersionQueryGuard?: (params: RunViewParams) => void;
     /** Pre-verified authorized file IDs from pre-save preparation, avoiding duplicate read queries. */
     PreVerifiedAuthorizedFileIDs?: ReadonlyArray<string>;
+    /**
+     * Optional array populated IMMEDIATELY as each link Create/Delete `TransactionItem` is queued
+     * so callers can roll back partial items even if a later step throws (R11-H5).
+     */
+    QueuedItemsOut?: TransactionItem[];
 }
 
 /** Outcome returned by {@link ReconcileVideoProductionArtifactFileLinks}. */
@@ -173,10 +185,16 @@ interface ParsedVideoProductionSpec {
     };
 }
 
-interface PendingVersionTxRecord {
+export interface PendingVersionTxRecord {
     Content: string | null;
     FileID: string | null;
     Deleted: boolean;
+    /** Managed FileIDs initially retained by another DB version when this version removed them (R10-M1, R11-M1/M2). */
+    DeferredRemovalCandidates?: string[];
+    /** Link-create TransactionItems attributed to this version (transferred on coalesce — R11-H4). */
+    DependentCreateItems?: TransactionItem[];
+    /** Link-delete TransactionItems attributed to this version (R11-H4). */
+    DependentDeleteItems?: TransactionItem[];
 }
 
 interface GroupArtifactTxState {
@@ -186,57 +204,46 @@ interface GroupArtifactTxState {
     /** Persisted links that already have a queued Delete in this TransactionGroup (never double-delete). */
     PersistedDeletedFileIDs: UUIDSet;
     PendingManagedFileIDs: UUIDSet;
-    /** FileIDs relied upon by this group via existing persisted links, revalidated at Submit() (R9-H2). */
+    /** FileIDs relied upon by non-versioned calls in this group via existing persisted links (R9-H2). */
     DesiredRetainedFileIDs: UUIDSet;
-    /** Managed FileIDs initially retained by another DB version at queue time, re-checked at Submit() (R10-M1). */
+    /** Managed FileIDs initially retained by another DB version for non-versioned calls (R10-M1). */
     DeferredRemovalCandidates: UUIDSet;
     /** Result arrays that observed reuse in this group so commit-time recreation updates LinkedFileIDs. */
     ReuseResultSinks: Map<string, ReconcileVideoProductionFileLinksResult[]>;
     /** Live DB links loaded inside Submit()'s BeforeSubmitHook for duplicate-create pruning (R10-M2). */
     LiveLinksAtSubmit: ReturnType<typeof IndexByUUID<MJFileEntityRecordLinkEntity>> | null;
+    /** Authoritative persisted managed provenance loaded at Submit() when live links overlap pending creates (R11-H6). */
+    AuthoritativeManagedAtSubmit: UUIDSet | null;
     BeforeSubmitHookRegistered: boolean;
     PendingVersions: Map<string, PendingVersionTxRecord>;
     CreateSeq: number;
 }
 
-/** Opaque snapshot of a group's per-artifact reconciliation overlay for atomic failure restoration (R9-H3). */
-export interface GroupArtifactTxStateSnapshot {
-    PendingCreatedFileIDs: string[];
-    PendingCreatedEntities: Array<[string, MJFileEntityRecordLinkEntity]>;
-    PendingDeletedFileIDs: string[];
-    PersistedDeletedFileIDs: string[];
-    PendingManagedFileIDs: string[];
-    DesiredRetainedFileIDs: string[];
-    DeferredRemovalCandidates: string[];
-    PendingVersions: Array<[string, PendingVersionTxRecord]>;
-    CreateSeq: number;
-}
-
-/** Per-provider identity registry so mutexes never cross databases (R9-M3). */
-const providerScopeIds = new WeakMap<object, number>();
-let nextProviderScopeId = 1;
-
-function getProviderScopeId(provider: IMetadataProvider): number {
-    let id = providerScopeIds.get(provider);
-    if (id === undefined) {
-        id = nextProviderScopeId++;
-        providerScopeIds.set(provider, id);
-    }
-    return id;
-}
-
-function getScopedArtifactKey(provider: IMetadataProvider, artifactId: string): string {
-    return `p${getProviderScopeId(provider)}:${NormalizeUUID(artifactId)}`;
+/** Opaque per-version snapshot for scoped failure restoration that never clobbers sibling operations (R11-M1). */
+export interface GroupVersionTxSnapshot {
+    VersionKey: string | null;
+    PriorRecord: PendingVersionTxRecord | null;
 }
 
 /**
- * Per-(provider, artifact) serialization mutex. Entries are deleted in `release()` so
- * abandoned groups hold zero global references (R10-H1, R10-H2, R10-M4).
+ * Per-artifact serialization mutex keyed by normalized `ArtifactID` so separate provider instances
+ * targeting the same database serialize cleanly (R11-H2). Entries are deleted in `release()` so
+ * abandoned groups hold zero global references (R10-M4).
  */
 const artifactLinkMutexes = new Map<string, Promise<void>>();
 
+/**
+ * Async-context set of artifact lock keys currently held by the active execution (e.g. a submitting
+ * `TransactionGroup` or standalone transaction) so reentrant hooks on the same artifact never deadlock (R11-H1).
+ */
+const heldArtifactLinkLocks = new AsyncLocalStorage<Set<string>>();
+
 /** Per-TransactionGroup pending-state overlay preventing stale DB scans and duplicate queued inserts (H2). */
 const groupArtifactTxStates = new WeakMap<TransactionGroupBase, Map<string, GroupArtifactTxState>>();
+
+function getArtifactLockKey(artifactId: string): string {
+    return NormalizeUUID(artifactId);
+}
 
 function getGroupArtifactTxState(
     group: TransactionGroupBase,
@@ -260,6 +267,7 @@ function getGroupArtifactTxState(
             DeferredRemovalCandidates: new UUIDSet(),
             ReuseResultSinks: new Map<string, ReconcileVideoProductionFileLinksResult[]>(),
             LiveLinksAtSubmit: null,
+            AuthoritativeManagedAtSubmit: null,
             BeforeSubmitHookRegistered: false,
             PendingVersions: new Map<string, PendingVersionTxRecord>(),
             CreateSeq: 0,
@@ -269,110 +277,283 @@ function getGroupArtifactTxState(
     return state;
 }
 
+function collectDesiredFileIDsFromPendingVersions(state: GroupArtifactTxState): UUIDSet {
+    const desired = new UUIDSet();
+    for (const rec of state.PendingVersions.values()) {
+        if (rec.Deleted) {
+            continue;
+        }
+        for (const id of ExtractVideoProductionFileIDsFromJson(rec.Content)) {
+            desired.Add(id);
+        }
+        if (rec.FileID && IsValidUUID(rec.FileID.trim())) {
+            desired.Add(rec.FileID.trim());
+        }
+    }
+    if (state.PendingVersions.size === 0) {
+        for (const id of state.DesiredRetainedFileIDs) {
+            desired.Add(id);
+        }
+    }
+    return desired;
+}
+
+function collectDeferredRemovalCandidates(state: GroupArtifactTxState): UUIDSet {
+    const candidates = new UUIDSet();
+    for (const rec of state.PendingVersions.values()) {
+        for (const id of rec.DeferredRemovalCandidates ?? []) {
+            candidates.Add(id);
+        }
+    }
+    for (const id of state.DeferredRemovalCandidates) {
+        candidates.Add(id);
+    }
+    return candidates;
+}
+
+function resyncGroupPendingLinkTracking(group: TransactionGroupBase, state: GroupArtifactTxState): void {
+    const livePendingItems = new Set<TransactionItem>(group.GetAllPendingItemsSnapshot());
+    const liveCreateFileIds = new UUIDSet();
+    const liveDeleteFileIds = new UUIDSet();
+    for (const item of livePendingItems) {
+        const entity = item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>;
+        if (item.BaseEntity.EntityInfo?.Name !== 'MJ: File Entity Record Links' && !entity.FileID) {
+            continue;
+        }
+        const fileId = typeof entity.FileID === 'string' && IsValidUUID(entity.FileID.trim()) ? entity.FileID.trim() : null;
+        if (!fileId) {
+            continue;
+        }
+        if (item.OperationType === 'Create') {
+            liveCreateFileIds.Add(fileId);
+        } else if (item.OperationType === 'Delete') {
+            liveDeleteFileIds.Add(fileId);
+        }
+    }
+    for (const [normId, ent] of Array.from(state.PendingCreatedEntities.entries())) {
+        if (!liveCreateFileIds.Has(normId) && group.GetPendingItemsForEntity(ent).length === 0) {
+            state.PendingCreatedEntities.delete(normId);
+            state.PendingCreatedFileIDs.Delete(normId);
+        }
+    }
+    for (const id of Array.from(state.PendingCreatedFileIDs)) {
+        const ent = state.PendingCreatedEntities.get(NormalizeUUID(id));
+        if (!liveCreateFileIds.Has(id) && (!ent || group.GetPendingItemsForEntity(ent).length === 0)) {
+            state.PendingCreatedFileIDs.Delete(id);
+        }
+    }
+    for (const id of Array.from(state.PersistedDeletedFileIDs)) {
+        if (!liveDeleteFileIds.Has(id)) {
+            state.PersistedDeletedFileIDs.Delete(id);
+            state.PendingDeletedFileIDs.Delete(id);
+        }
+    }
+}
+
 /**
- * Captures a deep snapshot of a `TransactionGroup`'s per-artifact reconciliation overlay so a
- * failed grouped save or delete can restore exact prior state atomically (R9-H3).
+ * Captures ONLY the target version's prior pending record so rolling back a failed grouped save
+ * or delete NEVER overwrites concurrent sibling operations in the same group (R11-M1).
  */
-export function SnapshotGroupArtifactTxState(
+export function SnapshotGroupVersionTxState(
     group: TransactionGroupBase,
     artifactId: string,
-): GroupArtifactTxStateSnapshot | null {
-    const state = groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId));
-    if (!state) {
-        return null;
+    versionId: string | null | undefined,
+): GroupVersionTxSnapshot {
+    const versionKey = versionId && IsValidUUID(versionId) ? NormalizeUUID(versionId) : null;
+    if (!versionKey) {
+        return { VersionKey: null, PriorRecord: null };
     }
+    const existing = groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId))?.PendingVersions.get(versionKey);
     return {
-        PendingCreatedFileIDs: Array.from(state.PendingCreatedFileIDs),
-        PendingCreatedEntities: Array.from(state.PendingCreatedEntities.entries()),
-        PendingDeletedFileIDs: Array.from(state.PendingDeletedFileIDs),
-        PersistedDeletedFileIDs: Array.from(state.PersistedDeletedFileIDs),
-        PendingManagedFileIDs: Array.from(state.PendingManagedFileIDs),
-        DesiredRetainedFileIDs: Array.from(state.DesiredRetainedFileIDs),
-        DeferredRemovalCandidates: Array.from(state.DeferredRemovalCandidates),
-        PendingVersions: Array.from(state.PendingVersions.entries()).map(([k, v]) => [k, { ...v }]),
-        CreateSeq: state.CreateSeq,
+        VersionKey: versionKey,
+        PriorRecord: existing
+            ? {
+                  ...existing,
+                  DeferredRemovalCandidates: existing.DeferredRemovalCandidates
+                      ? [...existing.DeferredRemovalCandidates]
+                      : undefined,
+                  DependentCreateItems: existing.DependentCreateItems
+                      ? [...existing.DependentCreateItems]
+                      : undefined,
+                  DependentDeleteItems: existing.DependentDeleteItems
+                      ? [...existing.DependentDeleteItems]
+                      : undefined,
+              }
+            : null,
     };
 }
 
 /**
- * Restores a previously captured {@link GroupArtifactTxStateSnapshot} after a failed grouped
- * operation, or removes the entry if none existed before the failed call (R9-H3).
+ * Restores ONLY the target version's record and removes items owned by the failed operation,
+ * preserving concurrent sibling state and previously accepted work intact (R11-M1).
  */
-export function RestoreGroupArtifactTxState(
+export function RollbackGroupVersionTxOperation(
     group: TransactionGroupBase,
     artifactId: string,
-    snapshot: GroupArtifactTxStateSnapshot | null,
+    snapshot: GroupVersionTxSnapshot,
+    cancelledItems: ReadonlyArray<TransactionItem>,
 ): void {
-    const byArtifact = groupArtifactTxStates.get(group);
-    const key = NormalizeUUID(artifactId);
-    if (!snapshot) {
-        byArtifact?.delete(key);
+    const state = groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId));
+    if (!state) {
         return;
     }
-    const state = getGroupArtifactTxState(group, artifactId);
-    state.PendingCreatedFileIDs = new UUIDSet(snapshot.PendingCreatedFileIDs);
-    state.PendingCreatedEntities = new Map(snapshot.PendingCreatedEntities);
-    state.PendingDeletedFileIDs = new UUIDSet(snapshot.PendingDeletedFileIDs);
-    state.PersistedDeletedFileIDs = new UUIDSet(snapshot.PersistedDeletedFileIDs);
-    state.PendingManagedFileIDs = new UUIDSet(snapshot.PendingManagedFileIDs);
-    state.DesiredRetainedFileIDs = new UUIDSet(snapshot.DesiredRetainedFileIDs);
-    state.DeferredRemovalCandidates = new UUIDSet(snapshot.DeferredRemovalCandidates);
-    state.PendingVersions = new Map(snapshot.PendingVersions.map(([k, v]) => [k, { ...v }]));
-    state.CreateSeq = snapshot.CreateSeq;
+    if (snapshot.VersionKey) {
+        if (snapshot.PriorRecord) {
+            state.PendingVersions.set(snapshot.VersionKey, { ...snapshot.PriorRecord });
+        } else {
+            state.PendingVersions.delete(snapshot.VersionKey);
+        }
+    }
+    const cancelledSet = new Set(cancelledItems);
+    for (const [normId, ent] of Array.from(state.PendingCreatedEntities.entries())) {
+        const stillLive = group.GetPendingItemsForEntity(ent).some((item) => !cancelledSet.has(item));
+        if (!stillLive) {
+            state.PendingCreatedEntities.delete(normId);
+            state.PendingCreatedFileIDs.Delete(normId);
+        }
+    }
+    for (const item of cancelledItems) {
+        const fileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
+        if (fileId && IsValidUUID(fileId)) {
+            if (item.OperationType === 'Delete') {
+                state.PersistedDeletedFileIDs.Delete(fileId);
+                state.PendingDeletedFileIDs.Delete(fileId);
+            }
+        }
+    }
+    resyncGroupPendingLinkTracking(group, state);
 }
 
 /**
- * Cancels dependent file-link creation `TransactionItem`s when an external caller cancels a
- * queued `MJ: Artifact Versions` operation in `group`, retaining any link still referenced by
- * another remaining pending version in the group (R10-H6).
+ * Finds all pending `MJ: Artifact Versions` `TransactionItem`s in `group` whose entity ID matches
+ * `versionId`, regardless of JS object identity — preventing two instances of the same version from
+ * corrupting coalescing (R11-H7).
  */
-export function CancelVersionDependentLinksInGroup(
+export function FindPendingVersionTxItemsInGroup(
+    group: TransactionGroupBase,
+    versionId: string | null | undefined,
+): TransactionItem[] {
+    if (!versionId || !IsValidUUID(versionId)) {
+        return [];
+    }
+    return group.GetAllPendingItemsSnapshot().filter((item) => {
+        const ent = item.BaseEntity;
+        const entityName = ent.EntityInfo?.Name;
+        if (entityName && entityName !== 'MJ: Artifact Versions') {
+            return false;
+        }
+        const entId = (ent as Partial<MJArtifactVersionEntity>).ID;
+        return typeof entId === 'string' && UUIDsEqual(entId, versionId);
+    });
+}
+
+/**
+ * Records dependent link & cascade `TransactionItem`s against a queued version item (carrying
+ * forward any still-required link creates from a coalesced prior save of the same version) and
+ * installs an external-cancellation hook that cleans up every dependent create, delete, and
+ * cascade item when the version item is cancelled externally (R10-H6, R11-H4).
+ */
+export function AttachVersionDependentCancellationInGroup(
     group: TransactionGroupBase,
     artifactId: string,
     versionId: string | null | undefined,
-    dependentCreateItems: ReadonlyArray<TransactionItem>,
+    versionTxItem: TransactionItem,
+    newlyCreatedLinkItems: ReadonlyArray<TransactionItem>,
+    newlyDeletedLinkItems: ReadonlyArray<TransactionItem>,
+    cascadeItems: ReadonlyArray<TransactionItem>,
+    coalescedItems: WeakSet<TransactionItem>,
 ): void {
-    const state = groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId));
-    if (state && versionId && IsValidUUID(versionId)) {
-        state.PendingVersions.delete(NormalizeUUID(versionId));
+    const state = IsValidUUID(artifactId) ? getGroupArtifactTxState(group, artifactId) : null;
+    const versionKey = versionId && IsValidUUID(versionId) ? NormalizeUUID(versionId) : null;
+    const record = state && versionKey ? state.PendingVersions.get(versionKey) : undefined;
+
+    const liveItemsSet = new Set<TransactionItem>(group.GetAllPendingItemsSnapshot());
+    const mergedCreateItems: TransactionItem[] = [];
+    const seenCreates = new Set<TransactionItem>();
+    for (const item of [...(record?.DependentCreateItems ?? []), ...newlyCreatedLinkItems]) {
+        if (liveItemsSet.has(item) && !seenCreates.has(item)) {
+            seenCreates.add(item);
+            mergedCreateItems.push(item);
+        }
     }
-    if (dependentCreateItems.length === 0) {
-        return;
+    const mergedDeleteItems: TransactionItem[] = [];
+    const seenDeletes = new Set<TransactionItem>();
+    for (const item of [...(record?.DependentDeleteItems ?? []), ...newlyDeletedLinkItems]) {
+        if (liveItemsSet.has(item) && !seenDeletes.has(item)) {
+            seenDeletes.add(item);
+            mergedDeleteItems.push(item);
+        }
     }
-    const retainedByOtherPending = new UUIDSet();
-    if (state) {
-        for (const rec of state.PendingVersions.values()) {
-            if (rec.Deleted) continue;
-            for (const id of ExtractVideoProductionFileIDsFromJson(rec.Content)) {
-                retainedByOtherPending.Add(id);
+    if (record) {
+        record.DependentCreateItems = mergedCreateItems;
+        record.DependentDeleteItems = mergedDeleteItems;
+    }
+
+    const capturedCascades = [...cascadeItems];
+    versionTxItem.AddCancelHook(() => {
+        if (coalescedItems.has(versionTxItem)) {
+            return;
+        }
+        const activeState = IsValidUUID(artifactId)
+            ? groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId))
+            : undefined;
+        const activeRecord = activeState && versionKey ? activeState.PendingVersions.get(versionKey) : undefined;
+        const createsToEvaluate = activeRecord?.DependentCreateItems ?? mergedCreateItems;
+        const deletesToCancel = activeRecord?.DependentDeleteItems ?? mergedDeleteItems;
+
+        if (activeState && versionKey) {
+            activeState.PendingVersions.delete(versionKey);
+        }
+
+        // Only compute remaining desired files from OTHER surviving pending versions (never
+        // falling back to non-versioned DesiredRetainedFileIDs when the last version was cancelled).
+        const retainedByOtherPending = new UUIDSet();
+        if (activeState) {
+            for (const rec of activeState.PendingVersions.values()) {
+                if (rec.Deleted) continue;
+                for (const id of ExtractVideoProductionFileIDsFromJson(rec.Content)) {
+                    retainedByOtherPending.Add(id);
+                }
+                if (rec.FileID && IsValidUUID(rec.FileID.trim())) {
+                    retainedByOtherPending.Add(rec.FileID.trim());
+                }
             }
-            if (rec.FileID && IsValidUUID(rec.FileID.trim())) {
-                retainedByOtherPending.Add(rec.FileID.trim());
+        }
+
+        const toCancel: TransactionItem[] = [];
+        for (const item of createsToEvaluate) {
+            const entityFileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
+            if (entityFileId && retainedByOtherPending.Has(entityFileId)) {
+                continue;
+            }
+            toCancel.push(item);
+            if (activeState && entityFileId) {
+                activeState.PendingCreatedFileIDs.Delete(entityFileId);
+                activeState.PendingCreatedEntities.delete(NormalizeUUID(entityFileId));
             }
         }
-    }
-    const toCancel: TransactionItem[] = [];
-    for (const item of dependentCreateItems) {
-        const entityFileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
-        if (entityFileId && retainedByOtherPending.Has(entityFileId)) {
-            continue;
+        for (const item of deletesToCancel) {
+            toCancel.push(item);
+            const entityFileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
+            if (activeState && entityFileId) {
+                activeState.PersistedDeletedFileIDs.Delete(entityFileId);
+                activeState.PendingDeletedFileIDs.Delete(entityFileId);
+            }
         }
-        toCancel.push(item);
-        if (state && entityFileId) {
-            state.PendingCreatedFileIDs.Delete(entityFileId);
-            state.PendingCreatedEntities.delete(NormalizeUUID(entityFileId));
+        for (const item of capturedCascades) {
+            toCancel.push(item);
         }
-    }
-    if (toCancel.length > 0) {
-        group.CancelPendingItems(toCancel);
-    }
+
+        if (toCancel.length > 0) {
+            group.CancelPendingItems(toCancel);
+        }
+        if (activeState) {
+            resyncGroupPendingLinkTracking(group, activeState);
+        }
+    });
 }
 
-async function acquireArtifactLinkMutex(
-    provider: IMetadataProvider,
-    artifactId: string,
-): Promise<() => void> {
-    const key = getScopedArtifactKey(provider, artifactId);
+async function acquireArtifactLinkMutexRaw(key: string): Promise<() => void> {
     const previous = artifactLinkMutexes.get(key) ?? Promise.resolve();
     let releaseGate!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -394,14 +575,28 @@ async function acquireArtifactLinkMutex(
     };
 }
 
-async function withArtifactLinkMutex<T>(
-    provider: IMetadataProvider,
+/**
+ * Executes `fn` while holding the reentrant per-artifact mutex. Reentrant calls from inside an
+ * in-transaction hook of the lock owner proceed immediately without deadlocking (R11-H1), while
+ * concurrent requests across separate provider instances targeting the same artifact serialize (R11-H2).
+ */
+export async function WithVideoProductionArtifactLock<T>(
     artifactId: string,
     fn: () => Promise<T>,
 ): Promise<T> {
-    const release = await acquireArtifactLinkMutex(provider, artifactId);
-    try {
+    if (!IsValidUUID(artifactId)) {
         return await fn();
+    }
+    const key = getArtifactLockKey(artifactId);
+    const held = heldArtifactLinkLocks.getStore();
+    if (held?.has(key)) {
+        return await fn();
+    }
+    const release = await acquireArtifactLinkMutexRaw(key);
+    const nextHeld = new Set(held ?? []);
+    nextHeld.add(key);
+    try {
+        return await heldArtifactLinkLocks.run(nextHeld, fn);
     } finally {
         release();
     }
@@ -745,7 +940,21 @@ export async function PrepareVideoProductionVersionSaveConfig(
     // Never carry over caller-supplied managedVideoFileIds — recompute authoritatively below (H3).
     delete nextConfig.managedVideoFileIds;
 
-    const desiredFileIds = ExtractVideoProductionFileIDsFromJson(params.Content);
+    const desiredSeen = new UUIDSet();
+    const desiredFileIds: string[] = [];
+    for (const id of ExtractVideoProductionFileIDsFromJson(params.Content)) {
+        if (!desiredSeen.Has(id)) {
+            desiredSeen.Add(id);
+            desiredFileIds.push(id);
+        }
+    }
+    if (params.CurrentVersionFileID && IsValidUUID(params.CurrentVersionFileID.trim())) {
+        const trimmedFileId = params.CurrentVersionFileID.trim();
+        if (!desiredSeen.Has(trimmedFileId)) {
+            desiredSeen.Add(trimmedFileId);
+            desiredFileIds.push(trimmedFileId);
+        }
+    }
     const candidatePosterId = ExtractVideoProductionPosterFileIDFromJson(params.Content);
 
     if (desiredFileIds.length === 0) {
@@ -962,7 +1171,7 @@ export async function ReconcileVideoProductionArtifactFileLinks(
         };
     }
 
-    return withArtifactLinkMutex(params.Provider, params.ArtifactID, () =>
+    return WithVideoProductionArtifactLock(params.ArtifactID, () =>
         reconcileVideoProductionArtifactFileLinksLocked(params),
     );
 }
@@ -983,42 +1192,79 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         ? getGroupArtifactTxState(params.TransactionGroup, ArtifactID)
         : null;
 
-    // Capture any prior pending version content BEFORE overwriting so a second queued update
+    // Capture any prior pending version content/FileID BEFORE overwriting so a second queued update
     // whose BaseEntity.OldValue still reflects the persisted DB row still reconciles removals
-    // against the previous in-group pending version state (R5-H2).
+    // against the previous in-group pending version state (R5-H2, R11-M1/M3).
     let priorPendingContent: string | null = null;
+    let priorPendingFileId: string | null = null;
+    let activeVersionRecord: PendingVersionTxRecord | null = null;
     if (groupState) {
         if (params.DeletedVersionID && IsValidUUID(params.DeletedVersionID)) {
             const verKey = NormalizeUUID(params.DeletedVersionID);
-            priorPendingContent = groupState.PendingVersions.get(verKey)?.Content ?? null;
-            groupState.PendingVersions.set(verKey, {
+            const prevRec = groupState.PendingVersions.get(verKey);
+            priorPendingContent = prevRec?.Content ?? null;
+            priorPendingFileId = prevRec?.FileID ?? null;
+            activeVersionRecord = {
                 Content: null,
                 FileID: null,
                 Deleted: true,
-            });
+                DeferredRemovalCandidates: [],
+                DependentCreateItems: prevRec?.DependentCreateItems ?? [],
+                DependentDeleteItems: prevRec?.DependentDeleteItems ?? [],
+            };
+            groupState.PendingVersions.set(verKey, activeVersionRecord);
         } else if (params.CurrentVersionID && IsValidUUID(params.CurrentVersionID)) {
             const verKey = NormalizeUUID(params.CurrentVersionID);
-            priorPendingContent = groupState.PendingVersions.get(verKey)?.Content ?? null;
-            groupState.PendingVersions.set(verKey, {
+            const prevRec = groupState.PendingVersions.get(verKey);
+            priorPendingContent = prevRec?.Content ?? null;
+            priorPendingFileId = prevRec?.FileID ?? null;
+            activeVersionRecord = {
                 Content: CurrentContent,
                 FileID: params.CurrentVersionFileID ?? null,
                 Deleted: false,
-            });
-        } else if (CurrentContent !== null) {
-            groupState.PendingVersions.set(`pending-create-${++groupState.CreateSeq}`, {
+                DeferredRemovalCandidates: [],
+                DependentCreateItems: prevRec?.DependentCreateItems ?? [],
+                DependentDeleteItems: prevRec?.DependentDeleteItems ?? [],
+            };
+            groupState.PendingVersions.set(verKey, activeVersionRecord);
+        } else if (CurrentContent !== null || (params.CurrentVersionFileID && IsValidUUID(params.CurrentVersionFileID.trim()))) {
+            activeVersionRecord = {
                 Content: CurrentContent,
                 FileID: params.CurrentVersionFileID ?? null,
                 Deleted: false,
-            });
+                DeferredRemovalCandidates: [],
+            };
+            groupState.PendingVersions.set(`pending-create-${++groupState.CreateSeq}`, activeVersionRecord);
         }
     }
 
-    const desiredFileIds = ExtractVideoProductionFileIDsFromJson(CurrentContent);
+    const desiredSeen = new UUIDSet();
+    const desiredFileIds: string[] = [];
+    for (const id of ExtractVideoProductionFileIDsFromJson(CurrentContent)) {
+        if (!desiredSeen.Has(id)) {
+            desiredSeen.Add(id);
+            desiredFileIds.push(id);
+        }
+    }
+    if (params.CurrentVersionFileID && IsValidUUID(params.CurrentVersionFileID.trim())) {
+        const trimmedCurFileId = params.CurrentVersionFileID.trim();
+        if (!desiredSeen.Has(trimmedCurFileId)) {
+            desiredSeen.Add(trimmedCurFileId);
+            desiredFileIds.push(trimmedCurFileId);
+        }
+    }
+
     const prevSeen = new UUIDSet();
     const previousFileIds: string[] = [];
+    const extraPrevIds = [
+        params.PreviousVersionFileID,
+        params.DeletedVersionFileID,
+        priorPendingFileId,
+    ].filter((id): id is string => typeof id === 'string' && IsValidUUID(id.trim()));
     for (const id of [
         ...ExtractVideoProductionFileIDsFromJson(PreviousContent),
         ...ExtractVideoProductionFileIDsFromJson(priorPendingContent),
+        ...extraPrevIds.map((id) => id.trim()),
     ]) {
         if (!prevSeen.Has(id)) {
             prevSeen.Add(id);
@@ -1066,6 +1312,7 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         params.TransactionGroup ?? null,
         groupState,
         params.PreVerifiedAuthorizedFileIDs,
+        params.QueuedItemsOut,
         result,
     );
     if (!createOutcome.Success) {
@@ -1079,6 +1326,7 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         params,
         systemUser,
         groupState,
+        activeVersionRecord,
         result,
     );
     if (!cleanupOutcome.Success) {
@@ -1135,7 +1383,7 @@ export async function RepairVideoProductionArtifactFileLinks(
         }
     }
 
-    return withArtifactLinkMutex(params.Provider, params.ArtifactID, async () => {
+    return WithVideoProductionArtifactLock(params.ArtifactID, async () => {
         const versionParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID = '${EscapeSQLString(params.ArtifactID)}'`,
@@ -1560,6 +1808,7 @@ async function createMissingAuthorizedLinks(
     transactionGroup: TransactionGroupBase | null,
     groupState: GroupArtifactTxState | null,
     preVerifiedAuthorizedFileIDs: ReadonlyArray<string> | undefined,
+    queuedItemsOut: TransactionItem[] | undefined,
     result: ReconcileVideoProductionFileLinksResult,
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     // Effective link presence inside a TransactionGroup accounts for both pending inserts AND
@@ -1576,7 +1825,9 @@ async function createMissingAuthorizedLinks(
     const reusedExisting = desiredFileIds.filter((id) => isEffectivelyLinked(id));
     if (transactionGroup && groupState) {
         for (const id of reusedExisting) {
-            groupState.DesiredRetainedFileIDs.Add(id);
+            if (groupState.PendingVersions.size === 0) {
+                groupState.DesiredRetainedFileIDs.Add(id);
+            }
             const normId = NormalizeUUID(id);
             const sinks = groupState.ReuseResultSinks.get(normId) ?? [];
             sinks.push(result);
@@ -1692,11 +1943,14 @@ async function createMissingAuthorizedLinks(
                     const queuedItems = transactionGroup.GetPendingItemsForEntity(saved.Entity);
                     for (const txItem of queuedItems) {
                         result.CreatedTxItems?.push(txItem);
+                        queuedItemsOut?.push(txItem);
                         const capturedFileId = fileId;
                         const capturedState = groupState;
-                        // R10-M2: If an earlier committing group already inserted this link in DB
-                        // (and this group is not also deleting the persisted row), prune the
-                        // redundant Create inside Submit() to prevent a unique-constraint failure.
+                        // R10-M2 + R11-H6: If an earlier committing Video Production group already
+                        // inserted this link in DB (authoritatively managed), prune the redundant
+                        // Create inside Submit() to prevent a unique-constraint failure. If the live
+                        // link is an unmanaged manual attachment, BeforeSubmitHook throws instead of
+                        // committing false managedVideoFileIds provenance.
                         txItem.ShouldExecuteBeforeSubmit = async (): Promise<boolean> => {
                             if (
                                 capturedState.LiveLinksAtSubmit?.Has(capturedFileId) &&
@@ -1721,6 +1975,7 @@ async function cleanupRemovedSpecLinks(
     params: ReconcileVideoProductionFileLinksParams,
     systemUser: UserInfo,
     groupState: GroupArtifactTxState | null,
+    activeVersionRecord: PendingVersionTxRecord | null,
     result: ReconcileVideoProductionFileLinksResult,
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (previousFileIds.length === 0) {
@@ -1812,11 +2067,18 @@ async function cleanupRemovedSpecLinks(
 
     for (const staleFileId of candidateRemovals) {
         if (retainedRes.Retained.Has(staleFileId)) {
-            // R10-M1: Track managed removal candidates retained only by another persisted version
-            // at queue time so Submit() re-evaluates them against committed DB state and avoids
-            // leaving an orphan link when two groups remove the last two references.
+            // R10-M1 + R11-M1: Track managed removal candidates per-version so Submit() re-evaluates
+            // them against committed DB state while rollback/cancellation drops obsolete candidates cleanly.
             if (params.TransactionGroup && groupState && !desiredSet.Has(staleFileId)) {
-                groupState.DeferredRemovalCandidates.Add(staleFileId);
+                if (activeVersionRecord) {
+                    activeVersionRecord.DeferredRemovalCandidates = activeVersionRecord.DeferredRemovalCandidates ?? [];
+                    const existingDeferred = new UUIDSet(activeVersionRecord.DeferredRemovalCandidates);
+                    if (!existingDeferred.Has(staleFileId)) {
+                        activeVersionRecord.DeferredRemovalCandidates.push(staleFileId);
+                    }
+                } else {
+                    groupState.DeferredRemovalCandidates.Add(staleFileId);
+                }
             }
             continue;
         }
@@ -1870,6 +2132,7 @@ async function cleanupRemovedSpecLinks(
             const capturedFileId = staleFileId;
             for (const txItem of addedDeleteItems) {
                 result.DeletedTxItems?.push(txItem);
+                params.QueuedItemsOut?.push(txItem);
                 txItem.ShouldExecuteBeforeSubmit = async (): Promise<boolean> => {
                     // If this same group already queued a replacement Create after this Delete, execute
                     // the Delete so the replacement Create does not collide on the unique constraint.
@@ -1948,8 +2211,8 @@ function ensureGroupSubmitCoordinationRegistered(
     systemUser: UserInfo,
     internalGuard?: (params: RunViewParams) => void,
 ): void {
-    const lockKey = getScopedArtifactKey(provider, artifactId);
-    group.RegisterPreTransactionLock(lockKey, () => acquireArtifactLinkMutex(provider, artifactId));
+    const lockKey = getArtifactLockKey(artifactId);
+    group.RegisterPreTransactionLock(lockKey, (fn) => WithVideoProductionArtifactLock(artifactId, fn));
 
     if (groupState.BeforeSubmitHookRegistered) {
         return;
@@ -1957,6 +2220,7 @@ function ensureGroupSubmitCoordinationRegistered(
     groupState.BeforeSubmitHookRegistered = true;
 
     group.RegisterBeforeSubmitHook(async () => {
+        resyncGroupPendingLinkTracking(group, groupState);
         const liveLinksRes = await loadArtifactFileLinks(provider, artifactsEntityId, artifactId, systemUser);
         if (!liveLinksRes.Success) {
             throw new Error(
@@ -1966,13 +2230,58 @@ function ensureGroupSubmitCoordinationRegistered(
         }
         const liveByFileId = IndexByUUID(liveLinksRes.Links, (row) => row.FileID);
         groupState.LiveLinksAtSubmit = liveByFileId;
+        groupState.AuthoritativeManagedAtSubmit = null;
 
-        // 1. Re-create any required reused link that an earlier committing group deleted (R9-H2, R10-H5).
-        const stillDesired = Array.from(groupState.DesiredRetainedFileIDs).filter(
-            (id) => !groupState.PendingCreatedFileIDs.Has(id),
+        // R11-H6: If any pending link Create overlaps an already-existing live DB link (and this
+        // group is not deleting that row), verify that the live link is authoritatively owned by a
+        // persisted Video Production version. If NO persisted version owns it, a manual attachment
+        // arrived concurrently after preparation — abort commit so this version's Configuration
+        // never commits false `managedVideoFileIds` ownership over a manual attachment!
+        const overlappingPendingCreates = Array.from(groupState.PendingCreatedFileIDs).filter(
+            (id) => liveByFileId.Has(id) && !groupState.PersistedDeletedFileIDs.Has(id),
+        );
+        if (overlappingPendingCreates.length > 0) {
+            const provRes = await loadAuthoritativePersistedManagedFileIds(
+                provider,
+                artifactId,
+                null,
+                systemUser,
+                null,
+                internalGuard,
+            );
+            if (!provRes.Success) {
+                throw new Error(
+                    provRes.ErrorMessage ??
+                        `Failed verifying managed provenance for overlapping link(s) on artifact "${artifactId}".`,
+                );
+            }
+            groupState.AuthoritativeManagedAtSubmit = provRes.ManagedSet;
+            const manualOverlap = overlappingPendingCreates.filter((id) => !provRes.ManagedSet.Has(id));
+            if (manualOverlap.length > 0) {
+                throw new Error(
+                    `videoProductionFileLinks: manual attachment already exists for file(s) ${manualOverlap.join(', ')} on artifact "${artifactId}"; aborting commit so unmanaged attachments do not acquire managed provenance.`,
+                );
+            }
+        }
+
+        // 1. Re-create any required reused link that an earlier committing group deleted (R9-H2, R10-H5, R11-M2).
+        //    Derive desired files strictly from live non-deleted PendingVersions so superseded/cancelled
+        //    saves never resurrect obsolete links!
+        const currentDesiredSet = collectDesiredFileIDsFromPendingVersions(groupState);
+        const livePendingCreateFileIds = new UUIDSet();
+        for (const item of group.GetAllPendingItemsSnapshot()) {
+            if (item.OperationType === 'Create') {
+                const fid = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
+                if (fid && IsValidUUID(fid)) {
+                    livePendingCreateFileIds.Add(fid);
+                }
+            }
+        }
+        const stillDesired = Array.from(currentDesiredSet).filter(
+            (id) => !livePendingCreateFileIds.Has(id),
         );
         for (const reqFileId of stillDesired) {
-            if (liveByFileId.Has(reqFileId) || groupState.PendingCreatedFileIDs.Has(reqFileId)) {
+            if (liveByFileId.Has(reqFileId) || livePendingCreateFileIds.Has(reqFileId)) {
                 continue;
             }
             const recreated = await saveLinkIdempotently(
@@ -1992,6 +2301,7 @@ function ensureGroupSubmitCoordinationRegistered(
             if (recreated.Created) {
                 groupState.PendingCreatedFileIDs.Add(reqFileId);
                 groupState.PendingManagedFileIDs.Add(reqFileId);
+                livePendingCreateFileIds.Add(reqFileId);
                 if (recreated.Entity) {
                     groupState.PendingCreatedEntities.set(NormalizeUUID(reqFileId), recreated.Entity);
                 }
@@ -2007,8 +2317,9 @@ function ensureGroupSubmitCoordinationRegistered(
             }
         }
 
-        // 2. Re-evaluate initially retained removal candidates against live committed DB (R10-M1).
-        if (groupState.DeferredRemovalCandidates.Size > 0) {
+        // 2. Re-evaluate initially retained removal candidates against live committed DB (R10-M1, R11-M1).
+        const deferredCandidates = collectDeferredRemovalCandidates(groupState);
+        if (deferredCandidates.Size > 0) {
             const liveRetained = await loadRetainedFileIdsAcrossArtifactVersions(
                 provider,
                 artifactId,
@@ -2026,7 +2337,8 @@ function ensureGroupSubmitCoordinationRegistered(
                         `Failed verifying retained references for deferred cleanup on artifact "${artifactId}".`,
                 );
             }
-            for (const candId of Array.from(groupState.DeferredRemovalCandidates)) {
+            const handledDeferredSet = new UUIDSet();
+            for (const candId of Array.from(deferredCandidates)) {
                 if (
                     liveRetained.Retained.Has(candId) ||
                     groupState.PendingCreatedFileIDs.Has(candId) ||
@@ -2072,6 +2384,16 @@ function ensureGroupSubmitCoordinationRegistered(
                 groupState.PersistedDeletedFileIDs.Add(candId);
                 groupState.PendingDeletedFileIDs.Add(candId);
                 groupState.DeferredRemovalCandidates.Delete(candId);
+                handledDeferredSet.Add(candId);
+            }
+            if (handledDeferredSet.Size > 0) {
+                for (const rec of groupState.PendingVersions.values()) {
+                    if (rec.DeferredRemovalCandidates?.length) {
+                        rec.DeferredRemovalCandidates = rec.DeferredRemovalCandidates.filter(
+                            (id) => !handledDeferredSet.Has(id),
+                        );
+                    }
+                }
             }
         }
     });

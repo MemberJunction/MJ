@@ -603,6 +603,48 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
         expect(result.finalStep.newPayload.Audio.Narration?.Script[0]?.AudioFileID).toBeUndefined();
     });
 
+    it('hydrates stored oversized DataSnapshot.FileID values so mixed Inline/View bindings recapture cleanly on retry (Round 11 M8)', async () => {
+        const loadSpy = vi
+            .spyOn(dataSnapshotModule, 'LoadDataSnapshotValues')
+            .mockResolvedValue({ arr: 12500000, deals_by_region: [] });
+        const captureSpy = vi
+            .spyOn(dataSnapshotModule, 'CaptureDataSnapshot')
+            .mockResolvedValue({
+                Snapshot: {
+                    AsOf: '2026-04-17T02:00:00.000Z',
+                    Sources: ['Inline:arr', 'View:Deals'],
+                    FileID: '33333333-3333-4333-8333-333333333303',
+                },
+                Values: { arr: 12500000, deals_by_region: [] },
+                Issues: [],
+            });
+        vi.spyOn(narrationPipelineModule, 'RunNarrationPipeline').mockImplementation(
+            async (inputSpec) => ({
+                Spec: inputSpec,
+                Clips: [],
+                CaptionsFileID: '44444444-4444-4444-8444-444444444404',
+                Issues: [],
+            }),
+        );
+
+        const { execute } = createAgentWithStepTracking();
+        const spec = makeBaseSpec();
+        spec.DataSnapshot = {
+            AsOf: '2026-04-17T01:00:00.000Z',
+            Sources: ['Inline:arr', 'View:Deals'],
+            FileID: '33333333-3333-4333-8333-333333333303',
+        };
+
+        const result = await execute(spec);
+        expect(result.finalStep.step).toBe('Success');
+        expect(loadSpy).toHaveBeenCalledTimes(1);
+        expect(captureSpy).toHaveBeenCalledWith(
+            spec.DataBindings,
+            { arr: 12500000, deals_by_region: [] },
+            expect.anything(),
+        );
+    });
+
     it('passes archetype FilmBounds to RunNarrationPipeline and finalizes step with success=false when a step throws', async () => {
         vi.spyOn(dataSnapshotModule, 'CaptureDataSnapshot').mockRejectedValueOnce(
             new Error('Database connection lost during snapshot'),

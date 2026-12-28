@@ -686,6 +686,39 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     f2.detectChanges();
     await flush();
     expect(provider2.ExecuteGQL).toHaveBeenCalledTimes(3);
+
+    // R11-H10: Switching TenantContext.TenantID on the same provider & user purges prior tenant's tracks and re-mints!
+    const tenantUserA = new UserInfo(undefined, { ID: 'user-c', Name: 'User C', Email: 'c@example.com' });
+    Object.defineProperty(tenantUserA, 'TenantContext', { value: { TenantID: 'tenant-a' }, configurable: true });
+    provider2.CurrentUser = tenantUserA;
+    f2.changeDetectorRef.markForCheck();
+    f2.detectChanges();
+    await flush();
+    expect(f2.componentInstance.ResolvedTracks).toHaveLength(1);
+
+    provider2.ExecuteGQL.mockClear();
+    const tenantUserB = new UserInfo(undefined, { ID: 'user-c', Name: 'User C', Email: 'c@example.com' });
+    Object.defineProperty(tenantUserB, 'TenantContext', { value: { TenantID: 'tenant-b' }, configurable: true });
+    provider2.CurrentUser = tenantUserB;
+    f2.changeDetectorRef.markForCheck();
+    f2.detectChanges();
+    await flush();
+    expect(provider2.ExecuteGQL).toHaveBeenCalledTimes(3);
+
+    // R11-M13: A stale media error delivered right after principal switch (before CD) MUST NOT
+    // carry over prior resume position (5321ms) or consume the next principal's retry allowance!
+    const userD = new UserInfo(undefined, { ID: 'user-d', Name: 'User D', Email: 'd@example.com' });
+    provider2.CurrentUser = userD;
+    // Deliver stale error from tenantUserB BEFORE change detection runs:
+    f2.componentInstance.OnPlayerMediaError(5321);
+    await flush();
+    expect(f2.componentInstance.EffectiveStartAtMs).toBeNull();
+    // User D still has their full recovery budget for their own first media error:
+    const callsBeforeUserDError = provider2.ExecuteGQL.mock.calls.length;
+    f2.componentInstance.OnPlayerMediaError(1500);
+    await flush();
+    expect(f2.componentInstance.EffectiveStartAtMs).toBe(1500);
+    expect(provider2.ExecuteGQL.mock.calls.length).toBeGreaterThan(callsBeforeUserDError);
   });
 });
 

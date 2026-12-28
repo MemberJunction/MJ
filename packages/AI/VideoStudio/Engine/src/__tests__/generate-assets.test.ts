@@ -479,6 +479,10 @@ describe('GenerateRequestedAssets (VS-GEN-6)', () => {
 
         vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(FileStorageEngine.Instance, 'HasStorageAccounts', 'get').mockReturnValue(true);
+        vi.spyOn(storageModule, 'VerifyDurableStorageAvailable').mockImplementation(async () => ({
+            Available: Boolean(FileStorageEngine.Instance.HasStorageAccounts),
+            AccountID: FileStorageEngine.Instance.HasStorageAccounts ? 'acc-default' : undefined,
+        }));
 
         vi.spyOn(storageModule, 'ReadStoredFileWithType').mockImplementation(async (fileId) => ({
             Bytes: Buffer.concat([PNG_MAGIC_BYTES, Buffer.from(fileId, 'utf8')]),
@@ -1846,6 +1850,117 @@ describe('GenerateRequestedAssets (VS-GEN-6)', () => {
         // Still cost ($0.25) is recorded on Approved still asset; request.Cost holds only video attempt ($0.60).
         expect(result.Spec.Assets.Generate![0].Cost).toBeCloseTo(0.6, 5);
         expect(SumRecordedGenerationCost(result.Spec)).toBeCloseTo(0.85, 5);
+
+        // R11-H9: If reading the stored anchor fails on retry, replacing it MUST preserve the
+        // original $0.25 anchor cost so cumulative spend equals $0.85 + retry.TotalCost ($1.70)!
+        const originalRead = vi.mocked(storageModule.ReadStoredFileWithType).getMockImplementation()!;
+        const priorStillFileId = result.Spec.Assets.Approved.find((a) => a.Key === 'ambient-bg-still')?.FileID;
+        expect(priorStillFileId).toBeDefined();
+        vi.mocked(storageModule.ReadStoredFileWithType).mockImplementation(async (fileId, user, prov) => {
+            if (fileId === priorStillFileId) {
+                throw new Error('Transient read error on stored anchor');
+            }
+            return originalRead(fileId, user, prov);
+        });
+        const retryRunners = createFakeRunners({
+            imageCost: 0.25,
+            videoCost: 0.6,
+        });
+        const retry = await GenerateRequestedAssets(result.Spec, {
+            ContextUser: mockUser,
+            ImageRunner: retryRunners.imageRunner,
+            VideoRunner: retryRunners.videoRunner,
+        });
+        expect(SumRecordedGenerationCost(retry.Spec)).toBeCloseTo(0.85 + retry.TotalCost, 5);
+        expect(SumRecordedGenerationCost(retry.Spec)).toBeCloseTo(1.7, 5);
+    });
+
+    it('15. Enforces durable storage authorization preflight before paid generation and invalidates anchor reuse on aspect-ratio or reference-file changes (Round 11 M5 + M6 + M7)', async () => {
+        // R11-M7: Denied storage authorization blocks BEFORE any paid image/video runner call!
+        vi.mocked(storageModule.VerifyDurableStorageAvailable).mockResolvedValueOnce({
+            Available: false,
+            Reason: 'Access denied: user does not have write access to storage account "acc-1".',
+        });
+        const deniedSpec = makeFixtureSpec();
+        const deniedRunners = createFakeRunners();
+        const deniedRes = await GenerateRequestedAssets(deniedSpec, {
+            ContextUser: mockUser,
+            StorageAccountID: 'acc-1',
+            ImageRunner: deniedRunners.imageRunner,
+            VideoRunner: deniedRunners.videoRunner,
+        });
+        expect(deniedRunners.imageCalls).toHaveLength(0);
+        expect(deniedRunners.videoCalls).toHaveLength(0);
+        expect(deniedRes.Spec.Assets.Generate?.every((r) => r.Status === 'Blocked')).toBe(true);
+
+        // R11-M6: Changing aspect ratio (16:9 -> 9:16) invalidates cached anchor still and generates a fresh one!
+        const spec = makeFixtureSpec();
+        spec.Assets.Generate = [
+            {
+                ...spec.Assets.Generate![0],
+                ReferenceKeys: ['logo-main'],
+                Format: '16:9',
+            },
+        ];
+        const pass1Runners = createFakeRunners({ imageCost: 0.25, videoCost: 0.6, failVideo: true });
+        const pass1 = await GenerateRequestedAssets(spec, {
+            ContextUser: mockUser,
+            ImageRunner: pass1Runners.imageRunner,
+            VideoRunner: pass1Runners.videoRunner,
+        });
+        expect(pass1Runners.imageCalls).toHaveLength(1);
+        pass1.Spec.Assets.Generate![0].Format = '9:16';
+        pass1.Spec.Film.Formats = ['9:16'];
+        const pass2Runners = createFakeRunners({ imageCost: 0.25, videoCost: 0.6 });
+        const pass2 = await GenerateRequestedAssets(pass1.Spec, {
+            ContextUser: mockUser,
+            ImageRunner: pass2Runners.imageRunner,
+            VideoRunner: pass2Runners.videoRunner,
+        });
+        expect(pass2Runners.imageCalls).toHaveLength(1);
+        expect(pass2Runners.imageCalls[0].aspectRatio).toBe('9:16');
+
+        // R11-M5: RequestRegeneration removes the video's actual owned anchor (`ambient-bg-still-2`)
+        // without touching an unrelated generated image at `ambient-bg-still`!
+        const regenSpec = makeFixtureSpec();
+        regenSpec.Assets.Approved.push(
+            {
+                Key: 'ambient-bg-still',
+                Kind: 'Image',
+                FileID: '99999999-9999-4999-8999-999999999901',
+                Source: 'Generated',
+                Provenance: 'Generated',
+                Usage: 'Unrelated hero image',
+                MustUse: false,
+                Generation: { ModelID: 'm1', PromptRunID: 'pr1', Prompt: 'unrelated', ReferenceKeys: [], Cost: 0.25 },
+            },
+            {
+                Key: 'ambient-bg-still-2',
+                Kind: 'Image',
+                FileID: '99999999-9999-4999-8999-999999999902',
+                Source: 'Generated',
+                Provenance: 'Generated',
+                Usage: regenSpec.Assets.Generate![0].Purpose,
+                MustUse: false,
+                Generation: { ModelID: 'm1', PromptRunID: 'pr2', Prompt: 'anchor', ReferenceKeys: ['logo-main'], Cost: 0.25 },
+            },
+            {
+                Key: 'ambient-bg',
+                Kind: 'Video',
+                FileID: '99999999-9999-4999-8999-999999999903',
+                Source: 'Generated',
+                Provenance: 'Generated',
+                Usage: regenSpec.Assets.Generate![0].Purpose,
+                MustUse: false,
+                Generation: { ModelID: 'm2', PromptRunID: 'pr3', Prompt: 'video', ReferenceKeys: ['ambient-bg-still-2'], Cost: 0.6 },
+            },
+        );
+        const reg = RequestRegeneration(regenSpec, 'ambient-bg', 2);
+        expect(reg.Allowed).toBe(true);
+        expect(reg.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg-still')).toBe(true);
+        expect(reg.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg-still-2')).toBe(false);
+        expect(reg.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg')).toBe(false);
+        expect(reg.Spec.Assets?.Generate?.[0].Cost).toBeCloseTo(0.85, 5);
     });
 });
 

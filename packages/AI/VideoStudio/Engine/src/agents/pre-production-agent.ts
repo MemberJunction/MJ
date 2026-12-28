@@ -412,9 +412,24 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                     BindingKeys: bindings.map((b) => b.Key),
                 });
 
+                // R11-M8: If a prior pass offloaded an oversized mixed Inline/View DataSnapshot to
+                // MJ Storage (`DataSnapshot.FileID` without `DataSnapshot.Inline`), hydrate the stored
+                // snapshot values before recapturing so Inline bindings remain available on retry.
+                let callerInlineValues: Record<string, unknown> | undefined = workingSpec.DataSnapshot?.Inline;
+                if (
+                    callerInlineValues === undefined &&
+                    workingSpec.DataSnapshot?.FileID &&
+                    bindings.some((b) => b.Source?.Kind === 'Inline')
+                ) {
+                    callerInlineValues = await LoadDataSnapshotValues(workingSpec.DataSnapshot, {
+                        ContextUser: contextUser,
+                        Provider: this.ProviderToUse,
+                    });
+                }
+
                 const snapshotResult = await CaptureDataSnapshot(
                     bindings,
-                    workingSpec.DataSnapshot?.Inline,
+                    callerInlineValues,
                     {
                         ContextUser: contextUser,
                         Provider: this.ProviderToUse,

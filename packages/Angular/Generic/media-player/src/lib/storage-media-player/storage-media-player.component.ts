@@ -394,15 +394,23 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       scopeId = MJStorageMediaPlayerComponent.nextProviderScopeId++;
       MJStorageMediaPlayerComponent.providerScopeIds.set(provider, scopeId);
     }
-    const currentUser =
+    const provUser =
       'CurrentUser' in provider &&
       provider.CurrentUser &&
-      typeof provider.CurrentUser === 'object' &&
-      'ID' in provider.CurrentUser &&
-      typeof (provider.CurrentUser as { ID?: unknown }).ID === 'string'
-        ? (provider.CurrentUser as { ID: string }).ID.trim().toLowerCase()
+      typeof provider.CurrentUser === 'object'
+        ? (provider.CurrentUser as { ID?: unknown; TenantContext?: { TenantID?: unknown } | null })
+        : null;
+    const currentUser =
+      typeof provUser?.ID === 'string' && provUser.ID.trim().length > 0
+        ? provUser.ID.trim().toLowerCase()
         : 'anon';
-    return `p${scopeId}:${currentUser}`;
+    const tenantId =
+      typeof provUser?.TenantContext?.TenantID === 'string' &&
+      provUser.TenantContext.TenantID.trim().length > 0
+        ? provUser.TenantContext.TenantID.trim().toLowerCase()
+        : 'default-tenant';
+    // R11-H10: Include TenantID so switching tenants on the same provider+user invalidates cached signed URLs.
+    return `p${scopeId}:${currentUser}:${tenantId}`;
   }
 
   private cacheKeyForScope(scope: string, fileId: string): string {
@@ -415,6 +423,14 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
 
   /** Handles primary video/audio load errors by refreshing an expired signed URL once while preserving playback position (M7). */
   OnPlayerMediaError(currentPositionMs: number): void {
+    // R11-M13: If principal/tenant scope drifted before change detection, ignore the stale media
+    // error completely (do NOT carry over prior resume position or burn the new principal's retry).
+    if (
+      this._resolvedTracksScope !== null &&
+      !this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true)
+    ) {
+      return;
+    }
     if (this._mediaErrorRetryCount >= MJStorageMediaPlayerComponent.MAX_LOAD_RECOVERY_RETRIES) {
       return;
     }
@@ -434,6 +450,12 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
    * independently, without resetting retry counters or interrupting video playback (H6).
    */
   OnPlayerCaptionsError(): void {
+    if (
+      this._resolvedTracksScope !== null &&
+      !this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true)
+    ) {
+      return;
+    }
     if (
       !this._captionsFileID ||
       this._captionsErrorRetryCount >= MJStorageMediaPlayerComponent.MAX_LOAD_RECOVERY_RETRIES

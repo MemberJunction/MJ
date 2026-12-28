@@ -3105,46 +3105,46 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly failedPosterKeys = new Set<string>();
   private lastPosterScopeKey: string | null = null;
   private posterRefreshScheduledScope: string | null = null;
-  private readonly posterMintSlotsByScope = new Map<string, { active: number; waiters: Array<() => void> }>();
+  private activePosterMints = 0;
+  private readonly posterMintWaiters: Array<{ scopeKey: string; resolve: (acquired: boolean) => void }> = [];
 
-  private async acquirePosterMintSlot(scopeKey: string): Promise<void> {
-    let bucket = this.posterMintSlotsByScope.get(scopeKey);
-    if (!bucket) {
-      bucket = { active: 0, waiters: [] };
-      this.posterMintSlotsByScope.set(scopeKey, bucket);
+  /**
+   * Acquires one slot from the strict component-wide poster mint semaphore (`MAX_CONCURRENT_POSTER_MINTS`).
+   * Returns `false` if the scope changed or component was destroyed while queued so obsolete waiters
+   * release immediately without dispatching a request (R10-M14, R11-M14).
+   */
+  private async acquirePosterMintSlot(scopeKey: string): Promise<boolean> {
+    if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey) {
+      return false;
     }
-    if (bucket.active < LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS) {
-      bucket.active++;
-      return;
+    if (this.activePosterMints < LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS) {
+      this.activePosterMints++;
+      return true;
     }
-    await new Promise<void>((resolve) => {
-      bucket!.waiters.push(resolve);
+    return await new Promise<boolean>((resolve) => {
+      this.posterMintWaiters.push({ scopeKey, resolve });
     });
-    // Ownership of the active slot was transferred directly by releasePosterMintSlot (R10-M14).
   }
 
-  private releasePosterMintSlot(scopeKey: string): void {
-    const bucket = this.posterMintSlotsByScope.get(scopeKey);
-    if (!bucket) {
+  private releasePosterMintSlot(): void {
+    while (this.posterMintWaiters.length > 0) {
+      const next = this.posterMintWaiters.shift()!;
+      if (this.isDestroyed || this.getPosterScopeKey() !== next.scopeKey) {
+        // Stale waiter: wake with `acquired=false` without transferring the active slot.
+        next.resolve(false);
+        continue;
+      }
+      // Transfer slot ownership directly to the next active waiter (R10-M14, R11-M14).
+      next.resolve(true);
       return;
     }
-    const next = bucket.waiters.shift();
-    if (next) {
-      // Transfer slot ownership directly to the next waiter without decrementing `active`,
-      // so the concurrency cap cannot be exceeded and the bucket cannot be deleted while a
-      // waiter is resuming (R10-M14).
-      next();
-      return;
-    }
-    bucket.active = Math.max(0, bucket.active - 1);
-    if (bucket.active === 0) {
-      this.posterMintSlotsByScope.delete(scopeKey);
-    }
+    this.activePosterMints = Math.max(0, this.activePosterMints - 1);
   }
 
   private getPosterScopeKey(): string {
     let providerScope = 'default';
     let providerUserTag = 'anon';
+    let providerTenantTag = 'default-tenant';
     if (this.ProviderToUse && typeof this.ProviderToUse === 'object') {
       let id = LibraryWorkspaceComponent.providerScopeIds.get(this.ProviderToUse);
       if (id === undefined) {
@@ -3155,15 +3155,28 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       if (
         'CurrentUser' in this.ProviderToUse &&
         this.ProviderToUse.CurrentUser &&
-        typeof this.ProviderToUse.CurrentUser === 'object' &&
-        'ID' in this.ProviderToUse.CurrentUser &&
-        typeof (this.ProviderToUse.CurrentUser as { ID?: unknown }).ID === 'string'
+        typeof this.ProviderToUse.CurrentUser === 'object'
       ) {
-        providerUserTag = NormalizeUUID((this.ProviderToUse.CurrentUser as { ID: string }).ID);
+        const provUser = this.ProviderToUse.CurrentUser as {
+          ID?: unknown;
+          TenantContext?: { TenantID?: unknown } | null;
+        };
+        if (typeof provUser.ID === 'string' && provUser.ID.trim().length > 0) {
+          providerUserTag = NormalizeUUID(provUser.ID);
+        }
+        if (typeof provUser.TenantContext?.TenantID === 'string' && provUser.TenantContext.TenantID.trim().length > 0) {
+          providerTenantTag = provUser.TenantContext.TenantID.trim().toLowerCase();
+        }
       }
     }
     const effectiveUserTag = this.EffectiveUser?.ID ? NormalizeUUID(this.EffectiveUser.ID) : 'anon';
-    return `${providerScope}:${effectiveUserTag}:${providerUserTag}`;
+    const effectiveTenantTag =
+      typeof this.EffectiveUser?.TenantContext?.TenantID === 'string' &&
+      this.EffectiveUser.TenantContext.TenantID.trim().length > 0
+        ? this.EffectiveUser.TenantContext.TenantID.trim().toLowerCase()
+        : 'default-tenant';
+    // R11-H10: Include tenant identity alongside provider + user ID so tenant switches purge cached posters.
+    return `${providerScope}:${effectiveUserTag}:${effectiveTenantTag}:${providerUserTag}:${providerTenantTag}`;
   }
 
   private getPosterCacheKey(fileId: string): string {
@@ -3347,7 +3360,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           return existingPromise;
         }
         const mintPromise = (async (): Promise<void> => {
-          await this.acquirePosterMintSlot(scopeKey);
+          const acquired = await this.acquirePosterMintSlot(scopeKey);
+          if (!acquired) {
+            this.posterUrlInFlight.delete(entry.cacheKey);
+            return;
+          }
           try {
             if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
               return;
@@ -3366,7 +3383,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
               this.posterUrlCache.delete(entry.cacheKey);
             }
           } finally {
-            this.releasePosterMintSlot(scopeKey);
+            this.releasePosterMintSlot();
             this.posterUrlInFlight.delete(entry.cacheKey);
           }
           if (this.isDestroyed) {
