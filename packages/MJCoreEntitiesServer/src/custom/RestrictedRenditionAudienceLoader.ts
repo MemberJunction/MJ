@@ -28,6 +28,7 @@ const MAGIC_LINK_INVITES_ENTITY_NAME = 'MJ: Magic Link Invites';
 const COLLECTIONS_ENTITY_NAME = 'MJ: Collections';
 const COLLECTION_ARTIFACTS_ENTITY_NAME = 'MJ: Collection Artifacts';
 const COLLECTION_PERMISSIONS_ENTITY_NAME = 'MJ: Collection Permissions';
+const FILE_ENTITY_RECORD_LINKS_ENTITY_NAME = 'MJ: File Entity Record Links';
 const RECORD_ACCESS_GRANTS_ENTITY_NAME = 'MJ: Record Access Grants';
 const RECORD_HIERARCHY_CLOSURES_ENTITY_NAME = 'MJ: Record Hierarchy Closures';
 
@@ -37,6 +38,16 @@ const MAX_COLLECTION_TRAVERSAL_DEPTH = 16; // Matches ArtifactPermissionEngine a
 interface ArtifactVersionProjection {
     ID: string;
     ArtifactID?: string | null;
+    FileID?: string | null;
+}
+
+interface FileLinkProjection {
+    FileID?: string | null;
+}
+
+interface LoadedArtifactVersions {
+    VersionIDs: string[];
+    FileIDs: string[];
 }
 
 interface ArtifactRowProjection {
@@ -216,26 +227,39 @@ export async function LoadArtifactIdsForVersionIds(
     return artifactIds;
 }
 
-async function loadVersionIdsForArtifactIds(
+function addUniqueUuid(
+    target: string[],
+    seen: UUIDSet,
+    candidate: string | null | undefined
+): void {
+    if (!candidate || !IsValidUUID(candidate)) {
+        return;
+    }
+    if (!seen.Has(candidate)) {
+        seen.Add(candidate);
+        target.push(candidate.trim());
+    }
+}
+
+async function loadVersionsForArtifactIds(
     provider: IMetadataProvider,
     artifactIds: readonly string[],
     systemUser: UserInfo
-): Promise<string[] | null> {
+): Promise<LoadedArtifactVersions | null> {
     const validArtifactIds: string[] = [];
     const seen = new UUIDSet();
     for (const id of artifactIds) {
-        if (IsValidUUID(id) && !seen.Has(id)) {
-            seen.Add(id);
-            validArtifactIds.push(id.trim());
-        }
+        addUniqueUuid(validArtifactIds, seen, id);
     }
     if (validArtifactIds.length === 0) {
-        return [];
+        return { VersionIDs: [], FileIDs: [] };
     }
 
     const rv = RunView.FromMetadataProvider(provider);
     const versionIds: string[] = [];
     const seenVersions = new UUIDSet();
+    const fileIds: string[] = [];
+    const seenFiles = new UUIDSet();
 
     for (const chunk of ChunkUuidList(validArtifactIds, IN_CLAUSE_CHUNK)) {
         const filter =
@@ -245,7 +269,7 @@ async function loadVersionIdsForArtifactIds(
         const params: RunViewParams = {
             EntityName: ARTIFACT_VERSIONS_ENTITY_NAME,
             ExtraFilter: filter,
-            Fields: ['ID'],
+            Fields: ['ID', 'FileID'],
             ResultType: 'simple',
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
@@ -261,46 +285,112 @@ async function loadVersionIdsForArtifactIds(
             return null;
         }
         for (const row of res.Results ?? []) {
-            if (row.ID && IsValidUUID(row.ID) && !seenVersions.Has(row.ID)) {
-                seenVersions.Add(row.ID);
-                versionIds.push(row.ID.trim());
-            }
+            addUniqueUuid(versionIds, seenVersions, row.ID);
+            addUniqueUuid(fileIds, seenFiles, row.FileID);
         }
     }
 
-    return versionIds;
+    return { VersionIDs: versionIds, FileIDs: fileIds };
 }
 
-/**
- * Loads all `MJ: Artifact Renditions` rows with `ContainsRestrictedData = 1` attached via either
- * `SourceArtifactVersionID` or `OutputArtifactVersionID` to any version of `artifactIds`.
- * Returns `null` on query error (callers must fail closed).
- */
-export async function LoadRestrictedRenditionsForArtifactIds(
+async function loadVersionIdsForArtifactIds(
     provider: IMetadataProvider,
     artifactIds: readonly string[],
     systemUser: UserInfo
-): Promise<RestrictedRenditionRow[] | null> {
-    const versionIds = await loadVersionIdsForArtifactIds(provider, artifactIds, systemUser);
-    if (versionIds === null) {
-        return null;
+): Promise<string[] | null> {
+    const loaded = await loadVersionsForArtifactIds(provider, artifactIds, systemUser);
+    return loaded ? loaded.VersionIDs : null;
+}
+
+async function collectLinkedFileIdsForRecords(
+    provider: IMetadataProvider,
+    targetEntityName: string,
+    recordUuids: readonly string[],
+    systemUser: UserInfo,
+    targetFileIds: string[],
+    seenFileIds: UUIDSet
+): Promise<boolean> {
+    if (recordUuids.length === 0) {
+        return true;
     }
-    if (versionIds.length === 0) {
+    const linksEntity = provider.EntityByName(FILE_ENTITY_RECORD_LINKS_ENTITY_NAME);
+    const targetEntity = provider.EntityByName(targetEntityName);
+    if (!linksEntity || !targetEntity) {
+        return true;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    for (const chunk of ChunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const params: RunViewParams = {
+            EntityName: FILE_ENTITY_RECORD_LINKS_ENTITY_NAME,
+            ExtraFilter: `EntityID = '${EscapeSQLString(targetEntity.ID)}' AND RecordUUID IN (${inList}) AND FileID IS NOT NULL`,
+            Fields: ['FileID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<FileLinkProjection>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading FileEntityRecordLinks for ${targetEntityName}: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return false;
+        }
+        for (const row of res.Results ?? []) {
+            addUniqueUuid(targetFileIds, seenFileIds, row.FileID);
+        }
+    }
+    return true;
+}
+
+/**
+ * Loads all `MJ: Artifact Renditions` rows with `ContainsRestrictedData = 1` that reference any
+ * `FileID` in `fileIds` (optionally excluding `excludeRenditionId` when updating a saved row).
+ * Returns `null` on query error (callers must fail closed).
+ */
+export async function LoadRestrictedRenditionsForFileIds(
+    provider: IMetadataProvider,
+    fileIds: readonly string[],
+    systemUser: UserInfo,
+    excludeRenditionId?: string | null
+): Promise<RestrictedRenditionRow[] | null> {
+    const uniqueFileIds: string[] = [];
+    const seenFiles = new UUIDSet();
+    for (const fid of fileIds) {
+        addUniqueUuid(uniqueFileIds, seenFiles, fid);
+    }
+    if (uniqueFileIds.length === 0) {
         return [];
     }
 
     const rv = RunView.FromMetadataProvider(provider);
     const out: RestrictedRenditionRow[] = [];
     const seenRenditions = new UUIDSet();
+    const excludeClause =
+        excludeRenditionId && IsValidUUID(excludeRenditionId)
+            ? ` AND ID <> '${EscapeSQLString(excludeRenditionId.trim())}'`
+            : '';
 
-    for (const chunk of ChunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    for (const chunk of ChunkUuidList(uniqueFileIds, IN_CLAUSE_CHUNK)) {
+        const fileFilter =
+            chunk.length === 1
+                ? `FileID = '${EscapeSQLString(chunk[0])}'`
+                : `FileID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
         const params: RunViewParams = {
             EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
-            ExtraFilter:
-                `ContainsRestrictedData = 1 AND (` +
-                `SourceArtifactVersionID IN (${inList}) OR OutputArtifactVersionID IN (${inList}))`,
-            Fields: ['ID', 'SourceArtifactVersionID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+            ExtraFilter: `ContainsRestrictedData = 1 AND ${fileFilter}${excludeClause}`,
+            Fields: [
+                'ID',
+                'SourceArtifactVersionID',
+                'OutputArtifactVersionID',
+                'FileID',
+                'ContainsRestrictedData',
+                'DataPolicyJSON'
+            ],
             ResultType: 'simple',
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
@@ -309,13 +399,136 @@ export async function LoadRestrictedRenditionsForArtifactIds(
         const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
         if (!res.Success) {
             LogError(
-                `RestrictedRenditionAudienceLoader: failed querying restricted renditions: ${
+                `RestrictedRenditionAudienceLoader: failed querying restricted renditions by FileID: ${
                     res.ErrorMessage ?? 'unknown error'
                 }`
             );
             return null;
         }
         for (const row of res.Results ?? []) {
+            if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
+                seenRenditions.Add(row.ID);
+                out.push(row);
+            }
+        }
+    }
+
+    return out;
+}
+
+/**
+ * Loads all `MJ: Artifact Renditions` rows with `ContainsRestrictedData = 1` governing
+ * `artifactIds` — both directly attached via `SourceArtifactVersionID` / `OutputArtifactVersionID`
+ * AND indirectly implicated through any `FileID` referenced by the artifacts' versions, renditions
+ * (including unflagged renditions), or `MJ: File Entity Record Links`.
+ * Returns `null` on query error (callers must fail closed).
+ */
+export async function LoadRestrictedRenditionsForArtifactIds(
+    provider: IMetadataProvider,
+    artifactIds: readonly string[],
+    systemUser: UserInfo
+): Promise<RestrictedRenditionRow[] | null> {
+    const validArtifactIds: string[] = [];
+    const seenArtifacts = new UUIDSet();
+    for (const id of artifactIds) {
+        addUniqueUuid(validArtifactIds, seenArtifacts, id);
+    }
+    if (validArtifactIds.length === 0) {
+        return [];
+    }
+
+    const loadedVersions = await loadVersionsForArtifactIds(provider, validArtifactIds, systemUser);
+    if (loadedVersions === null) {
+        return null;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const out: RestrictedRenditionRow[] = [];
+    const seenRenditions = new UUIDSet();
+    const linkedRenditionIds: string[] = [];
+    const seenLinkedRenditions = new UUIDSet();
+    const referencedFileIds: string[] = [];
+    const seenFileIds = new UUIDSet();
+
+    for (const fid of loadedVersions.FileIDs) {
+        addUniqueUuid(referencedFileIds, seenFileIds, fid);
+    }
+
+    for (const chunk of ChunkUuidList(loadedVersions.VersionIDs, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const params: RunViewParams = {
+            EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
+            ExtraFilter: `SourceArtifactVersionID IN (${inList}) OR OutputArtifactVersionID IN (${inList})`,
+            Fields: [
+                'ID',
+                'SourceArtifactVersionID',
+                'OutputArtifactVersionID',
+                'FileID',
+                'ContainsRestrictedData',
+                'DataPolicyJSON'
+            ],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed querying renditions for restricted-data guard: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of res.Results ?? []) {
+            addUniqueUuid(linkedRenditionIds, seenLinkedRenditions, row.ID);
+            addUniqueUuid(referencedFileIds, seenFileIds, row.FileID);
+            if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
+                seenRenditions.Add(row.ID);
+                out.push(row);
+            }
+        }
+    }
+
+    const artifactLinksOk = await collectLinkedFileIdsForRecords(
+        provider,
+        ARTIFACTS_ENTITY_NAME,
+        validArtifactIds,
+        systemUser,
+        referencedFileIds,
+        seenFileIds
+    );
+    const versionLinksOk =
+        artifactLinksOk &&
+        (await collectLinkedFileIdsForRecords(
+            provider,
+            ARTIFACT_VERSIONS_ENTITY_NAME,
+            loadedVersions.VersionIDs,
+            systemUser,
+            referencedFileIds,
+            seenFileIds
+        ));
+    const renditionLinksOk =
+        versionLinksOk &&
+        (await collectLinkedFileIdsForRecords(
+            provider,
+            ARTIFACT_RENDITIONS_ENTITY_NAME,
+            linkedRenditionIds,
+            systemUser,
+            referencedFileIds,
+            seenFileIds
+        ));
+    if (!renditionLinksOk) {
+        return null;
+    }
+
+    if (referencedFileIds.length > 0) {
+        const byFile = await LoadRestrictedRenditionsForFileIds(provider, referencedFileIds, systemUser);
+        if (byFile === null) {
+            return null;
+        }
+        for (const row of byFile) {
             if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
                 seenRenditions.Add(row.ID);
                 out.push(row);

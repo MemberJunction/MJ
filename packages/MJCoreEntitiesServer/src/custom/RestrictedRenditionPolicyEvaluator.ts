@@ -80,6 +80,7 @@ export interface RestrictedRenditionRow {
     ID: string;
     SourceArtifactVersionID: string;
     OutputArtifactVersionID: string | null;
+    FileID?: string | null;
     ContainsRestrictedData: boolean;
     DataPolicyJSON: string | null;
 }
@@ -722,6 +723,77 @@ export function EvaluateRestrictedRenditionCreationAgainstExistingAudience(
         existingAudience,
         'existing artifact readers'
     );
+}
+
+/**
+ * Evaluates whether `actor` may attach an existing restricted `FileID` (owned by another
+ * `ContainsRestrictedData = true` rendition governed by `policyJson`) to a rendition or artifact
+ * version whose owning artifact(s) and requester have `existingAudience`.
+ *
+ * Unlike initial restricted rendition creation on a strictly private artifact, reusing a
+ * restricted `FileID` ALWAYS evaluates `actor` against `policyJson` even when `existingAudience`
+ * is empty — preventing unentitled callers or `PublisherPolicy.AllowWidening = false` policies
+ * from attaching a restricted file to a private artifact or re-pointing an unflagged row.
+ */
+export function EvaluateRestrictedFileIdReuse(
+    policyJson: string | null | undefined,
+    actor: UserInfo | null | undefined,
+    provider: IMetadataProvider,
+    existingAudience: ResolvedAudienceSnapshot,
+    contextLabel: string
+): RestrictedDataEntitlementResult {
+    if (!actor) {
+        return {
+            Allowed: false,
+            Reason: `Authenticated user context is required when referencing a restricted FileID on ${contextLabel}.`
+        };
+    }
+
+    const policy = ParseRenditionDataPolicy(policyJson);
+    if (!policy) {
+        return {
+            Allowed: false,
+            Reason: `Cannot reference a restricted FileID on ${contextLabel} because no valid DataPolicyJSON entitlement or publisher policy is present.`
+        };
+    }
+
+    if (policy.PublisherPolicy?.AllowWidening === false) {
+        return {
+            Allowed: false,
+            Reason: `Publisher policy forbids referencing or widening this restricted FileID on ${contextLabel}.`
+        };
+    }
+
+    const hasOtherAudience =
+        existingAudience.HasBroadOrDynamicAudience || existingAudience.ReaderUserIDs.length > 0;
+
+    if (policy.PublisherPolicy?.AllowWidening === true) {
+        const authority = checkActorPublisherAuthority(policy.PublisherPolicy, actor);
+        if (!authority.Allowed) {
+            return authority;
+        }
+        if (policy.PublisherPolicy.RequireGranteeEntitlement) {
+            const actorEntitlement = EvaluateDirectRestrictedRenditionEntitlement(policy, actor, provider);
+            if (!actorEntitlement.Allowed) {
+                return actorEntitlement;
+            }
+            if (hasOtherAudience) {
+                return evaluateAudienceReadersDirectEntitlement(policy, provider, existingAudience, contextLabel);
+            }
+        }
+        return { Allowed: true };
+    }
+
+    const actorDecision = EvaluateDirectRestrictedRenditionEntitlement(policy, actor, provider);
+    if (!actorDecision.Allowed) {
+        return actorDecision;
+    }
+
+    if (hasOtherAudience) {
+        return evaluateAudienceReadersDirectEntitlement(policy, provider, existingAudience, contextLabel);
+    }
+
+    return { Allowed: true };
 }
 
 /**

@@ -14,6 +14,7 @@ import {
     MJArtifactEntity,
     MJArtifactPermissionEntityExtended,
     MJArtifactRenditionEntity,
+    MJArtifactVersionEntity,
     MJCollectionArtifactEntity,
     MJCollectionEntity,
     MJCollectionPermissionEntityExtended
@@ -23,9 +24,11 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactEntityServer } from '../custom/MJArtifactEntityServer.server';
 import { MJArtifactPermissionEntityServer } from '../custom/MJArtifactPermissionEntityServer.server';
 import { MJArtifactRenditionEntityServer } from '../custom/MJArtifactRenditionEntityServer.server';
+import { MJArtifactVersionEntityServer } from '../custom/MJArtifactVersionEntityServer.server';
 import { MJCollectionArtifactEntityServer } from '../custom/MJCollectionArtifactEntityServer.server';
 import { MJCollectionEntityServer } from '../custom/MJCollectionEntityServer.server';
 import { MJCollectionPermissionEntityServer } from '../custom/MJCollectionPermissionEntityServer.server';
+import { CheckRestrictedRenditionsWideningForBroadAudience } from '../custom/RestrictedRenditionEntitlementGuard';
 
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const CLAIRE_HR_ID = '11111111-1111-4111-8111-111111111111';
@@ -1401,6 +1404,602 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             const claireForDiane = makeUnflaggedRendition(claireHr, DIANE_HR_ID);
             expect(await claireForDiane.ren.Save()).toBe(true);
             expect(superSaveSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('blocks create-then-share (PATH A) and version-link re-pointing (PATH B) for unflagged renditions referencing a restricted FileID', async () => {
+            const devActor = makeUser(ANALYST_ID, 'dev.owner@icf.example', [
+                { RoleID: ROLE_DEVELOPER_ID, Role: 'Developer' }
+            ]);
+            vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) => {
+                if (UUIDsEqual(id, CLAIRE_HR_ID)) return claireHr;
+                if (UUIDsEqual(id, DIANE_HR_ID)) return dianeHr;
+                if (UUIDsEqual(id, ANALYST_ID)) return devActor;
+                if (UUIDsEqual(id, BOB_READER_ID)) return bobUnentitled;
+                if (UUIDsEqual(id, SYSTEM_USER_ID)) return systemUser;
+                return undefined;
+            });
+
+            const sharedFileId = '88888888-8888-4888-8888-888888888881';
+            const unflaggedRenditionId = '77777777-7777-4777-8777-777777777771';
+            const superRenditionSaveSpy = vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockResolvedValue(true);
+            const superPermSaveSpy = vi.spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+            const superColArtifactSaveSpy = vi.spyOn(MJCollectionArtifactEntity.prototype, 'Save').mockResolvedValue(true);
+            const superColPermSaveSpy = vi.spyOn(MJCollectionPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+            const superArtifactSaveSpy = vi.spyOn(MJArtifactEntity.prototype, 'Save').mockResolvedValue(true);
+
+            interface MockRenditionRecord {
+                ID: string;
+                SourceArtifactVersionID: string;
+                OutputArtifactVersionID: string | null;
+                FileID: string | null;
+                ContainsRestrictedData: boolean;
+                DataPolicyJSON: string | null;
+            }
+
+            const buildFileReuseProvider = (options: {
+                policyJson: string | null;
+                unflaggedRenditionOnPrivateDecoy?: boolean;
+                decoyOwnerId: string;
+                publishedSharedWithUserIds: string[];
+                collectionMembers?: string[];
+            }) => {
+                const rows: MockRenditionRecord[] = [
+                    {
+                        ID: RENDITION_ID,
+                        SourceArtifactVersionID: VERSION_SOURCE_ID,
+                        OutputArtifactVersionID: null,
+                        FileID: sharedFileId,
+                        ContainsRestrictedData: true,
+                        DataPolicyJSON: options.policyJson
+                    }
+                ];
+                if (options.unflaggedRenditionOnPrivateDecoy) {
+                    rows.push({
+                        ID: unflaggedRenditionId,
+                        SourceArtifactVersionID: VERSION_DECOY_ID,
+                        OutputArtifactVersionID: null,
+                        FileID: sharedFileId,
+                        ContainsRestrictedData: false,
+                        DataPolicyJSON: null
+                    });
+                }
+
+                return createMockProvider(async (params) => {
+                    const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        const versions = [
+                            { ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID, FileID: null },
+                            { ID: VERSION_DECOY_ID, ArtifactID: ARTIFACT_DECOY_ID, FileID: null },
+                            { ID: VERSION_PUBLISHED_ID, ArtifactID: ARTIFACT_PUBLISHED_ID, FileID: null }
+                        ];
+                        return okResult(
+                            versions.filter((v) => filter.includes(v.ID) || filter.includes(v.ArtifactID))
+                        );
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        const artifacts = [
+                            { ID: ARTIFACT_SOURCE_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null },
+                            { ID: ARTIFACT_DECOY_ID, UserID: options.decoyOwnerId, DelegateEntityID: null, DelegateRecordID: null },
+                            { ID: ARTIFACT_PUBLISHED_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null }
+                        ];
+                        return okResult(artifacts.filter((a) => filter.includes(a.ID)));
+                    }
+                    if (params.EntityName === 'MJ: Artifact Permissions') {
+                        if (filter.includes(ARTIFACT_PUBLISHED_ID)) {
+                            return okResult(
+                                options.publishedSharedWithUserIds.map((uid) => ({
+                                    UserID: uid,
+                                    CanRead: true,
+                                    CanEdit: false,
+                                    CanDelete: false,
+                                    CanShare: false
+                                }))
+                            );
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Collections') {
+                        if (filter.includes('ParentID IN')) {
+                            return emptyResult();
+                        }
+                        return okResult([{ ID: COLLECTION_PARENT_ID, OwnerID: CLAIRE_HR_ID, ParentID: null }]);
+                    }
+                    if (params.EntityName === 'MJ: Collection Artifacts') {
+                        if (filter.includes(COLLECTION_PARENT_ID)) {
+                            return okResult([{ CollectionID: COLLECTION_PARENT_ID, ArtifactVersionID: VERSION_DECOY_ID }]);
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Collection Permissions') {
+                        return okResult(
+                            (options.collectionMembers ?? []).map((uid) => ({
+                                CollectionID: COLLECTION_PARENT_ID,
+                                UserID: uid,
+                                CanRead: true,
+                                CanEdit: false,
+                                CanDelete: false,
+                                CanShare: false
+                            }))
+                        );
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        const filtered = rows.filter((r) => {
+                            if (filter.includes(`ID <> '${r.ID}'`)) {
+                                return false;
+                            }
+                            if (filter.includes('ContainsRestrictedData = 1') && !r.ContainsRestrictedData) {
+                                return false;
+                            }
+                            if (filter.includes('FileID')) {
+                                return r.FileID !== null && filter.includes(r.FileID);
+                            }
+                            return (
+                                filter.includes(r.SourceArtifactVersionID) ||
+                                (r.OutputArtifactVersionID !== null && filter.includes(r.OutputArtifactVersionID))
+                            );
+                        });
+                        return okResult(filtered);
+                    }
+                    return emptyResult();
+                }, allMeta);
+            };
+
+            // PATH A1: Creating an unflagged rendition on caller's OWN strictly private artifact (empty other audience)
+            // MUST be denied immediately under AllowWidening=false (for both devActor and Claire) AND for unentitled
+            // devActor under SALARY_ONLY_POLICY / null policy.
+            const forbidProvider = buildFileReuseProvider({
+                policyJson: FORBID_WIDENING_POLICY,
+                decoyOwnerId: devActor.ID,
+                publishedSharedWithUserIds: [BOB_READER_ID]
+            });
+            const devPrivateForbid = createRenditionEntity(forbidProvider, devActor, {
+                isSaved: false,
+                sourceVersionId: VERSION_DECOY_ID,
+                fileId: sharedFileId,
+                requestedByUserId: devActor.ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null
+            });
+            Object.defineProperty(devPrivateForbid, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await devPrivateForbid.Save()).toBe(false);
+            expect(devPrivateForbid.LatestResult?.Message).toContain('forbids referencing or widening');
+
+            const clairePrivateForbidProvider = buildFileReuseProvider({
+                policyJson: FORBID_WIDENING_POLICY,
+                decoyOwnerId: CLAIRE_HR_ID,
+                publishedSharedWithUserIds: [BOB_READER_ID]
+            });
+            const clairePrivateForbid = createRenditionEntity(clairePrivateForbidProvider, claireHr, {
+                isSaved: false,
+                sourceVersionId: VERSION_DECOY_ID,
+                fileId: sharedFileId,
+                requestedByUserId: CLAIRE_HR_ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null
+            });
+            Object.defineProperty(clairePrivateForbid, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await clairePrivateForbid.Save()).toBe(false);
+            expect(clairePrivateForbid.LatestResult?.Message).toContain('forbids referencing or widening');
+
+            const salaryDevProvider = buildFileReuseProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                decoyOwnerId: devActor.ID,
+                publishedSharedWithUserIds: [BOB_READER_ID]
+            });
+            const devPrivateSalary = createRenditionEntity(salaryDevProvider, devActor, {
+                isSaved: false,
+                sourceVersionId: VERSION_DECOY_ID,
+                fileId: sharedFileId,
+                requestedByUserId: devActor.ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null
+            });
+            Object.defineProperty(devPrivateSalary, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await devPrivateSalary.Save()).toBe(false);
+            expect(devPrivateSalary.LatestResult?.Message).toContain('Salary');
+            expect(superRenditionSaveSpy).not.toHaveBeenCalled();
+
+            // PATH A2 (Create-then-share defense in depth): Even when an unflagged rendition referencing sharedFileId
+            // already exists on private ARTIFACT_DECOY_ID (e.g., created by System or by entitled Claire under
+            // REQUIRE_GRANTEE_POLICY), widening ARTIFACT_DECOY_ID via ANY path MUST pick up R1's policy via FileID!
+            const createThenShareProvider = buildFileReuseProvider({
+                policyJson: FORBID_WIDENING_POLICY,
+                unflaggedRenditionOnPrivateDecoy: true,
+                decoyOwnerId: CLAIRE_HR_ID,
+                publishedSharedWithUserIds: [BOB_READER_ID],
+                collectionMembers: [BOB_READER_ID]
+            });
+
+            // 1) Direct share via MJArtifactPermissionEntityServer -> blocked
+            const directShare = createArtifactPermissionEntity(createThenShareProvider, claireHr, {
+                artifactId: ARTIFACT_DECOY_ID,
+                targetUserId: BOB_READER_ID
+            });
+            expect(await directShare.Save()).toBe(false);
+            expect(directShare.LatestResult?.Message).toContain('forbids widening');
+            expect(superPermSaveSpy).not.toHaveBeenCalled();
+
+            // 2) Collection add via MJCollectionArtifactEntityServer -> blocked
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockResolvedValue({
+                CollectionID: COLLECTION_PARENT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: true,
+                CanShare: true,
+                Source: 'Owner',
+                Reason: 'Owner'
+            });
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_DECOY_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: true,
+                CanShare: true,
+                Source: 'Owner',
+                Reason: 'Owner'
+            });
+            const colAdd = createCollectionArtifactEntity(createThenShareProvider, claireHr, {
+                collectionId: COLLECTION_PARENT_ID,
+                artifactVersionId: VERSION_DECOY_ID
+            });
+            expect(await colAdd.Save()).toBe(false);
+            expect(colAdd.LatestResult?.Message).toContain('forbids widening');
+            expect(superColArtifactSaveSpy).not.toHaveBeenCalled();
+
+            // 3) Collection permission grant via MJCollectionPermissionEntityServer -> blocked
+            const colPerm = createCollectionPermissionEntity(createThenShareProvider, claireHr, {
+                collectionId: COLLECTION_PARENT_ID,
+                targetUserId: BOB_READER_ID,
+                isSaved: false,
+                canRead: true
+            });
+            expect(await colPerm.Save()).toBe(false);
+            expect(colPerm.LatestResult?.Message).toContain('forbids widening');
+            expect(superColPermSaveSpy).not.toHaveBeenCalled();
+
+            // 4) Ownership transfer via MJArtifactEntityServer -> blocked
+            const decoyArtifactTransfer = Object.create(MJArtifactEntityServer.prototype) as MJArtifactEntityServer;
+            const transferHistory: MJArtifactEntityServer['ResultHistory'] = [];
+            Object.defineProperty(decoyArtifactTransfer, '_resultHistory', { value: transferHistory, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'ResultHistory', { get: () => transferHistory, configurable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'IsSaved', { value: true, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'ID', { value: ARTIFACT_DECOY_ID, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'UserID', { value: BOB_READER_ID, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'DelegateEntityID', { value: null, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'DelegateRecordID', { value: null, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'DelegateEntity', { value: null, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'ContextCurrentUser', { value: claireHr, writable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'ProviderToUse', { value: createThenShareProvider, configurable: true });
+            const transferFields = [
+                { Name: 'UserID', OldValue: CLAIRE_HR_ID },
+                { Name: 'DelegateEntityID', OldValue: null },
+                { Name: 'DelegateRecordID', OldValue: null }
+            ];
+            Object.defineProperty(decoyArtifactTransfer, 'Fields', { value: transferFields, configurable: true });
+            Object.defineProperty(decoyArtifactTransfer, 'GetFieldByName', {
+                value: (name: string) => transferFields.find((f) => f.Name === name),
+                configurable: true
+            });
+            expect(await decoyArtifactTransfer.Save()).toBe(false);
+            expect(transferHistory[0]?.Message).toContain('forbids widening');
+            expect(superArtifactSaveSpy).not.toHaveBeenCalled();
+
+            // 5) Guest link / broad audience check -> blocked
+            const guestGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+                createThenShareProvider,
+                [ARTIFACT_DECOY_ID],
+                claireHr,
+                'anonymous external guest share link'
+            );
+            expect(guestGuard.Allowed).toBe(false);
+            expect(guestGuard.Reason).toContain('forbids widening');
+
+            // PATH B: Re-pointing SourceArtifactVersionID or OutputArtifactVersionID of a saved unflagged rendition
+            // holding sharedFileId onto an already-shared artifact MUST be denied even when FileID & RequestedByUserID
+            // are untouched (not dirty).
+            const repointSalaryProvider = buildFileReuseProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                unflaggedRenditionOnPrivateDecoy: true,
+                decoyOwnerId: CLAIRE_HR_ID,
+                publishedSharedWithUserIds: [BOB_READER_ID]
+            });
+
+            // Re-pointing SourceArtifactVersionID onto ARTIFACT_PUBLISHED_ID (shared with unentitled Bob) -> denied!
+            const repointSourceToShared = createRenditionEntity(repointSalaryProvider, claireHr, {
+                isSaved: true,
+                sourceVersionId: VERSION_PUBLISHED_ID,
+                outputVersionId: null,
+                fileId: sharedFileId,
+                requestedByUserId: CLAIRE_HR_ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null,
+                oldValues: {
+                    ContainsRestrictedData: false,
+                    SourceArtifactVersionID: VERSION_DECOY_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: null,
+                    FileID: sharedFileId,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            Object.defineProperty(repointSourceToShared, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await repointSourceToShared.Save()).toBe(false);
+            expect(repointSourceToShared.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // Attaching OutputArtifactVersionID onto ARTIFACT_PUBLISHED_ID (shared with unentitled Bob) -> denied!
+            const repointOutputToShared = createRenditionEntity(repointSalaryProvider, claireHr, {
+                isSaved: true,
+                sourceVersionId: VERSION_DECOY_ID,
+                outputVersionId: VERSION_PUBLISHED_ID,
+                fileId: sharedFileId,
+                requestedByUserId: CLAIRE_HR_ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null,
+                oldValues: {
+                    ContainsRestrictedData: false,
+                    SourceArtifactVersionID: VERSION_DECOY_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: null,
+                    FileID: sharedFileId,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            Object.defineProperty(repointOutputToShared, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await repointOutputToShared.Save()).toBe(false);
+            expect(repointOutputToShared.LatestResult?.Message).toContain('bob.reader@icf.example');
+            expect(superRenditionSaveSpy).not.toHaveBeenCalled();
+
+            // Re-pointing SourceArtifactVersionID onto an artifact shared ONLY with entitled Diane by entitled Claire -> allowed!
+            const repointEntitledProvider = buildFileReuseProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                unflaggedRenditionOnPrivateDecoy: true,
+                decoyOwnerId: CLAIRE_HR_ID,
+                publishedSharedWithUserIds: [DIANE_HR_ID]
+            });
+            const repointSourceToEntitled = createRenditionEntity(repointEntitledProvider, claireHr, {
+                isSaved: true,
+                sourceVersionId: VERSION_PUBLISHED_ID,
+                outputVersionId: null,
+                fileId: sharedFileId,
+                requestedByUserId: CLAIRE_HR_ID,
+                containsRestrictedData: false,
+                dataPolicyJson: null,
+                oldValues: {
+                    ContainsRestrictedData: false,
+                    SourceArtifactVersionID: VERSION_DECOY_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: null,
+                    FileID: sharedFileId,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            Object.defineProperty(repointSourceToEntitled, 'ID', { value: unflaggedRenditionId, writable: true });
+            expect(await repointSourceToEntitled.Save()).toBe(true);
+            expect(superRenditionSaveSpy).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('MJArtifactVersionEntityServer & FileID-aware widening for File-mode versions and FileEntityRecordLinks', () => {
+        it('blocks attaching a restricted rendition FileID to an ArtifactVersion and blocks subsequent widening on File-mode versions', async () => {
+            const sharedFileId = '88888888-8888-4888-8888-888888888882';
+            const cleanFileId = '88888888-8888-4888-8888-888888888883';
+            const superVersionSaveSpy = vi.spyOn(MJArtifactVersionEntity.prototype, 'Save').mockResolvedValue(true);
+            const superPermSaveSpy = vi.spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_DECOY_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: true,
+                CanShare: true,
+                Source: 'Owner',
+                Reason: 'Owner'
+            });
+
+            const buildVersionProvider = (options: {
+                policyJson: string;
+                decoyOwnerId: string;
+                decoySharedWithUserIds?: string[];
+                decoyVersionHasRestrictedFile?: boolean;
+            }) =>
+                createMockProvider(async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        return okResult([
+                            {
+                                ID: ARTIFACT_DECOY_ID,
+                                UserID: options.decoyOwnerId,
+                                Type: 'Document',
+                                DelegateEntityID: null,
+                                DelegateRecordID: null
+                            }
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        if (options.decoyVersionHasRestrictedFile) {
+                            return okResult([
+                                {
+                                    ID: VERSION_DECOY_ID,
+                                    ArtifactID: ARTIFACT_DECOY_ID,
+                                    VersionNumber: 1,
+                                    Content: '',
+                                    Configuration: null,
+                                    ContentMode: 'File',
+                                    FileID: sharedFileId
+                                }
+                            ]);
+                        }
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: Artifact Permissions') {
+                        return okResult(
+                            (options.decoySharedWithUserIds ?? []).map((uid) => ({
+                                UserID: uid,
+                                CanRead: true,
+                                CanEdit: false,
+                                CanDelete: false,
+                                CanShare: false
+                            }))
+                        );
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        if (filter.includes(sharedFileId)) {
+                            return okResult([
+                                {
+                                    ID: RENDITION_ID,
+                                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                    OutputArtifactVersionID: null,
+                                    FileID: sharedFileId,
+                                    ContainsRestrictedData: true,
+                                    DataPolicyJSON: options.policyJson
+                                }
+                            ]);
+                        }
+                        return emptyResult();
+                    }
+                    return emptyResult();
+                }, allMeta);
+
+            const makeFileModeVersion = (
+                provider: IMetadataProvider,
+                actor: UserInfo,
+                fileId: string,
+                contentMode: 'File' | 'Text' = 'File'
+            ) => {
+                const ver = Object.create(MJArtifactVersionEntityServer.prototype) as MJArtifactVersionEntityServer;
+                const history: MJArtifactVersionEntityServer['ResultHistory'] = [];
+                Object.defineProperty(ver, '_resultHistory', { value: history, writable: true });
+                Object.defineProperty(ver, 'ResultHistory', { get: () => history, configurable: true });
+                Object.defineProperty(ver, 'LatestResult', {
+                    get: () => (history.length > 0 ? history[history.length - 1] : null),
+                    configurable: true
+                });
+                Object.defineProperty(ver, 'IsSaved', { value: false, writable: true });
+                Object.defineProperty(ver, 'ID', { value: VERSION_DECOY_ID, writable: true });
+                Object.defineProperty(ver, 'ArtifactID', { value: ARTIFACT_DECOY_ID, writable: true });
+                Object.defineProperty(ver, 'ContentMode', { value: contentMode, writable: true });
+                Object.defineProperty(ver, 'FileID', { value: fileId, writable: true });
+                Object.defineProperty(ver, 'Content', { value: '', writable: true });
+                Object.defineProperty(ver, 'Configuration', { value: null, writable: true });
+                Object.defineProperty(ver, 'VersionNumber', { value: 1, writable: true });
+                Object.defineProperty(ver, 'UserID', { value: actor.ID, writable: true });
+                Object.defineProperty(ver, 'ContextCurrentUser', { value: actor, writable: true });
+                Object.defineProperty(ver, 'ProviderToUse', { value: provider, configurable: true });
+                Object.defineProperty(ver, 'Fields', { value: [], configurable: true });
+                Object.defineProperty(ver, 'GetFieldByName', { value: () => undefined, configurable: true });
+                return ver;
+            };
+
+            // 1) Unentitled UI user Bob cannot attach restricted sharedFileId to a File-mode (or Text-mode) version on Bob's own private artifact
+            const bobPrivateProvider = buildVersionProvider({
+                policyJson: SALARY_ONLY_POLICY,
+                decoyOwnerId: BOB_READER_ID
+            });
+            const bobFileVersion = makeFileModeVersion(bobPrivateProvider, bobUnentitled, sharedFileId, 'File');
+            expect(await bobFileVersion.Save()).toBe(false);
+            expect(bobFileVersion.LatestResult?.Message).toContain('Salary');
+
+            const bobTextModeWithFileId = makeFileModeVersion(bobPrivateProvider, bobUnentitled, sharedFileId, 'Text');
+            expect(await bobTextModeWithFileId.Save()).toBe(false);
+            expect(bobTextModeWithFileId.LatestResult?.Message).toContain('Salary');
+
+            // 2) Even entitled Claire cannot attach sharedFileId when AllowWidening=false
+            const claireForbidProvider = buildVersionProvider({
+                policyJson: FORBID_WIDENING_POLICY,
+                decoyOwnerId: CLAIRE_HR_ID
+            });
+            const claireForbidVersion = makeFileModeVersion(claireForbidProvider, claireHr, sharedFileId, 'File');
+            expect(await claireForbidVersion.Save()).toBe(false);
+            expect(claireForbidVersion.LatestResult?.Message).toContain('forbids referencing or widening');
+
+            // 3) Entitled Claire cannot attach sharedFileId to an artifact already shared with unentitled Bob under REQUIRE_GRANTEE_POLICY
+            const claireSharedWithBobProvider = buildVersionProvider({
+                policyJson: REQUIRE_GRANTEE_POLICY,
+                decoyOwnerId: CLAIRE_HR_ID,
+                decoySharedWithUserIds: [BOB_READER_ID]
+            });
+            const claireSharedVersion = makeFileModeVersion(claireSharedWithBobProvider, claireHr, sharedFileId, 'File');
+            expect(await claireSharedVersion.Save()).toBe(false);
+            expect(claireSharedVersion.LatestResult?.Message).toContain('bob.reader@icf.example');
+            expect(superVersionSaveSpy).not.toHaveBeenCalled();
+
+            // 4) Entitled Claire CAN save a File-mode version on her own private artifact under REQUIRE_GRANTEE_POLICY,
+            //    and a normal unrestricted fileId is always allowed.
+            const clairePrivateRequireGrantee = buildVersionProvider({
+                policyJson: REQUIRE_GRANTEE_POLICY,
+                decoyOwnerId: CLAIRE_HR_ID
+            });
+            const clairePrivateVersion = makeFileModeVersion(clairePrivateRequireGrantee, claireHr, sharedFileId, 'File');
+            expect(await clairePrivateVersion.Save()).toBe(true);
+            const cleanVersion = makeFileModeVersion(bobPrivateProvider, bobUnentitled, cleanFileId, 'File');
+            expect(await cleanVersion.Save()).toBe(true);
+            expect(superVersionSaveSpy).toHaveBeenCalledTimes(2);
+
+            // 5) Once ARTIFACT_DECOY_ID holds a File-mode version pointing to sharedFileId (with zero renditions on
+            //    ARTIFACT_DECOY_ID), sharing ARTIFACT_DECOY_ID with unentitled Bob MUST still be blocked via Fix (1)!
+            const persistedFileVersionProvider = buildVersionProvider({
+                policyJson: REQUIRE_GRANTEE_POLICY,
+                decoyOwnerId: CLAIRE_HR_ID,
+                decoyVersionHasRestrictedFile: true
+            });
+            const shareToBob = createArtifactPermissionEntity(persistedFileVersionProvider, claireHr, {
+                artifactId: ARTIFACT_DECOY_ID,
+                targetUserId: BOB_READER_ID
+            });
+            expect(await shareToBob.Save()).toBe(false);
+            expect(shareToBob.LatestResult?.Message).toContain('Target grantee');
+            expect(superPermSaveSpy).not.toHaveBeenCalled();
+
+            // Sharing the same File-mode artifact to entitled Diane succeeds
+            const shareToDiane = createArtifactPermissionEntity(persistedFileVersionProvider, claireHr, {
+                artifactId: ARTIFACT_DECOY_ID,
+                targetUserId: DIANE_HR_ID
+            });
+            expect(await shareToDiane.Save()).toBe(true);
+            expect(superPermSaveSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('enforces restricted rendition policies discovered via MJ: File Entity Record Links on the artifact', async () => {
+            const linkedFileId = '88888888-8888-4888-8888-888888888884';
+            const fileLinksMeta = makeMockEntityInfo({
+                ID: 'f6666666-6666-4666-8666-666666666666',
+                Name: 'MJ: File Entity Record Links'
+            });
+            const superPermSaveSpy = vi.spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+
+            const provider = createMockProvider(
+                async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return emptyResult();
+                    }
+                    if (params.EntityName === 'MJ: File Entity Record Links' && filter.includes(ARTIFACT_DECOY_ID)) {
+                        return okResult([{ FileID: linkedFileId }]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(linkedFileId)) {
+                        return okResult([
+                            {
+                                ID: RENDITION_ID,
+                                SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                OutputArtifactVersionID: null,
+                                FileID: linkedFileId,
+                                ContainsRestrictedData: true,
+                                DataPolicyJSON: FORBID_WIDENING_POLICY
+                            }
+                        ]);
+                    }
+                    return emptyResult();
+                },
+                [...allMeta, fileLinksMeta]
+            );
+
+            const shareLinked = createArtifactPermissionEntity(provider, claireHr, {
+                artifactId: ARTIFACT_DECOY_ID,
+                targetUserId: BOB_READER_ID
+            });
+            expect(await shareLinked.Save()).toBe(false);
+            expect(shareLinked.LatestResult?.Message).toContain('forbids widening');
+            expect(superPermSaveSpy).not.toHaveBeenCalled();
         });
     });
 

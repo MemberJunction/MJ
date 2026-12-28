@@ -12,6 +12,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import {
+    CheckRestrictedFileIdReuseForVersions,
     CheckRestrictedRenditionAgainstExistingArtifactReaders,
     EvaluateRestrictedRenditionWideningForAudience,
     RecordRestrictedEntitlementDenial,
@@ -193,26 +194,21 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
             }
         }
 
-        if (isRestricted) {
-            const needsExistingAudienceCheck =
-                isNew ||
-                SENSITIVE_RENDITION_FIELDS.some((fieldName) => readFieldOldValue(this, fieldName).Dirty);
+        const sensitiveFieldDirty =
+            isNew ||
+            SENSITIVE_RENDITION_FIELDS.some((fieldName) => readFieldOldValue(this, fieldName).Dirty);
 
-            if (needsExistingAudienceCheck) {
-                const audienceAllowed = await this.enforceRestrictedRenditionAudience(provider, actor, action);
-                if (!audienceAllowed) {
-                    return false;
-                }
+        if (isRestricted && sensitiveFieldDirty) {
+            const audienceAllowed = await this.enforceRestrictedRenditionAudience(provider, actor, action);
+            if (!audienceAllowed) {
+                return false;
             }
         }
 
-        if (!IsServerSystemUser(actor)) {
-            const fileIdDirty = isNew || readFieldOldValue(this, 'FileID').Dirty || readFieldOldValue(this, 'RequestedByUserID').Dirty;
-            if (fileIdDirty) {
-                const reuseAllowed = await this.enforceRestrictedFileIdReuse(provider, actor, action);
-                if (!reuseAllowed) {
-                    return false;
-                }
+        if (sensitiveFieldDirty) {
+            const reuseAllowed = await this.enforceRestrictedFileIdReuse(provider, actor, action);
+            if (!reuseAllowed) {
+                return false;
             }
         }
 
@@ -400,75 +396,59 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
         if (!rawFileId || !IsValidUUID(rawFileId)) {
             return true;
         }
-        const systemUser = UserCache.Instance.GetSystemUser();
-        if (!systemUser) {
-            return RecordRestrictedEntitlementDenial(
-                this,
-                'MJArtifactRenditionEntityServer',
-                actor,
-                'Cannot verify FileID restricted-data governance because the system user is unavailable.',
-                action
-            );
-        }
-        const selfExclude = this.IsSaved && this.ID && IsValidUUID(this.ID)
-            ? ` AND ID <> '${EscapeSQLString(this.ID.trim())}'`
-            : '';
-        const lookupParams: RunViewParams = {
-            EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
-            ExtraFilter: `FileID = '${EscapeSQLString(rawFileId)}' AND ContainsRestrictedData = 1${selfExclude}`,
-            Fields: ['ID', 'ContainsRestrictedData', 'DataPolicyJSON'],
-            MaxRows: 25,
-            SkipTotalRowCount: true,
-            ResultType: 'simple'
-        };
-        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(lookupParams);
-        const rv = RunView.FromMetadataProvider(provider);
-        const result = await rv.RunView<PersistedRenditionPolicyProjection>(lookupParams, systemUser);
-        if (!result.Success) {
-            return RecordRestrictedEntitlementDenial(
-                this,
-                'MJArtifactRenditionEntityServer',
-                actor,
-                `Cannot verify FileID restricted-data governance: ${result.ErrorMessage ?? 'query failed'}.`,
-                action
-            );
-        }
-        if (result.Results.length === 0) {
-            return true;
-        }
+
+        const isSystemCaller = IsServerSystemUser(actor);
+        let effectiveActor: UserInfo | null = actor ?? null;
+        let unresolvedSystemRequesterError: string | undefined;
         const additionalReaderUserIds: string[] = [];
-        const requestedBy = typeof this.RequestedByUserID === 'string' ? this.RequestedByUserID.trim() : '';
-        if (!requestedBy || !IsValidUUID(requestedBy)) {
+
+        if (isSystemCaller) {
+            const resolved = resolveEffectiveRenditionActor(actor, this.RequestedByUserID);
+            if (resolved.Ok) {
+                if (!resolved.EffectiveActor) {
+                    return true;
+                }
+                effectiveActor = resolved.EffectiveActor;
+            } else {
+                // Fail closed ONLY if `rawFileId` actually matches an existing restricted rendition.
+                effectiveActor = null;
+                unresolvedSystemRequesterError = resolved.Error;
+            }
+        } else {
+            const requestedBy = typeof this.RequestedByUserID === 'string' ? this.RequestedByUserID.trim() : '';
+            if (requestedBy && IsValidUUID(requestedBy)) {
+                if (actor && !UUIDsEqual(requestedBy, actor.ID)) {
+                    additionalReaderUserIds.push(requestedBy);
+                }
+            } else {
+                // Pass invalid placeholder so CheckRestrictedFileIdReuseForVersions fails closed ONLY
+                // when `rawFileId` actually belongs to a restricted rendition (unrestricted renditions pass).
+                additionalReaderUserIds.push(requestedBy || 'invalid-requester-uuid');
+            }
+        }
+
+        const guardResult = await CheckRestrictedFileIdReuseForVersions(
+            provider,
+            rawFileId,
+            this.SourceArtifactVersionID,
+            this.OutputArtifactVersionID,
+            effectiveActor,
+            {
+                ExcludeRenditionID: this.IsSaved && this.ID && IsValidUUID(this.ID) ? this.ID.trim() : null,
+                AdditionalReaderUserIDs: additionalReaderUserIds,
+                ContextLabel: 'rendition artifact readers'
+            }
+        );
+        if (!guardResult.Allowed) {
             return RecordRestrictedEntitlementDenial(
                 this,
                 'MJArtifactRenditionEntityServer',
-                actor,
-                'RequestedByUserID must be a valid UUID when referencing a restricted rendition FileID.',
+                effectiveActor ?? actor,
+                unresolvedSystemRequesterError ??
+                    guardResult.Reason ??
+                    'Cannot reference a FileID owned by a restricted rendition without satisfying its DataPolicyJSON.',
                 action
             );
-        }
-        if (actor && !UUIDsEqual(requestedBy, actor.ID)) {
-            additionalReaderUserIds.push(requestedBy);
-        }
-        for (const existing of result.Results) {
-            const guardResult = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
-                provider,
-                this.SourceArtifactVersionID,
-                this.OutputArtifactVersionID,
-                existing.DataPolicyJSON ?? null,
-                actor ?? null,
-                additionalReaderUserIds
-            );
-            if (!guardResult.Allowed) {
-                return RecordRestrictedEntitlementDenial(
-                    this,
-                    'MJArtifactRenditionEntityServer',
-                    actor,
-                    guardResult.Reason ??
-                        'Cannot reference a FileID owned by a restricted rendition without satisfying its DataPolicyJSON.',
-                    action
-                );
-            }
         }
         return true;
     }
