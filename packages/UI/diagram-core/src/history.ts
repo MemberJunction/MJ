@@ -6,7 +6,7 @@
  * (store manages document mutations, gesture transactions, undo/redo, selection,
  * and copy/paste with canonical ID remapping) architectures.
  */
-import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdsEqual, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, CopyDiagramData, CreateDiagramId, DiagramIdsEqual, DiagramIdMap, DiagramIdSet } from './ids.js';
 import {
     AlignDiagramNodes,
     AutoLayoutDiagramDocument,
@@ -308,7 +308,7 @@ export class DiagramDocumentStore {
         if (this.document.Nodes.some((n) => CanonicalDiagramKey(n.ID) === key)) {
             throw new Error(`Duplicate diagram node ID "${node.ID}".`);
         }
-        const clone = CloneDiagramValue(node);
+        const clone = copyElement(node);
         this.mutate((doc) => ({ ...doc, Nodes: [...doc.Nodes, clone] }), 'add-node');
         return clone;
     }
@@ -411,7 +411,7 @@ export class DiagramDocumentStore {
         if (!nodeKeys.Has(edge.SourceNodeID) || !nodeKeys.Has(edge.TargetNodeID)) {
             throw new Error(`Edge "${edge.ID}" references a missing source or target node.`);
         }
-        const clone = CloneDiagramValue(edge);
+        const clone = copyElement(edge);
         this.mutate((doc) => ({ ...doc, Edges: [...doc.Edges, clone] }), 'add-edge');
         return clone;
     }
@@ -435,7 +435,7 @@ export class DiagramDocumentStore {
         if (wouldCreateGroupCycle(this.document.Groups, group.ID, group.ParentGroupID)) {
             throw new Error(`Group "${group.ID}" would create a cyclic group hierarchy.`);
         }
-        const clone = CloneDiagramValue(group);
+        const clone = copyElement(group);
         this.mutate((doc) => ({ ...doc, Groups: [...doc.Groups, clone] }), 'add-group');
         return clone;
     }
@@ -503,7 +503,12 @@ export class DiagramDocumentStore {
     }
 
     public AutoSizeGroups(): void {
-        this.mutate((doc) => ({ ...doc, Groups: AutoSizeDiagramGroups(doc) }), 'auto-size-groups');
+        this.mutate((doc) => {
+            const locked = lockedLayers(doc);
+            const Groups = AutoSizeDiagramGroups(doc).map((group, index) =>
+                locked.Has(group.LayerID) ? doc.Groups[index]! : group);
+            return { ...doc, Groups };
+        }, 'auto-size-groups');
     }
 
     /** Copies selected nodes, groups, and internal edges between selected nodes to the clipboard. */
@@ -813,10 +818,16 @@ function elements(doc: DiagramDocument) {
     return [...doc.Groups, ...doc.Nodes, ...doc.Edges, ...(doc.Annotations ?? [])];
 }
 
+// Incoming native elements must pass strict data checks before a host clone
+// could discard unsupported fields.
+function copyElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: T): T {
+    return (CopyDiagramData({ item }) as { item: T }).item;
+}
+
 function patchElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: T, patch: Partial<Omit<T, 'ID'>>): T {
     const next = { ...item, ...patch, ID: item.ID };
     if (patch.PageID && !DiagramIdsEqual(item.PageID, patch.PageID) && !patch.LayerID) delete next.LayerID;
-    return CloneDiagramValue(next);
+    return copyElement(next);
 }
 
 function lockedLayers(doc: DiagramDocument): DiagramIdSet {

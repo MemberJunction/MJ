@@ -4,6 +4,7 @@ import {
     ComputeDiagramPageFit,
     DiffDiagramDocuments,
     DiagramDocumentStore,
+    DiagramHistoryStack,
     ExportDiagramToJson,
     ExportDiagramToSvg,
     ImportDiagramFromJson,
@@ -18,6 +19,22 @@ const base: DiagramDocument = { ID: 'd', Direction: 'vertical', Nodes: [node], G
 const read = (doc: object) => ImportDiagramFromJson(JSON.stringify(doc));
 
 describe('native diagram persistence', () => {
+    it('omits host callbacks and symbols in flow history but rejects them in native documents', () => {
+        let called = false;
+        const Data = { label: 'original', cb() {}, token: Symbol(), toJSON() { called = true; } };
+        const snapshot = { Nodes: [{ ID: 'x', Data }], Connections: [] };
+        const stack = new DiagramHistoryStack<typeof snapshot>();
+        stack.Push(snapshot);
+        Data.label = 'changed';
+        expect(stack.Undo(snapshot)?.Nodes[0]?.Data).toEqual({ label: 'original' });
+        expect(stack.Redo(snapshot)?.Nodes[0]?.Data).toEqual({ label: 'changed' });
+        expect(() => CloneDiagramValue({ ...base, Metadata: Data })).toThrow(/expected JSON data/);
+        const store = new DiagramDocumentStore(base);
+        expect(() => store.AddNode({ ...node, ID: 'new', Data })).toThrow(/expected JSON data/);
+        expect(store.CanUndo).toBe(false);
+        expect(called).toBe(false);
+    });
+
     it.each([undefined, 1])('upgrades %s privately and writes a version refused by the previous reader', (SchemaVersion) => {
         const legacy = { ...base, SchemaVersion, Metadata: { extension: [true, null, { nested: 1 }] } };
         const saved = ExportDiagramToJson(legacy);
@@ -400,6 +417,18 @@ describe('implicit placement and mixed moves', () => {
         Groups: [{ ...group, LayerID: 'second' }],
     };
 
+    it('auto-sizes only groups on editable layers in one undo step', () => {
+        const Groups = [{ ...group, ID: 'fixed', LayerID: 'locked' }, { ...group, ID: 'free', ...placement }];
+        const Nodes = Groups.map(g => ({ ...node, LayerID: g.LayerID, ID: g.ID + '-child', GroupID: g.ID }));
+        const store = new DiagramDocumentStore({ ...doc, Groups, Nodes });
+        const before = store.Document.Groups;
+        store.AutoSizeGroups();
+        expect(store.Document.Groups[0]).toEqual(before[0]);
+        expect(store.Document.Groups[1]?.Size).not.toEqual(before[1]?.Size);
+        store.Undo();
+        expect(store.Document.Groups).toEqual(before);
+    });
+
     it('defaults to an editable layer, inherits group scope and rebinds page-only patches', () => {
         const store = new DiagramDocumentStore(doc);
         store.AddNode({ ...node, ID: 'free' });
@@ -536,6 +565,13 @@ describe('authored stacking', () => {
             Nodes: [{ ...b, ...placement }], Annotations: [{ ...note, ID: 'n1', ZIndex: 5 }, { ...note, ID: 'n2' }] });
         store.AddNode({ ...a, ...placement });
         expect(painted(store.Document)).toEqual(['b', 'a', 'n2', 'n1']);
+    });
+
+    it('keeps negative legacy node ranks above groups and edges while preserving v2 stacking', () => {
+        const input = { ...graph, Nodes: [a, { ...b, GroupID: 'group-z', ZIndex: -1 }],
+            Edges: [{ ID: 'e', SourceNodeID: 'a', TargetNodeID: 'b' }] };
+        expect(painted({ ...input, SchemaVersion: 1 })).toEqual(['group-z', 'e', 'b', 'a']);
+        expect(painted({ ...input, SchemaVersion: 2 })).toEqual(['b', 'group-z', 'e', 'a']);
     });
 
     it('upgrades legacy nodes using zero for an absent z-index', () => {

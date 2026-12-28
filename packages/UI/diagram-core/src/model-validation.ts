@@ -527,8 +527,11 @@ function preservePaintOrder(doc: DiagramDocument, previous?: DiagramDocument): v
     }
     for (const entries of layers.Values()) {
         if (previous && !entries.some(entry => entry.appended)) continue;
-        entries.sort((a, b) => a.z - b.z || a.rank - b.rank || Number(a.appended) - Number(b.appended) ||
-            (previous && !a.appended ? CompareDiagramOrder(a.item, b.item) : 0));
+        // Legacy groups, edges and nodes occupied separate canvas layers.
+        // A negative node z-index only ranked it against other nodes.
+        if (!previous) entries.sort((a, b) => a.rank - b.rank || a.z - b.z);
+        else entries.sort((a, b) => a.z - b.z || a.rank - b.rank || Number(a.appended) - Number(b.appended) ||
+            (!a.appended ? CompareDiagramOrder(a.item, b.item) : 0));
         encodePaintOrder(entries);
     }
 }

@@ -172,12 +172,18 @@ export function CopyDiagramData(input: Fields, validateGeometry = false): unknow
         FailDiagramValidation('$.SchemaVersion', 'unsupported diagram schema version', 'invalid-schema-version');
     }
 
+    return copyData(input, validateGeometry, false);
+}
+
+function copyData(input: Fields, validateGeometry: boolean, hostSnapshot: boolean): unknown {
     let count = 0;
     function visit(value: unknown, depth: number, path: string): unknown {
         if (++count > DIAGRAM_JSON_TOKENS || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation(path, 'JSON complexity limit exceeded');
         if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) return value;
         // Schema checks collect geometry issues with element IDs. Opaque values must remain JSON-safe.
         if (typeof value === 'number' && validateGeometry && geometryPath.test(path)) return value;
+        // Match JSON fallback semantics for unrepresentable host array slots.
+        if (hostSnapshot && (value === undefined || typeof value === 'function' || typeof value === 'symbol')) return null;
         if (value instanceof Date) {
             if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation(path, 'invalid date');
             return Date.prototype.toISOString.call(value);
@@ -201,6 +207,7 @@ export function CopyDiagramData(input: Fields, validateGeometry = false): unknow
             const entry = Object.getOwnPropertyDescriptor(value, key);
             if (unsafe.has(key) || !entry || !('value' in entry)) FailDiagramValidation(path + '.' + key, 'unsafe object key or accessor');
             if (entry.value === undefined) continue;
+            if (hostSnapshot && (typeof entry.value === 'function' || typeof entry.value === 'symbol')) continue;
             count++; // Object key, followed by its value.
             copy[key] = visit(entry.value, depth + 1, path + '.' + key);
         }
@@ -325,7 +332,7 @@ export function CloneDiagramValue<T>(value: T): T {
             // Copy Proxy-backed data descriptors without calling host serialization hooks.
         }
     }
-    const wrapper = CopyDiagramData({ value }) as Fields;
+    const wrapper = copyData({ value }, false, true) as Fields;
     return wrapper.value as T;
 }
 
