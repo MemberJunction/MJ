@@ -7,7 +7,7 @@
 -- and MJ: Graph Contradiction Sweep Verdicts.
 --
 -- Owner, Administrator, and GraphPermission sharing NEVER grant cross-user
--- visibility into another user's Personal Graph. Non-personal graphs retain
+-- visibility into another user Personal Graph. Non-personal graphs retain
 -- their exact existing Wave 3 / A26 per-graph permission semantics unchanged.
 -- =============================================================================
 
