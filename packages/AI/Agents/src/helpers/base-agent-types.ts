@@ -530,6 +530,10 @@ export interface ParallelSubAgentExecution<SR> {
     baselinePayload?: unknown;
     consult?: SubAgentConsultRecord;
     maxConsultRounds?: number;
+    /** Consult metadata recorded when an active Consult exceeds `MaxSubAgentConsultRounds` and escalates. */
+    EscalatedConsult?: SubAgentConsultRecord;
+    /** Result of routing a non-Consult or over-cap Consult child `Chat` step through `ValidateChatNextStep`. */
+    ValidatedChatStep?: BaseAgentNextStep<SR, unknown>;
 }
 
 /**
