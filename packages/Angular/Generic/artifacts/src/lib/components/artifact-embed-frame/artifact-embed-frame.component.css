@@ -437,3 +437,12 @@
   font-style: italic;
   white-space: nowrap;
 }
+
+.mj-embed-frame--slot,
+.mj-embed-frame--slot .mj-embed-frame__viewer-host {
+  min-height: 0;
+  max-height: 100%;
+  overflow: clip;
+  margin: 0;
+  border: 0;
+}

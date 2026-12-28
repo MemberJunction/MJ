@@ -2448,7 +2448,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (66 classes)
+// @memberjunction/inbox-server (68 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2468,6 +2468,7 @@ import {
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -2478,6 +2479,7 @@ import {
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
@@ -4564,6 +4566,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxGenerateDraftReplyServerOperation,
@@ -4574,6 +4577,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
@@ -4663,12 +4667,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
-    MessagingAppsBuildManifestOperationServer,
-    MessagingAppsGetStatusOperationServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MessagingAppsBuildManifestOperationServer,
+    MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
     PublishPageAction,
@@ -4719,7 +4723,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2029;
+export const CLASS_REGISTRATIONS_COUNT = 2031;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

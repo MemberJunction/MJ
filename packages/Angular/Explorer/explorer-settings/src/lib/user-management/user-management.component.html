@@ -88,6 +88,12 @@
   }
 
   @if (!isLoading && !error) {
+    @if (!CanCreateUsers) {
+      <p class="owner-only-note" role="note">
+        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+        {{ Reasons.ChangeOtherUser }}
+      </p>
+    }
     @if (filteredUsers.length > 0) {
       <section class="id-panel">
         <div class="id-table-wrap">

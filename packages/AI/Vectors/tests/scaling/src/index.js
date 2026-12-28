@@ -29,8 +29,8 @@ const params = {
 const md = new Metadata();
 const systemUser = new UserInfo(sqlServerDataProvider, {
   ID: SYSTEM_USER_ID,
-  Name: 'Jonathan Stfelix',
-  Email: 'jonathan.stfelix@bluecypress.io',
+  Name: process.env.TEST_USER_NAME || 'Test User',
+  Email: process.env.TEST_USER_EMAIL || 'test.user@example.com',
   UserRoles: [
     { UserID: SYSTEM_USER_ID, RoleName: 'UI', RoleID: 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' }, 
     { UserID: SYSTEM_USER_ID, RoleName: 'Developer', RoleID: 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' },

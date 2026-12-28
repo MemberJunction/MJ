@@ -145,7 +145,22 @@ export interface FetchContext {
      * calls (and on restart-recovery). undefined/null on the first page.
      */
     AfterKeyValue?: string | null;
-    /** Optional list of source field names to request from the external API. When provided, the connector should limit the returned fields to this set. */
+    /**
+     * Source fields this sync reads, as a hint for an API that returns only the properties it is asked for.
+     * They are the source fields of the active pull field maps, plus fields that may have no map of their
+     * own: those a `combine` or `custom` transform reads, the record filter tests, or the source delete
+     * flag names. The engine sets it on every sync fetch. It is unset when no field is named, and on
+     * discovery reads, which want every field; never an empty array.
+     *
+     * ADD these to the fields the connector requests by default, never replace them. It is not a complete
+     * projection: the primary key and the watermark field are not guaranteed to be in it, and unmapped
+     * columns (`CustomOverflow`) are not. An API that already returns whole records can ignore it.
+     *
+     * A name is the key the engine looks up in `ExternalRecord.Fields`, exactly as configured, and not a
+     * vendor selector. Nested objects are flattened before mapping, so `parent_child` can stand for
+     * `parent.child`: translate it for the request, then return the nested object or the flattened name.
+     * Names are user-editable, so check them first if the API rejects one it does not know.
+     */
     RequestedSourceFields?: string[];
     /**
      * Adaptive rate-limit hooks (plan.md §7), supplied by the engine so a connector's INNER request

@@ -439,7 +439,7 @@ export function CreateInboxIconButton(
   return btn;
 }
 
-/** Determine whether the active DOM target is an editable form element. */
+/** Determine whether the active DOM target is an editable form element or rich text surface. */
 export function IsEditableDomTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) {
     return false;
@@ -449,7 +449,9 @@ export function IsEditableDomTarget(target: EventTarget | null): boolean {
     tag === 'INPUT' ||
     tag === 'TEXTAREA' ||
     tag === 'SELECT' ||
-    target.isContentEditable
+    target.isContentEditable ||
+    target.getAttribute('contenteditable') === 'true' ||
+    Boolean(target.closest('[contenteditable="true"]'))
   );
 }
 

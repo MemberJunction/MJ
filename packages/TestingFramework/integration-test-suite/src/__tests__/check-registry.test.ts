@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { IntegrationCheckRegistry, IsCheckSkip, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 // Side effect: evaluates EVERY checks module so the auto-derived guard at the bottom of this
@@ -194,11 +195,9 @@ import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
 /**
- * A real, unconnected check context: an unconfigured client provider (no global singleton), a user on it and an
- * in-memory instrumented cache. Enough for a lifecycle that reads nothing from it.
+ * An unconnected provider, a user on it and an in-memory instrumented cache.
  */
-function lifecycleContext(): IntegrationCheckContext {
-    const provider = new GraphQLDataProvider(true);
+function lifecycleContext(provider: IntegrationCheckContext['Provider'] = new GraphQLDataProvider(true)): IntegrationCheckContext {
     return {
         User: new UserInfo(provider, { ID: '00000000-0000-4000-8000-000000000161', Name: 'lifecycle test user' }),
         Provider: provider,
@@ -1683,11 +1682,6 @@ describe('skip allowlist', () => {
         'task-graph-security.TGS7',
         'task-graph-security.TGS8',
         'task-graph-security.TGS9',
-        'transaction-groups-batched.TGB1',
-        'transaction-groups-batched.TGB2',
-        'transaction-groups-batched.TGB3',
-        'transaction-groups-batched.TGB4',
-        'transaction-groups-batched.TGB5',
         'user-elevation.UE4',
     ];
 
@@ -1705,14 +1699,24 @@ describe('skip allowlist', () => {
         expect(invalidTransports).toEqual([]);
     });
 
-    it.each(['TX28', 'TX29', 'TX30'])('task-graph-execution.%s skips on PostgreSQL before it writes anything, and may', async (check) => {
+    it.each([
+        'task-graph-execution.TX28',
+        'task-graph-execution.TX29',
+        'task-graph-execution.TX30',
+        'content-vectorization.CV9',
+        'content-vectorization.CV10',
+        'transaction-groups-batched.TGB1',
+        'transaction-groups-batched.TGB2',
+        'transaction-groups-batched.TGB3',
+        'transaction-groups-batched.TGB4',
+        'transaction-groups-batched.TGB5',
+    ])('%s skips as not applicable on PostgreSQL before writing any data', async (id) => {
         const reg = IntegrationCheckRegistry.Instance;
-        const id = `task-graph-execution.${check}`;
-        // Only the platform is there to read, so a check that went on to do its work would fail differently.
-        const ctx = { Provider: { PlatformKey: 'postgresql' } } as unknown as IntegrationCheckContext;
+        // Run past the mutation gate with a PostgreSQL provider and no SQL Server fixture pool.
+        const ctx = lifecycleContext(new PostgreSQLDataProvider());
         const outcome = await reg.Get(id)!.Fn(ctx).then(() => 'passed', (e: Error) => e);
         expect(IsCheckSkip(outcome), String(outcome)).toBe(true);
-        expect(reg.GetAllowedSkip(id)?.Gate).toBe('not-applicable');
+        expect(reg.GetAllowedSkip(id, 'server')?.Gate).toBe('not-applicable');
     });
 
     it('pins every RequiresMutation check whose body calls SkipCheck without a SKIP_ALLOWLIST entry (PR-vs-nightly asymmetry guard)', () => {

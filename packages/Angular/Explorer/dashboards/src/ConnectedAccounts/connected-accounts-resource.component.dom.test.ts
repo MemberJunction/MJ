@@ -60,6 +60,7 @@ const SLACK_TYPE_ID = '5BD74A9F-AE6B-4B41-91C6-CEB34763F983';
 function createNavStub(initialParams: Record<string, string> = {}) {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         SetAgentContext: vi.fn(),
         SetAgentClientTools: vi.fn(),
         UpdateTabQueryParams: vi.fn(),
@@ -233,7 +234,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-google-err',
                             TypeID: GOOGLE_TYPE_ID,
                             Type: 'Google Workspace',
-                            ExternalEmail: 'amith@gmail.com',
+                            ExternalEmail: 'claire.personal@example.com',
                             Status: 'Expired',
                             LastError: 'Refresh token expired',
                         },
@@ -283,7 +284,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         Click(fixture, 'mj-filter-chip:nth-of-type(3) button');
         fixture.detectChanges(false);
         expect(QueryAll(fixture, '.ca-card')).toHaveLength(1);
-        expect(Text(fixture, '.ca-grid')).toContain('amith@gmail.com');
+        expect(Text(fixture, '.ca-grid')).toContain('claire.personal@example.com');
     });
 
     it('renders Organization Connectors tab for non-Owner user WITH Connected Accounts: Manage Organization Connectors authorization', async () => {
@@ -751,7 +752,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-google-1',
                             TypeID: GOOGLE_TYPE_ID,
                             Type: 'Google',
-                            ExternalEmail: 'amith@gmail.com',
+                            ExternalEmail: 'claire.personal@example.com',
                             GrantedScopes: 'openid email https://www.googleapis.com/auth/gmail.readonly',
                             Status: 'Connected',
                         },

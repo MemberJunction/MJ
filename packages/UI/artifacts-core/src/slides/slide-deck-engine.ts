@@ -1,7 +1,14 @@
+import { ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
+import { IsUniqueSlideBlock, GetSlideRegionBlocks, IndexSlideBlockOccurrences, IsSlideResultDenied, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult } from './slide-block-occurrences.js';
+import { SelectReadableInk } from './slide-visual-tokens.js';
+import { BuildPrintableSlideDeckHtml } from '../export/slide-deck-export.util.js';
+import { BuildSlideRenderPlan, BuildSlideSceneStyles, RenderSlideSceneHtml } from './slide-scene-renderer.js';
+import { GetSlideMarkdownBreaks, ParseSlideMarkdown, type SlideMarkdownNode, type SlideMarkdownRun } from './slide-markdown.js';
+import { GenerateSlideUuid } from '../common/slide-id.js';
+import type { SlideSurfaceRole, SlideMotif } from './slide-visual-tokens.js';
 import { UuidsEqual } from '../common/uuid.js';
 import {
     BuildBrandLegalFooterText,
-    ComputeColorLuminance,
     DeriveThemeFromBrandKit as DeriveBrandKitThemeCore,
     IsDarkColorValue,
     MAX_BRAND_IMAGE_URL_CHARS,
@@ -18,11 +25,14 @@ import {
 import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
+    HasValidBlockIdentity,
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
     FrozenBlockSnapshot,
+    type FrozenSnapshotViewerProjection,
     ParseDocumentBlocks,
+    ReplaceDocumentBlock,
     SerializeDocumentBlock,
     ValidateFrozenBlockSnapshot
 } from '../docs/document-blocks.js';
@@ -88,12 +98,74 @@ export type SlideRegionKind =
     | 'big-number'
     | 'quote';
 
+export interface SlideBeautifyOptions {
+    ActorUserID?: string | null;
+    OwnerUserID?: string | null;
+    IsEditor?: boolean;
+    BypassLock?: boolean;
+    EnableMotion?: boolean;
+}
+export type SlideCreationPurpose = 'starter-demo' | 'authoring' | 'synthesis' | 'repair';
+export interface SlideVisualSpec {
+    AxisLabels?: { Vertical?: string; Horizontal?: string };
+    Surface?: SlideSurfaceRole;
+    Motif?: SlideMotif;
+    SectionOrdinal?: string;
+    ImageFocalPoint?: { X: number; Y: number };
+    FitPolicy?: 'auto' | 'fixed';
+}
+export interface SlideRegionVisualSpec {
+    Role?: string;
+    Emphasis?: 'normal' | 'primary' | 'secondary';
+    Alignment?: 'start' | 'center' | 'end';
+    NumericColumns?: string[];
+}
+export interface SlideBrandLogoVariants {
+    ForLightSurface?: string;
+    ForDarkSurface?: string;
+}
+
+export function IsSlideLayoutKind(value: string): value is SlideLayoutKind {
+    return SLIDE_LAYOUT_CATALOG.some(layout => layout.Kind === value);
+}
+
+function choice<T extends string>(value: T | undefined, values: readonly T[]): T | undefined {
+    return value && values.includes(value) ? value : undefined;
+}
+export function NormalizeSlideVisual(raw?: SlideVisualSpec): SlideVisualSpec | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const point = raw.ImageFocalPoint;
+    const unit = (v: number) => Math.max(0, Math.min(1, v));
+    return {
+        AxisLabels: raw.AxisLabels && typeof raw.AxisLabels === 'object' && !Array.isArray(raw.AxisLabels) ? {
+            Vertical: sanitizeOptionalString(raw.AxisLabels.Vertical),
+            Horizontal: sanitizeOptionalString(raw.AxisLabels.Horizontal)
+        } : undefined,
+        Surface: choice(raw.Surface, ['light', 'dark', 'brand-hero', 'tinted']),
+        Motif: choice(raw.Motif, ['accent-rail', 'top-ribbon', 'corner-glow', 'editorial-rule', 'minimal']),
+        SectionOrdinal: sanitizeOptionalString(raw.SectionOrdinal),
+        ImageFocalPoint: point && Number.isFinite(point.X) && Number.isFinite(point.Y)
+            ? { X: unit(point.X), Y: unit(point.Y) } : undefined,
+        FitPolicy: choice(raw.FitPolicy, ['auto', 'fixed'])
+    };
+}
+export function NormalizeSlideRegionVisual(raw?: SlideRegionVisualSpec): SlideRegionVisualSpec | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    return {
+        Role: sanitizeOptionalString(raw.Role),
+        Emphasis: choice(raw.Emphasis, ['normal', 'primary', 'secondary']),
+        Alignment: choice(raw.Alignment, ['start', 'center', 'end']),
+        NumericColumns: Array.isArray(raw.NumericColumns) ? filterNonEmptyStrings(raw.NumericColumns) : undefined
+    };
+}
+
 /**
  * Theme specification for a {@link SlideDeckSpec} (`§ 5.1`).
  * Inherits semantic `--mj-*` tokens by default and can be re-derived from an organization's
  * brand color seeds (`Accept #4`).
  */
 export interface SlideDeckThemeSpec {
+    LogoVariants?: SlideBrandLogoVariants;
     /** Identifier of the active theme preset or `'brand-custom'`. */
     ThemeID: string;
     /** Human-readable theme name. */
@@ -227,7 +299,7 @@ export interface SlideDeckBrandEditorialGuidance {
  * Options controlling self-contained offline HTML presentation export via
  * {@link SlideDeckEngine.BuildStandaloneHtmlDeck}.
  */
-export interface StandaloneHtmlDeckOptions {
+export interface StandaloneHtmlDeckOptions extends FrozenBlockExportVerificationOptions {
     /** When `true`, includes slides with `Hidden: true`; defaults to `false`. */
     IncludeHiddenSlides?: boolean;
     /** When `true` (default), includes the toggleable presenter speaker notes drawer. */
@@ -244,12 +316,11 @@ export interface StandaloneHtmlDeckOptions {
      */
     EmbedAssetsAsDataUri?: ReadonlyMap<string, string> | Record<string, string>;
     /**
-     * Optional map of `BlockID` or `${SlideID}:${RegionID}` -> safe raster `data:image/...;base64,...`
+     * Optional map of `${SlideID}:${RegionID}:${BlockID}` -> safe raster `data:image/...;base64,...`
      * URI for pre-rasterized charts, diagrams, or whiteboards embedded inside `mj-block` regions.
      */
     RasterizedBlockDataUris?: ReadonlyMap<string, string> | Record<string, string>;
-    /** Optional set of server-verified block/region IDs (`block.BlockID` or `${slide.SlideID}:${region.RegionID}`). */
-    VerifiedBlockIds?: ReadonlySet<string>;
+
     /** Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`). */
     VerifiedSnapshotKeys?: ReadonlySet<string>;
     /** Optional host artifact ID used to validate `VerifiedSnapshotKeys` and `Binding.ArtifactID`. */
@@ -260,7 +331,7 @@ export interface StandaloneHtmlDeckOptions {
     Provider?: SlideDeckHostProvider | null;
     /** Optional host adapter override for viewer-scoped FLS projection. */
     HostAdapter?: SlideDeckHostAdapter | null;
-    /** Optional set of block IDs already FLS-projected from live viewer-scoped results during export. */
+    /** Optional set of occurrence keys already FLS-projected from live viewer-scoped results during export. */
     PreProjectedBlockIds?: ReadonlySet<string>;
     /** Optional explicit date string shown in the master footer when `Master.ShowDate` is true. */
     PresentationDateLabel?: string;
@@ -288,6 +359,7 @@ export interface StandaloneHtmlDeckResult {
  * `InteractiveComponent`, or inline OLE `Artifact` / `Whiteboard` per `§ 3.4.1`).
  */
 export interface SlideRegionSpec {
+    Visual?: SlideRegionVisualSpec;
     /** Stable identifier for this region within the slide (e.g., `'main'`, `'left'`, `'right'`, `'data'`, `'narrative'`). */
     RegionID: string;
     /** Human-readable slot label (e.g., `'Primary Content'`, `'Left Column'`, `'Live MJ Block'`). */
@@ -334,6 +406,7 @@ export interface SlideRegionSpec {
  * Single slide within a {@link SlideDeckSpec}.
  */
 export interface SlideSpec {
+    Visual?: SlideVisualSpec;
     /** Stable unique identifier for this slide (preserved across reorders and concurrent edits). */
     SlideID: string;
     /** 1-based ordinal position in the deck. */
@@ -545,7 +618,7 @@ export const SLIDE_DECK_THEME_PRESETS: ReadonlyArray<SlideDeckThemeSpec> = [
         ThemeID: 'mj-default',
         Name: 'MJ Brand Indigo',
         PrimaryColor: '#4f46e5',
-        AccentColor: '#0ea5e9',
+        AccentColor: '#0284b8',
         BackgroundColor: '#ffffff',
         SurfaceColor: '#f8fafc',
         TextColor: '#0f172a',
@@ -579,7 +652,7 @@ export const SLIDE_DECK_THEME_PRESETS: ReadonlyArray<SlideDeckThemeSpec> = [
         ThemeID: 'emerald-growth',
         Name: 'Emerald Enterprise Growth',
         PrimaryColor: '#047857',
-        AccentColor: '#10b981',
+        AccentColor: '#048664',
         BackgroundColor: '#ffffff',
         SurfaceColor: '#f0fdf4',
         TextColor: '#064e3b',
@@ -596,7 +669,7 @@ export const SLIDE_DECK_THEME_PRESETS: ReadonlyArray<SlideDeckThemeSpec> = [
         ThemeID: 'crimson-bold',
         Name: 'Crimson Boardroom',
         PrimaryColor: '#b91c1c',
-        AccentColor: '#f59e0b',
+        AccentColor: '#b76908',
         BackgroundColor: '#ffffff',
         SurfaceColor: '#fef2f2',
         TextColor: '#111827',
@@ -630,7 +703,7 @@ export const SLIDE_DECK_THEME_PRESETS: ReadonlyArray<SlideDeckThemeSpec> = [
         ThemeID: 'ivory-luxury',
         Name: 'Warm Ivory Editorial',
         PrimaryColor: '#7c2d12',
-        AccentColor: '#d97706',
+        AccentColor: '#b86306',
         BackgroundColor: '#fdfbf7',
         SurfaceColor: '#f5f0e8',
         TextColor: '#1c1917',
@@ -664,7 +737,7 @@ export const SLIDE_DECK_THEME_PRESETS: ReadonlyArray<SlideDeckThemeSpec> = [
         ThemeID: 'nordic-mint',
         Name: 'Nordic Teal & Mint',
         PrimaryColor: '#0f766e',
-        AccentColor: '#14b8a6',
+        AccentColor: '#078477',
         BackgroundColor: '#f8fafc',
         SurfaceColor: '#ffffff',
         TextColor: '#0f172a',
@@ -742,226 +815,11 @@ export class SlideDeckEngine {
      */
     public RenderPrintHtml(
         deck: SlideDeckSpec,
-        options?: {
-            ContextUser?: SlideDeckHostUser | null;
-            Provider?: SlideDeckHostProvider | null;
-        }
+        options?: FrozenBlockExportVerificationOptions & { IncludeSpeakerNotes?: boolean }
     ): string {
-        const escapeHtml = (str: string): string =>
-            String(str ?? '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        const renderInlineMarkdown = (raw: string): string => {
-            const escaped = escapeHtml(raw);
-            return escaped
-                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-                .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-                .replace(/`([^`]+)`/g, '<code>$1</code>');
-        };
-        const renderBlockHtml = (region: SlideRegionSpec, block: DocumentBlockSpec): string => {
-            const snap = block.FrozenSnapshot;
-            const titleText = escapeHtml(block.Title || region.Label || block.Kind);
-            if (snap) {
-                const projection = ProjectSlideFrozenSnapshotForViewer(
-                    block,
-                    options?.ContextUser ?? null,
-                    options?.Provider,
-                    this.GetHostAdapter()
-                );
-                if (!projection.Allowed || !projection.Snapshot) {
-                    return `<div class="slide-block slide-block-live" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(block.Kind)} (${escapeHtml(block.Mode)})</div></div>`;
-                }
-                if (Array.isArray(projection.Columns) && projection.Columns.length > 0 && Array.isArray(projection.Rows)) {
-                    const headers = projection.Columns.map((col) => `<th>${escapeHtml(col.DisplayName || col.Name)}</th>`).join('');
-                    const bodyRows = projection.Rows.slice(0, 100)
-                        .map((row) => {
-                            const cells = projection.Columns.map((col) => {
-                                const cellVal = row[col.Name];
-                                return `<td>${escapeHtml(cellVal === null || cellVal === undefined ? '' : String(cellVal))}</td>`;
-                            }).join('');
-                            return `<tr>${cells}</tr>`;
-                        })
-                        .join('');
-                    return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><table class="slide-block-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
-                }
-                if (snap.ArtifactContentSnapshot) {
-                    return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(snap.ArtifactTypeSnapshot || block.ArtifactType || 'Artifact')} snapshot</div></div>`;
-                }
-            }
-            return `<div class="slide-block slide-block-live" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(block.Kind)} (${escapeHtml(block.Mode)})</div></div>`;
-        };
-        const renderMarkdownContentHtml = (md: string): string => {
-            const lines = String(md ?? '').replace(/\r\n/g, '\n').split('\n');
-            const out: string[] = [];
-            let inList = false;
-            const closeList = (): void => {
-                if (inList) {
-                    out.push('</ul>');
-                    inList = false;
-                }
-            };
-            for (let i = 0; i < lines.length; i++) {
-                const trimmed = lines[i].trim();
-                if (!trimmed) {
-                    closeList();
-                    continue;
-                }
-                if (/^[-*]\s+/.test(trimmed)) {
-                    if (!inList) {
-                        out.push('<ul>');
-                        inList = true;
-                    }
-                    out.push(`<li>${renderInlineMarkdown(trimmed.replace(/^[-*]\s+/, ''))}</li>`);
-                    continue;
-                }
-                closeList();
-                const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
-                if (headingMatch) {
-                    const level = Math.min(4, headingMatch[1].length + 1);
-                    out.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
-                    continue;
-                }
-                if (trimmed.startsWith('|')) {
-                    const tableLines: string[] = [trimmed];
-                    while (i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
-                        i++;
-                        tableLines.push(lines[i].trim());
-                    }
-                    const parseRow = (rowLine: string): string[] =>
-                        rowLine
-                            .replace(/^\|/, '')
-                            .replace(/\|$/, '')
-                            .split('|')
-                            .map((c) => c.trim());
-                    const rows = tableLines
-                        .filter((tl) => !/^\|[\s:|-]+\|$/.test(tl))
-                        .map(parseRow);
-                    if (rows.length > 0) {
-                        const head = rows[0].map((c) => `<th>${renderInlineMarkdown(c)}</th>`).join('');
-                        const body = rows
-                            .slice(1)
-                            .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join('')}</tr>`)
-                            .join('');
-                        out.push(`<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`);
-                        continue;
-                    }
-                }
-                out.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
-            }
-            closeList();
-            return out.join('');
-        };
-        const renderRegionHtml = (r: SlideRegionSpec): string => {
-            const block = r.BlockSpec ?? this.parseFirstBlockFromMarkdown(r.MarkdownContent);
-            if (r.Kind === 'mj-block' || block) {
-                const contentHtml = block
-                    ? renderBlockHtml(r, block)
-                    : `<div class="slide-block-meta">${escapeHtml(r.Label)}</div>`;
-                return `<div class="slide-region" data-region-id="${escapeHtml(r.RegionID)}" data-region-kind="mj-block">${contentHtml}</div>`;
-            }
-            if (r.Kind === 'big-number') {
-                const valueHtml = r.BigNumberValue
-                    ? `<div class="big-number-value">${escapeHtml(r.BigNumberValue)}</div>`
-                    : '';
-                const labelHtml = r.BigNumberLabel
-                    ? `<div class="big-number-label">${escapeHtml(r.BigNumberLabel)}</div>`
-                    : '';
-                const deltaHtml = r.BigNumberDelta
-                    ? `<div class="big-number-delta">${escapeHtml(r.BigNumberDelta)}</div>`
-                    : '';
-                const fallbackMd = !r.BigNumberValue && r.MarkdownContent
-                    ? `<div class="big-number-body">${renderMarkdownContentHtml(r.MarkdownContent)}</div>`
-                    : '';
-                return `<div class="slide-region slide-big-number" data-region-id="${escapeHtml(r.RegionID)}">${valueHtml}${labelHtml}${deltaHtml}${fallbackMd}</div>`;
-            }
-            if (r.Kind === 'quote') {
-                const quoteBody = r.MarkdownContent ? `<blockquote>${renderMarkdownContentHtml(r.MarkdownContent)}</blockquote>` : '';
-                const attrHtml = r.QuoteAttribution
-                    ? `<cite class="quote-attribution">${escapeHtml(r.QuoteAttribution)}</cite>`
-                    : '';
-                return `<div class="slide-region slide-quote" data-region-id="${escapeHtml(r.RegionID)}">${quoteBody}${attrHtml}</div>`;
-            }
-            if (r.Kind === 'image') {
-                const safeSrc = this.SanitizeImageUrl(r.ImageUrl);
-                const altText = escapeHtml(r.ImageAlt || r.Label || '');
-                const imgHtml = safeSrc
-                    ? `<img class="slide-image" src="${escapeHtml(safeSrc)}" alt="${altText}"/>`
-                    : `<div class="slide-image-placeholder">${altText || 'Image'}</div>`;
-                const captionHtml = r.MarkdownContent ? `<div class="slide-image-caption">${renderMarkdownContentHtml(r.MarkdownContent)}</div>` : '';
-                return `<div class="slide-region slide-image-region" data-region-id="${escapeHtml(r.RegionID)}">${imgHtml}${captionHtml}</div>`;
-            }
-            return `<div class="slide-region" data-region-id="${escapeHtml(r.RegionID)}" data-region-kind="${escapeHtml(r.Kind)}">${renderMarkdownContentHtml(r.MarkdownContent)}</div>`;
-        };
-
-        const primary = this.SanitizeCssValue(deck.Theme?.PrimaryColor, '#4f46e5');
-        const accent = this.SanitizeCssValue(deck.Theme?.AccentColor, '#0ea5e9');
-        const bg = this.SanitizeCssValue(deck.Theme?.BackgroundColor, '#ffffff');
-        const surface = this.SanitizeCssValue(deck.Theme?.SurfaceColor, '#f8fafc');
-        const text = this.SanitizeCssValue(deck.Theme?.TextColor, '#0f172a');
-        const muted = this.SanitizeCssValue(deck.Theme?.MutedTextColor, '#475569');
-        const headingFont = this.SanitizeCssValue(deck.Theme?.HeadingFont, 'Inter, system-ui, sans-serif');
-        const bodyFont = this.SanitizeCssValue(deck.Theme?.BodyFont, 'Inter, system-ui, sans-serif');
-        const secondaryBg = this.SanitizeCssValue(deck.Theme?.SecondaryGradientColor, surface);
-        const cardRadius = Math.max(0, Math.min(32, Number(deck.Theme?.CardRadiusPx ?? 14)));
-
-        const safeLogoUrl = this.SanitizeImageUrl(deck.Master?.LogoUrl);
-        const visibleSlides = (deck.Slides ?? []).filter((s) => !s.Hidden);
-        const dateLabel = deck.Master?.ShowDate ? new Date().toISOString().slice(0, 10) : '';
-
-        const slideBlocks = visibleSlides
-            .map((slide, visibleIdx) => {
-                const regionsHtml = (slide.Regions ?? []).map(renderRegionHtml).join('');
-                const headerParts: string[] = [];
-                if (safeLogoUrl) {
-                    headerParts.push(`<img class="slide-master-logo" src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(deck.Master?.OrganizationName || 'Logo')}"/>`);
-                }
-                if (deck.Master?.OrganizationName) {
-                    headerParts.push(`<span class="slide-master-org">${escapeHtml(deck.Master.OrganizationName)}</span>`);
-                }
-                if (deck.Master?.HeaderText) {
-                    headerParts.push(`<span class="slide-master-header-text">${escapeHtml(deck.Master.HeaderText)}</span>`);
-                }
-                const headerHtml = headerParts.length > 0 ? `<header class="slide-master-header">${headerParts.join('')}</header>` : '';
-
-                const footerParts: string[] = [];
-                if (deck.Master?.FooterText) {
-                    footerParts.push(`<span class="slide-master-footer-text">${escapeHtml(deck.Master.FooterText)}</span>`);
-                }
-                if (dateLabel) {
-                    footerParts.push(`<span class="slide-master-date">${escapeHtml(dateLabel)}</span>`);
-                }
-                if (deck.Master?.ShowSlideNumbers) {
-                    footerParts.push(`<span class="slide-master-number">Slide ${visibleIdx + 1} of ${visibleSlides.length}</span>`);
-                }
-                const footerHtml = footerParts.length > 0 ? `<footer class="slide-master-footer">${footerParts.join(' ')}</footer>` : '';
-
-                return `<section class="slide-page" data-slide-id="${escapeHtml(slide.SlideID)}">${headerHtml}<h1>${escapeHtml(slide.Title)}</h1>${
-                    slide.Subtitle ? `<h2>${escapeHtml(slide.Subtitle)}</h2>` : ''
-                }<div class="slide-regions">${regionsHtml}</div>${footerHtml}</section>`;
-            })
-            .join('\n');
-
-        return [
-            '<!DOCTYPE html>',
-            '<html><head><meta charset="utf-8"/>',
-            `<title>${escapeHtml(deck.Title)}</title>`,
-            '<style>',
-            `:root { --slide-primary: ${primary}; --slide-accent: ${accent}; --slide-bg: ${bg}; --slide-surface: ${surface}; --slide-secondary-bg: ${secondaryBg}; --slide-card-radius: ${cardRadius}px; --slide-text: ${text}; --slide-muted: ${muted}; --slide-heading-font: ${headingFont}; --slide-body-font: ${bodyFont}; }`,
-            'body { margin: 0; background: var(--slide-bg); color: var(--slide-text); font-family: var(--slide-body-font); }',
-            'h1, h2 { font-family: var(--slide-heading-font); color: var(--slide-primary); }',
-            '.slide-page { page-break-after: always; padding: 32px; background: var(--slide-bg); }',
-            '.slide-master-header, .slide-master-footer { display: flex; justify-content: space-between; align-items: center; color: var(--slide-muted); font-size: 12px; }',
-            '.big-number-value { font-size: 48px; font-weight: 700; color: var(--slide-primary); }',
-            '.big-number-label { font-size: 16px; color: var(--slide-muted); }',
-            '.big-number-delta { font-size: 14px; color: var(--slide-accent); }',
-            '.slide-block-table, table { width: 100%; border-collapse: collapse; margin: 12px 0; }',
-            'th, td { border: 1px solid var(--slide-muted); padding: 6px 8px; text-align: left; font-size: 13px; }',
-            '</style></head>',
-            `<body>${slideBlocks}</body></html>`
-        ].join('\n');
+        return BuildPrintableSlideDeckHtml(deck, options?.IncludeSpeakerNotes ?? false, new Set(), {
+            ...options, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter()
+        });
     }
 
     /**
@@ -1039,6 +897,11 @@ export class SlideDeckEngine {
         const assets = Array.isArray(resolved.AssetSnapshot) ? resolved.AssetSnapshot : [];
         const isDarkStage = IsDarkColorValue(theme.BackgroundColor);
         const selectedLogoAsset = SelectBrandKitLogoAsset(assets, options, isDarkStage);
+        if (!options?.LogoUrlOverride && !options?.LogoDataUri && !options?.LogoAssetID) {
+            const light = this.SanitizeImageUrl(SelectBrandKitLogoAsset(assets, undefined, false)?.PublicURL);
+            const dark = this.SanitizeImageUrl(SelectBrandKitLogoAsset(assets, undefined, true)?.PublicURL);
+            if (light && dark && light !== dark) theme.LogoVariants = { ForLightSurface: light, ForDarkSurface: dark };
+        }
         const resolvedLogoUrl =
             theme.LogoDataUri ??
             this.SanitizeImageUrl(options?.LogoUrlOverride) ??
@@ -1147,6 +1010,8 @@ export class SlideDeckEngine {
         options?: StandaloneHtmlDeckOptions
     ): StandaloneHtmlDeckResult {
         const strictOffline = options?.StrictOffline !== false;
+        const sceneOptions = { ...options, StrictOffline: strictOffline, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() };
+        deck = ExpandSlidesForOverflowSafeOutput(deck, sceneOptions);
         const includeHidden = options?.IncludeHiddenSlides === true;
         const includeSpeakerNotes = options?.IncludeSpeakerNotes !== false;
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
@@ -1169,18 +1034,8 @@ export class SlideDeckEngine {
             CardElevation: deck.Theme?.CardElevation ?? 'soft'
         };
 
+        const logos = new Set<string>();
         let embeddedImageCount = 0;
-        const resolvedLogoSrc =
-            resolveOfflineLogoDataUri(this, deck.Theme?.LogoDataUri, options?.EmbedAssetsAsDataUri, strictOffline) ??
-            resolveOfflineHtmlImageSrc(this, deck.Master?.LogoUrl, options?.EmbedAssetsAsDataUri, strictOffline);
-        if (resolvedLogoSrc && resolvedLogoSrc.startsWith('data:image/')) {
-            embeddedImageCount++;
-        }
-
-        const dateLabel = deck.Master?.ShowDate
-            ? (options?.PresentationDateLabel?.trim() || new Date().toISOString().slice(0, 10))
-            : '';
-
         const slideMetaPayload: Array<{ Index: number; SlideID: string; Title: string; Layout: SlideLayoutKind; SpeakerNotes: string }> = [];
         const slideSectionsHtml: string[] = [];
 
@@ -1193,32 +1048,24 @@ export class SlideDeckEngine {
                 SpeakerNotes: includeSpeakerNotes ? (slide.SpeakerNotes ?? '') : ''
             });
 
-            const renderedRegions = (slide.Regions ?? []).map((region) => {
-                const regionResult = renderStandaloneHtmlRegion(this, slide, region, options, strictOffline);
-                embeddedImageCount += regionResult.EmbeddedImages;
-                return regionResult.Html;
-            });
-
-            const slideHtml = buildStandaloneSlideSectionHtml({
-                Slide: slide,
-                SlideIndex: idx,
-                TotalSlides: slides.length,
-                Master: deck.Master,
-                BrandName: deck.Theme?.BrandName,
-                LogoSrc: resolvedLogoSrc,
-                DateLabel: dateLabel,
-                RegionsHtml: renderedRegions.join('')
-            });
-            slideSectionsHtml.push(slideHtml);
+            const plan = BuildSlideRenderPlan(slide, deck, { ...sceneOptions, Mode: 'offline' });
+            const scene = RenderSlideSceneHtml(plan);
+            const logo = plan.Tokens.LogoSource;
+            if (logo?.startsWith('data:')) logos.add(logo);
+            embeddedImageCount += (scene.match(/<img class="(?:mj-photo|deck-block-raster)" src="data:/gi) ?? []).length;
+            slideSectionsHtml.push(
+                `<section class="deck-slide${idx ? '' : ' is-active'}" data-slide-index="${idx}" data-slide-id="${escapeHtmlLinear(slide.SlideID)}">${scene}</section>`
+            );
         });
+        embeddedImageCount += logos.size;
 
         const overviewCardsHtml = slideMetaPayload
             .map(
                 (item) =>
                     `<button type="button" class="deck-overview-card" data-jump-index="${item.Index}" aria-label="Jump to slide ${item.Index + 1}: ${escapeHtmlLinear(item.Title)}">` +
+                    `<span class="deck-miniature" inert aria-hidden="true"></span>` +
                     `<span class="deck-overview-num">${item.Index + 1}</span>` +
                     `<span class="deck-overview-title">${escapeHtmlLinear(item.Title)}</span>` +
-                    `<span class="deck-overview-layout">${escapeHtmlLinear(item.Layout)}</span>` +
                     `</button>`
             )
             .join('');
@@ -1311,8 +1158,29 @@ export class SlideDeckEngine {
      */
     public BuildRegionsForLayout(
         layout: SlideLayoutKind,
-        existingRegions: SlideRegionSpec[] = []
+        existingOrPurpose: SlideRegionSpec[] | SlideCreationPurpose = 'authoring',
+        purpose: SlideCreationPurpose = 'authoring'
     ): SlideRegionSpec[] {
+        const existing = Array.isArray(existingOrPurpose) ? existingOrPurpose : [];
+        const mode = typeof existingOrPurpose === 'string' ? existingOrPurpose : purpose;
+        if (mode === 'starter-demo') return this.starterRegions(layout, existing);
+        const slots = this.starterRegions(layout, []).map((slot): SlideRegionSpec => ({
+            RegionID: slot.RegionID,
+            Label: '',
+            Kind: layout === 'FullBleedImage' ? 'image' : slot.Kind,
+            MarkdownContent: ''
+        }));
+        return migrateLayoutRegions(slots, existing);
+    }
+
+    public CreateSlide(layout: SlideLayoutKind, purpose: SlideCreationPurpose = 'authoring'): SlideSpec {
+        return {
+            SlideID: GenerateSlideUuid(), SlideNumber: 1, Layout: layout, Title: '',
+            Regions: this.BuildRegionsForLayout(layout, purpose), SpeakerNotes: ''
+        };
+    }
+
+    private starterRegions(layout: SlideLayoutKind, existingRegions: SlideRegionSpec[]): SlideRegionSpec[] {
         const firstExisting = existingRegions[0];
         const secondExisting = existingRegions[1];
         const thirdExisting = existingRegions[2];
@@ -1671,7 +1539,7 @@ export class SlideDeckEngine {
                 Layout: 'Title',
                 Title: title,
                 Subtitle: 'Q4 Architecture, Live Telemetry & Collaborative Governance Review',
-                Regions: this.BuildRegionsForLayout('Title'),
+                Regions: this.BuildRegionsForLayout('Title', 'starter-demo'),
                 SpeakerNotes: 'Welcome everyone. Today we are reviewing our Q4 live operational metrics and architecture roadmap.',
                 Transition: 'fade'
             },
@@ -1681,7 +1549,7 @@ export class SlideDeckEngine {
                 Layout: 'TwoColumn',
                 Title: 'Strategic Pillars & Execution Priorities',
                 Subtitle: 'Co-authored in real time over Yjs CRDT rooms',
-                Regions: this.BuildRegionsForLayout('TwoColumn'),
+                Regions: this.BuildRegionsForLayout('TwoColumn', 'starter-demo'),
                 SpeakerNotes: 'Highlight how two authors can edit separate slides while a third reorders the deck with zero data loss.',
                 Transition: 'slide'
             },
@@ -1691,7 +1559,7 @@ export class SlideDeckEngine {
                 Layout: 'LiveDataSlide',
                 Title: 'Live Enterprise Portfolio Telemetry (Viewer RLS/FLS)',
                 Subtitle: 'Refreshes on open and freezes automatically when Presentation Mode begins (O6)',
-                Regions: this.BuildRegionsForLayout('LiveDataSlide'),
+                Regions: this.BuildRegionsForLayout('LiveDataSlide', 'starter-demo'),
                 SpeakerNotes: 'Point out that every viewer sees only rows permitted by their Row-Level and Field-Level Security.',
                 Transition: 'fade'
             }
@@ -1830,18 +1698,19 @@ export class SlideDeckEngine {
             const cleanedBody = contentLines.join('\n').trim();
 
             if (idx === 0 && sec.level === 1 && parsedBlocks.length === 0) {
+                const cover = extractCoverSummary(sec.heading, cleanedBody);
                 return {
                     SlideID: slideId,
                     SlideNumber: idx + 1,
                     Layout: 'Title',
                     Title: sec.heading,
-                    Subtitle: cleanedBody.split('\n')[0]?.replace(/^[>*-\s]+/, '') || 'Generated from MJ Markdown Document',
+                    Subtitle: cover.Subtitle,
                     Regions: [
                         {
                             RegionID: 'main',
                             Label: 'Cover Summary',
                             Kind: 'rich-text',
-                            MarkdownContent: cleanedBody || sec.heading
+                            MarkdownContent: cover.Body
                         }
                     ],
                     SpeakerNotes: noteLines.join('\n') || `Cover slide for ${sec.heading}.`,
@@ -1936,6 +1805,8 @@ export class SlideDeckEngine {
             Regions?: SlideRegionSpec[];
             SpeakerNotes?: string;
             InsertAtIndex?: number;
+            Purpose?: SlideCreationPurpose;
+            Visual?: SlideVisualSpec;
         } = {}
     ): { Deck: SlideDeckSpec; AddedSlide: SlideSpec } {
         const layout: SlideLayoutKind = options.Layout ?? 'TitleAndBody';
@@ -1944,7 +1815,7 @@ export class SlideDeckEngine {
         const regions =
             options.Regions && options.Regions.length > 0
                 ? options.Regions.map((r) => ({ ...r }))
-                : this.BuildRegionsForLayout(layout).map((r) =>
+                : this.BuildRegionsForLayout(layout, options.Purpose ?? 'authoring').map((r) =>
                       r.BlockSpec && existingBlockIds.has(r.BlockSpec.BlockID.toLowerCase())
                           ? this.cloneRegionWithFreshBlockIds(r, existingBlockIds)
                           : r
@@ -1954,7 +1825,8 @@ export class SlideDeckEngine {
             SlideID: slideId,
             SlideNumber: deck.Slides.length + 1,
             Layout: layout,
-            Title: options.Title || `New ${layout} Slide`,
+            Title: options.Title ?? (layout === 'Blank' ? '' : `New ${layout} Slide`),
+            Visual: NormalizeSlideVisual(options.Visual),
             Subtitle: options.Subtitle,
             Regions: regions,
             SpeakerNotes: options.SpeakerNotes ?? '',
@@ -2175,6 +2047,7 @@ export class SlideDeckEngine {
             SpeakerNotes?: string;
             Transition?: SlideTransitionKind;
             Hidden?: boolean;
+            Visual?: SlideVisualSpec;
         },
         lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean }
     ): { Deck: SlideDeckSpec; UpdatedSlide: SlideSpec | null } {
@@ -2226,6 +2099,7 @@ export class SlideDeckEngine {
                 Regions: nextRegions,
                 SpeakerNotes: patch.SpeakerNotes !== undefined ? patch.SpeakerNotes : slide.SpeakerNotes,
                 Transition: patch.Transition !== undefined ? patch.Transition : slide.Transition,
+                Visual: patch.Visual ? NormalizeSlideVisual(patch.Visual) : slide.Visual,
                 Hidden: patch.Hidden !== undefined ? patch.Hidden : slide.Hidden
             };
             return updatedSlide;
@@ -2245,15 +2119,47 @@ export class SlideDeckEngine {
         };
     }
 
+    /** Replace only content-bearing fields, preserving slot identity, presentation and access controls. */
+    private emptyRegionContent(region: SlideRegionSpec): SlideRegionSpec {
+        const { RegionID, Label, Visual, Locked, LockedByUserID, AllowEditors, RevealStep } = region;
+        return { RegionID, Label, Visual, Locked, LockedByUserID, AllowEditors, RevealStep, Kind: 'rich-text', MarkdownContent: '' };
+    }
+
+    /** A secondary directive is independent of the region's structured primary block. */
+    private mergeRegionPatch(current: SlideRegionSpec, regionPatch: Partial<SlideRegionSpec>): SlideRegionSpec {
+        const patch: Partial<SlideRegionSpec> = Object.fromEntries(
+            Object.entries(regionPatch).filter(([, value]) => value !== undefined)
+        );
+        if (patch.Visual) patch.Visual = NormalizeSlideRegionVisual(patch.Visual);
+        if (patch.ImageUrl !== undefined) patch.ImageUrl = this.SanitizeImageUrl(patch.ImageUrl);
+        const merged: SlideRegionSpec = { ...current, ...patch, RegionID: current.RegionID };
+        if (patch.BlockSpec) {
+            const next = patch.BlockSpec;
+            const previous = patch.MarkdownContent === undefined ? current.BlockSpec : undefined;
+            const occurrences = ParseDocumentBlocks(merged.MarkdownContent).filter(segment => segment.BlockSpec?.BlockID === next.BlockID);
+            if (occurrences.length > 1) throw new Error('Cannot update an ambiguous block ID: ' + next.BlockID);
+            const target = occurrences.length ? next.BlockID : previous?.BlockID ?? next.BlockID;
+            if (previous && previous.BlockID !== target) merged.BlockSpec = previous;
+            const replacement = ReplaceDocumentBlock(merged.MarkdownContent, target, next);
+            if (replacement.Found) merged.MarkdownContent = replacement.Markdown;
+            else if (!merged.MarkdownContent) merged.MarkdownContent = SerializeDocumentBlock(next);
+        } else if (merged.Kind === 'mj-block' && !merged.BlockSpec) {
+            merged.BlockSpec = this.parseFirstBlockFromMarkdown(merged.MarkdownContent) ?? undefined;
+        }
+        return merged;
+    }
+
     /**
      * Updates or inserts a single region (`regionId`) on a target slide (`slideId`) without
      * touching any other slide or region in the deck (`Accept #3`).
+     * Sparse updates ignore undefined values. Set ReplaceContent to clear previous payload fields first.
      */
     public UpsertSlideRegion(
         deck: SlideDeckSpec,
         slideId: string,
         regionPatch: Partial<SlideRegionSpec> & { RegionID: string },
-        lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean }
+        lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean },
+        options?: { ReplaceContent?: boolean }
     ): { Deck: SlideDeckSpec; UpdatedRegion: SlideRegionSpec | null } {
         let updatedRegion: SlideRegionSpec | null = null;
 
@@ -2273,7 +2179,7 @@ export class SlideDeckEngine {
                 }
             }
 
-            const existingIndex = slide.Regions.findIndex((r) => r.RegionID === regionPatch.RegionID);
+            const existingIndex = slide.Regions.findIndex((r) => UuidsEqual(r.RegionID, regionPatch.RegionID));
             const nextRegions = slide.Regions.map((r) => ({ ...r }));
 
             if (existingIndex >= 0) {
@@ -2290,37 +2196,13 @@ export class SlideDeckEngine {
                         throw new Error(regionCheck.Reason);
                     }
                 }
-                const merged: SlideRegionSpec = {
-                    ...current,
-                    ...regionPatch,
-                    RegionID: current.RegionID,
-                    Label: regionPatch.Label ?? current.Label,
-                    Kind: regionPatch.Kind ?? current.Kind,
-                    MarkdownContent:
-                        regionPatch.MarkdownContent !== undefined ? regionPatch.MarkdownContent : current.MarkdownContent,
-                    QuoteAttribution: regionPatch.QuoteAttribution ?? current.QuoteAttribution,
-                    CalloutTone: regionPatch.CalloutTone ?? current.CalloutTone,
-                    ImageUrl:
-                        regionPatch.ImageUrl !== undefined
-                            ? this.SanitizeImageUrl(regionPatch.ImageUrl)
-                            : this.SanitizeImageUrl(current.ImageUrl),
-                    ImageAlt: regionPatch.ImageAlt !== undefined ? regionPatch.ImageAlt : current.ImageAlt,
-                    RevealStep: regionPatch.RevealStep !== undefined ? regionPatch.RevealStep : current.RevealStep
-                };
-                if (merged.BlockSpec && regionPatch.MarkdownContent === undefined) {
-                    merged.MarkdownContent = SerializeDocumentBlock(
-                        merged.BlockSpec
-                    );
-                } else if (merged.Kind === 'mj-block' && !merged.BlockSpec) {
-                    const firstBlock = this.parseFirstBlockFromMarkdown(merged.MarkdownContent);
-                    if (firstBlock) {
-                        merged.BlockSpec = firstBlock;
-                    }
-                }
+                const base = options?.ReplaceContent ? this.emptyRegionContent(current) : current;
+                const merged = this.mergeRegionPatch(base, regionPatch);
                 nextRegions[existingIndex] = merged;
                 updatedRegion = merged;
             } else {
                 const created: SlideRegionSpec = {
+                    Visual: NormalizeSlideRegionVisual(regionPatch.Visual),
                     RegionID: regionPatch.RegionID,
                     Label: regionPatch.Label || regionPatch.RegionID,
                     Kind: regionPatch.Kind || 'rich-text',
@@ -2542,137 +2424,48 @@ export class SlideDeckEngine {
      * and layout structure without losing content or embedded MJ blocks (`#2`).
      */
     public BeautifySlide(
-        deck: SlideDeckSpec,
-        slideId: string,
-        lockContext?: { ActorUserID?: string | null; OwnerUserID?: string | null; IsEditor?: boolean; BypassLock?: boolean }
+        deck: SlideDeckSpec, slideId: string, options: SlideBeautifyOptions = {}
     ): { Deck: SlideDeckSpec; UpdatedSlide: SlideSpec | null; Improvements: string[] } {
-        let updatedSlide: SlideSpec | null = null;
+        const slide = deck.Slides.find(item => UuidsEqual(item.SlideID, slideId));
+        const unchanged = { Deck: deck, UpdatedSlide: null, Improvements: [] };
+        if (!slide) return unchanged;
+        const { ActorUserID: actor, OwnerUserID: owner, IsEditor: editor } = options;
+        const permission = this.CanActorEditSlide(slide, actor, owner, editor);
+        if (!permission.Allowed && !options.BypassLock) throw new Error(permission.Reason);
+        if (slide.Locked || slide.Regions.some(region => region.Locked ||
+            !this.CanActorEditRegion(slide, region, actor, owner, editor).Allowed)) return unchanged;
+
         const improvements: string[] = [];
-
-        const nextSlides = deck.Slides.map((slide) => {
-            if (slide.SlideID !== slideId && !UuidsEqual(slide.SlideID, slideId)) {
-                return slide;
-            }
-            if (!lockContext?.BypassLock) {
-                const check = this.CanActorEditSlide(
-                    slide,
-                    lockContext?.ActorUserID,
-                    lockContext?.OwnerUserID,
-                    lockContext?.IsEditor
-                );
-                if (!check.Allowed) {
-                    throw new Error(check.Reason);
-                }
-            }
-
-            let nextTransition: SlideTransitionKind = slide.Transition || 'fade';
-            if (nextTransition === 'none') {
-                nextTransition = slide.Layout === 'Title' || slide.Layout === 'SectionHeader' ? 'fade' : 'slide';
-                improvements.push(`Set smooth '${nextTransition}' slide transition`);
-            }
-
-            // Normalize bullet formatting and bold lead-ins in unlocked text/callout regions
-            const hasExistingRevealSteps = slide.Regions.some((r) => typeof r.RevealStep === 'number' && r.RevealStep > 0);
-            const shouldAssignRevealSteps = !hasExistingRevealSteps && slide.Regions.length >= 2;
-            let formattedRegionsCount = 0;
-
-            const nextRegions = slide.Regions.map((region, idx) => {
-                const regionEditable =
-                    lockContext?.BypassLock ||
-                    this.CanActorEditRegion(
-                        slide,
-                        region,
-                        lockContext?.ActorUserID,
-                        lockContext?.OwnerUserID,
-                        lockContext?.IsEditor
-                    ).Allowed;
-
-                if (!regionEditable) {
-                    return { ...region };
-                }
-
-                let nextMarkdown = region.MarkdownContent ?? '';
-                if (region.Kind === 'rich-text' || region.Kind === 'callout') {
-                    const polished = polishMarkdownBullets(nextMarkdown);
-                    if (polished !== nextMarkdown) {
-                        nextMarkdown = polished;
-                        formattedRegionsCount++;
-                    }
-                }
-
-                const nextRevealStep = shouldAssignRevealSteps ? idx + 1 : region.RevealStep;
-                return {
-                    ...region,
-                    MarkdownContent: nextMarkdown,
-                    ...(nextRevealStep !== undefined ? { RevealStep: nextRevealStep } : {})
-                };
-            });
-
-            if (formattedRegionsCount > 0) {
-                improvements.push(`Formatted scannable bullet hierarchy across ${formattedRegionsCount} region(s)`);
-            }
-            if (shouldAssignRevealSteps) {
-                improvements.push(`Enabled ${nextRegions.length}-step progressive reveal for Presenter mode`);
-            }
-
-            // If single-region TitleAndBody contains >= 3 clear KPI metric bullets ("Label: $14.8M (+24%)"),
-            // upgrade cleanly to KpiStrip while preserving text.
-            let finalLayout: SlideLayoutKind = slide.Layout;
-            let finalRegions = nextRegions;
-            if (slide.Layout === 'TitleAndBody' && nextRegions.length === 1 && nextRegions[0].Kind === 'rich-text') {
-                const extractedKpis = tryExtractThreeKpiCards(nextRegions[0].MarkdownContent);
-                if (extractedKpis) {
-                    finalLayout = 'KpiStrip';
-                    finalRegions = extractedKpis.map((kpi, idx) => ({
-                        RegionID: `kpi-${idx + 1}`,
-                        Label: kpi.Label,
-                        Kind: 'big-number' as const,
-                        BigNumberValue: kpi.Value,
-                        BigNumberLabel: kpi.Label,
-                        BigNumberDelta: kpi.Delta,
-                        MarkdownContent: kpi.Notes,
-                        RevealStep: idx + 1
-                    }));
-                    improvements.push('Upgraded bullet metrics into 3-card KpiStrip layout');
-                }
-            }
-
-            if (improvements.length === 0) {
-                improvements.push('Verified typography cadence and visual card alignment');
-            }
-
-            updatedSlide = {
-                ...slide,
-                Layout: finalLayout,
-                Transition: nextTransition,
-                Regions: finalRegions
-            };
-            return updatedSlide;
+        const cards = extractMetricRegions(slide);
+        if (cards) improvements.push(`Upgraded bullet metrics into ${cards.length}-card KpiStrip layout`);
+        const regions = cards ?? slide.Regions.map(region => {
+            if (!['rich-text', 'callout'].includes(region.Kind) || region.BlockSpec ||
+                /^(?:\s*:::|\s*`{3}|\s*~~~)/m.test(region.MarkdownContent)) return region;
+            const polished = polishMarkdownBullets(region.MarkdownContent);
+            if (polished === region.MarkdownContent) return region;
+            improvements.push(`Formatted bullets in ${region.RegionID}`);
+            return { ...region, MarkdownContent: polished };
         });
-
-        if (!updatedSlide) {
-            return { Deck: deck, UpdatedSlide: null, Improvements: [] };
-        }
-
-        // Ensure deck theme carries modern elevation/background defaults if unset
-        const polishedTheme: SlideDeckThemeSpec = {
-            ...deck.Theme,
-            BackgroundStyle: deck.Theme.BackgroundStyle ?? 'accent-strip',
-            CardRadiusPx: deck.Theme.CardRadiusPx ?? 14,
-            CardElevation: deck.Theme.CardElevation ?? 'soft',
-            SecondaryGradientColor: deck.Theme.SecondaryGradientColor ?? deck.Theme.SurfaceColor
-        };
-
+        const updated = { ...slide, Regions: regions };
+        if (cards) updated.Layout = 'KpiStrip';
+        if (options.EnableMotion) enableMotion(updated, improvements);
+        if (!improvements.length) return unchanged;
         return {
-            Deck: {
-                ...deck,
-                Theme: polishedTheme,
-                Slides: nextSlides,
-                UpdatedAt: new Date().toISOString()
-            },
-            UpdatedSlide: updatedSlide,
-            Improvements: improvements
+            Deck: { ...deck, Slides: deck.Slides.map(item => item === slide ? updated : item), UpdatedAt: new Date().toISOString() },
+            UpdatedSlide: updated, Improvements: improvements
         };
+    }
+
+    public BeautifyDeck(deck: SlideDeckSpec, options: SlideBeautifyOptions = {}) {
+        let result = deck;
+        const improvements: string[] = [];
+        for (const slide of deck.Slides) {
+            if (slide.Locked) continue;
+            const change = this.BeautifySlide(result, slide.SlideID, options);
+            result = change.Deck;
+            improvements.push(...change.Improvements);
+        }
+        return { Deck: result, Improvements: improvements };
     }
 
     /**
@@ -2715,85 +2508,35 @@ export class SlideDeckEngine {
                 options?.Provider !== undefined
         );
 
-        const nextSlides = deck.Slides.map((slide) => {
-            const nextRegions = slide.Regions.map((region) => {
-                const block = this.ExtractRegionBlockSpec(region);
-                if (!block) {
-                    return { ...region };
-                }
-                // Preserve existing Frozen snapshots verbatim unless viewer FLS scrubbing is requested;
-                // never silently resign already-frozen blocks (`S3`).
+        const occurrences = IndexSlideBlockOccurrences(deck);
+        const nextSlides = deck.Slides.map(slide => ({
+            ...slide,
+            Regions: slide.Regions.map(region => MapSlideRegionBlocks(region, block => {
+                const result = SlideBlockResult(blockResultsByBlockId, occurrences, slide, region, block);
+                if (IsSlideResultDenied(result) || IsSlideResultDenied(blockResultsByBlockId.get(block.BlockID))) return { ...block, FrozenSnapshot: undefined };
                 if (block.Mode === 'Frozen' && !options?.ForceRefreshFrozen) {
-                    if (!shouldProjectExistingFrozen || !block.FrozenSnapshot) {
-                        return { ...region };
-                    }
-                    // Verify authenticity of the ORIGINAL signed snapshot BEFORE FLS projection
-                    // replaces rows/columns with viewer-scoped display rows (`P1-14`).
-                    const hostArtifactId = (options?.ArtifactID ?? '').trim() || undefined;
-                    const originalCacheKey = BuildFrozenSnapshotCacheKey(block, hostArtifactId);
-                    const localOriginalValidation = ValidateFrozenBlockSnapshot(
-                        block.FrozenSnapshot,
-                        options?.SigningSecret,
-                        BuildBlockIdentityBinding(block, hostArtifactId)
-                    );
-                    const originalPreVerified = Boolean(
-                        originalCacheKey &&
-                            options?.VerifiedOriginalSnapshotKeys?.has(originalCacheKey) &&
-                            block.FrozenSnapshot.SecurityWarningAcknowledged === true &&
-                            typeof block.FrozenSnapshot.SnapshotContentHash === 'string' &&
-                            block.FrozenSnapshot.SnapshotContentHash.trim().length > 0 &&
-                            (!hostArtifactId ||
-                                !block.FrozenSnapshot.Binding?.ArtifactID ||
-                                UuidsEqual(hostArtifactId, block.FrozenSnapshot.Binding.ArtifactID))
-                    );
-                    const originalVerified = localOriginalValidation.Valid || originalPreVerified;
-
-                    const projection = ProjectSlideFrozenSnapshotForViewer(
-                        block,
-                        options?.ViewerUser ?? null,
-                        options?.Provider,
-                        this.GetHostAdapter()
-                    );
-                    const scrubbedSnapshot: FrozenBlockSnapshot =
-                        projection.Allowed && projection.Snapshot
-                            ? projection.Snapshot
-                            : {
-                                  ...block.FrozenSnapshot,
-                                  Columns: [],
-                                  Rows: [],
-                                  TotalRowCount: 0
-                              };
-                    const scrubbedBlock: DocumentBlockSpec = {
-                        ...block,
-                        FrozenSnapshot: scrubbedSnapshot
-                    };
-                    if (
-                        originalVerified &&
-                        projection.Allowed &&
-                        projection.Snapshot &&
-                        options?.OutVerifiedProjectedKeys
-                    ) {
-                        const projectedKey = BuildFrozenSnapshotCacheKey(scrubbedBlock, hostArtifactId);
-                        if (projectedKey) {
-                            options.OutVerifiedProjectedKeys.add(projectedKey);
-                        }
-                    }
-                    return {
-                        ...region,
-                        Kind: 'mj-block' as const,
-                        BlockSpec: scrubbedBlock,
-                        MarkdownContent: SerializeDocumentBlock(scrubbedBlock)
-                    };
+                    if (!shouldProjectExistingFrozen || !block.FrozenSnapshot) return block;
+                    const host = options?.ArtifactID;
+                    const key = BuildFrozenSnapshotCacheKey(block, host);
+                    const signed = !options?.VerifiedOriginalSnapshotKeys &&
+                        ValidateFrozenBlockSnapshot(block.FrozenSnapshot, options?.SigningSecret, BuildBlockIdentityBinding(block, host)).Valid;
+                    const decision = VerifyAndProjectFrozenBlockForExport(slide, region, block, {
+                        HostArtifactID: host, ContextUser: options?.ViewerUser, Provider: options?.Provider,
+                        HostAdapter: this.GetHostAdapter(),
+                        VerifiedSnapshotKeys: signed ? new Set([key]) : options?.VerifiedOriginalSnapshotKeys,
+                        VerifiedBlockIds: !host && (signed || options?.VerifiedOriginalSnapshotKeys?.has(key))
+                            ? new Set([SlideBlockOccurrenceKey(slide, region, block)]) : undefined
+                    });
+                    const projected = { ...block, FrozenSnapshot: decision.Snapshot };
+                    if (decision.Snapshot) options?.OutVerifiedProjectedKeys?.add(BuildFrozenSnapshotCacheKey(projected, host));
+                    return projected;
                 }
-                const result = blockResultsByBlockId.get(block.BlockID);
-                if (!result || !result.Success) {
-                    return { ...region };
-                }
-                const resolvedEntityName = (result.EntityName ?? block.EntityName ?? '').trim() || undefined;
-                const resolvedViewId = (result.ViewID ?? block.ViewID ?? '').trim() || undefined;
-                const resolvedViewName = (result.ViewName ?? block.ViewName ?? '').trim() || undefined;
-                const resolvedViewTypeId = (result.ViewTypeID ?? block.ViewTypeID ?? '').trim() || undefined;
-                const resolvedViewTypeName = (result.ViewTypeName ?? block.ViewTypeName ?? '').trim() || undefined;
+                if (!result?.Success || result.Mode !== 'Live') return block;
+                const resolvedEntityName = sanitizeOptionalString(result.EntityName) ?? sanitizeOptionalString(block.EntityName);
+                const resolvedViewId = sanitizeOptionalString(result.ViewID) ?? sanitizeOptionalString(block.ViewID);
+                const resolvedViewName = sanitizeOptionalString(result.ViewName) ?? sanitizeOptionalString(block.ViewName);
+                const resolvedViewTypeId = sanitizeOptionalString(result.ViewTypeID) ?? sanitizeOptionalString(block.ViewTypeID);
+                const resolvedViewTypeName = sanitizeOptionalString(result.ViewTypeName) ?? sanitizeOptionalString(block.ViewTypeName);
                 const resolvedViewTypeOverride =
                     result.ViewTypeOverride !== undefined ? result.ViewTypeOverride : block.ViewTypeOverride;
                 const resolvedDisplayState =
@@ -2851,18 +2594,9 @@ export class SlideDeckEngine {
                     Mode: 'Frozen',
                     FrozenSnapshot: signedSnapshot
                 };
-                return {
-                    ...region,
-                    Kind: 'mj-block' as const,
-                    BlockSpec: frozenBlock,
-                    MarkdownContent: SerializeDocumentBlock(frozenBlock)
-                };
-            });
-            return {
-                ...slide,
-                Regions: nextRegions
-            };
-        });
+                return frozenBlock;
+            }))
+        }));
 
         return {
             ...deck,
@@ -2903,7 +2637,9 @@ export class SlideDeckEngine {
         deck: SlideDeckSpec,
         options?: PptxPatchOptions
     ): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
-        return GetDefaultPptxPatchAdapter().PatchPptxBytes(originalPptxBytes, deck, options);
+        return GetDefaultPptxPatchAdapter().PatchPptxBytes(originalPptxBytes, deck, {
+            ...options, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter()
+        });
     }
 
     /**
@@ -2923,26 +2659,19 @@ export class SlideDeckEngine {
         user: SlideDeckHostUser
     ): Promise<Record<string, DocumentBlockExecutionResult>> {
         const host = this.GetHostAdapter();
-        const results: Record<string, DocumentBlockExecutionResult> = {};
+        const results: Record<string, DocumentBlockExecutionResult> = Object.create(null);
+        const counts = IndexSlideBlockOccurrences(deck);
         for (const slide of deck.Slides) {
             for (const region of slide.Regions) {
-                const block = this.ExtractRegionBlockSpec(region);
-                if (block) {
-                    if (host?.ExecuteDocumentBlock) {
-                        results[block.BlockID] = await host.ExecuteDocumentBlock(block, user, provider);
-                    } else {
-                        results[block.BlockID] = {
-                            BlockID: block.BlockID,
-                            Kind: block.Kind,
-                            Mode: block.Mode,
-                            Success: false,
-                            ErrorMessage:
-                                'SlideDeckEngine.ExecuteDeckLiveBlocks requires a configured SlideDeckHostAdapter with ExecuteDocumentBlock.',
-                            Columns: [],
-                            Rows: [],
-                            TotalRowCount: 0
-                        };
-                    }
+                for (const block of GetSlideRegionBlocks(region)) {
+                    // Retain the public result lookup for unambiguous live calls only.
+                    const key = block.Mode === 'Live' && counts.get(block.BlockID) === 1
+                        ? block.BlockID : SlideBlockOccurrenceKey(slide, region, block);
+                    results[key] = host?.ExecuteDocumentBlock ? await host.ExecuteDocumentBlock(block, user, provider) : {
+                        BlockID: block.BlockID, Kind: block.Kind, Mode: block.Mode, Success: false,
+                        ErrorMessage: 'SlideDeckEngine.ExecuteDeckLiveBlocks requires a configured SlideDeckHostAdapter with ExecuteDocumentBlock.',
+                        Columns: [], Rows: [], TotalRowCount: 0
+                    };
                 }
             }
         }
@@ -3035,9 +2764,9 @@ export class SlideDeckEngine {
         if (requestedId && requestedId.trim().length > 0 && !existingLower.has(requestedId.trim().toLowerCase())) {
             return requestedId.trim();
         }
-        let candidate = `slide-${generateRandomUuid()}`;
+        let candidate = `slide-${GenerateSlideUuid()}`;
         while (existingLower.has(candidate.toLowerCase())) {
-            candidate = `slide-${generateRandomUuid()}`;
+            candidate = `slide-${GenerateSlideUuid()}`;
         }
         return candidate;
     }
@@ -3062,50 +2791,15 @@ export class SlideDeckEngine {
 
     private cloneRegionWithFreshBlockIds(region: SlideRegionSpec, usedBlockIds: Set<string>): SlideRegionSpec {
         const mintBlockId = (): string => {
-            let next = `blk-${generateRandomUuid()}`;
+            let next = `blk-${GenerateSlideUuid()}`;
             while (usedBlockIds.has(next.toLowerCase())) {
-                next = `blk-${generateRandomUuid()}`;
+                next = `blk-${GenerateSlideUuid()}`;
             }
             usedBlockIds.add(next.toLowerCase());
             return next;
         };
 
-        let nextMarkdown = region.MarkdownContent ?? '';
-        let nextBlockSpec = region.BlockSpec ? { ...region.BlockSpec } : undefined;
-        const blockIdMap = new Map<string, string>();
-
-        if (nextBlockSpec?.BlockID) {
-            const freshId = mintBlockId();
-            blockIdMap.set(nextBlockSpec.BlockID, freshId);
-            nextBlockSpec = { ...nextBlockSpec, BlockID: freshId };
-        }
-
-        if (nextMarkdown.includes(':::mj-block')) {
-            const segments = ParseDocumentBlocks(nextMarkdown);
-            const parts: string[] = [];
-            for (const seg of segments) {
-                if (seg.Type === 'mj-block' && seg.BlockSpec) {
-                    const freshId = blockIdMap.get(seg.BlockSpec.BlockID) ?? mintBlockId();
-                    blockIdMap.set(seg.BlockSpec.BlockID, freshId);
-                    const clonedSpec: DocumentBlockSpec = { ...seg.BlockSpec, BlockID: freshId };
-                    if (!nextBlockSpec) {
-                        nextBlockSpec = clonedSpec;
-                    }
-                    parts.push(SerializeDocumentBlock(clonedSpec));
-                } else {
-                    parts.push(seg.RawText);
-                }
-            }
-            nextMarkdown = parts.join('\n');
-        } else if (nextBlockSpec) {
-            nextMarkdown = SerializeDocumentBlock(nextBlockSpec);
-        }
-
-        return {
-            ...region,
-            MarkdownContent: nextMarkdown,
-            BlockSpec: nextBlockSpec
-        };
+        return MapSlideRegionBlocks(structuredClone(region), block => ({ ...block, BlockID: mintBlockId() }));
     }
 
     private renumberSlides(slides: SlideSpec[]): SlideSpec[] {
@@ -3124,28 +2818,33 @@ export class SlideDeckEngine {
         const defaultTheme = SLIDE_DECK_THEME_PRESETS[0];
         const rawSlides = Array.isArray(raw.Slides) ? raw.Slides : [];
 
-        const normalizedSlides: SlideSpec[] = rawSlides.map((s, idx) => {
-            const layout: SlideLayoutKind = s.Layout || 'TitleAndBody';
+        const normalizedSlides: SlideSpec[] = rawSlides.map((item, idx) => {
+            const s: Partial<SlideSpec> = item ?? {};
+            const layout = s.Layout && IsSlideLayoutKind(s.Layout) ? s.Layout : 'TitleAndBody';
             const rawRegions = Array.isArray(s.Regions) && s.Regions.length > 0
-                ? s.Regions.map((r, rIdx) => {
-                      const blockSpec = r.BlockSpec ?? (this.parseFirstBlockFromMarkdown(r.MarkdownContent ?? '') || undefined);
+                ? s.Regions.map((row, rIdx) => {
+                      const r: Partial<SlideRegionSpec> = row ?? {};
+                      const content = scalarText(r.MarkdownContent);
+                      const blockSpec = typeof r.BlockSpec?.BlockID === 'string' && typeof r.BlockSpec.Kind === 'string'
+                          ? r.BlockSpec : (this.parseFirstBlockFromMarkdown(content ?? '') || undefined);
                       return {
-                          RegionID: r.RegionID || `region-${rIdx + 1}`,
-                          Label: r.Label || `Region ${rIdx + 1}`,
-                          Kind: blockSpec ? ('mj-block' as const) : (r.Kind || 'rich-text'),
+                          Visual: NormalizeSlideRegionVisual(r.Visual),
+                          RegionID: sanitizeOptionalString(r.RegionID) || `region-${rIdx + 1}`,
+                          Label: scalarText(r.Label) ?? `Region ${rIdx + 1}`,
+                          Kind: blockSpec ? ('mj-block' as const) : (choice<SlideRegionKind>(r.Kind, ['rich-text','mj-block','quote','big-number','image','table','callout']) ?? 'rich-text'),
                           MarkdownContent:
-                              r.MarkdownContent ??
+                              content ??
                               (blockSpec
                                   ? SerializeDocumentBlock(blockSpec)
                                   : ''),
                           BlockSpec: blockSpec,
-                          BigNumberValue: r.BigNumberValue,
-                          BigNumberLabel: r.BigNumberLabel,
-                          BigNumberDelta: r.BigNumberDelta,
-                          QuoteAttribution: r.QuoteAttribution,
+                          BigNumberValue: scalarText(r.BigNumberValue),
+                          BigNumberLabel: scalarText(r.BigNumberLabel),
+                          BigNumberDelta: scalarText(r.BigNumberDelta),
+                          QuoteAttribution: scalarText(r.QuoteAttribution),
                           CalloutTone: r.CalloutTone,
-                          ImageUrl: this.SanitizeImageUrl(r.ImageUrl),
-                          ImageAlt: r.ImageAlt,
+                          ImageUrl: this.SanitizeImageUrl(r.ImageUrl, maxLogoDataUriChars),
+                          ImageAlt: scalarText(r.ImageAlt),
                           Locked: r.Locked,
                           LockedByUserID: r.LockedByUserID,
                           AllowEditors: r.AllowEditors,
@@ -3155,14 +2854,15 @@ export class SlideDeckEngine {
                 : this.BuildRegionsForLayout(layout);
 
             return {
-                SlideID: s.SlideID || `slide-${idx + 1}`,
+                SlideID: sanitizeOptionalString(s.SlideID) || `slide-${idx + 1}`,
                 SlideNumber: idx + 1,
                 Layout: layout,
-                Title: s.Title || `Slide ${idx + 1}`,
-                Subtitle: s.Subtitle,
+                Visual: NormalizeSlideVisual(s.Visual),
+                Title: scalarText(s.Title) ?? `Slide ${idx + 1}`,
+                Subtitle: scalarText(s.Subtitle),
                 Regions: normalizedSlidesRegions(rawRegions),
-                SpeakerNotes: s.SpeakerNotes ?? '',
-                Transition: s.Transition || 'fade',
+                SpeakerNotes: scalarText(s.SpeakerNotes) ?? '',
+                Transition: choice<SlideTransitionKind>(s.Transition, ['fade','slide','zoom','none']) ?? 'fade',
                 Hidden: Boolean(s.Hidden),
                 Locked: s.Locked,
                 LockedByUserID: s.LockedByUserID,
@@ -3172,14 +2872,14 @@ export class SlideDeckEngine {
 
         return {
             SchemaVersion: '1.0',
-            DeckID: raw.DeckID || fallbackDeckId || 'deck-1',
-            Title: raw.Title || fallbackTitle || 'Presentation',
-            Subtitle: raw.Subtitle,
+            DeckID: scalarText(raw.DeckID) || fallbackDeckId || 'deck-1',
+            Title: scalarText(raw.Title) || fallbackTitle || 'Presentation',
+            Subtitle: scalarText(raw.Subtitle),
             AspectRatio: raw.AspectRatio === '4:3' ? '4:3' : '16:9',
             Theme: raw.Theme
                 ? {
-                      ThemeID: raw.Theme.ThemeID || defaultTheme.ThemeID,
-                      Name: raw.Theme.Name || defaultTheme.Name,
+                      ThemeID: scalarText(raw.Theme.ThemeID) || defaultTheme.ThemeID,
+                      Name: scalarText(raw.Theme.Name) || defaultTheme.Name,
                       PrimaryColor: this.SanitizeCssValue(raw.Theme.PrimaryColor, defaultTheme.PrimaryColor),
                       AccentColor: this.SanitizeCssValue(raw.Theme.AccentColor, defaultTheme.AccentColor),
                       BackgroundColor: this.SanitizeCssValue(raw.Theme.BackgroundColor, defaultTheme.BackgroundColor),
@@ -3188,7 +2888,7 @@ export class SlideDeckEngine {
                       MutedTextColor: this.SanitizeCssValue(raw.Theme.MutedTextColor, defaultTheme.MutedTextColor),
                       HeadingFont: this.SanitizeCssValue(raw.Theme.HeadingFont, defaultTheme.HeadingFont),
                       BodyFont: this.SanitizeCssValue(raw.Theme.BodyFont, defaultTheme.BodyFont),
-                      BrandSeedSource: raw.Theme.BrandSeedSource,
+                      BrandSeedSource: scalarText(raw.Theme.BrandSeedSource),
                       SecondaryGradientColor: raw.Theme.SecondaryGradientColor
                           ? this.SanitizeCssValue(raw.Theme.SecondaryGradientColor, defaultTheme.SurfaceColor)
                           : undefined,
@@ -3202,22 +2902,26 @@ export class SlideDeckEngine {
                       BrandKitVersionID: sanitizeOptionalString(raw.Theme.BrandKitVersionID),
                       BrandName: sanitizeOptionalString(raw.Theme.BrandName),
                       LogoAssetID: sanitizeOptionalString(raw.Theme.LogoAssetID),
+                      LogoVariants: raw.Theme.LogoVariants ? {
+                          ForDarkSurface: this.SanitizeImageUrl(raw.Theme.LogoVariants.ForDarkSurface, maxLogoDataUriChars),
+                          ForLightSurface: this.SanitizeImageUrl(raw.Theme.LogoVariants.ForLightSurface, maxLogoDataUriChars)
+                      } : undefined,
                       LogoDataUri: SanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri, maxLogoDataUriChars))
                   }
                 : { ...defaultTheme },
             Master: {
-                HeaderText: raw.Master?.HeaderText ?? '',
-                FooterText: raw.Master?.FooterText ?? '',
-                ShowSlideNumbers: raw.Master?.ShowSlideNumbers ?? true,
-                ShowDate: raw.Master?.ShowDate ?? true,
-                OrganizationName: raw.Master?.OrganizationName ?? 'MemberJunction',
+                HeaderText: scalarText(raw.Master?.HeaderText) ?? '',
+                FooterText: scalarText(raw.Master?.FooterText) ?? '',
+                ShowSlideNumbers: typeof raw.Master?.ShowSlideNumbers === 'boolean' ? raw.Master.ShowSlideNumbers : true,
+                ShowDate: typeof raw.Master?.ShowDate === 'boolean' ? raw.Master.ShowDate : true,
+                OrganizationName: scalarText(raw.Master?.OrganizationName) ?? 'MemberJunction',
                 LogoUrl: this.SanitizeImageUrl(raw.Master?.LogoUrl),
                 BrandKitID: sanitizeOptionalString(raw.Master?.BrandKitID),
                 BrandKitVersionID: sanitizeOptionalString(raw.Master?.BrandKitVersionID),
                 LegalFooterText: sanitizeOptionalString(raw.Master?.LegalFooterText)
             },
             Slides: normalizedSlides.length > 0 ? normalizedSlides : this.CreateDefaultDeck(fallbackTitle, fallbackDeckId).Slides,
-            UpdatedAt: raw.UpdatedAt || new Date().toISOString()
+            UpdatedAt: scalarText(raw.UpdatedAt) || new Date().toISOString()
         };
     }
 }
@@ -3243,6 +2947,14 @@ export interface FrozenBlockExportVerificationResult {
  * Options for verifying and FLS-projecting a frozen block during HTML/PPTX/media export.
  */
 export interface FrozenBlockExportVerificationOptions {
+    /** Explicit refusals take precedence over local and remote verification. */
+    DeniedBlockIds?: ReadonlySet<string>;
+    RestrictedBlockIds?: ReadonlySet<string>;
+    ScrubbedBlockIds?: ReadonlySet<string>;
+    /** Per-export projection decisions, bound to both occurrence and exact projected payload. */
+    ProjectedSnapshotKeys?: ReadonlySet<string>;
+    ProjectFrozenSnapshotForViewer?: (block: DocumentBlockSpec) => FrozenSnapshotViewerProjection;
+    /** Guest decisions keyed by slide, region and block ID. */
     VerifiedBlockIds?: ReadonlySet<string>;
     VerifiedSnapshotKeys?: ReadonlySet<string>;
     HostArtifactID?: string | null;
@@ -3264,53 +2976,45 @@ export function VerifyAndProjectFrozenBlockForExport(
     options: FrozenBlockExportVerificationOptions | undefined
 ): FrozenBlockExportVerificationResult {
     const rawSnap = block.FrozenSnapshot;
+    const refused = { HasSnapshot: true, Verified: false, FlsAllowed: false, FlsScrubbedColumns: false };
+    if (!HasValidBlockIdentity(block, options?.HostArtifactID)) return refused;
+    const occurrence = SlideBlockOccurrenceKey(slide, region, block);
+    if (!rawSnap && (options?.DeniedBlockIds?.has(occurrence) || options?.RestrictedBlockIds?.has(occurrence))) {
+        return { HasSnapshot: true, Verified: !!options.RestrictedBlockIds?.has(occurrence), FlsAllowed: false, FlsScrubbedColumns: true };
+    }
     if (!rawSnap) {
         return { HasSnapshot: false, Verified: false, FlsAllowed: true, FlsScrubbedColumns: false };
     }
-    const verifiedIds = options?.VerifiedBlockIds;
-    const verifiedKeys = options?.VerifiedSnapshotKeys;
-    const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
-    const hasValidEnvelope = Boolean(
-        rawSnap.SecurityWarningAcknowledged === true &&
-            typeof rawSnap.FrozenByUserID === 'string' &&
-            rawSnap.FrozenByUserID.trim().length > 0 &&
-            Array.isArray(rawSnap.Columns) &&
-            Array.isArray(rawSnap.Rows) &&
-            (!hostArtifactId ||
-                !rawSnap.Binding?.ArtifactID ||
-                UuidsEqual(hostArtifactId, rawSnap.Binding.ArtifactID))
-    );
-    const currentSnapshotKey = hostArtifactId
-        ? BuildFrozenSnapshotCacheKey(block, hostArtifactId)
-        : '';
-    const isPreVerifiedByKey = Boolean(
-        hasValidEnvelope && verifiedKeys && currentSnapshotKey && verifiedKeys.has(currentSnapshotKey)
-    );
-    const useStrictKeyVerification = Boolean(verifiedKeys && hostArtifactId);
-    const isPreVerifiedById = Boolean(
-        !useStrictKeyVerification &&
-            hasValidEnvelope &&
-            verifiedIds &&
-            ((block.BlockID && verifiedIds.has(block.BlockID)) ||
-                (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
-    );
-    const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
-    const snapValidation = isPreVerified
-        ? { Valid: true }
-        : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block, hostArtifactId));
+    const host = options?.HostArtifactID?.trim();
+    if (options?.DeniedBlockIds?.has(occurrence) || block.Mode !== 'Frozen' || rawSnap.SecurityWarningAcknowledged !== true ||
+        (typeof rawSnap === 'object' && 'SnapshotVerified' in rawSnap && rawSnap.SnapshotVerified === false) ||
+        typeof rawSnap.FrozenByUserID !== 'string' || !rawSnap.FrozenByUserID.trim() ||
+        !Array.isArray(rawSnap.Columns) || !Array.isArray(rawSnap.Rows) ||
+        rawSnap.Columns.some(column => typeof column?.Name !== 'string') ||
+        rawSnap.Rows.some(row => !row || typeof row !== 'object' || Array.isArray(row)) ||
+        (host && rawSnap.Binding?.ArtifactID && !UuidsEqual(host, rawSnap.Binding.ArtifactID))) return refused;
 
-    if (!snapValidation.Valid) {
-        return { HasSnapshot: true, Verified: false, FlsAllowed: false, FlsScrubbedColumns: false };
+    // A guest grant cannot identify two same-ID directives within a region.
+    const canonical = BuildFrozenSnapshotCacheKey(block, host);
+    if (options?.RestrictedBlockIds?.has(occurrence)) return { ...refused, Verified: true };
+    const approved = host
+        ? options?.VerifiedSnapshotKeys?.has(canonical)
+        : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
+            ? options.VerifiedBlockIds?.has(occurrence) && IsUniqueSlideBlock(slide, region, block)
+            : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block)).Valid;
+    if (!approved) return refused;
+    if (options?.ProjectedSnapshotKeys?.has(`${occurrence}:${canonical}`)) {
+        return { HasSnapshot: true, Verified: true, FlsAllowed: true,
+            FlsScrubbedColumns: !!options.ScrubbedBlockIds?.has(occurrence), Snapshot: rawSnap };
     }
-
     const skipOfflineLiveProjection = Boolean(
-        options?.PreProjectedBlockIds?.has(block.BlockID) && !options?.ContextUser && !options?.Provider
+        options?.PreProjectedBlockIds?.has(occurrence) && !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
     );
     if (skipOfflineLiveProjection) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: true, FlsScrubbedColumns: false, Snapshot: rawSnap };
     }
 
-    const flsProjection = ProjectSlideFrozenSnapshotForViewer(
+    const flsProjection = options?.ProjectFrozenSnapshotForViewer?.(block) ?? ProjectSlideFrozenSnapshotForViewer(
         block,
         options?.ContextUser ?? null,
         options?.Provider,
@@ -3319,17 +3023,19 @@ export function VerifyAndProjectFrozenBlockForExport(
     if (!flsProjection.Allowed || !flsProjection.Snapshot) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: false };
     }
-    const rawColCount = Array.isArray(rawSnap.Columns) ? rawSnap.Columns.length : 0;
-    const projectedColCount = Array.isArray(flsProjection.Snapshot.Columns) ? flsProjection.Snapshot.Columns.length : 0;
-    if (rawColCount > 0 && projectedColCount === 0) {
+    const rawColCount = rawSnap.Columns.length;
+    const projectedColCount = Array.isArray(flsProjection.Columns) ? flsProjection.Columns.length : 0;
+    if (!Array.isArray(flsProjection.Columns) || !Array.isArray(flsProjection.Rows) || (rawColCount > 0 && projectedColCount === 0)) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: true };
     }
+    const allowed = new Set(flsProjection.Columns.map(column => column.Name));
+    const rows = flsProjection.Rows.map(row => Object.fromEntries(Object.entries(row).filter(([name]) => allowed.has(name))));
     return {
         HasSnapshot: true,
         Verified: true,
         FlsAllowed: true,
-        FlsScrubbedColumns: projectedColCount < rawColCount,
-        Snapshot: flsProjection.Snapshot
+        FlsScrubbedColumns: rawSnap.Columns.some(column => !allowed.has(column.Name)) || !!options?.ScrubbedBlockIds?.has(occurrence),
+        Snapshot: { ...flsProjection.Snapshot, Columns: flsProjection.Columns, Rows: rows }
     };
 }
 
@@ -3354,9 +3060,6 @@ export function HasValidPngDataUri(raw: string | undefined | null): boolean {
     return HasValidPngDataUriInternal(raw);
 }
 
-// Caps visible rows rendered inside a single standalone HTML slide table for 16:9 readability.
-const MAX_STANDALONE_HTML_TABLE_ROWS = 50;
-
 interface StandaloneHtmlThemeTokens {
     Primary: string;
     Accent: string;
@@ -3370,6 +3073,10 @@ interface StandaloneHtmlThemeTokens {
     SecondaryGradient: string;
     BackgroundStyle: SlideBackgroundStyle;
     CardElevation: SlideCardElevation;
+}
+
+function scalarText(value: string | number | boolean | null | undefined): string | undefined {
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : undefined;
 }
 
 function sanitizeOptionalString(raw: string | undefined | null): string | undefined {
@@ -3471,513 +3178,13 @@ function escapeInlineJsonLinear(payload: unknown): string {
     return lastIdx === 0 ? json : out + json.slice(lastIdx);
 }
 
-/** Linear O(n) inline markdown formatter supporting `**bold**`, `*italic*`, and `` `code` `` without regex backtracking. */
-function renderInlineMarkdownLinear(raw: string): string {
-    const escaped = escapeHtmlLinear(raw);
-    const len = escaped.length;
-    let out = '';
-    let i = 0;
-    let noMoreBackticks = false;
-    let noMoreDoubleStars = false;
-    let noMoreStars = false;
-
-    while (i < len) {
-        const ch = escaped[i];
-        if (ch === '`' && !noMoreBackticks) {
-            const closeIdx = escaped.indexOf('`', i + 1);
-            if (closeIdx > i + 1) {
-                out += `<code>${escaped.slice(i + 1, closeIdx)}</code>`;
-                i = closeIdx + 1;
-                continue;
-            }
-            if (closeIdx === -1) {
-                noMoreBackticks = true;
-            }
-        } else if (ch === '*' && escaped[i + 1] === '*' && !noMoreDoubleStars) {
-            const closeIdx = escaped.indexOf('**', i + 2);
-            if (closeIdx > i + 2) {
-                out += `<strong>${escaped.slice(i + 2, closeIdx)}</strong>`;
-                i = closeIdx + 2;
-                continue;
-            }
-            if (closeIdx === -1) {
-                noMoreDoubleStars = true;
-            }
-        } else if (ch === '*' && !noMoreStars) {
-            const closeIdx = escaped.indexOf('*', i + 1);
-            if (closeIdx > i + 1 && escaped[i + 1] !== ' ') {
-                out += `<em>${escaped.slice(i + 1, closeIdx)}</em>`;
-                i = closeIdx + 1;
-                continue;
-            }
-            if (closeIdx === -1) {
-                noMoreStars = true;
-            }
-        }
-        out += ch;
-        i++;
-    }
-    return out;
-}
-
-function isMarkdownTableSeparatorLine(trimmedLine: string): boolean {
-    if (!trimmedLine.startsWith('|')) {
-        return false;
-    }
-    let hasDash = false;
-    for (let i = 0; i < trimmedLine.length; i++) {
-        const ch = trimmedLine[i];
-        if (ch === '-') {
-            hasDash = true;
-        } else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t') {
-            return false;
-        }
-    }
-    return hasDash;
-}
-
-function parseMarkdownTableRowLinear(trimmedLine: string): string[] {
-    const start = trimmedLine.startsWith('|') ? 1 : 0;
-    const end = trimmedLine.endsWith('|') && !trimmedLine.endsWith('\\|') ? trimmedLine.length - 1 : trimmedLine.length;
-    const cells: string[] = [];
-    let current = '';
-    for (let i = start; i < end; i++) {
-        if (trimmedLine[i] === '\\' && i + 1 < end && trimmedLine[i + 1] === '|') {
-            current += '|';
-            i++;
-        } else if (trimmedLine[i] === '|') {
-            cells.push(current.trim());
-            current = '';
-        } else {
-            current += trimmedLine[i];
-        }
-    }
-    cells.push(current.trim());
-    return cells;
-}
-
-function parseMarkdownHeadingLinear(trimmed: string): { Level: number; Text: string } | null {
-    let hashes = 0;
-    while (hashes < trimmed.length && hashes < 4 && trimmed[hashes] === '#') {
-        hashes++;
-    }
-    if (hashes === 0 || hashes >= trimmed.length || trimmed[hashes] !== ' ') {
-        return null;
-    }
-    const text = trimmed.slice(hashes + 1).trim();
-    return text.length > 0 ? { Level: hashes, Text: text } : null;
-}
-
-function parseBulletItemLinear(trimmed: string): string | null {
-    if (trimmed.length >= 2 && (trimmed[0] === '-' || trimmed[0] === '*') && trimmed[1] === ' ') {
-        return trimmed.slice(2).trim();
-    }
-    return null;
-}
-
-function renderStandaloneMarkdownHtml(md: string): string {
-    const lines = String(md ?? '').replace(/\r\n/g, '\n').split('\n');
-    const out: string[] = [];
-    let inList = false;
-    const closeList = (): void => {
-        if (inList) {
-            out.push('</ul>');
-            inList = false;
-        }
-    };
-
-    for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
-        if (!trimmed) {
-            closeList();
-            continue;
-        }
-        const bulletText = parseBulletItemLinear(trimmed);
-        if (bulletText !== null) {
-            if (!inList) {
-                out.push('<ul>');
-                inList = true;
-            }
-            out.push(`<li>${renderInlineMarkdownLinear(bulletText)}</li>`);
-            continue;
-        }
-        closeList();
-
-        const heading = parseMarkdownHeadingLinear(trimmed);
-        if (heading) {
-            const level = Math.min(4, heading.Level + 1);
-            out.push(`<h${level}>${renderInlineMarkdownLinear(heading.Text)}</h${level}>`);
-            continue;
-        }
-
-        if (trimmed.startsWith('|') && i + 1 < lines.length && isMarkdownTableSeparatorLine(lines[i + 1].trim())) {
-            const tableLines: string[] = [trimmed];
-            while (i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
-                i++;
-                tableLines.push(lines[i].trim());
-            }
-            const dataRows = tableLines
-                .filter((tl) => !isMarkdownTableSeparatorLine(tl))
-                .map(parseMarkdownTableRowLinear);
-            if (dataRows.length > 0) {
-                const headCells = dataRows[0].map((c) => `<th>${renderInlineMarkdownLinear(c)}</th>`).join('');
-                const bodyRows = dataRows
-                    .slice(1)
-                    .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdownLinear(c)}</td>`).join('')}</tr>`)
-                    .join('');
-                out.push(`<div class="deck-table-wrap"><table class="deck-table"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`);
-                continue;
-            }
-        }
-
-        out.push(`<p>${renderInlineMarkdownLinear(trimmed)}</p>`);
-    }
-    closeList();
-    return out.join('');
-}
-
-function lookupStringMapEntry(
-    mapOrRecord: ReadonlyMap<string, string> | Record<string, string> | undefined,
-    key: string | undefined | null
-): string | undefined {
-    if (!mapOrRecord || !key) {
-        return undefined;
-    }
-    if (mapOrRecord instanceof Map) {
-        return mapOrRecord.get(key);
-    }
-    const record = mapOrRecord as Record<string, string>;
-    return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
-}
-
-function resolveOfflineLogoDataUri(
-    engine: SlideDeckEngine,
-    rawLogoDataUri: string | undefined | null,
-    embedMap: ReadonlyMap<string, string> | Record<string, string> | undefined,
-    strictOffline: boolean
-): string | undefined {
-    const candidate = resolveOfflineHtmlImageSrc(engine, rawLogoDataUri, embedMap, strictOffline);
-    if (!candidate) {
-        return undefined;
-    }
-    if (candidate.toLowerCase().startsWith('data:image/png;base64,') && !HasValidPngDataUriInternal(candidate)) {
-        return undefined;
-    }
-    return candidate;
-}
-
-function resolveOfflineHtmlImageSrc(
-    engine: SlideDeckEngine,
-    rawUrl: string | undefined | null,
-    embedMap: ReadonlyMap<string, string> | Record<string, string> | undefined,
-    strictOffline: boolean
-): string | undefined {
-    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-    if (!trimmed) {
-        return undefined;
-    }
-    const mapped = lookupStringMapEntry(embedMap, trimmed);
-    if (mapped) {
-        const safeMapped = SanitizeRasterDataUri(engine.SanitizeImageUrl(mapped, MAX_STANDALONE_HTML_DATA_URI_CHARS));
-        if (safeMapped) {
-            return safeMapped;
-        }
-    }
-    const sanitized = engine.SanitizeImageUrl(trimmed, MAX_STANDALONE_HTML_DATA_URI_CHARS);
-    if (!sanitized) {
-        return undefined;
-    }
-    if (strictOffline) {
-        return SanitizeRasterDataUri(sanitized);
-    }
-    return sanitized;
-}
-
-function renderStandaloneHtmlBlockRegion(
-    engine: SlideDeckEngine,
-    slide: SlideSpec,
-    region: SlideRegionSpec,
-    block: DocumentBlockSpec,
-    options: StandaloneHtmlDeckOptions | undefined
-): { Html: string; EmbeddedImages: number } {
-    const titleText = escapeHtmlLinear(block.Title || region.Label || block.Kind);
-    const blockIdAttr = escapeHtmlLinear(block.BlockID);
-    const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, {
-        ...options,
-        HostAdapter: options?.HostAdapter ?? engine.GetHostAdapter()
-    });
-
-    if (check.HasSnapshot && !check.Verified) {
-        return {
-            Html: `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}" data-block-status="unverified"><div class="deck-block-title">${titleText}</div><div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} &middot; Frozen snapshot unverified</div></div>`,
-            EmbeddedImages: 0
-        };
-    }
-    if (check.HasSnapshot && !check.FlsAllowed) {
-        return {
-            Html: `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}" data-block-status="restricted"><div class="deck-block-title">${titleText}</div><div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} &middot; Frozen snapshot restricted</div></div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    // Embed optional rasterized chart/diagram PNG data URI only when FLS did not scrub columns
-    if (!check.FlsScrubbedColumns) {
-        const rawRaster =
-            lookupStringMapEntry(options?.RasterizedBlockDataUris, block.BlockID) ??
-            lookupStringMapEntry(options?.RasterizedBlockDataUris, `${slide.SlideID}:${region.RegionID}`);
-        const safeRaster = SanitizeRasterDataUri(engine.SanitizeImageUrl(rawRaster, MAX_STANDALONE_HTML_DATA_URI_CHARS));
-        if (safeRaster) {
-            return {
-                Html:
-                    `<div class="deck-block deck-block-visual" data-block-id="${blockIdAttr}">` +
-                    `<div class="deck-block-title">${titleText}</div>` +
-                    `<img class="deck-block-raster" src="${escapeHtmlLinear(safeRaster)}" alt="${titleText}"/>` +
-                    `</div>`,
-                EmbeddedImages: 1
-            };
-        }
-    }
-
-    const snap = check.Snapshot;
-    if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
-        const headers = snap.Columns.map((col) => `<th>${escapeHtmlLinear(col.DisplayName || col.Name)}</th>`).join('');
-        const visibleRows = snap.Rows.slice(0, MAX_STANDALONE_HTML_TABLE_ROWS);
-        const bodyRows = visibleRows
-            .map((row) => {
-                const cells = snap.Columns.map((col) => {
-                    const cellVal = row[col.Name];
-                    const formatted = cellVal === null || cellVal === undefined ? '' : String(cellVal);
-                    return `<td>${escapeHtmlLinear(formatted).replace(/\n/g, '<br/>')}</td>`;
-                }).join('');
-                return `<tr>${cells}</tr>`;
-            })
-            .join('');
-        const overflowNote =
-            snap.Rows.length > MAX_STANDALONE_HTML_TABLE_ROWS
-                ? `<div class="deck-block-meta">Showing ${MAX_STANDALONE_HTML_TABLE_ROWS} of ${snap.TotalRowCount || snap.Rows.length} rows</div>`
-                : '';
-        return {
-            Html:
-                `<div class="deck-block" data-block-id="${blockIdAttr}">` +
-                `<div class="deck-block-title">${titleText}</div>` +
-                `<div class="deck-table-wrap"><table class="deck-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table></div>` +
-                `${overflowNote}</div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    if (snap?.ArtifactContentSnapshot) {
-        return {
-            Html:
-                `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}">` +
-                `<div class="deck-block-title">${titleText}</div>` +
-                `<div class="deck-block-meta">${escapeHtmlLinear(snap.ArtifactTypeSnapshot || block.ArtifactType || 'Artifact')} snapshot embedded</div>` +
-                `</div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    return {
-        Html:
-            `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}">` +
-            `<div class="deck-block-title">${titleText}</div>` +
-            `<div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} (${escapeHtmlLinear(block.Mode)})</div>` +
-            `</div>`,
-        EmbeddedImages: 0
-    };
-}
-
-function renderStandaloneHtmlRegion(
-    engine: SlideDeckEngine,
-    slide: SlideSpec,
-    region: SlideRegionSpec,
-    options: StandaloneHtmlDeckOptions | undefined,
-    strictOffline: boolean
-): { Html: string; EmbeddedImages: number } {
-    const regionIdAttr = escapeHtmlLinear(region.RegionID);
-    const revealAttr =
-        typeof region.RevealStep === 'number' && region.RevealStep > 0
-            ? ` data-reveal-step="${Math.round(region.RevealStep)}"`
-            : '';
-    const block = engine.ExtractRegionBlockSpec(region);
-
-    if (region.Kind === 'mj-block' || block) {
-        if (!block) {
-            return {
-                Html: `<div class="deck-region deck-region-block" data-region-id="${regionIdAttr}" data-region-kind="mj-block"${revealAttr}><div class="deck-block-meta">${escapeHtmlLinear(region.Label)}</div></div>`,
-                EmbeddedImages: 0
-            };
-        }
-        const rendered = renderStandaloneHtmlBlockRegion(engine, slide, region, block, options);
-        return {
-            Html: `<div class="deck-region deck-region-block" data-region-id="${regionIdAttr}" data-region-kind="mj-block"${revealAttr}>${rendered.Html}</div>`,
-            EmbeddedImages: rendered.EmbeddedImages
-        };
-    }
-
-    if (region.Kind === 'big-number') {
-        const valHtml = region.BigNumberValue
-            ? `<div class="deck-big-number-value">${escapeHtmlLinear(region.BigNumberValue)}</div>`
-            : '';
-        const labelHtml = region.BigNumberLabel
-            ? `<div class="deck-big-number-label">${escapeHtmlLinear(region.BigNumberLabel)}</div>`
-            : '';
-        const deltaHtml = region.BigNumberDelta
-            ? `<div class="deck-big-number-delta">${escapeHtmlLinear(region.BigNumberDelta)}</div>`
-            : '';
-        const notesTrimmed = (region.MarkdownContent ?? '').trim();
-        const showNotes =
-            notesTrimmed.length > 0 &&
-            notesTrimmed !== (region.BigNumberLabel ?? '').trim() &&
-            notesTrimmed !== (region.BigNumberValue ?? '').trim();
-        const notesHtml = showNotes
-            ? `<div class="deck-big-number-notes">${renderStandaloneMarkdownHtml(notesTrimmed)}</div>`
-            : '';
-        return {
-            Html: `<div class="deck-region deck-region-big-number" data-region-id="${regionIdAttr}" data-region-kind="big-number"${revealAttr}>${valHtml}${labelHtml}${deltaHtml}${notesHtml}</div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    if (region.Kind === 'quote') {
-        const quoteBody = region.MarkdownContent
-            ? `<blockquote class="deck-quote-text">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</blockquote>`
-            : '';
-        const attrHtml = region.QuoteAttribution
-            ? `<cite class="deck-quote-attribution">&mdash; ${escapeHtmlLinear(region.QuoteAttribution)}</cite>`
-            : '';
-        return {
-            Html: `<div class="deck-region deck-region-quote" data-region-id="${regionIdAttr}" data-region-kind="quote"${revealAttr}>${quoteBody}${attrHtml}</div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    if (region.Kind === 'image') {
-        const resolvedSrc = resolveOfflineHtmlImageSrc(
-            engine,
-            region.ImageUrl,
-            options?.EmbedAssetsAsDataUri,
-            strictOffline
-        );
-        const altText = escapeHtmlLinear(region.ImageAlt || region.Label || 'Slide visual');
-        const imgHtml = resolvedSrc
-            ? `<img class="deck-region-image" src="${escapeHtmlLinear(resolvedSrc)}" alt="${altText}"/>`
-            : `<div class="deck-image-offline-placeholder"><span>${altText}</span></div>`;
-        const captionHtml = region.MarkdownContent?.trim()
-            ? `<div class="deck-image-caption">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>`
-            : '';
-        return {
-            Html: `<div class="deck-region deck-region-image-wrap" data-region-id="${regionIdAttr}" data-region-kind="image"${revealAttr}>${imgHtml}${captionHtml}</div>`,
-            EmbeddedImages: resolvedSrc && resolvedSrc.startsWith('data:image/') ? 1 : 0
-        };
-    }
-
-    if (region.Kind === 'callout') {
-        const tone = region.CalloutTone || 'NOTE';
-        return {
-            Html:
-                `<div class="deck-region deck-region-callout" data-region-id="${regionIdAttr}" data-region-kind="callout" data-callout-tone="${escapeHtmlLinear(tone)}"${revealAttr}>` +
-                `<div class="deck-callout-badge">${escapeHtmlLinear(tone)}</div>` +
-                `<div class="deck-markdown">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>` +
-                `</div>`,
-            EmbeddedImages: 0
-        };
-    }
-
-    return {
-        Html:
-            `<div class="deck-region" data-region-id="${regionIdAttr}" data-region-kind="${escapeHtmlLinear(region.Kind)}"${revealAttr}>` +
-            `<div class="deck-markdown">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>` +
-            `</div>`,
-        EmbeddedImages: 0
-    };
-}
-
-function buildStandaloneSlideSectionHtml(params: {
-    Slide: SlideSpec;
-    SlideIndex: number;
-    TotalSlides: number;
-    Master: SlideMasterSpec;
-    BrandName?: string;
-    LogoSrc?: string;
-    DateLabel: string;
-    RegionsHtml: string;
-}): string {
-    const layoutSlug = params.Slide.Layout.toLowerCase();
-    const activeClass = params.SlideIndex === 0 ? ' is-active' : '';
-
-    const headerLeft: string[] = [];
-    if (params.LogoSrc) {
-        headerLeft.push(
-            `<img class="deck-master-logo" src="${escapeHtmlLinear(params.LogoSrc)}" alt="${escapeHtmlLinear(params.BrandName || params.Master?.OrganizationName || 'Brand Logo')}"/>`
-        );
-    }
-    if (params.Master?.OrganizationName) {
-        headerLeft.push(`<span class="deck-master-org">${escapeHtmlLinear(params.Master.OrganizationName)}</span>`);
-    }
-    const headerRight = params.Master?.HeaderText
-        ? `<span class="deck-master-header-text">${escapeHtmlLinear(params.Master.HeaderText)}</span>`
-        : '';
-    const headerHtml =
-        headerLeft.length > 0 || headerRight
-            ? `<header class="deck-slide-header"><div class="deck-header-brand">${headerLeft.join('')}</div>${headerRight}</header>`
-            : '';
-
-    const footerItems: string[] = [];
-    const primaryFooter = params.Master?.FooterText?.trim() ?? '';
-    const legalFooter = params.Master?.LegalFooterText?.trim() ?? '';
-    if (primaryFooter) {
-        footerItems.push(`<span class="deck-footer-text">${escapeHtmlLinear(primaryFooter)}</span>`);
-    }
-    if (legalFooter && legalFooter.toLowerCase() !== primaryFooter.toLowerCase()) {
-        footerItems.push(`<span class="deck-footer-legal">${escapeHtmlLinear(legalFooter)}</span>`);
-    }
-    const footerRightItems: string[] = [];
-    if (params.DateLabel) {
-        footerRightItems.push(`<span class="deck-footer-date">${escapeHtmlLinear(params.DateLabel)}</span>`);
-    }
-    if (params.Master?.ShowSlideNumbers) {
-        footerRightItems.push(
-            `<span class="deck-footer-num">${params.SlideIndex + 1} / ${params.TotalSlides}</span>`
-        );
-    }
-    const footerHtml =
-        footerItems.length > 0 || footerRightItems.length > 0
-            ? `<footer class="deck-slide-footer"><div class="deck-footer-left">${footerItems.join(' &middot; ')}</div><div class="deck-footer-right">${footerRightItems.join(' &middot; ')}</div></footer>`
-            : '';
-
-    const subtitleHtml = params.Slide.Subtitle
-        ? `<p class="deck-slide-subtitle">${escapeHtmlLinear(params.Slide.Subtitle)}</p>`
-        : '';
-
-    return (
-        `<section class="deck-slide layout-${escapeHtmlLinear(layoutSlug)}${activeClass}" ` +
-        `data-slide-index="${params.SlideIndex}" data-slide-id="${escapeHtmlLinear(params.Slide.SlideID)}" data-layout="${escapeHtmlLinear(params.Slide.Layout)}">` +
-        headerHtml +
-        `<div class="deck-slide-heading">` +
-        `<h1 class="deck-slide-title">${escapeHtmlLinear(params.Slide.Title || `Slide ${params.SlideIndex + 1}`)}</h1>` +
-        subtitleHtml +
-        `</div>` +
-        `<div class="deck-slide-regions">${params.RegionsHtml}</div>` +
-        footerHtml +
-        `</section>`
-    );
-}
-
 function buildStandaloneHtmlStyles(tokens: StandaloneHtmlThemeTokens, aspectRatio: '16:9' | '4:3'): string {
     const aspectCss = aspectRatio === '4:3' ? '4 / 3' : '16 / 9';
-    const onPrimary = IsDarkColorValue(tokens.Primary) ? '#ffffff' : '#0f172a';
-    const primaryLum = ComputeColorLuminance(tokens.Primary);
-    const accentLum = ComputeColorLuminance(tokens.Accent);
-    const sectionAvgLum =
-        primaryLum !== null && accentLum !== null ? (primaryLum + accentLum) / 2 : primaryLum ?? accentLum ?? 0;
-    const onSectionHeader = sectionAvgLum < 140 ? '#ffffff' : '#0f172a';
     return [
         ':root {',
         `  --deck-primary: ${tokens.Primary};`,
-        `  --deck-on-primary: ${onPrimary};`,
-        `  --deck-on-section: ${onSectionHeader};`,
         `  --deck-accent: ${tokens.Accent};`,
+        `  --overview-ink: ${SelectReadableInk('#1e293b', [tokens.Accent, '#f8fafc'])};`,
         `  --deck-bg: ${tokens.Background};`,
         `  --deck-surface: ${tokens.Surface};`,
         `  --deck-text: ${tokens.Text};`,
@@ -3989,68 +3196,15 @@ function buildStandaloneHtmlStyles(tokens: StandaloneHtmlThemeTokens, aspectRati
         '}',
         '* { box-sizing: border-box; }',
         'html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b1020; color: var(--deck-text); font-family: var(--deck-body-font), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }',
-        '.deck-viewport { width: 100vw; height: calc(100vh - 54px); display: flex; align-items: center; justify-content: center; padding: 18px; }',
-        `.deck-stage-shell { position: relative; width: min(100%, calc((100vh - 90px) * (${aspectCss}))); aspect-ratio: ${aspectCss}; max-height: 100%; }`,
-        '.deck-slide { position: absolute; inset: 0; display: none; flex-direction: column; padding: clamp(20px, 3vw, 44px); border-radius: calc(var(--deck-radius) + 4px); background: var(--deck-bg); color: var(--deck-text); overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42); }',
-        '.deck-slide.is-active { display: flex; }',
-        'body[data-bg-style="accent-strip"] .deck-slide::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 6px; background: linear-gradient(90deg, var(--deck-primary), var(--deck-accent)); }',
-        'body[data-bg-style="gradient"] .deck-slide { background: linear-gradient(135deg, var(--deck-bg) 0%, var(--deck-secondary-gradient) 100%); }',
-        'body[data-bg-style="mesh"] .deck-slide { background: radial-gradient(circle at 12% 14%, color-mix(in srgb, var(--deck-primary) 16%, transparent), transparent 46%), radial-gradient(circle at 88% 84%, color-mix(in srgb, var(--deck-accent) 16%, transparent), transparent 48%), var(--deck-bg); }',
-        '.deck-slide-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; margin-bottom: 12px; font-size: 12px; color: var(--deck-muted); }',
-        '.deck-header-brand { display: flex; align-items: center; gap: 10px; }',
-        '.deck-master-logo { max-height: 28px; max-width: 140px; object-fit: contain; display: block; }',
-        '.deck-master-org { font-weight: 600; letter-spacing: 0.02em; }',
-        '.deck-slide-heading { margin-bottom: 18px; }',
-        '.deck-slide-title { margin: 0; font-family: var(--deck-heading-font), system-ui, sans-serif; font-size: clamp(22px, 2.8vw, 38px); line-height: 1.16; font-weight: 700; color: var(--deck-primary); letter-spacing: -0.02em; }',
-        '.deck-slide-subtitle { margin: 8px 0 0; font-size: clamp(13px, 1.35vw, 18px); color: var(--deck-muted); line-height: 1.35; }',
-        '.deck-slide-regions { flex: 1 1 auto; min-height: 0; display: grid; gap: clamp(12px, 1.6vw, 22px); align-content: stretch; }',
-        '.deck-region { background: var(--deck-surface); border-radius: var(--deck-radius); padding: clamp(14px, 1.8vw, 24px); overflow: auto; border: 1px solid color-mix(in srgb, var(--deck-muted) 20%, transparent); }',
-        'body[data-card-elevation="soft"] .deck-region { box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08); }',
-        'body[data-card-elevation="glass"] .deck-region { background: color-mix(in srgb, var(--deck-surface) 84%, transparent); border-color: color-mix(in srgb, var(--deck-primary) 26%, transparent); }',
-        'body[data-card-elevation="flat"] .deck-region { box-shadow: none; }',
-        /* All 16 canonical slide layouts */
-        '.layout-title { justify-content: center; } .layout-title .deck-slide-heading { text-align: center; margin-top: auto; } .layout-title .deck-slide-title { font-size: clamp(30px, 4.2vw, 54px); } .layout-title .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-title .deck-region { background: transparent; border: none; box-shadow: none; text-align: center; max-width: 78%; }',
-        '.layout-sectionheader { justify-content: center; background: linear-gradient(135deg, var(--deck-primary) 0%, var(--deck-accent) 100%) !important; color: var(--deck-on-section); } .layout-sectionheader .deck-slide-title, .layout-sectionheader .deck-slide-subtitle, .layout-sectionheader .deck-slide-header, .layout-sectionheader .deck-slide-footer, .layout-sectionheader .deck-markdown h2, .layout-sectionheader .deck-markdown h3, .layout-sectionheader .deck-markdown h4, .layout-sectionheader .deck-big-number-value, .layout-sectionheader .deck-big-number-label, .layout-sectionheader .deck-quote-attribution, .layout-sectionheader .deck-block-title { color: var(--deck-on-section); } .layout-sectionheader .deck-slide-heading { text-align: center; margin-top: auto; } .layout-sectionheader .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-sectionheader .deck-region { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); color: var(--deck-on-section); text-align: center; max-width: 76%; }',
-        '.layout-titleandbody .deck-slide-regions { grid-template-columns: 1fr; }',
-        '.layout-twocolumn .deck-slide-regions { grid-template-columns: 1fr 1fr; }',
-        '.layout-comparison .deck-slide-regions { grid-template-columns: 1fr 1fr; }',
-        '.layout-livedataslide .deck-slide-regions { grid-template-columns: 1.35fr 1fr; }',
-        '.layout-chartandtext .deck-slide-regions { grid-template-columns: 1.25fr 1fr; }',
-        '.layout-quote .deck-slide-regions { grid-template-columns: 1fr; place-items: center; } .layout-quote .deck-region-quote { max-width: 82%; border-left: 5px solid var(--deck-accent); padding: 28px 34px; }',
-        '.layout-bignumber .deck-slide-regions { grid-template-columns: 1fr 1.2fr; align-items: center; }',
-        '.layout-fullbleedimage .deck-slide-regions { grid-template-columns: 1fr; } .layout-fullbleedimage .deck-region { padding: 0; overflow: hidden; display: flex; flex-direction: column; }',
-        '.layout-blank .deck-slide-regions { grid-template-columns: 1fr; }',
-        '.layout-kpistrip .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }',
-        '.layout-timeline .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); position: relative; } .layout-timeline .deck-region { border-top: 4px solid var(--deck-accent); }',
-        '.layout-bentogrid .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 1fr 1fr; } .layout-bentogrid .deck-region:first-child { grid-column: 1 / -1; }',
-        '.layout-quadrant .deck-slide-regions { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }',
-        '.layout-metriccomparison .deck-slide-regions { grid-template-columns: 1fr 1fr; grid-template-rows: 1.2fr 0.8fr; } .layout-metriccomparison .deck-region:nth-child(3) { grid-column: 1 / -1; }',
-        /* Region content typography & components */
-        '.deck-markdown h2, .deck-markdown h3, .deck-markdown h4 { margin: 0 0 8px; font-family: var(--deck-heading-font), system-ui, sans-serif; color: var(--deck-primary); }',
-        '.deck-markdown p { margin: 0 0 10px; line-height: 1.5; font-size: clamp(13px, 1.2vw, 17px); }',
-        '.deck-markdown ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.55; font-size: clamp(13px, 1.2vw, 17px); }',
-        '.deck-markdown li { margin-bottom: 6px; }',
-        '.deck-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--deck-primary) 12%, transparent); }',
-        '.deck-region-big-number { display: flex; flex-direction: column; justify-content: center; gap: 8px; text-align: center; }',
-        '.deck-big-number-value { font-family: var(--deck-heading-font), system-ui, sans-serif; font-size: clamp(32px, 4.4vw, 58px); font-weight: 800; color: var(--deck-primary); font-variant-numeric: tabular-nums; line-height: 1.05; }',
-        '.deck-big-number-label { font-size: clamp(14px, 1.3vw, 18px); font-weight: 600; color: var(--deck-text); }',
-        '.deck-big-number-delta { display: inline-block; align-self: center; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: color-mix(in srgb, var(--deck-accent) 18%, transparent); color: var(--deck-accent); }',
-        '.deck-quote-text { margin: 0 0 12px; font-family: var(--deck-heading-font), Georgia, serif; font-size: clamp(18px, 2vw, 28px); font-style: italic; line-height: 1.4; }',
-        '.deck-quote-attribution { display: block; font-style: normal; font-weight: 600; color: var(--deck-muted); font-size: 15px; }',
-        '.deck-region-callout { border-left: 4px solid var(--deck-accent); }',
-        '.deck-region-callout[data-callout-tone="WARNING"], .deck-region-callout[data-callout-tone="CAUTION"] { border-left-color: #d97706; }',
-        '.deck-callout-badge { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--deck-accent); margin-bottom: 6px; }',
-        '.deck-region-image-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }',
-        '.deck-region-image, .deck-block-raster { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: calc(var(--deck-radius) - 4px); display: block; }',
-        '.deck-image-offline-placeholder { width: 100%; min-height: 140px; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--deck-muted); border-radius: var(--deck-radius); color: var(--deck-muted); font-size: 14px; padding: 16px; text-align: center; }',
-        '.deck-block-title { font-family: var(--deck-heading-font), system-ui, sans-serif; font-weight: 700; font-size: 14px; color: var(--deck-primary); margin-bottom: 10px; }',
-        '.deck-block-meta { font-size: 13px; color: var(--deck-muted); }',
-        '.deck-table-wrap { width: 100%; overflow: auto; }',
-        '.deck-table { width: 100%; border-collapse: collapse; font-size: 13px; }',
-        '.deck-table th { background: var(--deck-primary); color: var(--deck-on-primary); text-align: left; padding: 8px 10px; font-weight: 600; }',
-        '.deck-table td { padding: 7px 10px; border-bottom: 1px solid color-mix(in srgb, var(--deck-muted) 22%, transparent); vertical-align: top; }',
-        '.deck-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--deck-primary) 5%, transparent); }',
-        '.deck-slide-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--deck-muted) 18%, transparent); font-size: 11px; color: var(--deck-muted); }',
+        BuildSlideSceneStyles({ Mode: 'offline' }),
+        '.deck-viewport { width: 100%; height: calc(100% - 54px); display: grid; place-items: center; }',
+        ':fullscreen .deck-viewport { height: 100%; } :fullscreen .deck-hud { display: none; }',
+        `.deck-stage-shell, .deck-miniature { position: relative; overflow: hidden; aspect-ratio: ${aspectCss}; }`,
+        '.deck-slide { position: absolute; inset: 0; display: none; }',
+        '.deck-slide.is-active { display: block; }',
+        '.deck-slide .mj-slide-scene { transform: scale(var(--scale, 1)); }',
+        '.deck-miniature { display:block; width:100%; pointer-events:none; }',
+        '.deck-miniature .mj-slide-scene { position:absolute; inset:0; }',
         /* Presenter HUD, Notes drawer, Overview modal */
         '.deck-hud { position: fixed; left: 0; right: 0; bottom: 0; height: 54px; background: rgba(11, 16, 32, 0.94); color: #e2e8f0; border-top: 1px solid rgba(148, 163, 184, 0.2); display: flex; flex-direction: column; z-index: 40; }',
         '.deck-progress-track { width: 100%; height: 3px; background: rgba(148, 163, 184, 0.25); }',
@@ -4070,18 +3224,18 @@ function buildStandaloneHtmlStyles(tokens: StandaloneHtmlThemeTokens, aspectRati
         '.deck-overview-header { display: flex; align-items: center; justify-content: space-between; }',
         '.deck-overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; overflow: auto; }',
         '.deck-overview-card { text-align: left; background: #1e293b; color: #f8fafc; border: 2px solid transparent; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; }',
-        '.deck-overview-card.is-current { border-color: var(--deck-accent); }',
-        '.deck-overview-num { font-size: 11px; font-weight: 700; color: var(--deck-accent); }',
+        '.deck-overview-card.is-current { border-color: var(--overview-ink); }',
+        '.deck-overview-num { font-size: 11px; font-weight: 700; color: var(--overview-ink); }',
         '.deck-overview-title { font-size: 14px; font-weight: 600; line-height: 1.3; }',
         '.deck-overview-layout { font-size: 11px; color: #94a3b8; }',
         /* Crisp @media print slide-per-page handout layout */
-        '@page { size: landscape; margin: 0; }',
+        `@page { size: ${aspectRatio === '4:3' ? '720pt 540pt' : '960pt 540pt'}; margin: 0; }`,
         '@media print {',
         '  html, body { overflow: visible; height: auto; background: var(--deck-bg); }',
         '  .deck-hud, .deck-notes-drawer, .deck-overview-modal { display: none !important; }',
-        '  .deck-viewport { display: block; width: auto; height: auto; padding: 0; }',
-        '  .deck-stage-shell { width: 100%; height: auto; aspect-ratio: auto; }',
-        '  .deck-slide { position: relative !important; inset: auto; display: flex !important; width: 100%; height: 100vh; border-radius: 0; box-shadow: none; page-break-after: always; break-after: page; -webkit-print-color-adjust: exact; print-color-adjust: exact; }',
+        '  .deck-viewport, .deck-stage-shell { display: block; width: auto !important; height: auto !important; aspect-ratio: auto; overflow: visible; }',
+        '  .deck-slide { position: relative; display: block; break-after: page; }',
+        '  .deck-slide .mj-slide-scene { transform: none; }',
         '  .deck-slide:last-child { page-break-after: auto; break-after: auto; }',
         '}'
     ].join('\n');
@@ -4093,7 +3247,7 @@ function buildStandaloneHtmlPresenterScript(): string {
         '  var metaEl = document.getElementById("mj-deck-meta");',
         '  var meta = { Slides: [], IncludeSpeakerNotes: true };',
         '  try { if (metaEl && metaEl.textContent) { meta = JSON.parse(metaEl.textContent); } } catch (e) {}',
-        '  var slides = Array.prototype.slice.call(document.querySelectorAll(".deck-slide"));',
+        '  var slides = Array.prototype.slice.call(document.querySelectorAll("#mj-deck-viewport .deck-stage-shell > .deck-slide"));',
         '  var total = slides.length;',
         '  var current = 0;',
         '  var counterEl = document.getElementById("mj-slide-counter");',
@@ -4110,6 +3264,26 @@ function buildStandaloneHtmlPresenterScript(): string {
         '  var btnOverviewClose = document.getElementById("mj-overview-close");',
         '  var btnFullscreen = document.getElementById("mj-btn-fullscreen");',
         '  var viewport = document.getElementById("mj-deck-viewport");',
+        '  var shell = viewport.querySelector(".deck-stage-shell");',
+        '  var width = meta.AspectRatio === "4:3" ? 960 : 1280;',
+        '  function resize() {',
+        '    var scale = Math.min(viewport.clientWidth / width, viewport.clientHeight / 720);',
+        '    shell.style.width = (scale * width) + "px"; shell.style.height = (scale * 720) + "px";',
+        '    shell.style.setProperty("--scale", String(scale));',
+        '    if (!overviewModal.hidden) overviewCards.forEach(function (card, index) {',
+        '      var slot = card.querySelector(".deck-miniature");',
+        '      if (!slot.firstChild) {',
+        '        var miniature = slides[index].querySelector(".mj-slide-scene").cloneNode(true);',
+        '        miniature.dataset.mode = "thumbnail";',
+        '        miniature.querySelectorAll("[id]").forEach(function(el){ el.removeAttribute("id"); });',
+        '        slot.appendChild(miniature);',
+        '      }',
+        '      slot.firstChild.style.transform = "scale(" + slot.clientWidth / width + ")";',
+        '    });',
+        '  }',
+        '  window.addEventListener("resize", resize);',
+        '  document.addEventListener("fullscreenchange", resize);',
+        '  resize();',
         '  function showSlide(index) {',
         '    if (total === 0) { return; }',
         '    current = Math.max(0, Math.min(total - 1, index));',
@@ -4136,6 +3310,7 @@ function buildStandaloneHtmlPresenterScript(): string {
         '    if (!overviewModal) { return; }',
         '    var open = typeof forceState === "boolean" ? forceState : overviewModal.hidden;',
         '    overviewModal.hidden = !open;',
+        '    if (open) resize();',
         '  }',
         '  function toggleFullscreen() {',
         '    if (!document.fullscreenElement) {',
@@ -4257,49 +3432,137 @@ function boldLeadInLabel(line: string): string {
     return `${indent}${dashPrefix}**${label.trim()}:** ${value}`;
 }
 
-function tryExtractThreeKpiCards(
-    markdown: string
-): Array<{ Label: string; Value: string; Delta: string; Notes: string }> | null {
-    const lines = markdown
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => /^[-*]\s+/.test(l));
-    if (lines.length < 3 || lines.length > 4) {
-        return null;
+function enableMotion(slide: SlideSpec, improvements: string[]): void {
+    if (!slide.Transition || slide.Transition === 'none') {
+        slide.Transition = slide.Layout === 'Title' || slide.Layout === 'SectionHeader' ? 'fade' : 'slide';
+        improvements.push(`Enabled ${slide.Transition} transition`);
     }
-    const cards: Array<{ Label: string; Value: string; Delta: string; Notes: string }> = [];
-    for (const line of lines) {
-        const clean = line.replace(/^[-*]\s+/, '').replace(/\*\*/g, '');
-        const match = /^([^:]{2,40}):\s*([$€£]?\d[\d.,]*[%xMkKmMbB+]?)(?:\s*\(([^)]+)\))?(.*)$/.exec(clean);
-        if (!match) {
-            return null;
-        }
-        cards.push({
-            Label: match[1].trim(),
-            Value: match[2].trim(),
-            Delta: match[3]?.trim() || 'Tracked KPI',
-            Notes: match[4]?.replace(/^[\s—-]+/, '').trim() || match[1].trim()
-        });
+    if (slide.Regions.length > 1 && !slide.Regions.some(region => region.RevealStep != null)) {
+        slide.Regions = slide.Regions.map((region, index) => ({ ...region, RevealStep: index + 1 }));
+        improvements.push('Enabled progressive reveal');
     }
-    return cards.length === 3 ? cards : null;
 }
 
-function generateRandomUuid(): string {
-    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
-        return globalThis.crypto.randomUUID();
-    }
-    const bytes = new Uint8Array(16);
-    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-        globalThis.crypto.getRandomValues(bytes);
-    } else {
-        for (let i = 0; i < 16; i++) {
-            bytes[i] = Math.floor(Math.random() * 256);
+/** Reserve stable IDs and authored roles before assigning content to remaining compatible slots. */
+function migrateLayoutRegions(slots: SlideRegionSpec[], existing: SlideRegionSpec[]): SlideRegionSpec[] {
+    const usedIds = new Set(existing.map(region => region.RegionID.trim().toLowerCase()));
+    if (usedIds.size !== existing.length) throw new Error('Duplicate RegionID in layout migration.');
+    const remaining = new Set(existing);
+    const assigned = new Map<SlideRegionSpec, SlideRegionSpec>();
+    function match(predicate: (slot: SlideRegionSpec, region: SlideRegionSpec) => boolean): void {
+        for (const slot of slots) {
+            if (assigned.has(slot)) continue;
+            const region = existing.find(item => remaining.has(item) && predicate(slot, item));
+            if (region) {
+                remaining.delete(region);
+                assigned.set(slot, region);
+            }
         }
     }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+    match((slot, region) => UuidsEqual(slot.RegionID, region.RegionID));
+    match((slot, region) => UuidsEqual(slot.RegionID, region.Visual?.Role));
+    match((slot, region) => slot.Kind === region.Kind);
+    match(() => true);
+    const regions = slots.map(slot => {
+        const preserved = assigned.get(slot);
+        if (preserved) return { ...preserved };
+        let id = slot.RegionID;
+        let suffix = 1;
+        while (usedIds.has(id.toLowerCase())) id = slot.RegionID + '-' + ++suffix;
+        usedIds.add(id.toLowerCase());
+        return { ...slot, RegionID: id };
+    });
+    return [...regions, ...Array.from(remaining, region => ({ ...region }))];
+}
+
+/** Read text through the same Markdown grammar as the scene, including real list and quote markers. */
+function coverRuns(source: string): SlideMarkdownRun[] {
+    let node: SlideMarkdownNode | undefined = ParseSlideMarkdown(source)[0];
+    while (node?.Type === 'list' || node?.Type === 'blockquote') {
+        node = node.Type === 'list' ? node.Items[0]?.[0] : node.Children[0];
+    }
+    return node?.Type === 'paragraph' || node?.Type === 'heading' ? node.Runs : [];
+}
+
+function coverKey(text: string): string {
+    return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Preserve the untouched source suffix. Re-open a mark only when the sentence splits a styled run. */
+function coverRemainder(line: string, sentence: string, runs: SlideMarkdownRun[]): string {
+    const full = runs.map(run => run.Text).join('');
+    if (full === sentence) return '';
+    const suffix = full.slice(sentence.length).trimStart();
+    const boundary = /[.!?](?:[*_~`]+)?(?=\s)/.exec(line);
+    if (boundary) {
+        const rest = line.slice(boundary.index + boundary[0].length).trimStart();
+        if (coverRuns(rest).map(run => run.Text).join('') === suffix) return rest;
+    }
+    let skip = full.length - suffix.length;
+    return runs.map(run => {
+        const text = run.Text.slice(skip);
+        skip = Math.max(0, skip - run.Text.length);
+        if (!text) return '';
+        const mark = (run.Bold ? '**' : '') + (run.Italic ? '*' : '') + (run.Strike ? '~~' : '') + (run.Code ? '`' : '');
+        const formatted = mark + text + [...mark].reverse().join('');
+        return run.Href ? '[' + formatted + '](' + run.Href + ')' : formatted;
+    }).join('');
+}
+
+function extractCoverSummary(title: string, body: string): { Subtitle?: string; Body: string } {
+    const [first, ...lines] = body.split('\n');
+    const runs = coverRuns(first);
+    const text = runs.map(run => run.Text).join('');
+    if (!text || ParseSlideMarkdown(body)[0]?.Type === 'table') return { Body: body };
+    const sentence = /^.*?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;
+    const titleText = coverRuns(title).map(run => run.Text).join('') || title;
+    const keys = new Set([coverKey(titleText), coverKey(sentence)]);
+    lines.unshift(coverRemainder(first, sentence, runs));
+    // Exclude only duplicate prose lines. Preserve literal code, list items and table rows.
+    const remainder = lines.join('\n').trim();
+    const boundaries = [0, ...GetSlideMarkdownBreaks(remainder), remainder.length];
+    const cleaned = boundaries.slice(1).map((end, index) => {
+        const paragraph = remainder.slice(boundaries[index], end);
+        const nodes = ParseSlideMarkdown(paragraph);
+        if (nodes.length !== 1 || nodes[0].Type !== 'paragraph') return paragraph;
+        return paragraph.split('\n').filter(line => !keys.has(coverKey(coverRuns(line).map(run => run.Text).join('')))).join('\n');
+    }).join('').trim();
+    return { Subtitle: keys.size === 1 ? undefined : sentence, Body: cleaned };
+}
+
+// Match the entire claim. Unsupported units or trailing qualifiers keep the original list intact.
+const financialAmount = /(?:[+−-]?\p{Sc}?|\p{Sc}[+−-]?)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|bps?|pts?|thousand|million|billion|trillion|mo|months?|years?|[xkmbt]))?/u.source;
+const financialClaim = new RegExp(
+    '^((?:[<>]=?|[≤≥])?\\s*' + financialAmount + '(?:\\s*[-–—]\\s*' + financialAmount + ')?)(?:\\s*\\(([^)]+)\\))?$', 'iu'
+);
+
+/** Reject mixed lists, embedded directives and other structured content instead of flattening them. */
+function extractMetricRegions(slide: SlideSpec): SlideRegionSpec[] | null {
+    if (slide.Layout !== 'TitleAndBody' || slide.Regions.length !== 1) return null;
+    const source = slide.Regions[0];
+    if (source.Kind !== 'rich-text' || source.BlockSpec || source.ImageUrl ||
+        /^\s*(?::::|`{3}|~~~|\||\d+[.)] |#+ )/m.test(source.MarkdownContent)) return null;
+    const cards: SlideRegionSpec[] = [];
+    const lead: string[] = [];
+    for (const line of source.MarkdownContent.split('\n')) {
+        if (!/^\s*[-*+]\s+/.test(line)) {
+            if (!cards.length) lead.push(line);
+            else cards[cards.length - 1].MarkdownContent += '\n' + line;
+            continue;
+        }
+        const fields = /^[-*+]\s+(?:\*\*)?([^:]{1,60}):(?:\*\*)?\s*(.+)$/.exec(line.trim());
+        const claim = fields && financialClaim.exec(fields[2]);
+        if (!fields || !claim || cards.length === 4) return null;
+        const label = fields[1].replace(/\*\*$/, '').trim();
+        const id = cards.length ? `${source.RegionID}-metric-${cards.length + 1}` : source.RegionID;
+        cards.push({
+            ...source, RegionID: id, Label: label, Kind: 'big-number', BigNumberLabel: label,
+            BigNumberValue: claim[1], BigNumberDelta: claim[2],
+            MarkdownContent: lead.join('\n').trim()
+        });
+        lead.length = 0;
+    }
+    return cards.length >= 3 ? cards : null;
 }
 
 let defaultSlideDeckEngine: SlideDeckEngine | null = null;

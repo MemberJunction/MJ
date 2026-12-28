@@ -42,7 +42,6 @@ import {
     ValidateArtifactContentMutationAgainstLocks,
     type ArtifactTypeThumbnailPolicy,
     type SlideDeckSpec,
-    type SlideSpec,
     type SpreadsheetCellSpec,
     type SpreadsheetNamedRangeSpec,
     type WorkbookSpec,
@@ -1911,7 +1910,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (!typeEntity && !driverHint) {
             if (room.Doc.getMap('worksheetsById').size > 0) {
                 driverHint = 'SpreadsheetArtifactViewerPlugin';
-            } else if (room.Doc.getMap('slidesById').size > 0) {
+            } else if (SlideDeckEngine.Instance.HasStructuredDeck(room.Doc)) {
                 driverHint = 'SlideDeckArtifactViewerPlugin';
             }
         }
@@ -2041,8 +2040,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 });
             }
 
-            const currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
+            // Only the compaction lease holder reconciles the legacy presentation mirror.
+            // Read and write synchronously so a newly received slide cannot race the projection.
+            const slidesPresent = SlideDeckEngine.Instance.HasStructuredDeck(room.Doc);
+            const currentContent = slidesPresent
+                ? this.extractRoomSerializedContent(room.Doc)
+                : await this.extractRoomSerializedContentIsolated(room.Doc);
             if (!validWorkflowState(room, room.Doc, currentContent)) return { Saved: false };
+            if (slidesPresent) {
+                const mirror = room.Doc.getText('content');
+                const previous = mirror.toString();
+                if (previous !== currentContent) {
+                    room.Doc.transact(() => this.applyMinimalTextDiff(mirror, previous, currentContent), 'version-meta');
+                    room.DirtyWorkingState = true;
+                }
+            }
             const roomSuggestions = this.readSuggestionsFromDoc(room.Doc);
             const latestSuggestions = latest
                 ? this.readSuggestionsFromVersionConfiguration(latest.Configuration)
@@ -2433,7 +2445,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             baselineXlsxHandled: preparedMutationBaseline?.xlsxHandled
                         });
                         isStructuredSlideOrSheet =
-                            tempDoc.getMap('slidesById').size > 0 ||
+                            SlideDeckEngine.Instance.HasStructuredDeck(tempDoc) ||
                             tempDoc.getMap('worksheetsById').size > 0;
                         if (isStructuredSlideOrSheet) {
                             const mergedSerialized = this.extractRoomSerializedContent(tempDoc);
@@ -2600,7 +2612,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             baselineXlsxHandled: preparedLiveBaselineWb?.xlsxHandled
                         });
                         isStructuredSlideOrSheet =
-                            room.Doc.getMap('slidesById').size > 0 ||
+                            SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
                             room.Doc.getMap('worksheetsById').size > 0;
                         if (isStructuredSlideOrSheet) {
                             const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
@@ -5298,7 +5310,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     this.syncSuggestionsIntoDoc(room.Doc, this.parseSuggestionArray(oobSuggestions));
                 }
                 isStructuredSlideOrSheet =
-                    room.Doc.getMap('slidesById').size > 0 ||
+                    SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
                     room.Doc.getMap('worksheetsById').size > 0;
                 if (isStructuredSlideOrSheet) {
                     const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
@@ -6222,6 +6234,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         sanitizedLegacyMeta = migrated.changed;
                     } else {
                         Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
+                        room.Doc.transact(() => {
+                            sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
+                        }, 'hydrate');
                         appliedWorkingState = true;
                     }
                     // Strip any legacy nested `preOutOfBandStateB64` stored in `Y.Map('meta')` so bloated rows shrink (`B2`).
@@ -6518,7 +6533,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 mergeOpts
                             );
                             isStructuredSlideOrSheet =
-                                room.Doc.getMap('slidesById').size > 0 ||
+                                SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
                                 room.Doc.getMap('worksheetsById').size > 0;
                             if (baseVersionText !== undefined && isStructuredSlideOrSheet) {
                                 const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
@@ -6774,12 +6789,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         try {
             const preDoc = new Y.Doc();
             Y.applyUpdate(preDoc, preBytes);
-            const preText = readWorkflow(preDoc) ?? preDoc.getText('content').toString();
+            const preText = this.extractRoomSerializedContent(preDoc);
             Y.applyUpdate(preDoc, incomingUpdateBytes);
-            const clientIntendedText = readWorkflow(preDoc) ?? preDoc.getText('content').toString();
+            const clientIntendedText = this.extractRoomSerializedContent(preDoc);
             preDoc.destroy();
 
-            const currentRoomText = readWorkflow(room.Doc) ?? room.Doc.getText('content').toString();
+            const currentRoomText = this.extractRoomSerializedContent(room.Doc);
             if (!sameRoomContent(room, clientIntendedText, preText) && sameRoomContent(room, clientIntendedText, currentRoomText)) {
                 const fullStateB64 = BytesToBase64(Y.encodeStateAsUpdate(room.Doc));
                 this.sendControlFrame(conn.Socket, {
@@ -9789,12 +9804,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (!parsed || !Array.isArray(parsed.Slides) || parsed.Slides.length === 0 || !parsed.Theme) {
                 return;
             }
+            SlideDeckEngine.Instance.AssertUniqueSlideIdentities(parsed.Slides);
             const deck = SlideDeckEngine.Instance.ParseDeckSpec(trimmed);
+            SlideDeckEngine.Instance.AssertUniqueSlideIdentities(deck.Slides);
             const deckMeta = doc.getMap<string>('deckMeta');
             // On a merge, a value the incoming version left as it was in the baseline is not written,
             // so a concurrent live edit to that slide or field survives the reconcile.
-            const baselineEntries = options?.preserveConcurrentAdditions && options.baselineContent
-                ? this.parseDeckStructureEntries(options.baselineContent)
+            // In a seeded room, an absent baseline slide represents a concurrent deletion.
+            const baselineEntries = options?.preserveConcurrentAdditions && options.baselineContent &&
+                SlideDeckEngine.Instance.HasStructuredDeck(doc)
+                ? this.parseDeckStructureEntries(options.baselineContent, this.slideMergeContent)
                 : null;
             const setDeckMeta = (key: string, value: string): void => {
                 if (deckMeta.get(key) !== value && !this.isUnchangedByIncoming(baselineEntries?.Meta, key, value)) {
@@ -9804,16 +9823,6 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const slidesById = doc.getMap<string>('slidesById');
             const slideOrder = doc.getArray<string>('slideOrder');
 
-            let baselineSlideIds: Set<string> | null = null;
-            if (options?.baselineContent && options.baselineContent.trim().startsWith('{')) {
-                try {
-                    const baseDeck = SlideDeckEngine.Instance.ParseDeckSpec(options.baselineContent.trim());
-                    baselineSlideIds = new Set(baseDeck.Slides.map((s) => s.SlideID));
-                } catch {
-                    baselineSlideIds = null;
-                }
-            }
-
             const nextDeckId = deck.DeckID || 'deck-1';
             const nextTitle = deck.Title || 'Presentation';
             const nextSubtitle = deck.Subtitle || '';
@@ -9821,6 +9830,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const nextThemeJson = JSON.stringify(deck.Theme);
             const nextMasterJson = JSON.stringify(deck.Master);
 
+            SlideDeckEngine.Instance.InitializeCollaborativeDeck(doc, parsed);
             setDeckMeta('DeckID', nextDeckId);
             setDeckMeta('Title', nextTitle);
             setDeckMeta('Subtitle', nextSubtitle);
@@ -9831,11 +9841,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const nextIds = new Set<string>();
             for (const slide of deck.Slides) {
                 nextIds.add(slide.SlideID);
+                if (baselineEntries && baselineEntries.Items.get(slide.SlideID) === this.slideMergeContent(slide)) {
+                    continue;
+                }
                 const slideJson = JSON.stringify(slide);
-                if (
-                    slidesById.get(slide.SlideID) !== slideJson &&
-                    !(slidesById.has(slide.SlideID) && this.isUnchangedByIncoming(baselineEntries?.Items, slide.SlideID, slideJson))
-                ) {
+                if (slidesById.get(slide.SlideID) !== slideJson) {
                     slidesById.set(slide.SlideID, slideJson);
                 }
             }
@@ -9843,7 +9853,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const preservedConcurrentSlideIds = new Set<string>();
             for (const existingKey of Array.from(slidesById.keys())) {
                 if (!nextIds.has(existingKey)) {
-                    const wasDeletedFromBaseline = baselineSlideIds ? baselineSlideIds.has(existingKey) : false;
+                    const wasDeletedFromBaseline = baselineEntries?.Items.has(existingKey);
                     if (options?.preserveConcurrentAdditions && !wasDeletedFromBaseline) {
                         preservedConcurrentSlideIds.add(existingKey);
                     } else {
@@ -9860,7 +9870,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     baselineEntries?.Order,
                     (id) => slidesById.has(id)
                 )
-            );
+            ).filter(id => slidesById.has(id));
             if (preservedConcurrentSlideIds.size > 0) {
                 for (const id of currentOrder) {
                     if (preservedConcurrentSlideIds.has(id) && !targetOrder.includes(id)) {
@@ -9883,7 +9893,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 slideOrder.insert(0, targetOrder);
             }
         } catch {
-            // Non-SlideDeck JSON content — keep Y.Text('content') only
+            // Unrecognized JSON or ambiguous identities — keep Y.Text('content') only
         }
     }
 
@@ -10190,7 +10200,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         revertToContent: string
     ): void {
         const yText = doc.getText('content');
-        const isStructured = doc.getMap('slidesById').size > 0 || doc.getMap('worksheetsById').size > 0;
+        const isStructured = SlideDeckEngine.Instance.HasStructuredDeck(doc) || doc.getMap('worksheetsById').size > 0;
         if (!isStructured) {
             this.applyMinimalTextDiff(yText, yText.toString(), revertToContent, agentResultContent);
             return;
@@ -10381,11 +10391,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         return merged;
     }
 
+    /** Position comes from slideOrder. A renumbered slide carries no incoming edit of its own. */
+    private slideMergeContent({ SlideNumber: _position, ...content }: SlideDeckSpec['Slides'][number]): string {
+        return JSON.stringify(content);
+    }
+
     /**
      * The values {@link syncSlideDeckStructuresIfPresent} writes for `content`, keyed the same way, or
      * `null` when `content` is not a slide deck.
      */
-    private parseDeckStructureEntries(content: string): StructureEntries | null {
+    private parseDeckStructureEntries(
+        content: string,
+        serializeSlide: (slide: SlideDeckSpec['Slides'][number]) => string = slide => JSON.stringify(slide)
+    ): StructureEntries | null {
         const trimmed = (content ?? '').trim();
         if (!trimmed.startsWith('{')) {
             return null;
@@ -10404,7 +10422,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ['Theme', JSON.stringify(deck.Theme)],
                 ['Master', JSON.stringify(deck.Master)]
             ]);
-            const items = new Map<string, string>(deck.Slides.map((s) => [s.SlideID, JSON.stringify(s)]));
+            const items = new Map<string, string>(deck.Slides.map((s) => [s.SlideID, serializeSlide(s)]));
             return { Meta: meta, Items: items, Order: deck.Slides.map((s) => s.SlideID) };
         } catch (err) {
             LogError(`ArtifactCollaborationServer: could not parse slide deck structures: ${err instanceof Error ? err.message : String(err)}`);
@@ -10593,86 +10611,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
         }
 
-        const slidesById = doc.getMap<string>('slidesById');
-        const slideOrder = doc.getArray<string>('slideOrder');
-        const deckMeta = doc.getMap<string>('deckMeta');
-
-        if (slidesById.size > 0) {
-            try {
-                let baseDeck: Partial<SlideDeckSpec> = {};
-                const rawText = doc.getText('content').toString().trim();
-                if (rawText.startsWith('{')) {
-                    try {
-                        baseDeck = JSON.parse(rawText) as Partial<SlideDeckSpec>;
-                    } catch {
-                        baseDeck = {};
-                    }
-                }
-
-                let theme = baseDeck.Theme;
-                const rawTheme = deckMeta.get('Theme');
-                if (rawTheme) {
-                    theme = JSON.parse(rawTheme) as SlideDeckSpec['Theme'];
-                }
-
-                let master = baseDeck.Master;
-                const rawMaster = deckMeta.get('Master');
-                if (rawMaster) {
-                    master = JSON.parse(rawMaster) as SlideDeckSpec['Master'];
-                }
-
-                const orderedIds = slideOrder.toArray();
-                const placed = new Set<string>();
-                const slides: SlideSpec[] = [];
-
-                for (const id of orderedIds) {
-                    const sJson = slidesById.get(id);
-                    if (sJson && !placed.has(id)) {
-                        slides.push(JSON.parse(sJson) as SlideSpec);
-                        placed.add(id);
-                    }
-                }
-                for (const [id, sJson] of slidesById.entries()) {
-                    if (!placed.has(id) && sJson) {
-                        slides.push(JSON.parse(sJson) as SlideSpec);
-                        placed.add(id);
-                    }
-                }
-
-                if (slides.length > 0) {
-                    const renumbered = slides.map((s, idx) => ({
-                        ...s,
-                        SlideNumber: idx + 1
-                    }));
-                    const reconstructed: SlideDeckSpec = SlideDeckEngine.Instance.ParseDeckSpec(
-                        JSON.stringify({
-                            ...baseDeck,
-                            SchemaVersion: '1.0',
-                            DeckID: deckMeta.get('DeckID') || baseDeck.DeckID || 'deck-1',
-                            Title: deckMeta.get('Title') || baseDeck.Title || 'Presentation',
-                            Subtitle:
-                                deckMeta.get('Subtitle') !== undefined
-                                    ? deckMeta.get('Subtitle')
-                                    : baseDeck.Subtitle,
-                            AspectRatio:
-                                (deckMeta.get('AspectRatio') as '16:9' | '4:3') ||
-                                baseDeck.AspectRatio ||
-                                '16:9',
-                            Theme: theme,
-                            Master: master,
-                            Slides: renumbered
-                        })
-                    );
-                    return SlideDeckEngine.Instance.SerializeDeckSpec(reconstructed);
-                }
-                throw new Error('Corrupt collaboration state: slidesById has entries but zero valid slides.');
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                throw new Error(`Failed to extract collaborative slide deck content (fail-closed): ${msg}`);
-            }
+        try {
+            return SlideDeckEngine.Instance.SerializeCollaborativeDeck(doc) ?? doc.getText('content').toString();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`Failed to extract collaborative slide deck content (fail-closed): ${msg}`);
         }
-
-        return doc.getText('content').toString();
     }
 
     /**

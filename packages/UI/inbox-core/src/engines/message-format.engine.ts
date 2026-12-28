@@ -1,0 +1,535 @@
+/**
+ * Pure L0 Safe Markdown -> Sanitized Channel HTML, HTML/Markdown -> Slack `mrkdwn`,
+ * and plain-text normalization engine.
+ *
+ * Shared by both browser (`@memberjunction/inbox-core/dom`) and server outbound channel
+ * providers (`@memberjunction/inbox-server`) so Markdown-only callers (MobileApp, AI Agents,
+ * API) and WYSIWYG HTML callers (`@memberjunction/html-editor-core`) render crisply across
+ * Teams, Outlook, Gmail, and Slack. Zero runtime dependencies.
+ */
+
+const UNORDERED_LIST_ITEM_RE = /^[ \t]*[-*][ \t]+(.*)$/;
+const ORDERED_LIST_ITEM_RE = /^[ \t]*\d+[.)][ \t]+(.*)$/;
+const BLOCKQUOTE_LINE_RE = /^[ \t]*>[ \t]?(.*)$/;
+const SAFE_HREF_RE = /^(?:https?:\/\/[^\s"'<>]+|mailto:[^\s"'<>]+)$/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const INLINE_CODE_RE = /`([^`\n]+)`/g;
+const BARE_URL_RE = /(^|[\s([{])(https?:\/\/[^\s<>'"]+)/gi;
+const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
+const RICH_FORMATTING_SIGNAL_RE =
+  /[\r\n]|^[ \t]*(?:[-*]|\d+[.)]|>)[ \t]+|\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>'"]+|(^|[^\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?!\w)|(^|[^\w])_[^\s_](?:[^_\n]*?[^\s_])?_(?=$|[^\w])/m;
+
+/** Escape all HTML-significant characters so untrusted text can never inject markup. */
+export function EscapeInboxHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Validate that a URL uses an explicitly safe `http:`, `https:`, or `mailto:` scheme. */
+export function IsSafeInboxHref(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) {
+    return false;
+  }
+  if (!SAFE_HREF_RE.test(trimmed)) {
+    return false;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const afterScheme = trimmed.replace(/^https?:\/\//i, '');
+    return afterScheme.length > 0 && !afterScheme.startsWith('/');
+  }
+  return true;
+}
+
+/**
+ * Normalize outbound plain text into clean, human-readable text with intact `\n` line breaks
+ * for `BodyPlainText` and email `text/plain` fallbacks.
+ */
+export function NormalizePlainTextBody(markdown: string): string {
+  if (!markdown) {
+    return '';
+  }
+  return markdown
+    .replace(/\u0000/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .replace(/(?:\n[ \t]*)+$/, '');
+}
+
+/**
+ * Return `true` when `markdown` contains line breaks, lists, blockquotes, links, or inline
+ * formatting that benefit from rich HTML (`multipart/alternative`) delivery.
+ */
+export function HasInboxRichFormattingOrLineBreaks(markdown: string): boolean {
+  if (!markdown || !markdown.trim()) {
+    return false;
+  }
+  return RICH_FORMATTING_SIGNAL_RE.test(markdown);
+}
+
+/**
+ * Sanitize caller-supplied HTML before dispatching to channel APIs such as Microsoft Teams.
+ * Strips active elements (`script`, `iframe`, `object`, `embed`, `form`, `style`, `meta`),
+ * inline event handlers (`on*`), and non-allowlisted URI schemes (`javascript:`, `vbscript:`, `data:`).
+ */
+export function SanitizeInboxChannelHtml(rawHtml: string): string {
+  if (!rawHtml || !rawHtml.trim()) {
+    return '';
+  }
+  let cleaned = rawHtml
+    .replace(/\u0000/g, '')
+    .replace(
+      /<\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\b[^>]*>[\s\S]*?<\/\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\s*>/gi,
+      '',
+    )
+    .replace(/<\s*(?:script|iframe|object|embed|applet|base|meta|link)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+  cleaned = cleaned.replace(
+    /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (_match, attr: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      const value = (dq ?? sq ?? bare ?? '').trim();
+      if (!IsSafeInboxHref(value)) {
+        return `${attr}="#"`;
+      }
+      return `${attr}="${EscapeInboxHtml(value)}"`;
+    },
+  );
+  return cleaned.trim();
+}
+
+/**
+ * Convert user-authored Inbox Markdown into strictly XSS-safe channel HTML suitable for
+ * Microsoft Teams (`contentType: 'html'`), Outlook, Gmail (`text/html`), and fallback rendering.
+ *
+ * All raw HTML is escaped before applying Markdown rules, and links are restricted to
+ * `http:`, `https:`, and `mailto:` schemes.
+ */
+export function RenderInboxMarkdownToSafeHtml(markdown: string): string {
+  const normalized = NormalizePlainTextBody(markdown);
+  if (!normalized.trim()) {
+    return '';
+  }
+  const lines = normalized.split('\n');
+  return renderBlocks(lines);
+}
+
+function renderBlocks(lines: ReadonlyArray<string>): string {
+  const htmlParts: string[] = [];
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index] ?? '';
+    if (!line.trim()) {
+      index++;
+      continue;
+    }
+
+    if (UNORDERED_LIST_ITEM_RE.test(line)) {
+      const consumed = consumeListBlock(lines, index, UNORDERED_LIST_ITEM_RE, 'ul');
+      htmlParts.push(consumed.Html);
+      index = consumed.NextIndex;
+      continue;
+    }
+
+    if (ORDERED_LIST_ITEM_RE.test(line)) {
+      const consumed = consumeListBlock(lines, index, ORDERED_LIST_ITEM_RE, 'ol');
+      htmlParts.push(consumed.Html);
+      index = consumed.NextIndex;
+      continue;
+    }
+
+    if (BLOCKQUOTE_LINE_RE.test(line)) {
+      const consumed = consumeBlockquoteBlock(lines, index);
+      htmlParts.push(consumed.Html);
+      index = consumed.NextIndex;
+      continue;
+    }
+
+    const consumed = consumeParagraphBlock(lines, index);
+    htmlParts.push(consumed.Html);
+    index = consumed.NextIndex;
+  }
+
+  return htmlParts.join('');
+}
+
+function consumeListBlock(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+  matcher: RegExp,
+  tag: 'ul' | 'ol',
+): { Html: string; NextIndex: number } {
+  const items: string[] = [];
+  let index = startIndex;
+
+  while (index < lines.length) {
+    const match = matcher.exec(lines[index] ?? '');
+    if (!match) {
+      break;
+    }
+    const content = (match[1] ?? '').trim();
+    items.push(`<li>${renderInline(content, true)}</li>`);
+    index++;
+  }
+
+  return {
+    Html: `<${tag}>${items.join('')}</${tag}>`,
+    NextIndex: index,
+  };
+}
+
+function consumeBlockquoteBlock(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+): { Html: string; NextIndex: number } {
+  const quotedLines: string[] = [];
+  let index = startIndex;
+
+  while (index < lines.length) {
+    const match = BLOCKQUOTE_LINE_RE.exec(lines[index] ?? '');
+    if (!match) {
+      break;
+    }
+    quotedLines.push(match[1] ?? '');
+    index++;
+  }
+
+  const innerHtml = renderBlocks(quotedLines);
+  return {
+    Html: `<blockquote>${innerHtml}</blockquote>`,
+    NextIndex: index,
+  };
+}
+
+function consumeParagraphBlock(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+): { Html: string; NextIndex: number } {
+  const paragraphLines: string[] = [];
+  let index = startIndex;
+
+  while (index < lines.length) {
+    const line = lines[index] ?? '';
+    if (
+      !line.trim() ||
+      UNORDERED_LIST_ITEM_RE.test(line) ||
+      ORDERED_LIST_ITEM_RE.test(line) ||
+      BLOCKQUOTE_LINE_RE.test(line)
+    ) {
+      break;
+    }
+    paragraphLines.push(renderInline(line, true));
+    index++;
+  }
+
+  return {
+    Html: `<p>${paragraphLines.join('<br>')}</p>`,
+    NextIndex: index,
+  };
+}
+
+function renderInline(rawLine: string, allowLinks: boolean): string {
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000T${idx}\u0000`;
+  };
+
+  let working = rawLine.replace(INLINE_CODE_RE, (_m, code: string) =>
+    stash(`<code>${EscapeInboxHtml(code)}</code>`),
+  );
+
+  if (allowLinks) {
+    working = extractMarkdownLinks(working, stash);
+    working = extractBareUrls(working, stash);
+  }
+
+  const escaped = EscapeInboxHtml(working);
+  const formatted = applyInlineEmphasis(escaped);
+  return formatted.replace(/\u0000T(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
+}
+
+function replaceMarkdownLinks(
+  input: string,
+  replacer: (label: string, rawUrl: string) => string,
+): string {
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    const openBracket = input.indexOf('[', i);
+    if (openBracket === -1) {
+      out += input.slice(i);
+      break;
+    }
+    const closeBracket = input.indexOf(']', openBracket + 1);
+    if (closeBracket === -1 || input[closeBracket + 1] !== '(') {
+      out += input.slice(i, openBracket + 1);
+      i = openBracket + 1;
+      continue;
+    }
+
+    const urlEnd = findBalancedLinkCloseParen(input, closeBracket + 2);
+    if (urlEnd === -1) {
+      out += input.slice(i, openBracket + 1);
+      i = openBracket + 1;
+      continue;
+    }
+
+    const label = input.slice(openBracket + 1, closeBracket);
+    const rawUrl = input.slice(closeBracket + 2, urlEnd);
+    if (!label || !rawUrl.trim()) {
+      out += input.slice(i, openBracket + 1);
+      i = openBracket + 1;
+      continue;
+    }
+
+    out += input.slice(i, openBracket);
+    out += replacer(label, rawUrl);
+    i = urlEnd + 1;
+  }
+
+  return out;
+}
+
+function findBalancedLinkCloseParen(text: string, startIndex: number): number {
+  let depth = 1;
+  for (let i = startIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') {
+      return -1;
+    }
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function extractMarkdownLinks(input: string, stash: (html: string) => string): string {
+  return replaceMarkdownLinks(input, (label, rawUrl) => {
+    const trimmedUrl = rawUrl.trim();
+    const renderedLabel = renderInline(label, false);
+    if (!IsSafeInboxHref(trimmedUrl)) {
+      return stash(renderedLabel);
+    }
+    const safeHref = EscapeInboxHtml(trimmedUrl);
+    return stash(
+      `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`,
+    );
+  });
+}
+
+function extractBareUrls(input: string, stash: (html: string) => string): string {
+  return input.replace(BARE_URL_RE, (_match, prefix: string, candidate: string) => {
+    const { Url, Trailing } = splitTrailingUrlPunctuation(candidate);
+    if (!IsSafeInboxHref(Url)) {
+      return `${prefix}${candidate}`;
+    }
+    const escapedUrl = EscapeInboxHtml(Url);
+    return `${prefix}${stash(`<a href="${escapedUrl}" target="_blank" rel="noopener noreferrer">${escapedUrl}</a>`)}${Trailing}`;
+  });
+}
+
+function splitTrailingUrlPunctuation(candidate: string): { Url: string; Trailing: string } {
+  let url = candidate;
+  let trailing = '';
+
+  const punctMatch = TRAILING_PUNCT_RE.exec(url);
+  if (punctMatch) {
+    trailing = punctMatch[0] + trailing;
+    url = url.slice(0, url.length - punctMatch[0].length);
+  }
+
+  while (url.endsWith(')') || url.endsWith(']') || url.endsWith('}')) {
+    const closeCh = url[url.length - 1]!;
+    const openCh = closeCh === ')' ? '(' : closeCh === ']' ? '[' : '{';
+    const openCount = countChar(url, openCh);
+    const closeCount = countChar(url, closeCh);
+    if (closeCount <= openCount) {
+      break;
+    }
+    trailing = closeCh + trailing;
+    url = url.slice(0, -1);
+  }
+
+  return { Url: url, Trailing: trailing };
+}
+
+function countChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === ch) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function applyInlineEmphasis(escaped: string): string {
+  let out = escaped;
+  out = out.replace(/\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  out = out.replace(/\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/~~([^\s~](?:[^~]*?[^\s~])?)~~/g, '<s>$1</s>');
+  out = out.replace(
+    /(^|[^\w*])\*([^\s*](?:[^*]*?[^\s*])?)\*(?!\w)/g,
+    '$1<em>$2</em>',
+  );
+  out = out.replace(
+    /(^|[^\w])_([^\s_](?:[^_]*?[^\s_])?)_(?=$|[^\w])/g,
+    '$1<em>$2</em>',
+  );
+  return out;
+}
+
+/**
+ * Convert user-authored Inbox Markdown into Slack `mrkdwn`:
+ * - `**bold**` -> `*bold*`
+ * - `*italic*` -> `_italic_`
+ * - `~~strike~~` -> `~strike~`
+ * - `[label](url)` -> `<url|label>` (safe URLs only)
+ * - `- item` / `* item` -> `• item` with preserved `\n` newlines
+ */
+export function RenderInboxMarkdownToSlackMrkdwn(markdown: string): string {
+  const normalized = NormalizePlainTextBody(markdown);
+  if (!normalized) {
+    return '';
+  }
+
+  return normalized
+    .split('\n')
+    .map((line) => convertLineToSlackMrkdwn(line))
+    .join('\n');
+}
+
+function convertLineToSlackMrkdwn(rawLine: string): string {
+  let line = rawLine;
+  let bulletPrefix = '';
+
+  const bulletMatch = /^([ \t]*)[-*][ \t]+(.*)$/.exec(line);
+  if (bulletMatch) {
+    bulletPrefix = `${bulletMatch[1] ?? ''}• `;
+    line = bulletMatch[2] ?? '';
+  }
+
+  const tokens: string[] = [];
+  const stash = (value: string): string => {
+    const idx = tokens.length;
+    tokens.push(value);
+    return `\u0000S${idx}\u0000`;
+  };
+
+  let working = line.replace(INLINE_CODE_RE, (full) => stash(full));
+  working = replaceMarkdownLinks(working, (label, rawUrl) => {
+    const trimmedUrl = rawUrl.trim();
+    if (!IsSafeInboxHref(trimmedUrl)) {
+      return stash(label);
+    }
+    return stash(`<${trimmedUrl}|${label}>`);
+  });
+  working = working.replace(/\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*/g, (_m, boldText: string) =>
+    stash(`*${boldText}*`),
+  );
+  working = working.replace(
+    /(^|[^\w*])\*([^\s*](?:[^*]*?[^\s*])?)\*(?!\w)/g,
+    '$1_$2_',
+  );
+  working = working.replace(/~~([^\s~](?:[^~]*?[^\s~])?)~~/g, '~$1~');
+
+  const restored = working.replace(/\u0000S(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
+  return `${bulletPrefix}${restored}`;
+}
+
+/**
+ * Convert sanitized WYSIWYG HTML (e.g. produced by `@memberjunction/html-editor-core`) into
+ * clean Slack `mrkdwn` with intact bullet lists, bold, italic, strike, code, and safe links.
+ */
+export function RenderInboxHtmlToSlackMrkdwn(rawHtml: string): string {
+  const safe = SanitizeInboxChannelHtml(rawHtml);
+  if (!safe) {
+    return '';
+  }
+
+  // Stash Slack `<url|label>` tokens before stripping remaining HTML tags so
+  // `stripHtmlTags` never mistakes Slack's angle-bracket link syntax for an HTML tag.
+  const tokens: string[] = [];
+  const stash = (value: string): string => {
+    const idx = tokens.length;
+    tokens.push(value);
+    return `\u0000H${idx}\u0000`;
+  };
+
+  let out = safe;
+  // Convert ordered lists to numbered lines first.
+  out = out.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_m, inner: string) => {
+    let idx = 0;
+    const converted = inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_li, item: string) => {
+      idx += 1;
+      return `${idx}. ${item.trim()}\n`;
+    });
+    return `\n${converted}`;
+  });
+  // Convert unordered list items to Slack bullet lines without introducing double blank lines
+  // immediately after a preceding closing block tag (e.g. `<div>Header:</div><ul>...`).
+  out = out.replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_m, inner: string) => {
+    const converted = inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_li, item: string) => `• ${item.trim()}\n`);
+    return `\n${converted}`;
+  });
+  out = out.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, item: string) => `• ${item.trim()}\n`);
+
+  // Inline formatting tags.
+  out = out.replace(
+    /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi,
+    (_m, dq: string | undefined, sq: string | undefined, text: string) => {
+      const href = decodeBasicEntities((dq ?? sq ?? '').trim());
+      const label = decodeBasicEntities(stripHtmlTags(text).trim());
+      if (IsSafeInboxHref(href)) {
+        return stash(label && label !== href ? `<${href}|${label}>` : `<${href}>`);
+      }
+      return label;
+    },
+  );
+  out = out.replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '*$1*');
+  out = out.replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '_$1_');
+  out = out.replace(/<(?:s|del|strike)\b[^>]*>([\s\S]*?)<\/(?:s|del|strike)>/gi, '~$1~');
+  out = out.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
+  out = out.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) => {
+    const stripped = stripHtmlTags(inner.replace(/<br\s*\/?>/gi, '\n')).trim();
+    return `\n${stripped.split('\n').map((l) => `> ${l}`).join('\n')}\n`;
+  });
+
+  // Block separators and line breaks: collapse `</div>\n` adjacent to a list newline cleanly.
+  out = out.replace(/<br\s*\/?>/gi, '\n');
+  out = out.replace(/<\/(?:div|p|h[1-6])>\s*\n/gi, '\n');
+  out = out.replace(/<\/(?:div|p|h[1-6])>/gi, '\n');
+  out = stripHtmlTags(out);
+  out = decodeBasicEntities(out);
+  out = out.replace(/\u0000H(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
+
+  return NormalizePlainTextBody(out.replace(/\n{3,}/g, '\n\n'));
+}
+
+function stripHtmlTags(input: string): string {
+  return input.replace(/<[^>]+>/g, '');
+}
+
+function decodeBasicEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}

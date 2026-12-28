@@ -8,6 +8,8 @@
  */
 
 import * as Y from 'yjs';
+import { SlideIdentityErrors } from '../slides/slide-json-input.js';
+import { NormalizeUuid } from '../common/uuid.js';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
@@ -153,6 +155,7 @@ export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     doc.getText('content').length > 0 ||
     doc.getMap('workflowDraft').size > 0 ||
+    HasStructuredSlideDeck(doc) ||
     doc.getArray<string>('slideOrder').length > 0 ||
     doc.getMap<string>('worksheetsById').size > 0
   );
@@ -375,6 +378,39 @@ export function ApplyMinimalTextDiffToYText(yText: Y.Text, nextContent: string):
   return true;
 }
 
+/** The marker survives concurrent deletes. DeckID identifies rooms seeded before the marker existed. */
+export function HasStructuredSlideDeck(doc: Y.Doc): boolean {
+  const meta = doc.getMap<string>('deckMeta');
+  return meta.get('StructuredInitialized') === 'true' || meta.has('DeckID') || doc.getMap('slidesById').size > 0;
+}
+
+function validDeckTimestamp(value?: string): string | undefined {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+// An undated deck must have a stable compaction hash even when its legacy mirror is malformed.
+const UNDATED_DECK_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
+function readDeckTimestamp(doc: Y.Doc): string {
+  const current = validDeckTimestamp(doc.getMap<string>('deckMeta').get('UpdatedAt'));
+  if (current) return current;
+  const legacy = safeJsonParse<Partial<SlideDeckSpec>>(doc.getText('content').toString());
+  return validDeckTimestamp(legacy?.UpdatedAt) ?? UNDATED_DECK_TIMESTAMP;
+}
+
+/** Seed or migrate room metadata once, inside the caller's initialization transaction. */
+export function InitializeSlideDeckMetadata(doc: Y.Doc, source?: Partial<SlideDeckSpec>): boolean {
+  if (!source && !HasStructuredSlideDeck(doc)) return false;
+  const meta = doc.getMap<string>('deckMeta');
+  const timestamp = source ? validDeckTimestamp(source.UpdatedAt) ?? UNDATED_DECK_TIMESTAMP : readDeckTimestamp(doc);
+  const setMarker = meta.get('StructuredInitialized') !== 'true';
+  const setTime = meta.get('UpdatedAt') !== timestamp;
+  if (setMarker) meta.set('StructuredInitialized', 'true');
+  if (setTime) meta.set('UpdatedAt', timestamp);
+  return setMarker || setTime;
+}
+
 /**
  * Populates `deckMeta`, `slidesById`, and `slideOrder` CRDT structures inside `doc` when
  * `rawContent` is a valid serialized `SlideDeckSpec` JSON document.
@@ -388,10 +424,19 @@ export function PopulateSlideDeckCrdt(doc: Y.Doc, rawContent: string): void {
   if (!parsed || !Array.isArray(parsed.Slides) || parsed.Slides.length === 0) {
     return;
   }
+  const errors = SlideIdentityErrors(parsed.Slides);
+  if (errors.length) throw new Error(errors.join('. '));
+  const slides = parsed.Slides.map((slide, index) => ({
+    ...slide, SlideID: slide.SlideID?.trim() || `slide-${index + 1}`,
+    Regions: slide.Regions?.map((region, i) => ({
+      ...region, RegionID: region.RegionID?.trim() || `region-${i + 1}`
+    }))
+  }));
   const deckMeta = doc.getMap<string>('deckMeta');
   const slidesById = doc.getMap<string>('slidesById');
   const slideOrder = doc.getArray<string>('slideOrder');
 
+  InitializeSlideDeckMetadata(doc, parsed);
   deckMeta.set('DeckID', parsed.DeckID || 'deck-1');
   deckMeta.set('Title', parsed.Title || 'Presentation');
   deckMeta.set('Subtitle', parsed.Subtitle || '');
@@ -405,9 +450,10 @@ export function PopulateSlideDeckCrdt(doc: Y.Doc, rawContent: string): void {
 
   const nextIds: string[] = [];
   const nextIdSet = new Set<string>();
-  for (const slide of parsed.Slides) {
+  for (const slide of slides) {
     if (slide && typeof slide.SlideID === 'string' && slide.SlideID.trim()) {
-      slidesById.set(slide.SlideID, JSON.stringify(slide));
+      const serialized = JSON.stringify(slide);
+      if (slidesById.get(slide.SlideID) !== serialized) slidesById.set(slide.SlideID, serialized);
       nextIds.push(slide.SlideID);
       nextIdSet.add(slide.SlideID);
     }
@@ -431,14 +477,21 @@ export function PopulateSlideDeckCrdt(doc: Y.Doc, rawContent: string): void {
   }
 }
 
+const EMPTY_DECK_SLIDE_ID = 'blank-after-delete';
+
+function emptyDeckSlide(): SlideSpec {
+  return {
+    SlideID: EMPTY_DECK_SLIDE_ID, SlideNumber: 1, Layout: 'Blank', Title: '', SpeakerNotes: '',
+    Regions: GetDefaultSlideDeckEngine().BuildRegionsForLayout('Blank'),
+  };
+}
+
 /** Reconstructs canonical `SlideDeckSpec` JSON from `doc`'s `slideOrder`/`slidesById`/`deckMeta` CRDTs. */
 export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
   const slideOrder = doc.getArray<string>('slideOrder');
   const slidesById = doc.getMap<string>('slidesById');
   const deckMeta = doc.getMap<string>('deckMeta');
-  if (slideOrder.length === 0 || slidesById.size === 0) {
-    return null;
-  }
+  if (!HasStructuredSlideDeck(doc)) return null;
 
   const orderedIds = slideOrder.toArray();
   const placedIds = new Set<string>();
@@ -471,57 +524,66 @@ export function ReconstructSlideDeckJsonFromCrdt(doc: Y.Doc): string | null {
     }
   });
 
-  if (slides.length === 0) {
-    return null;
-  }
-
-  let baseDeck: Partial<SlideDeckSpec> = {};
-  const currentText = doc.getText('content').toString().trim();
-  if (currentText.startsWith('{')) {
-    baseDeck = safeJsonParse<Partial<SlideDeckSpec>>(currentText) ?? {};
-  }
-
-  let theme = baseDeck.Theme;
-  const rawTheme = deckMeta.get('Theme');
-  if (rawTheme) {
-    theme = safeJsonParse<SlideDeckSpec['Theme']>(rawTheme) ?? theme;
-  }
-
-  let master = baseDeck.Master;
-  const rawMaster = deckMeta.get('Master');
-  if (rawMaster) {
-    master = safeJsonParse<SlideDeckSpec['Master']>(rawMaster) ?? master;
-  }
-
+  const errors = SlideIdentityErrors(slides);
+  if (errors.length || slides.length !== slidesById.size) throw new Error(errors[0] ?? 'Invalid collaborative slide');
+  // Project an empty room without writing during a read. All peers edit the same stable blank ID.
+  if (!slides.length) slides.push(emptyDeckSlide());
+  // Only a validated timestamp may come from a legacy mirror. Its slides and title can be stale.
+  const theme = deckMeta.get('Theme');
+  const master = deckMeta.get('Master');
   const merged: Partial<SlideDeckSpec> = {
-    ...baseDeck,
     SchemaVersion: '1.0',
-    DeckID: deckMeta.get('DeckID') || baseDeck.DeckID || 'deck-1',
-    Title: deckMeta.get('Title') || baseDeck.Title || 'Presentation',
-    Subtitle: deckMeta.has('Subtitle') ? (deckMeta.get('Subtitle') || undefined) : baseDeck.Subtitle,
-    AspectRatio: (deckMeta.get('AspectRatio') as '16:9' | '4:3') || baseDeck.AspectRatio || '16:9',
-    Theme: theme,
-    Master: master,
+    DeckID: deckMeta.get('DeckID') || 'deck-1',
+    Title: deckMeta.get('Title') || 'Presentation',
+    Subtitle: deckMeta.get('Subtitle') || undefined,
+    AspectRatio: deckMeta.get('AspectRatio') === '4:3' ? '4:3' : '16:9',
+    Theme: theme ? JSON.parse(theme) as SlideDeckSpec['Theme'] : undefined,
+    Master: master ? JSON.parse(master) as SlideDeckSpec['Master'] : undefined,
     Slides: slides,
-    UpdatedAt: baseDeck.UpdatedAt || new Date().toISOString(),
+    UpdatedAt: readDeckTimestamp(doc),
   };
 
-  return JSON.stringify(merged, null, 2);
+  const json = JSON.stringify(merged, null, 2);
+  if (slidesById.size) return json;
+  // Sparse legacy metadata needs the same theme and master defaults as server compaction.
+  return JSON.stringify(GetDefaultSlideDeckEngine().ParseDeckSpec(json), null, 2);
 }
 
-/** Synchronizes `Y.Text('content')` from the reconstructed slide-deck CRDT JSON. */
-export function SyncContentTextFromSlideCrdt(doc: Y.Doc): void {
+// The mirror is a projection, outside both the shared update stream and local undo history.
+// A shared Y.Text replacement is not atomic across peers, even within a Yjs transaction.
+const slideMirrors = new WeakMap<Y.Doc, Y.Text>();
+
+/** Return a stable local text projection for consumers that still observe a Y.Text. */
+export function SyncContentTextFromSlideCrdt(doc: Y.Doc): Y.Text {
   const reconstructed = ReconstructSlideDeckJsonFromCrdt(doc);
-  if (!reconstructed) {
+  if (!reconstructed) return doc.getText('content');
+  let mirror = slideMirrors.get(doc);
+  if (!mirror) {
+    const local = new Y.Doc();
+    mirror = local.getText('content');
+    slideMirrors.set(doc, mirror);
+    doc.once('destroy', () => local.destroy());
+  }
+  ApplyMinimalTextDiffToYText(mirror, reconstructed);
+  return mirror;
+}
+
+function retainsProjectedBlank(doc: Y.Doc, proposal?: SlideDeckSpec): boolean {
+  return !doc.getMap('slidesById').size && HasStructuredSlideDeck(doc) &&
+    !!proposal?.Slides.some(s => s.SlideID === EMPTY_DECK_SLIDE_ID);
+}
+
+function prepareDeckForScopedWrite(doc: Y.Doc, fallback?: SlideDeckSpec, retainBlank = false): void {
+  if (!HasStructuredSlideDeck(doc)) {
+    if (fallback) PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fallback));
     return;
   }
-  const contentText = doc.getText('content');
-  const current = contentText.toString();
-  if (current !== reconstructed) {
-    if (current.length > 0) {
-      contentText.delete(0, current.length);
-    }
-    contentText.insert(0, reconstructed);
+  InitializeSlideDeckMetadata(doc);
+  // Only materialize the projected blank. Other slides in a stale fallback may have been deleted.
+  if (retainBlank) {
+    doc.getMap<string>('slidesById').set(EMPTY_DECK_SLIDE_ID, JSON.stringify(emptyDeckSlide()));
+    const order = doc.getArray<string>('slideOrder');
+    if (!order.toArray().includes(EMPTY_DECK_SLIDE_ID)) order.push([EMPTY_DECK_SLIDE_ID]);
   }
 }
 
@@ -532,10 +594,16 @@ export function UpdateSlideInYDoc(
   fullDeckFallback?: SlideDeckSpec,
   syncContentText = false,
 ): void {
+  const existing = doc.getMap<string>('slidesById');
+  const ids = HasStructuredSlideDeck(doc) ? [...existing.keys()] : fullDeckFallback?.Slides.map(item => item.SlideID) ?? [];
+  const retainBlank = slide.SlideID !== EMPTY_DECK_SLIDE_ID && retainsProjectedBlank(doc, fullDeckFallback);
+  if (retainBlank) ids.push(EMPTY_DECK_SLIDE_ID);
+  const errors = SlideIdentityErrors([slide]);
+  if (errors.length || !slide.SlideID?.trim() || ids.some(id => id !== slide.SlideID && NormalizeUuid(id) === NormalizeUuid(slide.SlideID))) {
+    throw new Error(errors[0] ?? 'Invalid or duplicate SlideID');
+  }
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback, retainBlank);
     const slidesById = doc.getMap<string>('slidesById');
     const slideOrder = doc.getArray<string>('slideOrder');
     slidesById.set(slide.SlideID, JSON.stringify(slide));
@@ -556,18 +624,16 @@ export function ReorderSlidesInYDoc(
   fullDeckFallback?: SlideDeckSpec,
   syncContentText = false,
 ): void {
+  const slideOrder = doc.getArray<string>('slideOrder');
+  const existing = HasStructuredSlideDeck(doc) ? slideOrder.toArray() : fullDeckFallback?.Slides.map(s => s.SlideID) ?? [];
+  const requested = new Set(orderedSlideIds);
+  const nextOrder = [...orderedSlideIds, ...new Set(existing.filter(id => !requested.has(id)))];
+  const errors = SlideIdentityErrors(nextOrder.map(SlideID => ({ SlideID })));
+  if (errors.length || nextOrder.some(id => !NormalizeUuid(id))) {
+    throw new Error(errors[0] ?? 'Invalid SlideID');
+  }
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
-    const slideOrder = doc.getArray<string>('slideOrder');
-    const existing = slideOrder.toArray();
-    const nextOrder = [...orderedSlideIds];
-    for (const id of existing) {
-      if (!nextOrder.includes(id)) {
-        nextOrder.push(id);
-      }
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback, requested.has(EMPTY_DECK_SLIDE_ID) && retainsProjectedBlank(doc, fullDeckFallback));
     slideOrder.delete(0, slideOrder.length);
     slideOrder.insert(0, nextOrder);
     if (syncContentText) {
@@ -584,15 +650,15 @@ export function DeleteSlideFromYDoc(
   syncContentText = false,
 ): void {
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(fullDeckFallback));
-    }
+    prepareDeckForScopedWrite(doc, fullDeckFallback);
     const slidesById = doc.getMap<string>('slidesById');
     const slideOrder = doc.getArray<string>('slideOrder');
     slidesById.delete(slideId);
-    const nextOrder = slideOrder.toArray().filter((id) => id !== slideId);
-    slideOrder.delete(0, slideOrder.length);
-    slideOrder.insert(0, nextOrder);
+    // Tombstone only this ID so concurrent deletes cannot reinsert one another's order entries.
+    const order = slideOrder.toArray();
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (order[i] === slideId) slideOrder.delete(i, 1);
+    }
     if (syncContentText) {
       SyncContentTextFromSlideCrdt(doc);
     }
@@ -606,9 +672,7 @@ export function UpdateDeckMetaInYDoc(
   syncContentText = false,
 ): void {
   doc.transact(() => {
-    if (doc.getArray<string>('slideOrder').length === 0) {
-      PopulateSlideDeckCrdt(doc, GetDefaultSlideDeckEngine().SerializeDeckSpec(deck));
-    }
+    prepareDeckForScopedWrite(doc, deck);
     const deckMeta = doc.getMap<string>('deckMeta');
     deckMeta.set('DeckID', deck.DeckID);
     deckMeta.set('Title', deck.Title);
@@ -967,13 +1031,8 @@ export function ReadEffectiveContentFromYDoc(
   seedFallback = '',
   spreadsheetEngine: SpreadsheetEngine = GetDefaultSpreadsheetEngine(),
 ): string {
-  const slideOrder = doc.getArray<string>('slideOrder');
-  if (slideOrder.length > 0) {
-    const reconstructed = ReconstructSlideDeckJsonFromCrdt(doc);
-    if (reconstructed) {
-      return reconstructed;
-    }
-  }
+  const deck = ReconstructSlideDeckJsonFromCrdt(doc);
+  if (deck) return deck;
   const worksheetsById = doc.getMap<string>('worksheetsById');
   if (worksheetsById.size > 0) {
     const reconstructed = ReconstructWorkbookJsonFromCrdt(doc, spreadsheetEngine);
@@ -1002,8 +1061,8 @@ export function HydrateYDocFromRoomResetPayload(doc: Y.Doc, payload: string): bo
   }
   if (!appliedBinary && payload.length > 0) {
     doc.transact(() => {
-      doc.getText('content').insert(0, payload);
       PopulateSlideDeckCrdt(doc, payload);
+      doc.getText('content').insert(0, payload);
       PopulateSpreadsheetCrdt(doc, payload);
     }, 'remote');
   }

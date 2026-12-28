@@ -1,3 +1,4 @@
+import type { PrintReadinessOutcome } from '@memberjunction/artifacts-core/dom';
 /**
  * Thin `@Injectable()` Angular adapter for MJ Slides export (`.pptx`, standalone offline `.html`,
  * and printable `.pdf`). Pure offline asset fetching/sniffing, PPTX raster media augmentation,
@@ -11,13 +12,22 @@ import { Injectable, Optional } from '@angular/core';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
   AugmentPptxWithRasterMedia,
-  BuildPrintableSlideDeckHtml,
+  AssemblePrintableSlideDeckHtml,
   BuildPrintableSlideDeckParts,
   CopyEmbedAssetMap,
   EncodePngBytesToDataUri,
   InspectPptxArchiveBinaryEntries as CoreInspectPptxArchiveBinaryEntries,
   InspectPptxArchiveEntries as CoreInspectPptxArchiveEntries,
-  ResolveDeckWithInlinePngLogo,
+  DefaultProjectFrozenSnapshotForViewer,
+  ExpandSlidesForOverflowSafeOutput,
+  GetSlideRegionBlocks,
+  HasSlideChartConfiguration,
+  IndexSlideBlockOccurrences,
+  PrepareSlideDeckForExport,
+  ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings,
+  SlideBlockOccurrenceKey,
+  SlideBlockResult,
+  type SlideDeckAssetOptions,
   ResolveOfflineAssetsAsDataUris as CoreResolveOfflineAssetsAsDataUris,
   type PptxExportPackage as CorePptxExportPackage,
   type ResolveOfflineAssetsOptions as CoreResolveOfflineAssetsOptions,
@@ -31,96 +41,56 @@ import {
   type DocumentBlockSpec,
   type SlideDeckSpec,
   type SlideSpec,
+  type SlideDeckPptxExportOptions,
   type StandaloneHtmlDeckOptions,
 } from '@memberjunction/core-entities';
-import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
+import { RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
 import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
 import { DocumentCollaborationService } from './document-collaboration.service';
 
-export type PptxExportPackage = CorePptxExportPackage;
+export type PptxExportPackage = CorePptxExportPackage & { Warnings: string[] };
 export type ResolveOfflineAssetsOptions = CoreResolveOfflineAssetsOptions;
 export type StandaloneHtmlExportPackage = CoreStandaloneHtmlExportPackage;
 
-/** Optional configuration passed to {@link SlideDeckExportService.ExportToPptxPackage}. */
-export interface PptxExportOptions {
-  /** Pre-rendered PNG bytes keyed by `DocumentBlockSpec.BlockID` for Charts/Whiteboards (`§ 3.4`). */
-  RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
-  /** When `true`, includes slides marked `Hidden: true` with OpenXML `show="0"`; defaults to `false` (skips hidden slides). */
-  IncludeHiddenSlides?: boolean;
-  /** Optional set of already-authenticated block/region IDs passed through to `SlideDeckEngine.ExportDeckToPptxBytes`. */
+interface ExportAuthorization {
+  /** Guest grants and denials use SlideBlockOccurrenceKey, including inline directives. */
   VerifiedBlockIds?: ReadonlySet<string>;
-  /** Optional set of exact host-bound canonical snapshot keys authenticated on the server. */
+  DeniedBlockIds?: ReadonlySet<string>;
+  /** An explicit set (including the empty set) is authoritative for a host. */
   VerifiedSnapshotKeys?: ReadonlySet<string>;
-  /** Host artifact ID bound to this deck export (required for verifying frozen execution results). */
   HostArtifactID?: string | null;
-  /** Optional collaboration service instance for host-bound frozen snapshot verification checks. */
   CollaborationService?: DocumentCollaborationService | null;
-  /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
   ContextUser?: UserInfo | null;
-  /** Optional metadata provider used for viewer-scoped FLS projection. */
   Provider?: IMetadataProvider | null;
-  /** Per-asset fetch timeout in milliseconds for async PPTX brand logo inlining. */
-  AssetFetchTimeoutMs?: number;
-  /** Maximum byte size per fetched PNG brand logo for async PPTX export. */
-  MaxAssetBytes?: number;
-  /** Optional `fetch` implementation override for deterministic unit testing. */
-  AssetFetchImpl?: typeof fetch;
 }
 
-/** Optional configuration passed to printable HTML / PDF export methods. */
-export interface PrintableDeckExportOptions {
-  /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
-  ContextUser?: UserInfo | null;
-  /** Optional metadata provider used for viewer-scoped FLS projection. */
-  Provider?: IMetadataProvider | null;
-  /** Optional set of pre-verified frozen block/region IDs. */
-  VerifiedBlockIds?: ReadonlySet<string>;
+/** Options shared by downloadable files. */
+interface FileExportOptions extends ExportAuthorization, SlideDeckAssetOptions {
+  /** Recheck the viewer scope after asynchronous asset loading and before releasing the file. */
+  BeforeDownload?: () => boolean;
+  /** PNGs keyed by occurrence, or by block ID only for a globally unique block. */
+  RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
 }
 
-/** Optional configuration passed to {@link SlideDeckExportService.ExportToStandaloneHtmlPackage}. */
-export interface StandaloneHtmlExportOptions {
-  /** When `true`, includes slides marked `Hidden: true`; defaults to `false`. */
-  IncludeHiddenSlides?: boolean;
-  /** When `true` (default), includes the toggleable presenter speaker notes drawer. */
+export type PptxExportOptions = FileExportOptions;
+
+export interface PrintableDeckExportOptions extends ExportAuthorization {
+  OnReadinessOutcome?: (outcome: PrintReadinessOutcome) => void;
   IncludeSpeakerNotes?: boolean;
-  /** When `true` (default), omits external network URLs unless mapped to an inline base64 `data:image/...` entry. */
+}
+
+export interface StandaloneHtmlExportOptions extends FileExportOptions {
+  IncludeSpeakerNotes?: boolean;
   StrictOffline?: boolean;
-  /** Optional map of asset URLs -> safe inline base64 `data:image/...` URIs. */
   EmbedAssetsAsDataUri?: StandaloneHtmlDeckOptions['EmbedAssetsAsDataUri'];
-  /** When `true` (default) in async methods, automatically fetches and inlines external brand logos and slide images. */
   AutoInlineExternalAssets?: boolean;
-  /** Per-asset fetch timeout in milliseconds for async offline HTML export. */
-  AssetFetchTimeoutMs?: number;
-  /** Maximum byte size per fetched image for async offline HTML export. */
-  MaxAssetBytes?: number;
-  /** Optional `fetch` implementation override for deterministic unit testing. */
-  AssetFetchImpl?: typeof fetch;
-  /** Pre-rendered PNG bytes keyed by `DocumentBlockSpec.BlockID` for Charts/Whiteboards. */
-  RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
-  /** Optional set of already-authenticated block/region IDs. */
-  VerifiedBlockIds?: ReadonlySet<string>;
-  /** Optional set of exact host-bound canonical snapshot keys authenticated on the server. */
-  VerifiedSnapshotKeys?: ReadonlySet<string>;
-  /** Host artifact ID bound to this deck export. */
-  HostArtifactID?: string | null;
-  /** Optional collaboration service instance for host-bound frozen snapshot verification checks. */
-  CollaborationService?: DocumentCollaborationService | null;
-  /** Viewer user context for viewer-scoped FLS projection. */
-  ContextUser?: UserInfo | null;
-  /** Optional metadata provider used for viewer-scoped FLS projection. */
-  Provider?: IMetadataProvider | null;
-  /** Optional deterministic presentation date label rendered on the title slide. */
   PresentationDateLabel?: string;
 }
 
 interface PreparedDeckExportContext {
   FrozenDeck: SlideDeckSpec;
   FrozenBlockCount: number;
-  HostArtifactId: string;
-  VerifiedBlockIds: Set<string>;
-  VerifiedSnapshotKeys: Set<string>;
-  PreProjectedBlockIds: Set<string>;
-  ViewerUser: UserInfo | null;
+  Verification: SlideDeckPptxExportOptions;
 }
 
 @Injectable({
@@ -136,42 +106,20 @@ export class SlideDeckExportService {
     options?: PptxExportOptions,
   ): PptxExportPackage {
     const prepared = this.prepareFrozenDeckForExport(deck, blockResultsByBlockId, user, options);
-    const includeHidden = Boolean(options?.IncludeHiddenSlides);
-    const slides = includeHidden ? prepared.FrozenDeck.Slides : prepared.FrozenDeck.Slides.filter((s) => !s.Hidden);
-
-    const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(prepared.FrozenDeck, {
-      IncludeHiddenSlides: includeHidden,
-      VerifiedBlockIds: prepared.VerifiedBlockIds,
-      VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
-      HostArtifactID: prepared.HostArtifactId || undefined,
-      ContextUser: prepared.ViewerUser,
-      Provider: options?.Provider,
-      PreProjectedBlockIds: prepared.PreProjectedBlockIds,
+    const verification = { ...prepared.Verification, IncludeHiddenSlides: Boolean(options?.IncludeHiddenSlides) };
+    // The native writer paginates internally. Match its page list exactly for shape augmentation.
+    const output = ExpandSlidesForOverflowSafeOutput(prepared.FrozenDeck, verification);
+    const slides = output.Slides.filter(slide => verification.IncludeHiddenSlides || !slide.Hidden);
+    const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(prepared.FrozenDeck, verification);
+    const bytes = AugmentPptxWithRasterMedia(engineBytes, slides, output, blockResultsByBlockId, {
+      ...verification,
+      RasterizedImagesByBlockId: options?.RasterizedImagesByBlockId,
+      RasterizeVisualBlock: (block, theme) => this.rasterizeWhiteboard(block, theme),
     });
-
-    const bytes = AugmentPptxWithRasterMedia(
-      engineBytes,
-      slides,
-      prepared.FrozenDeck,
-      blockResultsByBlockId,
-      {
-        RasterizedImagesByBlockId: options?.RasterizedImagesByBlockId,
-        RasterizeVisualBlock: (block, themeColors, liveResult) =>
-          IsVisualDiagramOrChartBlock(block) ? RasterizeBlockDiagramToPng(block, themeColors, liveResult) : null,
-      },
-    );
-
-    const scrubbedFrozenDeck = this.scrubFrozenDeckForViewer(
-      prepared.FrozenDeck,
-      blockResultsByBlockId,
-      user,
-      prepared.ViewerUser,
-      options?.Provider,
-    );
-
     return {
       Bytes: bytes,
-      FrozenDeck: scrubbedFrozenDeck,
+      Warnings: UnresolvedPptxAssetWarnings(deck, options),
+      FrozenDeck: prepared.FrozenDeck,
       SlideCount: slides.length,
       FrozenBlockCount: prepared.FrozenBlockCount,
     };
@@ -185,6 +133,7 @@ export class SlideDeckExportService {
     options?: PptxExportOptions,
   ): PptxExportPackage {
     const pkg = this.ExportToPptxPackage(deck, blockResultsByBlockId, user, options);
+    this.checkDownloadAccess(options);
     this.triggerPptxDownload(pkg, fileName);
     return pkg;
   }
@@ -195,8 +144,8 @@ export class SlideDeckExportService {
     user?: { ID: string; Name: string } | null,
     options?: PptxExportOptions,
   ): Promise<PptxExportPackage> {
-    const deckWithLogo = await ResolveDeckWithInlinePngLogo(deck, options);
-    return this.ExportToPptxPackage(deckWithLogo, blockResultsByBlockId, user, options);
+    const { Deck, Warnings } = await ResolveDeckAssetsForPptx(deck, options);
+    return { ...this.ExportToPptxPackage(Deck, blockResultsByBlockId, user, options), Warnings };
   }
 
   public async DownloadPptxFileAsync(
@@ -207,6 +156,7 @@ export class SlideDeckExportService {
     options?: PptxExportOptions,
   ): Promise<PptxExportPackage> {
     const pkg = await this.ExportToPptxPackageAsync(deck, blockResultsByBlockId, user, options);
+    this.checkDownloadAccess(options);
     this.triggerPptxDownload(pkg, fileName);
     return pkg;
   }
@@ -221,39 +171,19 @@ export class SlideDeckExportService {
     const includeHidden = Boolean(options?.IncludeHiddenSlides);
     const slides = includeHidden ? prepared.FrozenDeck.Slides : prepared.FrozenDeck.Slides.filter((s) => !s.Hidden);
 
-    const rasterizedBlockDataUris = this.collectRasterizedBlockDataUrisForHtml(
-      slides,
-      prepared,
-      blockResultsByBlockId,
-      options,
-    );
-
+    // BuildStandaloneHtmlDeck paginates with the same projection used for the diagram lookup.
     const result = SlideDeckEngine.Instance.BuildStandaloneHtmlDeck(prepared.FrozenDeck, {
+      ...prepared.Verification,
       IncludeHiddenSlides: includeHidden,
       IncludeSpeakerNotes: options?.IncludeSpeakerNotes,
       StrictOffline: options?.StrictOffline,
       EmbedAssetsAsDataUri: options?.EmbedAssetsAsDataUri,
-      RasterizedBlockDataUris: rasterizedBlockDataUris,
-      VerifiedBlockIds: prepared.VerifiedBlockIds,
-      VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
-      HostArtifactID: prepared.HostArtifactId || undefined,
-      ContextUser: prepared.ViewerUser,
-      Provider: options?.Provider,
-      PreProjectedBlockIds: prepared.PreProjectedBlockIds,
+      RasterizedBlockDataUris: this.collectRasterizedBlockDataUrisForHtml(slides, prepared, options),
       PresentationDateLabel: options?.PresentationDateLabel,
     });
-
-    const scrubbedFrozenDeck = this.scrubFrozenDeckForViewer(
-      prepared.FrozenDeck,
-      blockResultsByBlockId,
-      user,
-      prepared.ViewerUser,
-      options?.Provider,
-    );
-
     return {
       Html: result.Html,
-      FrozenDeck: scrubbedFrozenDeck,
+      FrozenDeck: prepared.FrozenDeck,
       SlideCount: result.SlideCount,
       FrozenBlockCount: prepared.FrozenBlockCount,
       EmbeddedImageCount: result.EmbeddedImageCount,
@@ -269,6 +199,7 @@ export class SlideDeckExportService {
     options?: StandaloneHtmlExportOptions,
   ): StandaloneHtmlExportPackage {
     const pkg = this.ExportToStandaloneHtmlPackage(deck, blockResultsByBlockId, user, options);
+    this.checkDownloadAccess(options);
     this.triggerOfflineHtmlDownload(pkg.Html, fileName);
     return pkg;
   }
@@ -287,6 +218,7 @@ export class SlideDeckExportService {
           TimeoutMs: options?.AssetFetchTimeoutMs,
           MaxBytesPerAsset: options?.MaxAssetBytes,
           FetchImpl: options?.AssetFetchImpl,
+          ApproveAssetUrl: options?.ApproveAssetUrl,
         })
       : CopyEmbedAssetMap(options?.EmbedAssetsAsDataUri);
 
@@ -304,6 +236,7 @@ export class SlideDeckExportService {
     options?: StandaloneHtmlExportOptions,
   ): Promise<StandaloneHtmlExportPackage> {
     const pkg = await this.ExportToStandaloneHtmlPackageAsync(deck, blockResultsByBlockId, user, options);
+    this.checkDownloadAccess(options);
     this.triggerOfflineHtmlDownload(pkg.Html, fileName);
     return pkg;
   }
@@ -326,265 +259,136 @@ export class SlideDeckExportService {
   public BuildPrintableDeckHtml(
     deck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
-    includeSpeakerNotes = true,
+    includeSpeakerNotes = false,
     user?: { ID: string; Name: string } | UserInfo | null,
     options?: PrintableDeckExportOptions,
   ): string {
-    const { frozenDeck, originallyLiveBlockIds, viewerUser } = this.preparePrintableDeck(
-      deck,
-      blockResultsByBlockId,
-      user,
-      options,
+    return AssemblePrintableSlideDeckHtml(
+      this.printableParts(deck, blockResultsByBlockId, includeSpeakerNotes, user, options),
     );
-    return BuildPrintableSlideDeckHtml(frozenDeck, includeSpeakerNotes, originallyLiveBlockIds, {
-      ProjectFrozenSnapshotForViewer: (block) =>
-        DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-          block,
-          viewerUser ?? null,
-          options?.Provider,
-        ),
-    });
   }
 
   public ExportPrintablePdf(
     deck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
-    includeSpeakerNotes = true,
+    includeSpeakerNotes = false,
     user?: { ID: string; Name: string } | UserInfo | null,
     options?: PrintableDeckExportOptions,
   ): string {
-    const { frozenDeck, originallyLiveBlockIds, viewerUser } = this.preparePrintableDeck(
-      deck,
-      blockResultsByBlockId,
-      user,
-      options,
-    );
-    const hooks = {
-      ProjectFrozenSnapshotForViewer: (block: DocumentBlockSpec) =>
-        DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-          block,
-          viewerUser ?? null,
-          options?.Provider,
-        ),
-    };
-    const parts = BuildPrintableSlideDeckParts(frozenDeck, includeSpeakerNotes, originallyLiveBlockIds, hooks);
-    PrintHtmlInSandboxedIframe(parts.BodyHtml, {
+    const parts = this.printableParts(deck, blockResultsByBlockId, includeSpeakerNotes, user, options);
+    const iframe = PrintHtmlInSandboxedIframe(parts.BodyHtml, {
       Title: parts.Title,
       TrustedPrintCss: parts.Css,
+      AbortOnAssetFailure: true,
+      OnReadinessOutcome: options?.OnReadinessOutcome,
     });
-    return BuildPrintableSlideDeckHtml(frozenDeck, includeSpeakerNotes, originallyLiveBlockIds, hooks);
+    if (!iframe) options?.OnReadinessOutcome?.('timeout');
+    return AssemblePrintableSlideDeckHtml(parts);
   }
 
-  private preparePrintableDeck(
+  private printableParts(
     deck: SlideDeckSpec,
-    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    results: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    includeSpeakerNotes: boolean,
     user?: { ID: string; Name: string } | UserInfo | null,
     options?: PrintableDeckExportOptions,
-  ): {
-    frozenDeck: SlideDeckSpec;
-    originallyLiveBlockIds: Set<string>;
-    viewerUser: UserInfo | null;
-  } {
-    const originallyLiveBlockIds = new Set<string>();
-    for (const origSlide of deck.Slides) {
-      for (const origRegion of origSlide.Regions) {
-        const origBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion);
-        if (origBlock && origBlock.Mode !== 'Frozen') {
-          const liveRes = blockResultsByBlockId.get(origBlock.BlockID);
-          if (liveRes?.Success && liveRes.Mode === 'Live') {
-            originallyLiveBlockIds.add(origBlock.BlockID);
-          }
-        }
-      }
-    }
-    const viewerUser = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
-    const skipOfflineLiveProjectionIds = !viewerUser && !options?.Provider ? originallyLiveBlockIds : new Set<string>();
-    const frozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      deck,
-      blockResultsByBlockId,
-      user,
-      {
-        ViewerUser: viewerUser,
-        Provider: options?.Provider,
-        ProjectExistingFrozenForViewer: true,
-      },
+  ) {
+    const context = this.prepareFrozenDeckForExport(deck, results, user, options);
+    // BuildPrintableSlideDeckParts expands the projected deck before constructing the sandbox pages.
+    return BuildPrintableSlideDeckParts(
+      context.FrozenDeck, options?.IncludeSpeakerNotes ?? includeSpeakerNotes,
+      context.Verification.PreProjectedBlockIds, context.Verification,
     );
-    return { frozenDeck, originallyLiveBlockIds: skipOfflineLiveProjectionIds, viewerUser };
   }
 
+  private checkDownloadAccess(options?: FileExportOptions): void {
+    if (options?.BeforeDownload && !options.BeforeDownload()) {
+      throw new Error('Slide export cancelled because access changed.');
+    }
+  }
+
+  /** Verify and project once, including the Markdown mirror. Never return raw source snapshots. */
   private prepareFrozenDeckForExport(
     deck: SlideDeckSpec,
-    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    results: ReadonlyMap<string, DocumentBlockExecutionResult>,
     user?: { ID: string; Name: string } | UserInfo | null,
-    options?: {
-      HostArtifactID?: string | null;
-      CollaborationService?: DocumentCollaborationService | null;
-      VerifiedBlockIds?: ReadonlySet<string>;
-      VerifiedSnapshotKeys?: ReadonlySet<string>;
-      ContextUser?: UserInfo | null;
-      Provider?: IMetadataProvider | null;
-    },
+    options?: ExportAuthorization,
   ): PreparedDeckExportContext {
-    const originalBlocksById = new Map<string, DocumentBlockSpec>();
-    for (const origSlide of deck.Slides) {
-      for (const origRegion of origSlide.Regions) {
-        const origBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion);
-        if (origBlock?.BlockID) {
-          originalBlocksById.set(origBlock.BlockID, origBlock);
-        }
-      }
-    }
-    const hostArtifactId = (options?.HostArtifactID ?? '').trim();
-    const collab = options?.CollaborationService ?? this.collabService ?? new DocumentCollaborationService();
-    const frozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      deck,
-      blockResultsByBlockId,
-      user,
-      hostArtifactId ? { ArtifactID: hostArtifactId } : undefined,
-    );
-
-    let frozenBlockCount = 0;
-    const verifiedBlockIds = new Set<string>(options?.VerifiedBlockIds ?? []);
-    const verifiedSnapshotKeys = new Set<string>(options?.VerifiedSnapshotKeys ?? []);
-    const preProjectedBlockIds = new Set<string>();
-    for (const slide of frozenDeck.Slides) {
-      for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (block && block.Mode === 'Frozen' && block.FrozenSnapshot) {
-          frozenBlockCount++;
-          const origBlock = originalBlocksById.get(block.BlockID);
-          const blockResult = blockResultsByBlockId.get(block.BlockID);
-          const wasOriginallyLive = origBlock?.Mode !== 'Frozen';
-          const isFreshlyFrozenLiveResult =
-            wasOriginallyLive &&
-            blockResult?.Success === true &&
-            blockResult.Mode === 'Live' &&
-            blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
-            blockResult.FrozenMetadata?.SnapshotVerified !== false;
-          if (isFreshlyFrozenLiveResult) {
-            preProjectedBlockIds.add(block.BlockID);
-          }
-          const isVerifiedFrozenResult =
-            !wasOriginallyLive &&
-            hostArtifactId.length > 0 &&
-            collab.IsFrozenSnapshotVerified(block, blockResult, hostArtifactId);
-          if (isFreshlyFrozenLiveResult || isVerifiedFrozenResult) {
-            verifiedBlockIds.add(block.BlockID);
-            if (slide.SlideID && region.RegionID) {
-              verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
-            }
-            if (hostArtifactId) {
-              const snapKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
-              if (snapKey) {
-                verifiedSnapshotKeys.add(snapKey);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const viewerUser = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
-    return {
-      FrozenDeck: frozenDeck,
-      FrozenBlockCount: frozenBlockCount,
-      HostArtifactId: hostArtifactId,
-      VerifiedBlockIds: verifiedBlockIds,
-      VerifiedSnapshotKeys: verifiedSnapshotKeys,
-      PreProjectedBlockIds: preProjectedBlockIds,
-      ViewerUser: viewerUser,
-    };
+    const viewer = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
+    const provider = options?.Provider;
+    const host = options?.HostArtifactID?.trim();
+    const keys = options?.VerifiedSnapshotKeys ?? (host ? this.collectHostKeys(deck, results, host, options) : undefined);
+    // A previously executed frozen result is never itself a guest grant. Retain explicit negatives.
+    const executions = new Map([...results].filter(([, result]) =>
+      result.Mode === 'Live' || result.AccessDenied || result.FrozenMetadata?.SnapshotVerified === false ||
+      result.FrozenSnapshot?.SnapshotVerified === false));
+    const prepared = PrepareSlideDeckForExport(deck, executions, {
+      ExportedBy: user, HostArtifactID: host, VerifiedSnapshotKeys: keys,
+      VerifiedBlockIds: options?.VerifiedBlockIds, DeniedBlockIds: options?.DeniedBlockIds,
+      ContextUser: viewer, Provider: provider,
+      // Avoid the runtime's global provider fallback when the scoped provider is unavailable.
+      HostAdapter: viewer && provider
+        ? SlideDeckEngine.Instance.GetHostAdapter()
+        : { ProjectFrozenSnapshotForViewer: DefaultProjectFrozenSnapshotForViewer },
+    });
+    return { ...prepared, Verification: { ...prepared.Verification, ContextUser: viewer, Provider: provider } };
   }
 
-  private scrubFrozenDeckForViewer(
-    frozenDeck: SlideDeckSpec,
-    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
-    user?: { ID: string; Name: string } | UserInfo | null,
-    viewerUser?: UserInfo | null,
-    provider?: IMetadataProvider | null,
-  ): SlideDeckSpec {
-    if (!viewerUser && !provider) {
-      return frozenDeck;
+  private collectHostKeys(
+    deck: SlideDeckSpec, results: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    host: string, options?: ExportAuthorization,
+  ): Set<string> {
+    const keys = new Set<string>();
+    const counts = IndexSlideBlockOccurrences(deck);
+    const collab = options?.CollaborationService ?? this.collabService ?? new DocumentCollaborationService();
+    for (const slide of deck.Slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        const result = SlideBlockResult(results, counts, slide, region, block);
+        if (collab.IsFrozenSnapshotVerified(block, result, host)) {
+          keys.add(DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, host));
+        }
+      }
     }
-    return SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      frozenDeck,
-      blockResultsByBlockId,
-      user,
-      {
-        ViewerUser: viewerUser,
-        Provider: provider,
-        ProjectExistingFrozenForViewer: true,
-      },
-    );
+    return keys;
   }
 
   private collectRasterizedBlockDataUrisForHtml(
-    slides: ReadonlyArray<SlideSpec>,
+    slides: readonly SlideSpec[],
     prepared: PreparedDeckExportContext,
-    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
     options?: StandaloneHtmlExportOptions,
   ): Map<string, string> {
     const dataUris = new Map<string, string>();
-    const themeColors = {
-      Primary: prepared.FrozenDeck.Theme?.PrimaryColor,
-      Accent: prepared.FrozenDeck.Theme?.AccentColor,
-    };
-
-    for (const slide of slides) {
-      for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (!block) {
-          continue;
-        }
-        const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, {
-          VerifiedBlockIds: prepared.VerifiedBlockIds,
-          VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
-          HostArtifactID: prepared.HostArtifactId || undefined,
-          ContextUser: prepared.ViewerUser,
-          Provider: options?.Provider,
-          PreProjectedBlockIds: prepared.PreProjectedBlockIds,
-        });
-        if (check.HasSnapshot && (!check.Verified || !check.FlsAllowed || check.FlsScrubbedColumns)) {
-          continue;
-        }
-        const effectiveBlock = check.Snapshot ? { ...block, FrozenSnapshot: check.Snapshot } : block;
-
-        let pngBytes: Uint8Array | null = null;
-        const explicitBytes = options?.RasterizedImagesByBlockId?.get(block.BlockID);
-        if (explicitBytes && explicitBytes.byteLength > 0) {
-          pngBytes = explicitBytes;
-        } else if (IsVisualDiagramOrChartBlock(effectiveBlock)) {
-          const liveResult = blockResultsByBlockId.get(block.BlockID);
-          const safeLiveResult =
-            liveResult?.Success === true &&
-            liveResult.Mode === 'Live' &&
-            liveResult.FrozenSnapshot?.SnapshotVerified !== false &&
-            liveResult.FrozenMetadata?.SnapshotVerified !== false
-              ? liveResult
-              : undefined;
-          try {
-            const rendered = RasterizeBlockDiagramToPng(effectiveBlock, themeColors, safeLiveResult);
-            if (rendered.byteLength > 0) {
-              pngBytes = rendered;
-            }
-          } catch {
-            pngBytes = null;
-          }
-        }
-
-        if (pngBytes && pngBytes.byteLength > 0) {
-          const dataUri = EncodePngBytesToDataUri(pngBytes);
-          if (dataUri) {
-            dataUris.set(block.BlockID, dataUri);
-            if (slide.SlideID && region.RegionID) {
-              dataUris.set(`${slide.SlideID}:${region.RegionID}`, dataUri);
-            }
-          }
-        }
+    const deck = prepared.FrozenDeck;
+    const counts = IndexSlideBlockOccurrences(deck);
+    const theme = { Primary: deck.Theme.PrimaryColor, Accent: deck.Theme.AccentColor };
+    const images = options?.RasterizedImagesByBlockId;
+    for (const slide of slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        // Ordinary charts always retain their projected SVG, including negative points and gaps.
+        if (block.Kind !== 'Artifact' || HasSlideChartConfiguration(block)) continue;
+        const kind = this.diagramKind(block);
+        if (kind !== 'whiteboard' && kind !== 'diagram' && kind !== 'mermaid') continue;
+        const key = SlideBlockOccurrenceKey(slide, region, block);
+        if (counts.get(key) !== 1) continue;
+        const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, prepared.Verification);
+        if (!check.Verified || !check.FlsAllowed || !check.Snapshot || check.FlsScrubbedColumns) continue;
+        const explicit = images?.get(key) ?? (counts.get(block.BlockID) === 1 ? images?.get(block.BlockID) : undefined);
+        const png = explicit ?? this.rasterizeWhiteboard({ ...block, FrozenSnapshot: check.Snapshot }, theme);
+        const uri = png && EncodePngBytesToDataUri(png);
+        if (uri) dataUris.set(key, uri);
       }
     }
-
     return dataUris;
+  }
+
+  private diagramKind(block: DocumentBlockSpec): string {
+    const type = block.FrozenSnapshot?.ArtifactTypeSnapshot ?? block.ArtifactType;
+    return typeof type === 'string' ? type.trim().toLowerCase() : '';
+  }
+
+  private rasterizeWhiteboard(block: DocumentBlockSpec, theme: { Primary?: string; Accent?: string }): Uint8Array | null {
+    if (block.Kind !== 'Artifact' || this.diagramKind(block) !== 'whiteboard' || HasSlideChartConfiguration(block)) return null;
+    return RasterizeBlockDiagramToPng({ ...block, ArtifactType: 'Whiteboard' }, theme);
   }
 
   private resolveViewerContextUser(
@@ -592,7 +396,7 @@ export class SlideDeckExportService {
     explicitContextUser?: UserInfo | null,
     provider?: IMetadataProvider | null,
   ): UserInfo | null {
-    if (explicitContextUser) {
+    if (explicitContextUser !== undefined) {
       return explicitContextUser;
     }
     if (user instanceof UserInfo) {

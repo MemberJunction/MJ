@@ -3,7 +3,7 @@
 - **Document Version:** 1.0.0
 - **Status:** Normative Specification (PR #6420)
 - **Target Audience:** Security Auditors, System Administrators, Framework Engineers, and AI Subagents
-- **Companion Architecture Document:** [plans/mj-health-signals-and-openapp-live-probes.md](file:///Users/amith/Dropbox/develop/MJ-factory-builder/plans/mj-health-signals-and-openapp-live-probes.md)
+- **Companion Architecture Document:** [plans/mj-health-signals-and-openapp-live-probes.md](../plans/mj-health-signals-and-openapp-live-probes.md)
 
 ---
 

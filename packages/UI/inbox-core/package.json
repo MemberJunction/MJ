@@ -53,6 +53,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
+    "@memberjunction/html-editor-core": "6.3.0-edge.7",
     "@memberjunction/record-preview-core": "6.3.0-edge.7"
   },
   "devDependencies": {

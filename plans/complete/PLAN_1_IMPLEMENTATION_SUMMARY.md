@@ -208,7 +208,7 @@ Plans 2 and 3 can run in parallel since they're independent.
 
 ## Files Location
 
-All files are in: `/Users/amith/Dropbox/develop/Mac/MJ/migrations/v2/`
+All files are in: `migrations/v2/`
 
 - `V202510211511__v2.110.x__Create_ArtifactPermission_Table.sql` (6.8 KB)
 - `V202510211512__v2.110.x__Migrate_Conversation_Artifacts.sql` (16 KB with built-in validation)

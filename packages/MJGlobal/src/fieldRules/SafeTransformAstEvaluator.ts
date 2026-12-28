@@ -125,21 +125,9 @@ interface EvalScope {
  *   on untrusted data records.
  */
 export function CompileTransformExpression(expression: string): CompiledExpression | Error {
-    if (typeof expression !== 'string' || expression.trim().length === 0) {
-        return new Error('Transform expression must be a non-empty string');
-    }
-    if (expression.length > MAX_EXPRESSION_LENGTH) {
-        return new Error(`Transform expression exceeds maximum length of ${MAX_EXPRESSION_LENGTH} characters`);
-    }
-
-    const parsed = parseSingleExpression(expression);
+    const parsed = ParseTransformExpression(expression);
     if (parsed instanceof Error) {
         return parsed;
-    }
-
-    const policyError = validateNode(parsed, 0);
-    if (policyError) {
-        return new Error(`Transform expression rejected by the safe-expression allowlist: ${policyError}`);
     }
 
     return (value: unknown, fields: Record<string, unknown>): unknown => {
@@ -155,6 +143,29 @@ export function CompileTransformExpression(expression: string): CompiledExpressi
         const out = evaluateNode(parsed, rootScope, 0);
         return out === OPTIONAL_SHORT_CIRCUIT ? undefined : out;
     };
+}
+
+/**
+ * Parses one transform expression and checks it against the AST allowlist. Returns the exact tree
+ * {@link CompileTransformExpression} evaluates, or an `Error` when the text is not one allowed expression.
+ */
+export function ParseTransformExpression(expression: string): Expression | Error {
+    if (typeof expression !== 'string' || expression.trim().length === 0) {
+        return new Error('Transform expression must be a non-empty string');
+    }
+    if (expression.length > MAX_EXPRESSION_LENGTH) {
+        return new Error(`Transform expression exceeds maximum length of ${MAX_EXPRESSION_LENGTH} characters`);
+    }
+
+    const parsed = parseSingleExpression(expression);
+    if (parsed instanceof Error) {
+        return parsed;
+    }
+
+    const policyError = validateNode(parsed, 0);
+    return policyError
+        ? new Error(`Transform expression rejected by the safe-expression allowlist: ${policyError}`)
+        : parsed;
 }
 
 function parseSingleExpression(expression: string): Expression | Error {

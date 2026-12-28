@@ -128,11 +128,14 @@ export type { PersistSchemaOptions, PersistSchemaResult } from './IntegrationSch
 export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN } from './ContentHash.js';
 export { CollapseDuplicateIdentities } from './BatchIdentity.js';
 export { CUSTOM_OVERFLOW_COLUMN, ComputeUnmappedFields, computeUnmappedFields, HasUnmappedFields, hasUnmappedFields, FoldCustomKeyStats, foldCustomKeyStats, CUSTOM_KEY_SAMPLE_CAP } from './CustomOverflow.js';
-export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, StripExcludedFields } from './SyncDirectives.js';
+export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, CreateExclusionTest, StripExcludedFields } from './SyncDirectives.js';
 export type { FieldSyncDirective, FieldWithConfiguration } from './SyncDirectives.js';
 export { FindUnbindableFieldMaps, DescribeUnbindableFieldMaps } from './FieldMapValidation.js';
 export { RECORD_FILTER_CONFIG_KEY, ParseRecordFilter, RecordPassesFilter, ApplyRecordFilter } from './RecordFilter.js';
 export type { RecordFilterCondition, ParsedRecordFilter, RecordFilterResult } from './RecordFilter.js';
+export { IsPullEligibleFieldMap, HasPullEligibleFieldMaps, SelectPullKeyFieldMaps, SelectPushFieldMappings } from './FieldMapEligibility.js';
+export { CollectRequestedSourceFields } from './RequestedSourceFields.js';
+export type { RequestableFieldMap, RequestedSourceFieldInputs } from './RequestedSourceFields.js';
 export { RESOLVE_REFERENCES_CONFIG_KEY, ParseReferenceFields, CollectReferenceValues, ApplyResolvedReferences, DescribeUnresolvedReference, LoadReferenceLookups } from './ReferenceResolver.js';
 export type { ReferenceField, ReferenceLookups, UnresolvedReference, ReferenceResolution } from './ReferenceResolver.js';
 export type { ValidatableFieldMap, UnbindableFieldMap } from './FieldMapValidation.js';

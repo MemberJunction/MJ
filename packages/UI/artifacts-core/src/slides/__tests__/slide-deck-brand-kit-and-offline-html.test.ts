@@ -1,3 +1,4 @@
+import { PaddedPngDataUri } from '../../__tests__/png-fixture.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
     BuildBlockIdentityBinding,
@@ -5,7 +6,9 @@ import {
     SetFrozenSnapshotSigningSecret,
     type FrozenBlockSnapshot
 } from '../../docs/document-blocks.js';
-import type { BrandKitThemeInput } from '../../brand/brand-kit-theme.js';
+import { BuildPrintableSlideDeckParts } from '../../export/slide-deck-export.util.js';
+import { BuildSlideRenderPlan, RenderSlideSceneHtml } from '../slide-scene-renderer.js';
+import { ComputeWcagContrastRatio, type BrandKitThemeInput } from '../../brand/brand-kit-theme.js';
 import {
     SlideDeckEngine,
     type SlideDeckSpec
@@ -472,7 +475,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
                 'https://cdn.acme.example/arch.png': VALID_PNG_DATA_URI
             },
             RasterizedBlockDataUris: {
-                'blk-raster-chart': VALID_PNG_DATA_URI
+                'slide-verified-data:data-raster:blk-raster-chart': VALID_PNG_DATA_URI
             },
             PresentationDateLabel: '2026-06-15'
         });
@@ -521,6 +524,10 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(result.Html).toContain('ArrowLeft');
         expect(result.Html).toContain('mj-notes-drawer');
         expect(result.Html).toContain('mj-overview-modal');
+        expect(result.Html).toContain('#mj-deck-viewport .deck-stage-shell > .deck-slide');
+        expect(result.Html).toContain('querySelector(".mj-slide-scene").cloneNode(true)');
+        expect(result.Html).toContain('class="deck-miniature" inert');
+        expect(result.Html).not.toMatch(/clamp\(|contenteditable/i);
         expect(result.Html).toContain('mj-btn-fullscreen');
         expect(result.Html).toContain('touchstart');
 
@@ -643,8 +650,8 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
             Provider: mockProvider,
             // Even if a raster image is supplied for the tampered/restricted blocks, fail closed must block it
             RasterizedBlockDataUris: {
-                'blk-tampered': VALID_PNG_DATA_URI,
-                'blk-fls-denied': VALID_PNG_DATA_URI
+                'slide-sec-test:tampered:blk-tampered': VALID_PNG_DATA_URI,
+                'slide-sec-test:fls-restricted:blk-fls-denied': VALID_PNG_DATA_URI
             }
         });
 
@@ -797,7 +804,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
                 MarkdownContent: ''
             }
         ];
-        // Section header contrast: mid-slate primary + bright yellow accent (avg luminance > 140) -> dark foreground
+        // Section header contrast is checked on the actual resolved surface.
         deck.Theme.PrimaryColor = '#64748B';
         deck.Theme.AccentColor = '#FACC15';
         // Invalid CSS token types are rejected strictly in BuildStandaloneHtmlDeck
@@ -809,7 +816,8 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         });
         expect(htmlRes.EmbeddedImageCount).toBe(1);
         expect(htmlRes.Html).toContain(over1MiBDataUri);
-        expect(htmlRes.Html).toContain('--deck-on-section: #0f172a;');
+        const section = BuildSlideRenderPlan(engine.CreateSlide('SectionHeader'), deck);
+        expect(ComputeWcagContrastRatio(section.Tokens.OnBackground, section.Tokens.Background)).toBeGreaterThanOrEqual(4.5);
         expect(htmlRes.Html).toContain('--deck-bg: #ffffff;');
         expect(htmlRes.Html).toContain('--deck-heading-font: Inter, system-ui, sans-serif;');
 
@@ -835,7 +843,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
     });
 
     it('extracts var(--..., #hex) fallbacks, fixes SectionHeader heading contrast, validates logo URLs/surface matching, falls back on corrupt LogoDataUri, and aligns/dedupes/round-trips PPTX logos', () => {
-        // 1. Standalone offline HTML drops bare var(--...) to default, extracts explicit #hex fallbacks, and styles SectionHeader headings with --deck-on-section
+        // 1. Standalone offline HTML drops bare var(--...) to default, extracts explicit #hex fallbacks, and styles SectionHeader headings with scoped typography
         const deck = engine.CreateDefaultDeck('CSS Var Deck', 'deck-css-var');
         deck.Theme.PrimaryColor = 'var(--mj-brand-primary)';
         deck.Theme.AccentColor = 'var(--mj-brand-accent, #22c55e)';
@@ -844,8 +852,8 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(htmlRes.Html).not.toContain('var(--mj-brand-accent');
         expect(htmlRes.Html).toContain('--deck-primary: #4f46e5;');
         expect(htmlRes.Html).toContain('--deck-accent: #22c55e;');
-        expect(htmlRes.Html).toContain('.layout-sectionheader .deck-markdown h2');
-        expect(htmlRes.Html).toContain('color: var(--deck-on-section);');
+        expect(htmlRes.Html).toContain('.mj-slide-scene.mj-hero .mj-headline h1');
+        expect(htmlRes.Html).toContain('color:var(--ink)');
 
         // 2. Corrupt PNG Theme.LogoDataUri falls back to Master.LogoUrl in both HTML and PPTX
         const corruptLogoDataUri = 'data:image/png;base64,bm90YXBuZw=='; // "notapng"
@@ -946,7 +954,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(customXml).not.toContain('data:image/png;base64,');
 
         // 5. >1 MiB PNG logo round-trips cleanly through ExportDeckToPptxBytes -> ImportDeckFromPptxBytes
-        const largePngDataUri = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(1_200_000)}`;
+        const largePngDataUri = PaddedPngDataUri(new Uint8Array(900 * 1024));
         const largeLogoDeck = engine.CreateDefaultDeck('Large PPTX Logo', 'deck-large-pptx-logo');
         largeLogoDeck.Theme.LogoDataUri = largePngDataUri;
         const largePptx = engine.ExportDeckToPptxBytes(largeLogoDeck);
@@ -954,5 +962,49 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(reimportedLarge.Theme.LogoDataUri).toBeDefined();
         expect(reimportedLarge.Theme.LogoDataUri!.length).toBeGreaterThan(1_048_576);
         expect(engine.SanitizeImageUrl(reimportedLarge.Theme.LogoDataUri)).toBeUndefined();
+    });
+});
+
+describe('Scene output parity', () => {
+    const engine = new SlideDeckEngine();
+    it.each(['16:9','4:3'] as const)('prints %s pages and defaults to slides without private notes', aspect => {
+        const deck = engine.CreateDefaultDeck();
+        deck.AspectRatio = aspect;
+        deck.Slides[1].Hidden = true;
+        const clean = BuildPrintableSlideDeckParts(deck);
+        expect(clean.Css).toContain(aspect === '4:3' ? '720pt 540pt' : '960pt 540pt');
+        expect(clean.BodyHtml).toContain('02 / 02');
+        expect(clean.BodyHtml).not.toContain(deck.Slides[1].Title);
+        expect(clean.BodyHtml).not.toContain(deck.Slides[0].SpeakerNotes);
+        const notes = BuildPrintableSlideDeckParts(deck, true);
+        expect(notes.BodyHtml).toContain('</article></div><aside class="print-speaker-notes">');
+        expect(notes.BodyHtml).toContain(deck.Slides[0].SpeakerNotes);
+        expect(engine.RenderPrintHtml(deck)).toContain(clean.BodyHtml);
+    });
+    it('renders signed chart domains with gaps and withholds data on failed verification', () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = engine.CreateSlide('ChartAndText');
+        deck.Slides = [slide];
+        const snapshot = buildSignedSnapshot({
+            BlockID: 'net', SourceTargetID: 'Growth',
+            Columns: [{ Name: 'Period', DisplayName:'Period',Type:'string' },{ Name:'Net',DisplayName:'Net',Type:'number' }],
+            Rows: [{Period:'First',Net:-7},{Period:'Next',Net:null},{Period:'Last',Net:9}]
+        });
+        slide.Regions[0].BlockSpec = { BlockID:'net', Kind:'SavedQuery', QueryName:'Growth', DisplayMode:'chart', Mode:'Frozen', FrozenSnapshot:snapshot };
+        const html = engine.BuildStandaloneHtmlDeck(deck, { VerifiedBlockIds:new Set([`${slide.SlideID}:${slide.Regions[0].RegionID}:net`]) }).Html;
+        expect(html).toContain('data-value="-7"');
+        expect(html).toContain('data-value="9"');
+        expect(html).not.toContain('data-value="0"');
+        snapshot.Rows[0].Net = 90001;
+        expect(engine.RenderPrintHtml(deck)).not.toContain('90001');
+    });
+    it('enforces offline restrictions on a plan reused from preview', () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = engine.CreateSlide('FullBleedImage');
+        deck.Master.LogoUrl = 'https://cdn.example/logo.png';
+        slide.Regions[0].ImageUrl = 'https://cdn.example/image.png';
+        const plan = BuildSlideRenderPlan(slide, deck);
+        expect(RenderSlideSceneHtml(plan)).toContain('https://cdn.example');
+        expect(RenderSlideSceneHtml(plan,{Mode:'offline'})).not.toContain('https://cdn.example');
     });
 });
