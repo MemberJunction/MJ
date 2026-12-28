@@ -33,6 +33,15 @@ export interface SlackRawReaction {
   users?: ReadonlyArray<string> | null;
 }
 
+function stripOuterColons(value: string): string {
+  const trimmed = value.trim();
+  let start = 0;
+  let end = trimmed.length;
+  while (start < end && trimmed[start] === ':') start++;
+  while (end > start && trimmed[end - 1] === ':') end--;
+  return trimmed.slice(start, end);
+}
+
 /**
  * Parse Slack Web API `message.reactions[]` entries into canonical MJ {@link InboxMessageReaction}
  * buckets using {@link SlackShortcodeToEmoji}.
@@ -49,7 +58,7 @@ export function ParseSlackReactions(
   const out: InboxMessageReaction[] = [];
 
   for (const raw of rawReactions) {
-    const name = (raw?.name ?? '').trim().replace(/^:+|:+$/g, '');
+    const name = stripOuterColons(raw?.name ?? '');
     if (!name) continue;
     const emoji = SlackShortcodeToEmoji(name);
     const rawUsers = Array.isArray(raw.users) ? raw.users.filter((u): u is string => typeof u === 'string' && u.trim().length > 0) : [];

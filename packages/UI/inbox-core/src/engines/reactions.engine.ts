@@ -213,9 +213,18 @@ export function EmojiToSlackShortcode(emojiOrShortcode: string): string {
   return unwrapped;
 }
 
+function stripOuterColons(value: string): string {
+  const trimmed = value.trim();
+  let start = 0;
+  let end = trimmed.length;
+  while (start < end && trimmed[start] === ':') start++;
+  while (end > start && trimmed[end - 1] === ':') end--;
+  return trimmed.slice(start, end);
+}
+
 /** Convert a Slack reaction `name` (shortcode without colons) to a canonical Unicode emoji when known. */
 export function SlackShortcodeToEmoji(shortcode: string): string {
-  const cleaned = shortcode.trim().replace(/^:+|:+$/g, '');
+  const cleaned = stripOuterColons(shortcode);
   if (!cleaned) return '';
   const mapped = TOKEN_TO_EMOJI[cleaned.toLowerCase()];
   return mapped ?? `:${cleaned}:`;
