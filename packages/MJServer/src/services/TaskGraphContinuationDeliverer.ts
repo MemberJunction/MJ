@@ -15,7 +15,7 @@
 import { LogError, LogStatus, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentRunEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentEntityExtended, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessageRole } from '@memberjunction/ai';
@@ -26,6 +26,12 @@ import { TaskGraphEnvelopeRunParams } from './TaskGraphAgentRunner.js';
 
 /** How many per-task lines a posted summary shows before collapsing the rest into a count. */
 const MAX_LISTED_TASKS = 20;
+
+/** Longest part of the original user request sent to the reinvoked agent; it is a reminder of the goal, not the full history. */
+const MAX_REQUEST_CHARS = 1500;
+
+/** The columns read to find the user request behind a graph. */
+type RequestMessageRow = Pick<MJConversationDetailEntity, 'ID' | 'ParentID' | 'Role' | 'Sequence' | 'Message'>;
 
 /**
  * Delivers a finished graph's outcome — as a conversation message, or by starting the submitting
@@ -256,6 +262,12 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
 
             const enrichedParams = await this.enrichTasksWithOutputs(params, provider);
             const renderedContinuationMessage = this.renderMessage(enrichedParams);
+            const originalUserRequest = origin?.ConversationID
+                ? await this.lookupOriginalUserRequest(origin.OriginDetail, provider)
+                : null;
+            const requestContextSection = originalUserRequest
+                ? `Original user request:\n${originalUserRequest}\n\n`
+                : '';
 
             const runner = new AgentRunner(provider);
             const result = await runner.RunAgent({
@@ -264,8 +276,8 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 conversationMessages: [{
                     role: ChatMessageRole.user,
                     content:
-                        `${renderedContinuationMessage}\n\n` +
-                        `Please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
+                        `${requestContextSection}${renderedContinuationMessage}\n\n` +
+                        `If your workflow requires follow-up actions using the created artifacts, queries, or views above (such as creating or updating a dashboard), execute those follow-up actions now before giving your final response. Otherwise, please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
                 }],
                 // Prevent the continuation synthesis turn from auto-hydrating an unrelated artifact
                 // or prior scratch payload into payload, while still recording LastRunID lineage.
@@ -593,6 +605,62 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     }
 
     /**
+     * The text of the user message that started the graph: the nearest user message up the origin's
+     * reply chain, or else the last user message before that chain on the same branch.
+     */
+    private async lookupOriginalUserRequest(
+        origin: MJConversationDetailEntityExtended,
+        provider: IMetadataProvider,
+    ): Promise<string | null> {
+        try {
+            const visible = `ConversationID='${EscapeSQLString(origin.ConversationID)}' AND (HiddenToUser = 0 OR HiddenToUser IS NULL)`;
+            const visited = new UUIDSet([origin.ID]);
+            let sequence = origin.Sequence;
+            let parentId = origin.ParentID;
+            while (parentId && !visited.Has(parentId)) {
+                visited.Add(parentId);
+                const parent = await this.findMessage(`${visible} AND ID='${EscapeSQLString(parentId)}'`, provider);
+                if (!parent) break;
+                if (parent.Role?.trim().toLowerCase() === 'user') return this.requestText(parent);
+                sequence = parent.Sequence;
+                parentId = parent.ParentID;
+            }
+            if (!Number.isInteger(sequence)) return null;
+            const branch = origin.BranchID ? `BranchID='${EscapeSQLString(origin.BranchID)}'` : 'BranchID IS NULL';
+            const last = await this.findMessage(`${visible} AND ${branch} AND Role='User' AND Sequence <= ${sequence}`, provider);
+            return last ? this.requestText(last) : null;
+        } catch {
+            // Optional context lookup; proceed without it on lightweight providers.
+            return null;
+        }
+    }
+
+    /** The last conversation message that matches the filter. */
+    private async findMessage(filter: string, provider: IMetadataProvider): Promise<RequestMessageRow | null> {
+        const res = await RunView.FromMetadataProvider(provider).RunView<RequestMessageRow>(
+            {
+                EntityName: 'MJ: Conversation Details',
+                ExtraFilter: filter,
+                Fields: ['ID', 'ParentID', 'Role', 'Sequence', 'Message'],
+                OrderBy: 'Sequence DESC, __mj_CreatedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            this.contextUser,
+        );
+        return res.Success ? (res.Results?.[0] ?? null) : null;
+    }
+
+    /** The message text, shortened to {@link MAX_REQUEST_CHARS}; null when it is empty. */
+    private requestText(row: RequestMessageRow): string | null {
+        const text = row.Message?.trim();
+        if (!text) return null;
+        return text.length > MAX_REQUEST_CHARS ? `${text.slice(0, MAX_REQUEST_CHARS)}…` : text;
+    }
+
+    /**
      * Looks up the conversation owner's `UserID` from `MJ: Conversations` when the originating
      * `MJ: Conversation Details` row is an AI message (`detail.UserID === null`).
      */
@@ -846,6 +914,37 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 const titleText = parsed.title ?? parsed.queryName ?? parsed.savedQueryName;
                 if (typeof titleText === 'string' && titleText.trim()) {
                     sections.push(`Title: ${titleText.trim()}`);
+                }
+
+                // Surface concrete resource identifiers (artifacts, queries, user views) for downstream follow-up actions
+                if (Array.isArray(parsed.createdArtifacts) && parsed.createdArtifacts.length > 0) {
+                    const artifactLines = parsed.createdArtifacts
+                        .filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null && typeof (a as Record<string, unknown>).artifactId === 'string')
+                        .map((a) => {
+                            const parts = [`artifactId=${a.artifactId}`];
+                            if (typeof a.versionNumber === 'number') parts.push(`version=${a.versionNumber}`);
+                            if (typeof a.name === 'string' && a.name.trim()) parts.push(`name="${a.name.trim()}"`);
+                            if (typeof a.typeName === 'string' && a.typeName.trim()) parts.push(`type=${a.typeName.trim()}`);
+                            return parts.join(', ');
+                        });
+                    if (artifactLines.length > 0) {
+                        sections.push(`Created Artifacts: ${artifactLines.join(' | ')}`);
+                    }
+                }
+                const refIds: string[] = [];
+                if (typeof parsed.artifactId === 'string' && parsed.artifactId.trim()) {
+                    refIds.push(`artifactId=${parsed.artifactId.trim()}`);
+                }
+                const queryIdVal = parsed.queryId ?? parsed.savedQueryId ?? parsed.QueryID;
+                if (typeof queryIdVal === 'string' && queryIdVal.trim()) {
+                    refIds.push(`queryId=${queryIdVal.trim()}`);
+                }
+                const viewIdVal = parsed.userViewId ?? parsed.viewId ?? parsed.ViewID;
+                if (typeof viewIdVal === 'string' && viewIdVal.trim()) {
+                    refIds.push(`userViewId=${viewIdVal.trim()}`);
+                }
+                if (refIds.length > 0) {
+                    sections.push(`Resource IDs: ${refIds.join(', ')}`);
                 }
                 if (typeof parsed.message === 'string' && parsed.message.trim()) {
                     sections.push(parsed.message.trim());
