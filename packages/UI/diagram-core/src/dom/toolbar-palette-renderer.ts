@@ -25,9 +25,9 @@ export interface DiagramStencilDefinition {
     Description?: string;
 }
 
-/** Computes a stable unique stencil key for palette reconciliation and drag-and-drop. */
+/** Computes a collision-free unique stencil key (disjoint namespaces for explicit IDs vs positional fallbacks). */
 export function GetDiagramStencilKey(stencil: DiagramStencilDefinition, index: number): string {
-    return stencil.ID ?? `${stencil.Kind}::${index}`;
+    return stencil.ID !== undefined ? `id:${stencil.ID}` : `idx:${index}:${stencil.Kind}`;
 }
 
 /** Built-in generic Lucidchart/Visio stencil set (domain-agnostic). */

@@ -202,6 +202,20 @@ describe('Label-Aware Hierarchical Layout, Align, Distribute, Snap & Groups (L0)
         });
         const freeAfter = arranged.Nodes.find((n) => n.ID === 'free')!;
         expect(freeAfter.Position.Y).toBeGreaterThanOrEqual(48 + 300);
+
+        // R4-L3: AutoSizeDiagramGroups / AutoLayoutDiagramDocument honors MeasuredSizes for child nodes
+        const grpDoc: DiagramDocument = {
+            ID: 'grp-measured',
+            Direction: 'horizontal',
+            Nodes: [{ ...makeNode('child', 100, 100, 120, 60), GroupID: 'g1' }],
+            Edges: [],
+            Groups: [{ ID: 'g1', Kind: 'swimlane', Label: 'Lane', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 120 } }],
+        };
+        const sizedGroups = AutoSizeDiagramGroups(grpDoc, {
+            Get: (id) => (id === 'child' ? { Width: 360, Height: 240 } : undefined),
+        });
+        expect(sizedGroups[0]!.Size.Width).toBeGreaterThanOrEqual(360 + 48);
+        expect(sizedGroups[0]!.Size.Height).toBeGreaterThanOrEqual(240 + 48);
     });
 });
 

@@ -488,10 +488,12 @@ export function ComputeGroupBoundsForChildren(
 
 /**
  * Auto-sizes all unlocked groups and swimlanes in a document bottom-up so nested
- * parent containers expand around resized child groups safely (with cycle guards).
+ * parent containers expand around resized child groups safely (with cycle guards),
+ * honoring `measuredSizes` when provided.
  */
 export function AutoSizeDiagramGroups(
     doc: Pick<DiagramDocument, 'Nodes' | 'Groups'>,
+    measuredSizes?: DiagramNodeSizeLookup,
 ): DiagramGroup[] {
     if (doc.Groups.length === 0) return [];
     const groupByID = new DiagramIdMap<DiagramGroup>();
@@ -524,11 +526,12 @@ export function AutoSizeDiagramGroups(
 
         for (const node of doc.Nodes) {
             if (node.GroupID && CanonicalDiagramKey(node.GroupID) === groupKey) {
+                const measured = measuredSizes?.Get(node.ID);
                 childRects.push({
                     X: node.Position.X,
                     Y: node.Position.Y,
-                    Width: node.Size.Width,
-                    Height: node.Size.Height,
+                    Width: measured?.Width ?? node.Size.Width,
+                    Height: measured?.Height ?? node.Size.Height,
                 });
             }
         }
@@ -670,7 +673,10 @@ export function AutoLayoutDiagramDocument(
         return clonedEdge;
     });
 
-    const nextGroups = AutoSizeDiagramGroups({ Nodes: nextNodes, Groups: CloneDiagramValue(doc.Groups) });
+    const nextGroups = AutoSizeDiagramGroups(
+        { Nodes: nextNodes, Groups: CloneDiagramValue(doc.Groups) },
+        options?.MeasuredSizes,
+    );
     return {
         ...CloneDiagramValue(doc),
         Direction: direction,

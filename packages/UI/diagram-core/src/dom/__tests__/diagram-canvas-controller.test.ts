@@ -924,4 +924,155 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             c.Destroy();
         }
     });
+
+    it('blocks cross-document drags on BeforeSelectionChange, re-renders empty-undo rollback, freezes align targets, normalizes JSON-roundtripped Undo & __proto__ metadata, honors ReadOnly in hooks, and avoids stencil key collisions (R4-H1, M1..M8, L1..L2)', () => {
+        // R4-H1: Synchronous SetDocument(B) inside BeforeSelectionChange aborts node drag on A
+        const h1 = document.createElement('div');
+        const c1 = new MJDiagramCanvasController(h1, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            const b = { ...createFixtureDocument(), ID: 'B' };
+            c1.On('BeforeSelectionChange', () => c1.SetDocument(b));
+            h1.querySelector<HTMLElement>('[data-node-id="n1"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+            window.dispatchEvent(new MouseEvent('pointerup', { clientX: 60 }));
+            expect(c1.Document.ID).toBe('B');
+            expect(c1.Document.Nodes[0]!.Position.X).toBe(60);
+        } finally {
+            c1.Destroy();
+        }
+
+        // R4-M1: Vetoed nudge invoking empty Undo restores BOTH model and rendered DOM left coordinate
+        const h2 = document.createElement('div');
+        const c2 = new MJDiagramCanvasController(h2, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            c2.Select({ NodeIDs: ['n1'] });
+            c2.On('BeforeNodeMove', (e) => {
+                e.Cancel = true;
+                c2.Undo();
+            });
+            h2.firstElementChild!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            expect(c2.Document.Nodes[0]!.Position.X).toBe(60);
+            expect(h2.querySelector<HTMLElement>('[data-node-id="n1"]')!.style.left).toBe('60px');
+        } finally {
+            c2.Destroy();
+        }
+
+        // R4-M2: Changing selection inside BeforeNodeMove during AlignSelected commits only proposed moves
+        const c3 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+        });
+        try {
+            const origN3X = c3.Document.Nodes.find((n) => n.ID === 'n3')!.Position.X;
+            c3.Select({ NodeIDs: ['n1', 'n2'] });
+            c3.On('BeforeNodeMove', () => c3.Select({ NodeIDs: ['n2', 'n3'] }));
+            c3.AlignSelected('left');
+            expect(c3.Document.Nodes.find((n) => n.ID === 'n2')!.Position.X).toBe(60);
+            expect(c3.Document.Nodes.find((n) => n.ID === 'n3')!.Position.X).toBe(origN3X);
+        } finally {
+            c3.Destroy();
+        }
+
+        // R4-M3 & R4-M4 & R4-L1: Async controlled Undo via ExportDiagramToJson/ImportDiagramFromJson, __proto__ metadata diff, and Controlled explicit AutoLayout('horizontal')
+        const baseNoDefaults: DiagramDocument = {
+            ID: 'roundtrip-ctrl',
+            Nodes: createFixtureDocument().Nodes,
+            Edges: createFixtureDocument().Edges,
+            Groups: createFixtureDocument().Groups,
+        };
+        const c4 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: baseNoDefaults,
+            Controlled: true,
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+        });
+        try {
+            let pendingAsyncUndo: DiagramDocument | null = null;
+            c4.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'auto-layout') {
+                    c4.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+                } else if (e.Reason === 'undo') {
+                    pendingAsyncUndo = ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument));
+                }
+            });
+            c4.AutoLayout('horizontal');
+            expect(c4.ExportMermaid()).toContain('flowchart LR');
+            expect(c4.Undo()).toBe(true);
+            c4.SetDocument(pendingAsyncUndo!, { PreserveHistory: true });
+            expect(c4.CanRedo).toBe(true);
+
+            // R4-M4: __proto__ metadata changes are detected and recorded in controlled history
+            const protoDoc1: DiagramDocument = {
+                ...baseNoDefaults,
+                Metadata: JSON.parse('{"__proto__":{"rev":1}}') as Record<string, unknown>,
+            };
+            const protoDoc2: DiagramDocument = {
+                ...baseNoDefaults,
+                Metadata: JSON.parse('{"__proto__":{"rev":2}}') as Record<string, unknown>,
+            };
+            c4.SetDocument(protoDoc1, { PreserveHistory: false });
+            expect(c4.CanUndo).toBe(false);
+            c4.SetDocument(protoDoc2, { PreserveHistory: true });
+            expect(c4.CanUndo).toBe(true);
+        } finally {
+            c4.Destroy();
+        }
+
+        // R4-M5 & R4-M6: Reentrant replacement suppresses stale AfterNodeMove & DocumentChanged; ReadOnly inside BeforeDelete blocks deletion
+        const h5 = document.createElement('div');
+        const c5 = new MJDiagramCanvasController(h5, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            const afterMoves = vi.fn();
+            const docChanges: string[] = [];
+            c5.On('AfterNodeMove', afterMoves);
+            c5.On('DocumentChanged', (e) => docChanges.push(`${e.Reason}:${e.Document.ID}`));
+            c5.Select({ NodeIDs: ['n1'] });
+            const unsub = c5.On('BeforeNodeMove', () => c5.SetDocument({ ...createFixtureDocument(), ID: 'B' }));
+            h5.firstElementChild!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            unsub();
+            expect(afterMoves).not.toHaveBeenCalled();
+
+            c5.Select({ NodeIDs: ['n1'] });
+            c5.On('BeforeDelete', () => c5.UpdateOptions({ ReadOnly: true }));
+            expect(c5.DeleteSelected()).toBe(false);
+            expect(c5.Document.Nodes).toHaveLength(3);
+            expect(docChanges).toEqual([]);
+        } finally {
+            c5.Destroy();
+        }
+
+        // R4-M8 & R4-L2: Custom button with data-node-id never drags/activates; explicit ID 'custom::1' never collides with generated stencil key
+        const h6 = document.createElement('div');
+        const d6 = createFixtureDocument();
+        d6.Nodes[0]!.Kind = 'custom';
+        const c6 = new MJDiagramCanvasController(h6, {
+            Document: d6,
+            AutoFitOnMount: false,
+            Stencils: [
+                { ID: 'custom::1', Kind: 'custom', Label: 'Explicit', DefaultLabel: 'Explicit', DefaultSize: { Width: 140, Height: 60 } },
+                { Kind: 'custom', Label: 'Second', DefaultLabel: 'Second', DefaultSize: { Width: 140, Height: 60 } },
+            ],
+            RenderCustomNode: (node, container) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'inner-id-btn';
+                btn.dataset['nodeId'] = node.ID;
+                container.appendChild(btn);
+            },
+        });
+        try {
+            c6.Render();
+            expect(h6.querySelectorAll('.mj-diagram-palette-item')).toHaveLength(2);
+            const activated = vi.fn();
+            c6.On('ElementActivated', activated);
+            const innerBtn = h6.querySelector<HTMLButtonElement>('.inner-id-btn')!;
+            innerBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 60 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 60 }));
+            innerBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+            expect(c6.Document.Nodes[0]!.Position.X).toBe(60);
+            expect(activated).not.toHaveBeenCalled();
+        } finally {
+            c6.Destroy();
+        }
+    });
 });

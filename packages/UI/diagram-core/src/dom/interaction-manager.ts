@@ -232,7 +232,11 @@ export class DiagramInteractionManager {
             return;
         }
         const nativeInteractive = target.closest('button, a');
-        if (nativeInteractive && !nativeInteractive.hasAttribute('data-port-id') && !nativeInteractive.hasAttribute('data-node-id')) {
+        if (
+            nativeInteractive &&
+            !nativeInteractive.classList.contains('mj-diagram-node') &&
+            !nativeInteractive.classList.contains('mj-diagram-port')
+        ) {
             return;
         }
 
@@ -254,7 +258,7 @@ export class DiagramInteractionManager {
             return;
         }
 
-        const nodeEl = target.closest<HTMLElement>('[data-node-id]');
+        const nodeEl = target.closest<HTMLElement>('.mj-diagram-node[data-node-id]');
         if (nodeEl) {
             this.handleNodePointerDown(event, nodeEl);
             return;
@@ -333,12 +337,14 @@ export class DiagramInteractionManager {
             return;
         }
 
+        const docBefore = this.host.GetDocument();
         const currentSel = this.host.GetSelection();
         const selectedSet = new DiagramIdSet(currentSel.NodeIDs);
         if (!selectedSet.Has(nodeID) || event.shiftKey) {
             const accepted = this.selectSingleOrToggle('node', nodeID, event.shiftKey);
             if (!accepted) return;
         }
+        if (this.host.GetDocument() !== docBefore) return;
 
         if (this.host.IsReadOnly()) return;
         const doc = this.host.GetDocument();
@@ -370,8 +376,9 @@ export class DiagramInteractionManager {
     private handleGroupPointerDown(event: PointerEvent, handleEl: HTMLElement): void {
         const groupID = handleEl.dataset['groupDragHandle'];
         if (!groupID) return;
+        const docBefore = this.host.GetDocument();
         const accepted = this.selectSingleOrToggle('group', groupID, event.shiftKey);
-        if (!accepted) return;
+        if (!accepted || this.host.GetDocument() !== docBefore) return;
         if (this.host.IsReadOnly()) return;
 
         const doc = this.host.GetDocument();
@@ -701,8 +708,8 @@ export class DiagramInteractionManager {
         const target = event.target as HTMLElement | null;
         if (!target || IsEditableEventTarget(target)) return;
         const nativeInteractive = target.closest('button, a');
-        if (nativeInteractive && !nativeInteractive.hasAttribute('data-node-id')) return;
-        const nodeEl = target.closest<HTMLElement>('[data-node-id]');
+        if (nativeInteractive && !nativeInteractive.classList.contains('mj-diagram-node')) return;
+        const nodeEl = target.closest<HTMLElement>('.mj-diagram-node[data-node-id]');
         if (nodeEl?.dataset['nodeId']) {
             this.host.OnElementActivated('node', nodeEl.dataset['nodeId']);
             return;

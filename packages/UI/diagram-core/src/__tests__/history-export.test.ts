@@ -372,4 +372,45 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         expect(mmd).toContain('n_v["Down"]');
         expect(mmd).toContain('n_interpolate --> n_v');
     });
+
+    it('avoids delimiter collisions when remapping ports during paste across opaque IDs containing :: (R4-M7)', () => {
+        const doc: DiagramDocument = {
+            ID: 'delim-paste',
+            Direction: 'horizontal',
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a',
+                    Kind: 'process',
+                    Label: 'Node A',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 140, Height: 60 },
+                    Ports: [{ ID: 'b::a::b-right', Direction: 'both', Side: 'right' }],
+                },
+                {
+                    ID: 'a::b',
+                    Kind: 'process',
+                    Label: 'Bare AB',
+                    Position: { X: 260, Y: 0 },
+                    Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-delim',
+                    SourceNodeID: 'a::b',
+                    SourcePortID: 'a::b-right',
+                    TargetNodeID: 'a',
+                    TargetPortID: 'b::a::b-right',
+                },
+            ],
+        };
+        const store = new DiagramDocumentStore(doc);
+        store.Select({ NodeIDs: ['a', 'a::b'], EdgeIDs: ['e-delim'], GroupIDs: [] });
+        store.CopySelection();
+        store.PasteClipboard();
+        expect(store.Document.Nodes).toHaveLength(4);
+        expect(() => ImportDiagramFromJson(ExportDiagramToJson(store.Document))).not.toThrow();
+    });
 });

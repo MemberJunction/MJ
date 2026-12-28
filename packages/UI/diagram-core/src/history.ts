@@ -516,9 +516,19 @@ export class DiagramDocumentStore {
         const existingGroupIDs = new DiagramIdSet(this.document.Groups.map((g) => g.ID));
         const groupIdMap = new DiagramIdMap<string>();
         const nodeIdMap = new DiagramIdMap<string>();
-        const portKeyMap = new Map<string, string>();
-        const scopedPortKey = (nodeID: string, portID: string): string =>
-            `${CanonicalDiagramKey(nodeID)}::${CanonicalDiagramKey(portID)}`;
+        // Nested node -> port map avoids any delimiter collisions between arbitrary opaque IDs
+        const portKeyMap = new Map<string, Map<string, string>>();
+        const setMappedPort = (nodeID: string, portID: string, nextPortID: string): void => {
+            const nk = CanonicalDiagramKey(nodeID);
+            let inner = portKeyMap.get(nk);
+            if (!inner) {
+                inner = new Map<string, string>();
+                portKeyMap.set(nk, inner);
+            }
+            inner.set(CanonicalDiagramKey(portID), nextPortID);
+        };
+        const getMappedPort = (nodeID: string, portID: string): string | undefined =>
+            portKeyMap.get(CanonicalDiagramKey(nodeID))?.get(CanonicalDiagramKey(portID));
 
         for (const g of this.clipboard.Groups) groupIdMap.Set(g.ID, CreateDiagramId('group'));
         for (const n of this.clipboard.Nodes) {
@@ -526,17 +536,14 @@ export class DiagramDocumentStore {
             nodeIdMap.Set(n.ID, newNodeID);
             if (n.Ports.length > 0) {
                 for (const p of n.Ports) {
-                    portKeyMap.set(
-                        scopedPortKey(n.ID, p.ID),
-                        `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`,
-                    );
+                    setMappedPort(n.ID, p.ID, `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`);
                 }
             } else {
                 // Remap generated cardinal handles (e.g. "n1-right" -> "<newNodeID>-right")
                 const oldEffective = GetEffectiveNodePorts(n);
                 const newEffective = GetEffectiveNodePorts({ ID: newNodeID, Ports: [] });
                 for (let i = 0; i < oldEffective.length && i < newEffective.length; i++) {
-                    portKeyMap.set(scopedPortKey(n.ID, oldEffective[i]!.ID), newEffective[i]!.ID);
+                    setMappedPort(n.ID, oldEffective[i]!.ID, newEffective[i]!.ID);
                 }
             }
         }
@@ -562,7 +569,7 @@ export class DiagramDocumentStore {
             Position: { X: n.Position.X + offset, Y: n.Position.Y + offset },
             Ports: n.Ports.map((p) => ({
                 ...p,
-                ID: portKeyMap.get(scopedPortKey(n.ID, p.ID)) ?? CreateDiagramId('port'),
+                ID: getMappedPort(n.ID, p.ID) ?? CreateDiagramId('port'),
             })),
         }));
 
@@ -573,12 +580,8 @@ export class DiagramDocumentStore {
                 ID: CreateDiagramId('edge'),
                 SourceNodeID: nodeIdMap.Get(e.SourceNodeID)!,
                 TargetNodeID: nodeIdMap.Get(e.TargetNodeID)!,
-                SourcePortID: e.SourcePortID
-                    ? (portKeyMap.get(scopedPortKey(e.SourceNodeID, e.SourcePortID)) ?? e.SourcePortID)
-                    : undefined,
-                TargetPortID: e.TargetPortID
-                    ? (portKeyMap.get(scopedPortKey(e.TargetNodeID, e.TargetPortID)) ?? e.TargetPortID)
-                    : undefined,
+                SourcePortID: e.SourcePortID ? (getMappedPort(e.SourceNodeID, e.SourcePortID) ?? e.SourcePortID) : undefined,
+                TargetPortID: e.TargetPortID ? (getMappedPort(e.TargetNodeID, e.TargetPortID) ?? e.TargetPortID) : undefined,
                 Waypoints: cloned.Waypoints?.map((wp) => ({ X: wp.X + offset, Y: wp.Y + offset })),
             };
         });
