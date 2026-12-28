@@ -1793,7 +1793,7 @@ export async function runInboxFrontDoorLiveCheck() {
                 'utf8',
             );
             const batches = sqlMigRaw
-                .replace(/\$\{flyway:defaultSchema\}/g, coreSchema)
+                .replace(/\$\{flyway:defaultSchema\}/g, () => coreSchema)
                 .split(/^\s*GO\s*$/gim)
                 .map((b) => b.trim())
                 .filter(Boolean);
