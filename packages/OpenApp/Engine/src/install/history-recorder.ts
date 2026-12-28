@@ -12,6 +12,7 @@ import type { UserInfo, TransactionGroupBase, BaseEntity, IMetadataProvider } fr
 import type { MJOpenAppEntity, MJOpenAppInstallHistoryEntity, MJOpenAppDependencyEntity } from '@memberjunction/core-entities';
 import type { AppStatus, InstallAction, ErrorPhase, InstalledAppInfo, AppInstallCallbacks, InstallStep, UpgradeStep, RemoveStep } from '../types/open-app-types.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
+import { BuildManifestAppFields } from './manifest-app-fields.js';
 
 
 /**
@@ -81,25 +82,26 @@ function SetAppFields(
   subpath?: string,
   repositoryUrl?: string,
 ): void {
+  const manifestFields = BuildManifestAppFields(manifest);
   entity.Name = manifest.name;
-  entity.DisplayName = manifest.displayName;
-  entity.Description = manifest.description ?? null;
-  entity.Version = manifest.version;
-  entity.Publisher = manifest.publisher.name;
-  entity.PublisherEmail = manifest.publisher.email ?? null;
-  entity.PublisherURL = manifest.publisher.url ?? null;
+  entity.DisplayName = manifestFields.DisplayName;
+  entity.Description = manifestFields.Description;
+  entity.Version = manifestFields.Version;
+  entity.Publisher = manifestFields.Publisher;
+  entity.PublisherEmail = manifestFields.PublisherEmail;
+  entity.PublisherURL = manifestFields.PublisherURL;
   // Where upgrade and remove find the app again: the source locator, else the manifest's repository.
   entity.RepositoryURL = repositoryUrl ?? manifest.repository;
   // Subpath persists which in-repo directory a multi-app repo installed from, so
   // upgrade/remove re-fetch the right manifest. null = manifest at the repo root.
   entity.Subpath = subpath ?? null;
   entity.SchemaName = manifest.schema?.name ?? null;
-  entity.MJVersionRange = manifest.mjVersionRange;
-  entity.License = manifest.license ?? null;
-  entity.Icon = manifest.icon ?? null;
-  entity.Color = manifest.color ?? null;
-  entity.ManifestJSON = JSON.stringify(manifest);
-  entity.ConfigurationSchemaJSON = manifest.configuration ? JSON.stringify(manifest.configuration) : null;
+  entity.MJVersionRange = manifestFields.MJVersionRange;
+  entity.License = manifestFields.License;
+  entity.Icon = manifestFields.Icon;
+  entity.Color = manifestFields.Color;
+  entity.ManifestJSON = manifestFields.ManifestJSON;
+  entity.ConfigurationSchemaJSON = manifestFields.ConfigurationSchemaJSON;
   entity.InstalledByUserID = contextUser.ID;
   entity.Status = status;
 }
