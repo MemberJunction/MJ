@@ -12,15 +12,21 @@
     }
 
     <div class="mj-query-pivot-grid-wrapper" [class.mj-query-pivot-dimmed]="Loading">
-        <mj-query-data-grid
-            [ColumnConfigs]="ColumnConfigs"
-            [Data]="PivotedData"
-            [SelectionMode]="SelectionMode"
+        <mj-pivot
+            #pivotWidget
+            [Records]="PivotRecords"
+            [Schema]="PivotSchema"
+            [RowFields]="PivotRowFields"
+            [ColumnFields]="PivotColumnFields"
+            [Values]="PivotValues"
+            [BlankLabel]="'—'"
+            [ShowSubtotals]="false"
+            [ShowGrandTotals]="PivotRowFields.length > 0 && PivotValues.length > 0"
+            [CellVisualization]="CellVisualization"
             [ShowToolbar]="ShowToolbar"
-            [VisualConfig]="VisualConfig"
-            (RowClick)="OnRowClick($event)"
-            (RowDoubleClick)="OnRowDoubleClick($event)"
-            (RefreshRequest)="OnRefreshRequest()">
-        </mj-query-data-grid>
+            [Loading]="Loading"
+            [AriaLabel]="QueryName || 'Query pivot results'"
+            (AfterCellDrillDown)="OnPivotCellDrillDown($event)">
+        </mj-pivot>
     </div>
 </div>

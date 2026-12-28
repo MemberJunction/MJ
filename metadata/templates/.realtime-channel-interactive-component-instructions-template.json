@@ -20,8 +20,16 @@
           "TemplateText": "@file:templates/realtime-channel-interactive-component-instructions.template.md",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.118Z",
+          "checksum": "0fac062e5cd4c47899d5fad40b336fe660c66d7e51b53d6855a04eb147e09b74"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.110Z",
+    "checksum": "f57688226a4287c07657efa6f2ede551ff167efefe6b9312e727a54ad90cd603"
   }
 }

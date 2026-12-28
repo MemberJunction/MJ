@@ -68,8 +68,8 @@ async function preloadSignIn(environment: ExplorerStartEnvironment): Promise<voi
   // (about 550 KB compressed), which a public page must not download.
   const { AuthProviderCatalog, LoginScreenLoader, PreloadActiveAuthProvider } = await import('@memberjunction/ng-auth-services/preload');
   await Promise.all([
-    AuthProviderCatalog.Preload(environment.GRAPHQL_URI),
-    LoginScreenLoader.Load(environment.GRAPHQL_URI),
+    AuthProviderCatalog.Preload(environment.GRAPHQL_URI, undefined, environment.MJAPI_URI),
+    LoginScreenLoader.Load(environment.GRAPHQL_URI, undefined, environment.MJAPI_URI),
   ]);
   // Only the active provider's SDK is imported; the others stay in lazy chunks.
   await PreloadActiveAuthProvider(environment);

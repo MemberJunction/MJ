@@ -19,6 +19,7 @@ import {
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
     MJButtonDirective,
@@ -59,6 +60,7 @@ const SLACK_TYPE_ID = '5BD74A9F-AE6B-4B41-91C6-CEB34763F983';
 function createNavStub(initialParams: Record<string, string> = {}) {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         SetAgentContext: vi.fn(),
         SetAgentClientTools: vi.fn(),
         UpdateTabQueryParams: vi.fn(),
@@ -145,7 +147,17 @@ const DASHBOARD_IMPORTS = [
 ];
 
 describe('ConnectedAccountsResourceComponent (DOM)', () => {
+    const mockCreateSimpleNotification = vi.fn<(message: string, style?: string, duration?: number) => void>();
+
+    function stubNotifications(): void {
+        mockCreateSimpleNotification.mockClear();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+            CreateSimpleNotification: mockCreateSimpleNotification,
+        } as unknown as MJNotificationService);
+    }
+
     afterEach(() => {
+        vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
 
@@ -222,7 +234,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-google-err',
                             TypeID: GOOGLE_TYPE_ID,
                             Type: 'Google Workspace',
-                            ExternalEmail: 'amith@gmail.com',
+                            ExternalEmail: 'claire.personal@example.com',
                             Status: 'Expired',
                             LastError: 'Refresh token expired',
                         },
@@ -272,7 +284,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         Click(fixture, 'mj-filter-chip:nth-of-type(3) button');
         fixture.detectChanges(false);
         expect(QueryAll(fixture, '.ca-card')).toHaveLength(1);
-        expect(Text(fixture, '.ca-grid')).toContain('amith@gmail.com');
+        expect(Text(fixture, '.ca-grid')).toContain('claire.personal@example.com');
     });
 
     it('renders Organization Connectors tab for non-Owner user WITH Connected Accounts: Manage Organization Connectors authorization', async () => {
@@ -740,7 +752,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-google-1',
                             TypeID: GOOGLE_TYPE_ID,
                             Type: 'Google',
-                            ExternalEmail: 'amith@gmail.com',
+                            ExternalEmail: 'claire.personal@example.com',
                             GrantedScopes: 'openid email https://www.googleapis.com/auth/gmail.readonly',
                             Status: 'Connected',
                         },
@@ -796,6 +808,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
             }),
         });
 
+        stubNotifications();
         const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
             imports: DASHBOARD_IMPORTS,
             declarations: [
@@ -892,7 +905,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(disableSave?.['IsEnabled']).toBe(false);
         expect(disableSave?.['IncludeDirectMessages']).toBe(false);
 
-        // Server Save() failure on an existing preference calls Revert() and surfaces LatestResult.CompleteMessage
+        // Server Save() failure on an existing preference calls Revert() and surfaces LatestResult.CompleteMessage via Explorer shell toast
         nextSaveSucceeds = false;
         nextSaveError = 'Organization policy blocked direct message opt-in.';
         const slackRow = Query(fixture, '[data-surface-code="Slack"]') as HTMLElement;
@@ -903,8 +916,11 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
         fixture.detectChanges(false);
 
-        const alertBanner = Query(fixture, '.ca-alert--error[role="alert"]');
-        expect(alertBanner?.textContent).toContain('Organization policy blocked direct message opt-in.');
+        expect(mockCreateSimpleNotification).toHaveBeenCalledWith(
+            'Organization policy blocked direct message opt-in.',
+            'error',
+            6000
+        );
     });
 
     it('renders a primary Reconnect button directly on Disconnected cards when org-enabled and hides it when Disabled for Org', async () => {
@@ -984,5 +1000,231 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
             slackCard!.querySelectorAll('.ca-card__footer button[mjButton]')
         ) as HTMLButtonElement[];
         expect(slackFooterBtns.map((b) => b.textContent?.trim())).toEqual(['Access & Bindings']);
+    });
+
+    it('keeps Org Access toggle ON when org-enabled connector is blocked by Communication Provider policy, shows policy callout, and uses Explorer shell toast', async () => {
+        stubNotifications();
+        let slackEnabledInDb = false;
+        const policyReason = "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'.";
+
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.endsWith('/oauth/connected-accounts/slack/org-enabled')) {
+                slackEnabledInDb = true;
+                return new Response(JSON.stringify({ success: true, enabledForOrg: true }), { status: 200 });
+            }
+            if (url.endsWith('/oauth/connected-accounts/providers')) {
+                return new Response(
+                    JSON.stringify({
+                        providers: [
+                            {
+                                typeId: M365_TYPE_ID,
+                                code: 'microsoft365',
+                                enabledForOrg: true,
+                                policyAllowed: false,
+                                policyBlockedReason: policyReason,
+                                configured: true,
+                                available: false,
+                            },
+                            {
+                                typeId: SLACK_TYPE_ID,
+                                code: 'slack',
+                                enabledForOrg: slackEnabledInDb,
+                                policyAllowed: false,
+                                policyBlockedReason: policyReason,
+                                configured: true,
+                                available: false,
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response('{}', { status: 404 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const baseProvider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes().map((t) =>
+                        t.ID === SLACK_TYPE_ID ? { ...t, IsEnabledForOrg: slackEnabledInDb } : t
+                    );
+                }
+                return [];
+            },
+        });
+        Object.setPrototypeOf(baseProvider, GraphQLDataProvider.prototype);
+        Object.defineProperties(baseProvider, {
+            ConfigData: {
+                value: { MJAPIURL: 'http://localhost:4001', Token: 'jwt-owner-1' },
+                configurable: true,
+            },
+        });
+
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: createNavStub({ tab: 'admin' }) }],
+            inputs: { Provider: baseProvider, ParentTabId: 'tab-conn-policy' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.componentInstance.OnTabChange('admin');
+        fixture.detectChanges(false);
+
+        const slackType = fixture.componentInstance.AccountTypes.find((t) => t.Code === 'slack')!;
+        expect(slackType.EnabledForOrg).toBe(false);
+
+        // Toggle Slack ON -> shell toast fires, NO inline green banner, and toggle STAYS ON after reload
+        await fixture.componentInstance.OnOrgEnabledSwitchChange(slackType, true);
+        fixture.detectChanges(false);
+
+        expect(mockCreateSimpleNotification).toHaveBeenCalledWith(
+            'Slack enabled for your organization.',
+            'success',
+            3500
+        );
+        expect(Query(fixture, '.ca-alert--success')).toBeNull();
+
+        const reloadedSlack = fixture.componentInstance.AccountTypes.find((t) => t.Code === 'slack')!;
+        expect(reloadedSlack.EnabledForOrg).toBe(true);
+        expect(reloadedSlack.PolicyAllowed).toBe(false);
+        expect(reloadedSlack.Available).toBe(false);
+        expect(fixture.nativeElement.textContent).toContain('Blocked by Org Policy');
+        expect(Text(fixture, '.ca-setup-hint--policy')).toContain(policyReason);
+    });
+
+    it('enabling a disabled connector with no policy block transitions straight to Ready without flashing Blocked by Org Policy', async () => {
+        stubNotifications();
+        let slackEnabledInDb = false;
+
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.endsWith('/oauth/connected-accounts/slack/org-enabled')) {
+                slackEnabledInDb = true;
+                return new Response(JSON.stringify({ success: true, enabledForOrg: true }), { status: 200 });
+            }
+            if (url.endsWith('/oauth/connected-accounts/providers')) {
+                return new Response(
+                    JSON.stringify({
+                        providers: [
+                            {
+                                typeId: SLACK_TYPE_ID,
+                                code: 'slack',
+                                enabledForOrg: slackEnabledInDb,
+                                policyAllowed: true,
+                                policyBlockedReason: null,
+                                configured: true,
+                                available: slackEnabledInDb,
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response('{}', { status: 404 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const baseProvider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes().map((t) =>
+                        t.ID === SLACK_TYPE_ID ? { ...t, IsEnabledForOrg: slackEnabledInDb } : t
+                    );
+                }
+                return [];
+            },
+        });
+        Object.setPrototypeOf(baseProvider, GraphQLDataProvider.prototype);
+        Object.defineProperties(baseProvider, {
+            ConfigData: {
+                value: { MJAPIURL: 'http://localhost:4001', Token: 'jwt-owner-1' },
+                configurable: true,
+            },
+        });
+
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: createNavStub({ tab: 'admin' }) }],
+            inputs: { Provider: baseProvider, ParentTabId: 'tab-conn-enable-clean' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.componentInstance.OnTabChange('admin');
+        fixture.detectChanges(false);
+
+        const slackType = fixture.componentInstance.AccountTypes.find((t) => t.Code === 'slack')!;
+        expect(slackType.EnabledForOrg).toBe(false);
+
+        await fixture.componentInstance.OnOrgEnabledSwitchChange(slackType, true);
+        fixture.detectChanges(false);
+
+        const reloadedSlack = fixture.componentInstance.AccountTypes.find((t) => t.Code === 'slack')!;
+        expect(reloadedSlack.EnabledForOrg).toBe(true);
+        expect(reloadedSlack.PolicyAllowed).toBe(true);
+        expect(reloadedSlack.Available).toBe(true);
+        expect(Query(fixture, '.ca-setup-hint--policy')).toBeNull();
+        expect(fixture.nativeElement.textContent).not.toContain('Blocked by Org Policy');
+    });
+
+    it('surfaces a non-blocking actionable error banner when GET /providers rejects with Failed to fetch', async () => {
+        stubNotifications();
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+        const baseProvider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes();
+                }
+                return [];
+            },
+        });
+        Object.setPrototypeOf(baseProvider, GraphQLDataProvider.prototype);
+        Object.defineProperties(baseProvider, {
+            ConfigData: {
+                value: { MJAPIURL: 'http://localhost:4001', Token: 'jwt-owner-1' },
+                configurable: true,
+            },
+        });
+
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: createNavStub({ tab: 'admin' }) }],
+            inputs: { Provider: baseProvider, ParentTabId: 'tab-conn-cors-err' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.componentInstance.OnTabChange('admin');
+        fixture.detectChanges(false);
+
+        const alertBanner = Query(fixture, '.ca-alert--error[role="alert"]');
+        expect(alertBanner).not.toBeNull();
+        expect(alertBanner?.textContent).toContain('http://localhost:4001');
+        expect(alertBanner?.textContent).toContain('MJ_EXPLORER_URL');
+        expect(alertBanner?.textContent).toContain('cors.allowedOrigins');
+        // Cards still render non-blockingly underneath the banner
+        expect(QueryAll(fixture, '.ca-card').length).toBeGreaterThan(0);
     });
 });

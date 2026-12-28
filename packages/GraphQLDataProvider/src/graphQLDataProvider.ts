@@ -20,7 +20,8 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult,
+         DEFAULT_DATABASE_PLATFORM, ResolvePlatformKey, type DatabasePlatform } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -645,6 +646,17 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _aiClient: GraphQLAIClient;
     private _refreshPromise: Promise<void> | null = null;
     private _dynamicHeaders: Map<string, string> = new Map();
+    private _platformKey: DatabasePlatform = DEFAULT_DATABASE_PLATFORM;
+
+    /**
+     * Returns the database platform key reported by the connected server
+     * (e.g. `'sqlserver'` or `'postgresql'`), learned from the
+     * `CurrentDatabasePlatform` query batched into {@link GetCurrentUser}.
+     * Defaults to {@link DEFAULT_DATABASE_PLATFORM} until the first response.
+     */
+    public override get PlatformKey(): DatabasePlatform {
+        return this._platformKey;
+    }
 
     public get ConfigData(): GraphQLProviderConfigData {
         return this._configData;
@@ -819,7 +831,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
         // CRITICAL: Always set this instance's _configData first
         // This ensures BuildDatasetFilterFromConfig() can access ConfigData.IncludeSchemas
+        const previousUrl = this._configData?.URL;
         this._configData = configData;
+        if (previousUrl !== undefined && previousUrl !== configData.URL) {
+            this._platformKey = DEFAULT_DATABASE_PLATFORM;
+        }
         this.setTimeZoneHeader();
 
         // An instance that is not the global singleton (built while the global-store slot was
@@ -979,6 +995,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // This makes plugins stack-layer agnostic — no client-side code needed.
             if (d.CurrentUserTenantContext && typeof d.CurrentUserTenantContext === 'object') {
                 userInfo.TenantContext = d.CurrentUserTenantContext as TenantContext;
+            }
+
+            // Record the server's real database platform from the batched CurrentDatabasePlatform query
+            // so client-side PlatformSQL resolution (e.g., RunView params, entity grid OrderBy) selects
+            // the matching dialect variant instead of always falling back to sqlserver.
+            if (typeof d.CurrentDatabasePlatform === 'string' && d.CurrentDatabasePlatform.length > 0) {
+                this._platformKey = ResolvePlatformKey({ PlatformKey: d.CurrentDatabasePlatform });
             }
 
             return userInfo;
@@ -5286,6 +5309,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _currentUserQuery = gql`query CurrentUserAndRoles {
         ${this._innerCurrentUserQueryString}
         CurrentUserTenantContext
+        CurrentDatabasePlatform
     }`
 
 
@@ -6876,13 +6900,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string } | null> {
+    ): Promise<ISAChildDiscoveryResult | null> {
         if (!entityInfo.IsParentType) return null;
 
         const gql = `query FindISAChildEntity($EntityName: String!, $RecordID: String!) {
             FindISAChildEntity(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityName
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6893,6 +6918,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
+            if (result?.FindISAChildEntity?.ChildAccessDenied) {
+                return { ChildEntityName: '', ChildAccessDenied: true };
+            }
             if (result?.FindISAChildEntity?.Success && result.FindISAChildEntity.ChildEntityName) {
                 return { ChildEntityName: result.FindISAChildEntity.ChildEntityName };
             }
@@ -6910,7 +6938,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Calls the server-side FindISAChildEntities resolver via GraphQL.
      *
      * @param entityInfo The parent entity to check children for
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user (unused on client, present for interface parity)
      * @returns Array of child entity names found (empty if none)
      */
@@ -6918,13 +6946,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string }[]> {
+    ): Promise<ISAChildDiscoveryResult[]> {
         if (!entityInfo.IsParentType) return [];
 
         const gql = `query FindISAChildEntities($EntityName: String!, $RecordID: String!) {
             FindISAChildEntities(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityNames
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6935,10 +6964,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
-            if (result?.FindISAChildEntities?.Success && result.FindISAChildEntities.ChildEntityNames) {
-                return result.FindISAChildEntities.ChildEntityNames.map(
-                    (name: string) => ({ ChildEntityName: name })
-                );
+            const payload = result?.FindISAChildEntities;
+            if (!payload) return [];
+
+            const entries: ISAChildDiscoveryResult[] = Array.isArray(payload.ChildEntityNames)
+                ? payload.ChildEntityNames
+                    .filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                    .map((name: string) => ({ ChildEntityName: name }))
+                : [];
+
+            if (payload.ChildAccessDenied) {
+                entries.push({ ChildEntityName: '', ChildAccessDenied: true });
+                return entries;
+            }
+            if (payload.Success) {
+                return entries;
             }
             return [];
         }

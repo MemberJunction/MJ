@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import type { MJActionEntity } from '@memberjunction/core-entities';
+import { RunAsMetadataPush } from '../custom/seededMetadataPush';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
@@ -599,5 +600,165 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(action.CodeApprovalStatus).toBe('Approved');
         expect(action.CodeApprovedByUserID).toBeNull();
         expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    describe('MetadataSync push (RunAsMetadataPush)', () => {
+        it('keeps CodeApprovalStatus=Approved and clears stale human approval stamps when updating Code or RuntimeActionConfiguration during metadata push', async () => {
+            const originalDate = new Date('2026-05-01T12:00:00Z');
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Approved',
+                CodeApprovedByUserID: 'original-approver',
+                CodeApprovedAt: originalDate,
+            };
+            action.Type = 'Runtime';
+            action.CodeApprovalStatus = 'Approved';
+            action.CodeApprovedByUserID = 'tampered-user';
+            action.SetFieldState('Code', true);
+
+            const savedCode = await RunAsMetadataPush(() => action.Save());
+            expect(savedCode).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Approved');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+
+            // Also when RuntimeActionConfiguration changes (e.g. UUID casing normalization on PostgreSQL)
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Approved',
+                CodeApprovedByUserID: 'original-approver',
+                CodeApprovedAt: originalDate,
+            };
+            action.CodeApprovalStatus = 'Approved';
+            action.CodeApprovedByUserID = 'tampered-user';
+            action.CodeApprovedAt = originalDate;
+            action.SetFieldState('Code', false);
+            action.SetFieldState('RuntimeActionConfiguration', true);
+
+            const savedConfig = await RunAsMetadataPush(() => action.Save());
+            expect(savedConfig).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Approved');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+        });
+
+        it('preserves stored approval stamps when a metadata push updates non-code fields on an Approved Runtime action', async () => {
+            const originalDate = new Date('2026-05-01T12:00:00Z');
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Approved',
+                CodeApprovedByUserID: 'original-approver',
+                CodeApprovedAt: originalDate,
+            };
+            action.Type = 'Runtime';
+            action.CodeApprovalStatus = 'Approved';
+            action.CodeApprovedByUserID = 'tampered-user';
+
+            const saved = await RunAsMetadataPush(() => action.Save());
+            expect(saved).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Approved');
+            expect(action.CodeApprovedByUserID).toBe('original-approver');
+            expect(action.CodeApprovedAt?.toISOString()).toBe(originalDate.toISOString());
+        });
+
+        it('keeps CodeApprovalStatus=Approved when creating a brand-new seeded Runtime action during metadata push', async () => {
+            action.IsSaved = false;
+            action.Type = 'Runtime';
+            action.Code = 'return { ok: true };';
+            action.CodeApprovalStatus = 'Approved';
+            action.CodeApprovedByUserID = 'spoofed-user';
+            action.CodeApprovedAt = new Date('2020-01-01T00:00:00Z');
+
+            const saved = await RunAsMetadataPush(() => action.Save());
+            expect(saved).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Approved');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+        });
+
+        it('allows metadata push to restore Pending -> Approved on a seeded Runtime action even when the push user last modified it', async () => {
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Pending',
+                CodeApprovedByUserID: null,
+                CodeApprovedAt: null,
+            };
+            lastAuthorRef.current = 'approver-user-1';
+            action.Type = 'Runtime';
+            action.CodeApprovalStatus = 'Approved';
+
+            const saved = await RunAsMetadataPush(() => action.Save());
+            expect(saved).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Approved');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+        });
+
+        it('clears approval stamps when a metadata push sets a Runtime action to Pending or Rejected', async () => {
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Approved',
+                CodeApprovedByUserID: 'original-approver',
+                CodeApprovedAt: new Date('2026-05-01T12:00:00Z'),
+            };
+            action.Type = 'Runtime';
+            action.CodeApprovalStatus = 'Pending';
+
+            const saved = await RunAsMetadataPush(() => action.Save());
+            expect(saved).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Pending');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+        });
+
+        it('still enforces Pending reset and self-approval refusal inside RunInClientCrudBoundary even when nested in RunAsMetadataPush', async () => {
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Approved',
+                CodeApprovedByUserID: 'original-approver',
+                CodeApprovedAt: new Date('2026-05-01T12:00:00Z'),
+            };
+            action.Type = 'Runtime';
+            action.CodeApprovalStatus = 'Approved';
+            action.SetFieldState('Code', true);
+
+            const savedEdit = await RunAsMetadataPush(() =>
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => action.Save())
+            );
+            expect(savedEdit).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Pending');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+
+            storedStateRef.current = {
+                CodeApprovalStatus: 'Pending',
+                CodeApprovedByUserID: null,
+                CodeApprovedAt: null,
+            };
+            lastAuthorRef.current = 'approver-user-1';
+            action.CodeApprovalStatus = 'Approved';
+            action.SetFieldState('Code', false);
+
+            await expect(
+                RunAsMetadataPush(() =>
+                    ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => action.Save())
+                )
+            ).rejects.toThrow(/Self-approval is not permitted/);
+        });
+
+        it('still forces Pending when new code is AI-generated during Save even inside RunAsMetadataPush', async () => {
+            action.IsSaved = true;
+            action.Type = 'Generated';
+            action.CodeLocked = false;
+            action.ForceCodeGeneration = true;
+            action.CodeApprovalStatus = 'Approved';
+            vi.spyOn(action, 'GenerateCode').mockResolvedValue({
+                Success: true,
+                Code: 'return { generated: true };',
+                Comments: 'generated',
+                LibrariesUsed: [],
+            });
+            vi.spyOn(action as unknown as { manageLibraries: () => Promise<void> }, 'manageLibraries').mockResolvedValue(undefined);
+
+            const saved = await RunAsMetadataPush(() => action.Save());
+            expect(saved).toBe(true);
+            expect(action.CodeApprovalStatus).toBe('Pending');
+            expect(action.CodeApprovedByUserID).toBeNull();
+            expect(action.CodeApprovedAt).toBeNull();
+        });
     });
 });

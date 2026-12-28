@@ -132,6 +132,27 @@ describe('Part 2B: Normalized OS Accessibility Tree Catalog Grounding', () => {
     expect(catalog).not.toContain('Other Monitor Button');
   });
 
+  it('includes range=[min..max] for AXSlider nodes with finite MinValue and MaxValue', () => {
+    const display: SharedDisplayRect = { X: 0, Y: 0, Width: 1000, Height: 1000 };
+    const tree: AccessibilityTreeNodeLike = {
+      Role: 'AXWindow',
+      Name: 'Desktop & Dock',
+      Children: [
+        {
+          Role: 'AXSlider',
+          Name: 'Size',
+          Value: '0.5',
+          MinValue: 0,
+          MaxValue: 1,
+          Enabled: true,
+          Bounds: { X: 400, Y: 290, Width: 200, Height: 20 },
+        },
+      ],
+    };
+    const catalog = FormatAccessibilityCatalog(tree, display);
+    expect(catalog).toContain('[#1] slider "Size" center=(500,300) size=(200x20) val="0.5" range=[0..1]');
+  });
+
   it('prioritizes enabled Tier-1 controls, deduplicates identical wrappers, and enforces element/character caps', () => {
     const display: SharedDisplayRect = { X: 0, Y: 0, Width: 1000, Height: 1000 };
     const children: AccessibilityTreeNodeLike[] = [

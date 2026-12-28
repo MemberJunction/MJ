@@ -336,10 +336,21 @@ describe('GroqLLM', () => {
                 expect(groqParams.reasoning_effort).toBe('default');
             });
 
-            it('should map non-numeric, non-default string to "none"', () => {
-                const groqParams: Record<string, unknown> = {};
-                callMethod(groqParams, { effortLevel: 'low', model: 'qwen-7b' });
-                expect(groqParams.reasoning_effort).toBe('none');
+            it('should map named effort levels ("low", "medium", "high") to "default" on Qwen instead of "none"', () => {
+                const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+                try {
+                    for (const level of ['low', 'medium', 'high']) {
+                        const groqParams: Record<string, unknown> = {};
+                        callMethod(groqParams, { effortLevel: level, model: 'qwen/qwen3-32b' });
+                        expect(groqParams.reasoning_effort).toBe('default');
+                    }
+                    const noneParams: Record<string, unknown> = {};
+                    callMethod(noneParams, { effortLevel: 'none', model: 'qwen/qwen3-32b' });
+                    expect(noneParams.reasoning_effort).toBe('none');
+                    expect(warnSpy).toHaveBeenCalledTimes(3);
+                } finally {
+                    warnSpy.mockRestore();
+                }
             });
         });
 
@@ -748,6 +759,30 @@ describe('GroqLLM', () => {
             const noUsage = processChunk({ choices: [{ delta: { content: 'hi' } }] });
             expect(noUsage.usage).toBeNull();
             expect(finalize('hi', { choices: [] }, undefined).data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('captures delta.reasoning chunks into thinkingStreamState on streaming', () => {
+            let accumulated = '';
+            const target = instance as unknown as {
+                _thinkingExtractor: { AppendThinking(chunk: string): void } | null;
+                thinkingStreamState: { accumulatedThinking: string } | null;
+                processStreamingChunk(chunk: unknown): { content: string };
+            };
+            target._thinkingExtractor = {
+                AppendThinking(chunk: string) {
+                    accumulated += chunk;
+                    target.thinkingStreamState = { accumulatedThinking: accumulated };
+                },
+            };
+
+            const res = target.processStreamingChunk({
+                choices: [{ delta: { reasoning: 'Step 1. ' } }],
+            });
+            expect(res.content).toBe('');
+            target.processStreamingChunk({
+                choices: [{ delta: { reasoning: 'Step 2.', content: 'Answer' } }],
+            });
+            expect(target.thinkingStreamState?.accumulatedThinking).toBe('Step 1. Step 2.');
         });
     });
 });

@@ -20,6 +20,8 @@ export interface AccessibilityTreeNodeLike {
   readonly Name?: string;
   readonly Description?: string;
   readonly Value?: string;
+  readonly MinValue?: number;
+  readonly MaxValue?: number;
   readonly Enabled?: boolean;
   readonly Focused?: boolean;
   readonly Selected?: boolean;
@@ -47,6 +49,8 @@ export interface GroundedAccessibilityElement {
   readonly Focused: boolean;
   readonly Selected: boolean;
   readonly Value?: string;
+  readonly MinValue?: number;
+  readonly MaxValue?: number;
   readonly PriorityTier: 1 | 2;
 }
 
@@ -539,6 +543,8 @@ function buildCandidateElement(
     typeof node.Value === 'string' && node.Value.trim().length > 0 && node.Value.trim() !== label
       ? sanitizeSingleLine(node.Value, 24)
       : undefined;
+  const minVal = typeof node.MinValue === 'number' && Number.isFinite(node.MinValue) ? node.MinValue : undefined;
+  const maxVal = typeof node.MaxValue === 'number' && Number.isFinite(node.MaxValue) ? node.MaxValue : undefined;
 
   return {
     Role: node.Role ?? '',
@@ -552,6 +558,8 @@ function buildCandidateElement(
     Focused: node.Focused === true,
     Selected: node.Selected === true,
     ...(safeVal ? { Value: safeVal } : {}),
+    ...(minVal !== undefined ? { MinValue: minVal } : {}),
+    ...(maxVal !== undefined ? { MaxValue: maxVal } : {}),
     PriorityTier: roleInfo.Tier,
   };
 }
@@ -635,6 +643,9 @@ function formatSingleAccessibilityLine(el: GroundedAccessibilityElement): string
   }
   if (el.Value) {
     parts.push(`val="${el.Value.replace(/"/g, "'")}"`);
+  }
+  if (el.MinValue !== undefined && el.MaxValue !== undefined) {
+    parts.push(`range=[${el.MinValue}..${el.MaxValue}]`);
   }
   return parts.join(' ');
 }

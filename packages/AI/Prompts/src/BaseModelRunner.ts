@@ -24,7 +24,8 @@ import {
 import {
   MJGlobal,
   UUIDsEqual,
-  NormalizeUUID
+  NormalizeUUID,
+  SafeJSONParse
 } from '@memberjunction/global';
 import {
   MJAIPromptModelEntity,
@@ -163,6 +164,35 @@ export interface FailoverAttempt {
   errorType: string;
   duration: number;
   timestamp: Date;
+  /** Origin of the candidate that was attempted, when known (e.g. `'prompt-model'`, `'power-match-fallback'`). */
+  source?: ModelVendorCandidate['source'];
+}
+
+/**
+ * Serialized JSON shape stored in `MJ: AI Prompt Runs.ModelSelection`.
+ */
+interface SerializedModelSelection {
+  configurationId?: string;
+  configurationName?: string;
+  modelsConsidered?: Array<{
+    modelId: string;
+    modelName: string;
+    vendorId?: string;
+    vendorName: string;
+    driverClass?: string;
+    priority: number;
+    available: boolean;
+    unavailableReason?: string;
+  }>;
+  modelSelected?: string;
+  vendorSelected?: string;
+  selectionReason?: string;
+  fallbackUsed?: boolean;
+  unlistedFallbackUsed?: boolean;
+  failoverSource?: ModelVendorCandidate['source'];
+  failoverModelSelected?: string;
+  failoverVendorSelected?: string;
+  selectionStrategy?: string;
 }
 
 /**
@@ -824,11 +854,21 @@ export abstract class BaseModelRunner {
     return candidates;
   }
 
+  /** Priority base for configuration-declared primary models (e.g. `MJBench.PrimaryModels`). */
+  private static readonly CONFIG_PRIMARY_MODEL_PRIORITY_BASE = 5000; // Matches addPromptSpecificCandidates tier, exceeding +1000 vendor boost
+
+  /** Priority base for configuration-declared fallback models (e.g. `MJBench.FallbackModels`). */
+  private static readonly CONFIG_FALLBACK_MODEL_PRIORITY_BASE = 3000; // Strictly below primary (5000) and above universal fallback (1000)
+
+  /** Priority base for universal (null-config) fallback rows beneath configuration-declared models. */
+  private static readonly UNIVERSAL_FALLBACK_PRIORITY_BASE = 1000; // Matches addConfigurationFallbackCandidates universal tier
+
   /**
    * PHASE 2: Build candidates for 'Specific' selection strategy.
    * Uses AIPromptModel configuration with clean ranking:
    * 1. Config-matching models first (by priority DESC)
-   * 2. Then universal (null config) models (by priority DESC)
+   * 2. Configuration-declared preferred models (when no config-scoped prompt models exist)
+   * 3. Universal (null config) models (by priority DESC)
    */
   private buildCandidatesForSpecificStrategy(
     prompt: MJAIPromptEntityExtended,
@@ -849,8 +889,43 @@ export abstract class BaseModelRunner {
     // Sort: config-specific before universal, then by priority DESC within each group
     const sortedPromptModels = this.sortPromptModelsForSpecificStrategy(promptModels, configurationId);
 
-    // Build candidates maintaining order
-    const candidates = this.buildCandidatesFromPromptModels(sortedPromptModels, prompt, vendorPreference, preferredVendorId);
+    // When no prompt-model row explicitly targets this configuration (or its inheritance chain),
+    // honor configuration-level preferred model params (e.g. MJBench.PrimaryModels / PreferredModelNames
+    // and MJBench.FallbackModels) ahead of universal bindings.
+    const candidates: ModelVendorCandidate[] = [];
+    const preferredModelResult = this.tryBuildConfiguredPreferredCandidates(
+      prompt,
+      allPromptModels,
+      configurationId,
+      vendorPreference,
+      preferredVendorId
+    );
+    if (preferredModelResult) {
+      candidates.push(...preferredModelResult.candidates);
+      const remainingUniversal = sortedPromptModels.filter(
+        pm => !preferredModelResult.usedModelIds.has(NormalizeUUID(pm.ModelID))
+      );
+      if (remainingUniversal.length > 0) {
+        this.appendPromptModelTierCandidates(
+          candidates,
+          remainingUniversal,
+          BaseModelRunner.UNIVERSAL_FALLBACK_PRIORITY_BASE,
+          preferredVendorId,
+          prompt,
+          vendorPreference
+        );
+      }
+      candidates.sort((a, b) => b.priority - a.priority);
+      if (verbose) {
+        LogStatus(
+          `Using configured preferred models (${preferredModelResult.usedModelIds.size} model(s)) ` +
+          `for prompt "${prompt.Name}" under configuration "${configurationId}"`
+        );
+      }
+    } else {
+      // Build candidates maintaining order
+      candidates.push(...this.buildCandidatesFromPromptModels(sortedPromptModels, prompt, vendorPreference, preferredVendorId));
+    }
 
     // If RequireSpecificModels is true (or no candidates at all), enforce strict behavior
     if (candidates.length === 0 && prompt.RequireSpecificModels) {
@@ -876,11 +951,11 @@ export abstract class BaseModelRunner {
       );
     }
 
-    if (verbose) {
+    if (verbose && !preferredModelResult) {
       LogStatus(`Using SelectionStrategy='Specific' with ${sortedPromptModels.length} AIPromptModel entries, generated ${candidates.length} candidates`);
     }
 
-    return candidates;
+    return preferredModelResult ? this.deduplicateCandidates(candidates) : candidates;
   }
 
   /**
@@ -1003,8 +1078,41 @@ export abstract class BaseModelRunner {
     const promptModels = this.getPromptModelsForConfiguration(prompt, configurationId);
 
     const candidates: ModelVendorCandidate[] = [];
+    const allActivePromptModels = this.getPromptModelsForPromptId(prompt.ID).filter(
+      pm => pm.Status === 'Active' || pm.Status === 'Preview'
+    );
+    const hasBindings = this.hasAnyPromptModelBindings(prompt);
+    const canApplyConfiguredPreferred = promptModels.length > 0 || !hasBindings;
+    const preferredModelResult = canApplyConfiguredPreferred
+      ? this.tryBuildConfiguredPreferredCandidates(
+          prompt,
+          allActivePromptModels,
+          configurationId,
+          vendorPreference,
+          preferredVendorId
+        )
+      : null;
 
-    if (promptModels.length > 0) {
+    if (preferredModelResult) {
+      candidates.push(...preferredModelResult.candidates);
+      if (promptModels.length > 0) {
+        const remainingUniversal = promptModels.filter(
+          pm => !preferredModelResult.usedModelIds.has(NormalizeUUID(pm.ModelID))
+        );
+        if (remainingUniversal.length > 0) {
+          this.appendPromptModelTierCandidates(
+            candidates,
+            remainingUniversal,
+            BaseModelRunner.UNIVERSAL_FALLBACK_PRIORITY_BASE,
+            preferredVendorId,
+            prompt,
+            vendorPreference
+          );
+        }
+      } else {
+        this.addStrategyBasedCandidates(candidates, prompt, preferredVendorId, preferredVendorName, vendorPreference);
+      }
+    } else if (promptModels.length > 0) {
       // Use prompt-specific models with blended priorities
       this.addPromptSpecificCandidates(candidates, promptModels, preferredVendorId, prompt, vendorPreference);
 
@@ -1020,7 +1128,7 @@ export abstract class BaseModelRunner {
           new Set(promptModels)
         );
       }
-    } else if (this.hasAnyPromptModelBindings(prompt)) {
+    } else if (hasBindings) {
       // Bindings exist for this prompt but none are Active/Preview (e.g. deliberately deactivated) —
       // do NOT silently fall back to the global model pool, which would mask an intentional
       // "no model available for this prompt" state. Leave candidates empty so the caller surfaces
@@ -1033,7 +1141,7 @@ export abstract class BaseModelRunner {
     // Sort all candidates by priority (highest first)
     candidates.sort((a, b) => b.priority - a.priority);
 
-    if (vendorPreference?.OverridePinnedVendors) {
+    if (vendorPreference?.OverridePinnedVendors || preferredModelResult) {
       return this.deduplicateCandidates(candidates);
     }
 
@@ -1639,6 +1747,174 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Checks whether any active/preview `AIPromptModel` binding explicitly targets a configuration
+   * in `configurationId`'s inheritance chain.
+   */
+  private hasConfigScopedPromptModels(
+    promptModels: ReadonlyArray<MJAIPromptModelEntity>,
+    configurationId: string
+  ): boolean {
+    const chain = AIEngine.Instance.GetConfigurationChain?.(configurationId) ?? [];
+    if (chain.length === 0) {
+      return promptModels.some(pm => Boolean(pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, configurationId)));
+    }
+    const chainIds = new Set(chain.map(c => NormalizeUUID(c.ID)));
+    return promptModels.some(pm => Boolean(pm.ConfigurationID && chainIds.has(NormalizeUUID(pm.ConfigurationID))));
+  }
+
+  /**
+   * Parses a string-array AI configuration parameter value (supporting either JSON string
+   * or pre-parsed array shapes).
+   */
+  private parseStringArrayConfigParam(rawValue: unknown): string[] {
+    let candidate: unknown = rawValue;
+    if (typeof rawValue === 'string') {
+      const trimmed = rawValue.trim();
+      if (!trimmed) return [];
+      candidate = SafeJSONParse<unknown>(trimmed);
+    }
+    if (!Array.isArray(candidate)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of candidate) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+    return out;
+  }
+
+  /**
+   * Resolves `MJBench.PrimaryModels` (or `PreferredModelNames`) and `MJBench.FallbackModels`
+   * by walking the configuration inheritance chain (nearest ancestor wins per key).
+   */
+  private resolveConfiguredPreferredModels(
+    configurationId: string
+  ): { primaryModels: string[]; fallbackModels: string[] } | null {
+    const getChain = AIEngine.Instance.GetConfigurationChain;
+    const getParam = AIEngine.Instance.GetConfigurationParam;
+    if (typeof getParam !== 'function') {
+      return null;
+    }
+    const chain = typeof getChain === 'function' ? getChain.call(AIEngine.Instance, configurationId) : [];
+    const configIds = chain.length > 0 ? chain.map(c => c.ID) : [configurationId];
+
+    let primaryModels: string[] | null = null;
+    let fallbackModels: string[] | null = null;
+
+    for (const cfgId of configIds) {
+      if (primaryModels === null) {
+        const primaryParam =
+          getParam.call(AIEngine.Instance, cfgId, 'MJBench.PrimaryModels') ??
+          getParam.call(AIEngine.Instance, cfgId, 'PreferredModelNames');
+        if (primaryParam?.Value != null) {
+          primaryModels = this.parseStringArrayConfigParam(primaryParam.Value);
+        }
+      }
+      if (fallbackModels === null) {
+        const fallbackParam = getParam.call(AIEngine.Instance, cfgId, 'MJBench.FallbackModels');
+        if (fallbackParam?.Value != null) {
+          fallbackModels = this.parseStringArrayConfigParam(fallbackParam.Value);
+        }
+      }
+      if (primaryModels !== null && fallbackModels !== null) {
+        break;
+      }
+    }
+
+    const resolvedPrimary = primaryModels ?? [];
+    const resolvedFallback = fallbackModels ?? [];
+    if (resolvedPrimary.length === 0 && resolvedFallback.length === 0) {
+      return null;
+    }
+    return { primaryModels: resolvedPrimary, fallbackModels: resolvedFallback };
+  }
+
+  /**
+   * Builds ranked candidates from configuration-declared preferred models when NO prompt-specific
+   * `MJ: AI Prompt Models` row exists for `configurationId` (or its inheritance chain).
+   */
+  private tryBuildConfiguredPreferredCandidates(
+    prompt: MJAIPromptEntityExtended,
+    allActivePromptModels: ReadonlyArray<MJAIPromptModelEntity>,
+    configurationId: string | undefined,
+    vendorPreference: ResolvedVendorPreferenceConfig | null,
+    preferredVendorId?: string
+  ): { candidates: ModelVendorCandidate[]; usedModelIds: Set<string> } | null {
+    if (!configurationId) {
+      return null;
+    }
+    if (this.hasConfigScopedPromptModels(allActivePromptModels, configurationId)) {
+      return null;
+    }
+    const preferred = this.resolveConfiguredPreferredModels(configurationId);
+    if (!preferred) {
+      return null;
+    }
+
+    const requiredTypeId = this.RequiredModelTypeID();
+    const modelsByNameOrApi = new Map<string, MJAIModelEntityExtended>();
+    for (const model of AIEngine.Instance.Models) {
+      if (!model.IsActive || !UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
+        continue;
+      }
+      const nameKey = (model.Name ?? '').trim().toLowerCase();
+      if (nameKey && !modelsByNameOrApi.has(nameKey)) {
+        modelsByNameOrApi.set(nameKey, model);
+      }
+      const apiKey = (model.APIName ?? '').trim().toLowerCase();
+      if (apiKey && !modelsByNameOrApi.has(apiKey)) {
+        modelsByNameOrApi.set(apiKey, model);
+      }
+    }
+
+    const usedModelIds = new Set<string>();
+    const candidates: ModelVendorCandidate[] = [];
+
+    const appendTier = (modelNames: readonly string[], basePriority: number): void => {
+      let tierIdx = 0;
+      for (const requestedName of modelNames) {
+        const model = modelsByNameOrApi.get(requestedName.toLowerCase());
+        if (!model) {
+          continue;
+        }
+        const modelKey = NormalizeUUID(model.ID);
+        if (usedModelIds.has(modelKey)) {
+          continue;
+        }
+        usedModelIds.add(modelKey);
+        const modelCandidates = this.createCandidatesForModel(
+          model,
+          basePriority - tierIdx,
+          'prompt-model',
+          preferredVendorId,
+          undefined,
+          vendorPreference
+        );
+        candidates.push(...modelCandidates);
+        tierIdx += 1;
+      }
+    };
+
+    appendTier(preferred.primaryModels, BaseModelRunner.CONFIG_PRIMARY_MODEL_PRIORITY_BASE);
+    appendTier(preferred.fallbackModels, BaseModelRunner.CONFIG_FALLBACK_MODEL_PRIORITY_BASE);
+
+    if (candidates.length === 0) {
+      LogStatus(
+        `Configured preferred models for configuration "${configurationId}" did not match any active ` +
+        `"${this.RequiredModelType}" models for prompt "${prompt.Name}"; falling back to default bindings.`
+      );
+      return null;
+    }
+
+    return { candidates, usedModelIds };
+  }
+
+  /**
    * Builds a normalized O(1) rank lookup map from `VendorPreferenceOrder` entries (both names and UUIDs).
    */
   private buildVendorPreferenceRankMap(vendorPreference: ResolvedVendorPreferenceConfig | null): Map<string, number> {
@@ -2176,8 +2452,15 @@ export abstract class BaseModelRunner {
     promptRun: MJAIPromptRunEntityExtended,
     failoverAttempts: FailoverAttempt[],
     currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | null
+    currentVendorId: string | null,
+    currentSource?: ModelVendorCandidate['source']
   ): void {
+    if (currentSource === 'power-match-fallback') {
+      this.logStatus(
+        `   ⚠️ Failover succeeded using unlisted power-match fallback model "${currentModel.Name}" (ID: ${currentModel.ID}${currentVendorId ? `, vendor: ${currentVendorId}` : ''})`,
+        false
+      );
+    }
     this.recordFailoverFields(promptRun, run => {
       this.applyFailoverAttempts(run, failoverAttempts);
       // Update ModelID if we ended up using a different model
@@ -2187,7 +2470,39 @@ export abstract class BaseModelRunner {
       if (currentVendorId && !UUIDsEqual(currentVendorId, run.VendorID)) {
         run.VendorID = currentVendorId;
       }
+      if (currentSource === 'power-match-fallback') {
+        this.markUnlistedFallbackInModelSelection(run, currentModel, currentVendorId);
+      }
     });
+  }
+
+  /**
+   * Records in `ModelSelection` that failover routed the run to an unlisted `power-match-fallback` model/vendor.
+   */
+  private markUnlistedFallbackInModelSelection(
+    promptRun: MJAIPromptRunEntityExtended,
+    currentModel: MJAIModelEntityExtended,
+    currentVendorId: string | null
+  ): void {
+    let parsed: SerializedModelSelection = {};
+    if (typeof promptRun.ModelSelection === 'string' && promptRun.ModelSelection.trim().length > 0) {
+      try {
+        const value: SerializedModelSelection = JSON.parse(promptRun.ModelSelection);
+        if (value && typeof value === 'object') {
+          parsed = value;
+        }
+      } catch {
+        parsed = {};
+      }
+    }
+    parsed.fallbackUsed = true;
+    parsed.unlistedFallbackUsed = true;
+    parsed.failoverSource = 'power-match-fallback';
+    parsed.failoverModelSelected = currentModel.ID;
+    if (currentVendorId) {
+      parsed.failoverVendorSelected = currentVendorId;
+    }
+    promptRun.ModelSelection = JSON.stringify(parsed);
   }
 
   /**
@@ -2221,7 +2536,8 @@ export abstract class BaseModelRunner {
       model: a.modelId,
       vendor: a.vendorId,
       error: redacted ? this.redactedRunLogMarker : a.error.message,
-      errorType: a.errorType
+      errorType: a.errorType,
+      ...(a.source === 'power-match-fallback' ? { source: a.source, unlistedModel: true } : {})
     })));
     promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
     promptRun.TotalFailoverDuration = failoverAttempts.reduce((sum, a) => sum + a.duration, 0);
@@ -2504,7 +2820,7 @@ export abstract class BaseModelRunner {
         // ModelID / VendorID to this candidate: a failed one did not answer the prompt.
         if (failoverAttempts.length > 0 && promptRun) {
           if (result.success) {
-            this.updatePromptRunWithFailoverSuccess(promptRun, failoverAttempts, candidate.model, candidate.vendorId || null);
+            this.updatePromptRunWithFailoverSuccess(promptRun, failoverAttempts, candidate.model, candidate.vendorId || null, candidate.source);
           } else {
             this.updatePromptRunWithFailoverFailure(promptRun, failoverAttempts);
           }
@@ -2906,6 +3222,56 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Returns true when a failover error is a rate-limit (HTTP 429 / `RateLimit`)
+   * or quota/credit exhaustion (`NoCredit`, `insufficient_quota`, `quota_exceeded`) error.
+   */
+  private isRateLimitOrQuotaError(errorInfo: AIErrorInfo): boolean {
+    if (
+      errorInfo.errorType === 'RateLimit' ||
+      errorInfo.errorType === 'NoCredit' ||
+      errorInfo.httpStatusCode === 429
+    ) {
+      return true;
+    }
+    // Drivers can supply their own errorInfo without going through ErrorAnalyzer.
+    const code = errorInfo.providerErrorCode != null ? String(errorInfo.providerErrorCode).toLowerCase() : "";
+    return code === 'insufficient_quota' || code === 'quota_exceeded';
+  }
+
+  /**
+   * On rate-limit (429) or quota errors, removes unlisted `power-match-fallback` candidates so
+   * failover stays within the prompt's listed `AIPromptModel` rows. Does not strip fallbacks if
+   * the failing candidate is already a `power-match-fallback` (e.g. initial selection fell back
+   * because no listed model had credentials).
+   */
+  private filterUnlistedFallbackCandidates(
+    errorInfo: AIErrorInfo,
+    currentCandidate: ModelVendorCandidate,
+    candidates: ModelVendorCandidate[],
+    prompt: MJAIPromptEntityExtended
+  ): ModelVendorCandidate[] {
+    if (
+      !this.isRateLimitOrQuotaError(errorInfo) ||
+      currentCandidate.source === 'power-match-fallback'
+    ) {
+      return candidates;
+    }
+    const hasFallbackCandidates = candidates.some(c => c.source === 'power-match-fallback');
+    const hasListedCandidates = candidates.some(c => c.source === 'prompt-model' || c.source === 'explicit');
+    if (!hasFallbackCandidates || !hasListedCandidates) {
+      return candidates;
+    }
+
+    const filtered = candidates.filter(c => c.source !== 'power-match-fallback');
+    const removedCount = candidates.length - filtered.length;
+    this.logStatus(
+      `   🛡️ ${errorInfo.errorType} error on prompt "${prompt.Name}" — excluding ${removedCount} unlisted power-match fallback candidate${removedCount === 1 ? '' : 's'} so failover stays within listed prompt models`,
+      true
+    );
+    return filtered;
+  }
+
+  /**
    * Filters out all candidates from a vendor when a vendor-level error occurs.
    * Vendor-level errors affect all models from that vendor:
    * - Authentication: Invalid API key
@@ -3033,7 +3399,8 @@ export abstract class BaseModelRunner {
       error,
       errorType,
       duration: Date.now() - attemptStartTime,
-      timestamp: new Date()
+      timestamp: new Date(),
+      source: candidate.source
     };
     failoverAttempts.push(failoverAttempt);
     return failoverAttempt;
@@ -3076,16 +3443,26 @@ export abstract class BaseModelRunner {
   }> {
     const failoverAttempt = this.recordFailoverAttempt(error, errorInfo.errorType, candidate, attemptStartTime, attemptIndex, failoverAttempts);
 
+    // Rate-limit (429) or quota errors: stay within listed prompt models instead of silently
+    // routing to unlisted power-match fallback models/vendors (#6402). Run before vendor filtering
+    // so a vendor-scoped quota error still recognizes the failing candidate's list membership.
+    const fallbackFilteredCandidates = this.filterUnlistedFallbackCandidates(
+      errorInfo,
+      candidate,
+      allCandidates,
+      prompt
+    );
+
     // Vendor-level errors: filter out all candidates from this vendor
     const vendorSkipped = this.shouldSkipVendorInFailover(errorInfo);
     const updatedCandidates = vendorSkipped
       ? this.filterVendorCandidates(
           errorInfo.errorType,
           candidate.vendorId,
-          allCandidates,
+          fallbackFilteredCandidates,
           true
         )
-      : allCandidates;
+      : fallbackFilteredCandidates;
 
     // The filter can remove candidates at or before the attempt index (this one included), which
     // shifts the survivors left. The next candidate sits after the survivors up to this attempt.

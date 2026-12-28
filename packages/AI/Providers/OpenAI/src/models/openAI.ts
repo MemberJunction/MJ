@@ -17,6 +17,53 @@ import { ChatCompletionAssistantMessageParam, ChatCompletionContentPart, ChatCom
 export const OPENAI_REASONING_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'] as const;
 export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
 
+const ESTIMATED_CHARS_PER_TOKEN = 4; // Standard ~4 chars/token approximation when a provider omits usage
+
+interface OpenAIUsageTokenDetails {
+    cached_tokens?: number;
+    reasoning_tokens?: number;
+}
+
+interface OpenAIRawUsage {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    prompt_tokens_details?: OpenAIUsageTokenDetails | null;
+    input_tokens_details?: OpenAIUsageTokenDetails | null;
+    completion_tokens_details?: OpenAIUsageTokenDetails | null;
+    output_tokens_details?: OpenAIUsageTokenDetails | null;
+    cost?: number;
+    cost_details?: Record<string, unknown>;
+}
+
+interface ParsedOpenAIUsage {
+    rawPromptTokens: number;
+    completionTokens: number;
+    cacheReadTokens: number;
+    thinkingTokens?: number;
+    cost?: number;
+    costCurrency?: string;
+    promptTokensDetails?: OpenAIUsageTokenDetails | null;
+    completionTokensDetails?: OpenAIUsageTokenDetails | null;
+    costDetails?: Record<string, unknown>;
+    isEstimated: boolean;
+}
+
+interface StreamedUsageSummary {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cacheReadTokens: number;
+    thinkingTokens?: number;
+    cost?: number;
+    costCurrency?: string;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
 @RegisterClass(BaseLLM, 'OpenAILLM')
 export class OpenAILLM extends BaseLLM {
     private _openAI: OpenAI;
@@ -113,6 +160,57 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Returns a new message array with GPT-OSS's `Reasoning: <level>` system directive applied
+     * without mutating the caller's `messages` array, message objects, or content-block arrays.
+     * Replaces an existing `Reasoning: <level>` line if already present so retries / repeated calls
+     * never duplicate the directive.
+     */
+    private applySystemPromptReasoning(
+        messages: ChatMessage[],
+        reasoningLevel: 'low' | 'medium' | 'high'
+    ): ChatMessage[] {
+        const directive = `Reasoning: ${reasoningLevel}`;
+        const existingDirectivePattern = /(^|\n)Reasoning:\s*(?:low|medium|high)\b/i;
+        const systemIndex = messages.findIndex(m => m.role === 'system');
+
+        if (systemIndex === -1) {
+            return [{ role: ChatMessageRole.system, content: directive }, ...messages];
+        }
+
+        const systemMsg = messages[systemIndex];
+        let updatedContent: ChatMessage['content'];
+
+        if (typeof systemMsg.content === 'string') {
+            if (existingDirectivePattern.test(systemMsg.content)) {
+                updatedContent = systemMsg.content.replace(existingDirectivePattern, (_match, prefix: string) => `${prefix}${directive}`);
+            } else {
+                updatedContent = systemMsg.content.length > 0
+                    ? `${systemMsg.content}\n\n${directive}`
+                    : directive;
+            }
+        } else if (Array.isArray(systemMsg.content)) {
+            let replaced = false;
+            const copiedBlocks = systemMsg.content.map(block => {
+                if (!replaced && block.type === 'text' && typeof block.content === 'string' && existingDirectivePattern.test(block.content)) {
+                    replaced = true;
+                    return {
+                        ...block,
+                        content: block.content.replace(existingDirectivePattern, (_match, prefix: string) => `${prefix}${directive}`),
+                    };
+                }
+                return block;
+            });
+            updatedContent = replaced
+                ? copiedBlocks
+                : [...copiedBlocks, { type: 'text' as const, content: directive }];
+        } else {
+            updatedContent = directive;
+        }
+
+        return messages.map((m, idx) => (idx === systemIndex ? { ...m, content: updatedContent } : m));
+    }
+
+    /**
      * Converts MJ's effort level to an OpenAI `reasoning_effort` value.
      *
      * Two input forms, deliberately not unified. **Numeric** 1-100 is MJ's cross-provider scale and
@@ -159,6 +257,15 @@ export class OpenAILLM extends BaseLLM {
      */
     protected get SupportsResponseFormatWithTools(): boolean {
         return true;
+    }
+
+    /**
+     * Whether this endpoint implements OpenAI's `/v1/responses` API. Standard OpenAI does;
+     * subclasses targeting OpenAI-compatible gateways (OpenRouter, Groq, Fireworks, Cerebras, etc.)
+     * default to `false` unless they opt in.
+     */
+    protected get SupportsResponsesAPI(): boolean {
+        return this.constructor === OpenAILLM;
     }
 
     /**
@@ -235,6 +342,23 @@ export class OpenAILLM extends BaseLLM {
      * Implementation of non-streaming chat completion for OpenAI
      */
     protected async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
+        const startTime = new Date();
+        const modelKey = this.toolsWithoutReasoningKey(params.model);
+        const hasTools = params.tools != null && params.tools.length > 0;
+
+        // Models already learned to require /v1/responses (either Responses-only models or
+        // reasoning-only models that reject both tools+reasoning and reasoning_effort:'none' on
+        // Chat Completions) go straight there without repeating failed Chat Completions round trips.
+        if (
+            this.SupportsResponsesAPI
+            && (
+                OpenAILLM.responsesOnlyModels.has(modelKey)
+                || (hasTools && OpenAILLM.toolsRequireResponsesModels.has(modelKey))
+            )
+        ) {
+            return this.executeResponsesChatCompletion(params, startTime);
+        }
+
         let messages = params.messages;
 
         // Handle reasoning for GPT-OSS models via system prompt
@@ -242,23 +366,11 @@ export class OpenAILLM extends BaseLLM {
 
         if (params.effortLevel && supportsReasoningInSystemPrompt) {
             const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
-            // Add or append to system message
-            const systemMsg = messages.find(m => m.role === 'system');
-            if (systemMsg) {
-                // Append to existing system message
-                systemMsg.content = `${systemMsg.content}\n\nReasoning: ${reasoningLevel}`;
-            } else {
-                // Prepend new system message
-                messages = [
-                    { role: 'system', content: `Reasoning: ${reasoningLevel}` },
-                    ...messages
-                ];
-            }
+            messages = this.applySystemPromptReasoning(messages, reasoningLevel);
         }
 
         const formattedMessages = this.ConvertMJToOpenAIChatMessages(messages);
 
-        const startTime = new Date();
         const openAIParams: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
             model: params.model,
             messages: formattedMessages,
@@ -324,29 +436,25 @@ export class OpenAILLM extends BaseLLM {
             if (this.IsCancellationError(error, params.cancellationToken)) {
                 return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
             }
+            if (this.SupportsResponsesAPI && this.isResponsesEndpointRequiredError(error)) {
+                OpenAILLM.responsesOnlyModels.add(modelKey);
+                return this.executeResponsesChatCompletion(params, startTime);
+            }
+            // Reasoning-only models (e.g. gpt-6.3-astra) reject tools+reasoning on Chat Completions
+            // AND reject the `reasoning_effort: 'none'` retry. Promote them to /v1/responses so
+            // both the tools and the caller's requested reasoning effort are preserved.
+            const callerRequestedNone = params.effortLevel?.trim().toLowerCase() === 'none';
+            if (this.SupportsResponsesAPI && hasTools && !callerRequestedNone && this.isReasoningNoneUnsupportedError(error)) {
+                OpenAILLM.toolsWithoutReasoningModels.delete(modelKey);
+                OpenAILLM.toolsRequireResponsesModels.add(modelKey);
+                return this.executeResponsesChatCompletion(params, startTime);
+            }
             throw error; // all other failures propagate exactly as before
         }
         const endTime = new Date();
         const timeElapsed = endTime.getTime() - startTime.getTime();
 
-        // Create ModelUsage normalized to the uniform ModelUsage contract via BaseLLM.BuildNormalizedModelUsage.
-        // OpenAI's `prompt_tokens` INCLUDES cached tokens (`prompt_tokens_details.cached_tokens`).
-        const extendedUsage = result.usage as any;
-        const openAICachedTokens = extendedUsage.prompt_tokens_details?.cached_tokens ?? 0;
-        const openAIReasoningTokens = extendedUsage.completion_tokens_details?.reasoning_tokens;
-        const hasProviderCost = typeof extendedUsage.cost === 'number';
-        const usage = this.BuildNormalizedModelUsage({
-            rawPromptTokens: result.usage.prompt_tokens ?? 0,
-            completionTokens: result.usage.completion_tokens,
-            cacheReadTokens: openAICachedTokens,
-            thinkingTokens: typeof openAIReasoningTokens === 'number' ? openAIReasoningTokens : undefined,
-            cost: hasProviderCost ? extendedUsage.cost : undefined,
-            costCurrency: hasProviderCost ? 'USD' : undefined,
-        });
-        
-        const chatResult: ChatResult = {
-            data: {
-                choices: result.choices.map((c: any) => {
+        const mappedChoices = (result.choices ?? []).map((c: any) => {
                     // Extract thinking/reasoning content if present
                     let thinking: string | undefined = undefined;
                     let content = c.message.content;
@@ -389,7 +497,29 @@ export class OpenAILLM extends BaseLLM {
                         index: c.index,
                         logprobs: c.logprobs // Include logprobs if present
                     }
-                }),
+                });
+
+        // Create ModelUsage normalized to the uniform ModelUsage contract via BaseLLM.BuildNormalizedModelUsage.
+        // OpenAI's `prompt_tokens` / `input_tokens` INCLUDE cached tokens (`cached_tokens`).
+        const completionText = mappedChoices
+            .map(c => this.collectCompletionText(c.message.content, c.message.thinking, c.message.toolCalls))
+            .join('');
+        const nestedUsage = (result as { response?: { usage?: unknown } }).response?.usage;
+        const parsedUsage = this.parseOpenAIUsage(result.usage) ?? this.parseOpenAIUsage(nestedUsage);
+        const effectiveUsage = this.resolveEffectiveUsage(parsedUsage, params.messages, completionText);
+        const openAICachedTokens = effectiveUsage.cacheReadTokens;
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: effectiveUsage.rawPromptTokens,
+            completionTokens: effectiveUsage.completionTokens,
+            cacheReadTokens: openAICachedTokens,
+            thinkingTokens: effectiveUsage.thinkingTokens,
+            cost: effectiveUsage.cost,
+            costCurrency: effectiveUsage.costCurrency,
+        });
+        
+        const chatResult: ChatResult = {
+            data: {
+                choices: mappedChoices,
                 usage: usage
             },
             success: !!result,
@@ -408,6 +538,19 @@ export class OpenAILLM extends BaseLLM {
         };
 
         // Add model-specific response details
+        const usageDetails: Record<string, unknown> = {
+            reasoning_tokens: effectiveUsage.thinkingTokens,
+            cached_tokens: openAICachedTokens,
+            prompt_tokens_details: effectiveUsage.promptTokensDetails,
+            completion_tokens_details: effectiveUsage.completionTokensDetails,
+            // Present on OpenAI-compatible gateways that report cost (OpenRouter); undefined for OpenAI.
+            cost: effectiveUsage.cost,
+            cost_details: effectiveUsage.costDetails,
+        };
+        if (effectiveUsage.isEstimated) {
+            usageDetails.usage_estimated = true;
+            usageDetails.usage_source = 'char_estimate';
+        }
         chatResult.modelSpecificResponseDetails = {
             provider: 'openai',
             model: result.model,
@@ -415,16 +558,9 @@ export class OpenAILLM extends BaseLLM {
             created: result.created,
             id: result.id,
             object: result.object,
-            service_tier: (result as any).service_tier,
-            usage_details: {
-                reasoning_tokens: extendedUsage.completion_tokens_details?.reasoning_tokens,
-                cached_tokens: openAICachedTokens,
-                prompt_tokens_details: extendedUsage.prompt_tokens_details,
-                completion_tokens_details: extendedUsage.completion_tokens_details,
-                // Present on OpenAI-compatible gateways that report cost (OpenRouter); undefined for OpenAI.
-                cost: extendedUsage.cost,
-                cost_details: extendedUsage.cost_details
-            },
+            service_tier: (result as { service_tier?: string }).service_tier,
+            ...(effectiveUsage.isEstimated ? { usage_estimated: true } : {}),
+            usage_details: usageDetails,
             // Full native provider response (circular-safe) for review/audit. OpenAI-compatible
             // gateways (OpenRouter, Groq, etc.) inherit this, so their raw payloads land here too.
             raw: ToJSONSafe(result)
@@ -434,11 +570,26 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
-     * The models (per endpoint) that refused function tools while reasoning was on. Learned from the
-     * provider's own rejection, so a later request to the same model goes out right the first time.
+     * The models (per endpoint) that refused function tools while reasoning was on, yet accepted
+     * `reasoning_effort: 'none'` on Chat Completions. Learned from the provider's own rejection
+     * after the `'none'` retry succeeds, so a later request goes out right the first time.
      * Process-wide because the prompt runner creates a new driver instance for every call.
      */
     private static readonly toolsWithoutReasoningModels = new Set<string>();
+
+    /**
+     * The models (per endpoint) whose tool-calling turns must use OpenAI's `/v1/responses` API
+     * because `/v1/chat/completions` rejects function tools while reasoning is on AND the model
+     * rejects `reasoning_effort: 'none'` (e.g. `gpt-6.3-astra`). Learned from the provider's own
+     * rejections so subsequent tool-calling turns go straight to `/v1/responses` with reasoning intact.
+     */
+    private static readonly toolsRequireResponsesModels = new Set<string>();
+
+    /**
+     * The models (per endpoint) that only support `/v1/responses` and reject `/v1/chat/completions`
+     * outright, even without tools.
+     */
+    private static readonly responsesOnlyModels = new Set<string>();
 
     /**
      * Sends a non-streaming Chat Completions request, turning reasoning off when the model accepts
@@ -448,14 +599,14 @@ export class OpenAILLM extends BaseLLM {
      * `reasoning_effort` is `'none'`. Leaving the field out is not enough, because the model reasons
      * by default. The provider's 400 says so in words, which is the signal used here: no model name
      * is listed in code, and a model that later accepts both is never touched. On that rejection the
-     * request is resent once with `reasoning_effort: 'none'`, and the model is remembered so its later
-     * requests skip the failed round trip. A model the catalog marks
-     * (`LLM.ChatCompletionsToolsRequireNoReasoning`, passed as `ChatParams.toolsRequireNoReasoning`)
-     * goes out with reasoning off on its first request. The tools are kept, which is the point: without this the
-     * prompt runner retries on the envelope path and the model loses its tool declarations.
+     * request is resent once with `reasoning_effort: 'none'`, and the model is remembered in
+     * {@link toolsWithoutReasoningModels} only if that retry succeeds. If the model also rejects
+     * `reasoning_effort: 'none'` (reasoning-only models such as `gpt-6.3-astra`), the caller in
+     * {@link nonStreamingChatCompletion} promotes it to {@link toolsRequireResponsesModels} and
+     * fulfills the turn via `/v1/responses` with its requested reasoning effort preserved.
      *
-     * The Responses API accepts tools and reasoning together for these models; moving tool calls to
-     * it would keep their reasoning, and is a larger change than this driver makes.
+     * A model the catalog marks (`LLM.ChatCompletionsToolsRequireNoReasoning`, passed as
+     * `ChatParams.toolsRequireNoReasoning`) goes out with reasoning off on its first request.
      */
     protected async createChatCompletion(
         request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
@@ -472,8 +623,9 @@ export class OpenAILLM extends BaseLLM {
             if (!this.isToolsWithReasoningRejection(error, first)) {
                 throw error;
             }
+            const retried = await this.OpenAI.chat.completions.create(this.withReasoningOffForTools(first), this.buildRequestOptions(params));
             OpenAILLM.toolsWithoutReasoningModels.add(modelKey);
-            return await this.OpenAI.chat.completions.create(this.withReasoningOffForTools(first), this.buildRequestOptions(params));
+            return retried;
         }
     }
 
@@ -511,6 +663,524 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Whether an error is OpenAI rejecting `reasoning_effort: 'none'` specifically on a
+     * reasoning-only model (e.g. `400 Unsupported value: 'reasoning_effort' does not support 'none'
+     * with this model`). Matches `'none'` as the rejected value rather than anywhere in the string,
+     * so errors like `'reasoning_effort' does not support 'xhigh' ... Supported values are: 'none',
+     * 'low', ...` do not falsely trigger `/v1/responses` promotion.
+     */
+    private isReasoningNoneUnsupportedError(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        const status = (error as Error & { status?: number }).status;
+        if (status !== 400 || !/reasoning_effort/i.test(error.message)) {
+            return false;
+        }
+        return /does not support ['"]?\bnone\b['"]?/i.test(error.message)
+            || /['"]?\bnone\b['"]?\s+is not supported/i.test(error.message)
+            || /(?:unsupported|invalid)\s+(?:value(?:\s+for\s+['"]?reasoning_effort['"]?)?|['"]?reasoning_effort['"]?)(?:\s*:\s*|\s+)['"]?\bnone\b['"]?/i.test(error.message)
+            || /reasoning_effort['"]?\s+(?:cannot|can not|must not)\s+be\s+['"]?\bnone\b['"]?/i.test(error.message);
+    }
+
+    /**
+     * Whether an error indicates the model is Responses-API-only and cannot be called on
+     * `/v1/chat/completions` (e.g. `This model is only supported in v1/responses`).
+     */
+    private isResponsesEndpointRequiredError(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        const status = (error as Error & { status?: number }).status;
+        return (status === 400 || status === 404)
+            && (/only supported in \/?v1\/responses/i.test(error.message)
+                || /not supported in \/?v1\/chat\/completions/i.test(error.message));
+    }
+
+    /**
+     * Executes a non-streaming completion via OpenAI's `/v1/responses` API and normalizes the
+     * response into MemberJunction's {@link ChatResult} / {@link ModelUsage} contract.
+     *
+     * Key Responses API differences handled explicitly here:
+     * 1. Function tools default to `strict: true` on `/v1/responses` (unlike Chat Completions),
+     *    which forces constrained decoding to emit optional parameters. We explicitly pass
+     *    `strict: false` to preserve Chat Completions JSON-schema semantics.
+     * 2. `usage.input_tokens` includes BOTH `cached_tokens` and `cache_write_tokens`; both are
+     *    subtracted so `ModelUsage.promptTokens` stays strictly disjoint (uncached input only).
+     * 3. Reasoning models reject sampling parameters (`temperature`, `top_p`) on `/v1/responses`,
+     *    so they are omitted when reasoning is active or when routed via {@link toolsRequireResponsesModels}.
+     * 4. `store: false` keeps turns stateless (matching Chat Completions ZDR semantics).
+     */
+    protected async executeResponsesChatCompletion(params: ChatParams, startTime: Date): Promise<ChatResult> {
+        const input = this.convertMJToResponsesInput(params.messages);
+        const reqBody: OpenAI.Responses.ResponseCreateParamsNonStreaming = {
+            model: params.model,
+            input,
+            store: false,
+        };
+
+        const tools = this.buildResponsesTools(params);
+        if (tools) {
+            reqBody.tools = tools;
+            const toolChoice = this.buildResponsesToolChoice(params);
+            if (toolChoice !== undefined) {
+                reqBody.tool_choice = toolChoice;
+            }
+            if (params.parallelToolCalls !== undefined) {
+                reqBody.parallel_tool_calls = params.parallelToolCalls;
+            }
+        }
+
+        if (params.maxOutputTokens != null) {
+            reqBody.max_output_tokens = params.maxOutputTokens;
+        }
+
+        const modelKey = this.toolsWithoutReasoningKey(params.model);
+        const reasoningRequiredForTools = OpenAILLM.toolsRequireResponsesModels.has(modelKey);
+        if (params.effortLevel) {
+            const effort = this.getReasoningLevel(params.effortLevel);
+            // If this model specifically rejected `'none'`, omit `reasoning` rather than re-sending
+            // `'none'` so the model uses its minimum supported reasoning level.
+            if (!(effort === 'none' && reasoningRequiredForTools)) {
+                reqBody.reasoning = { effort };
+            }
+        }
+
+        // OpenAI reasoning models reject `temperature` / `top_p` on `/v1/responses` with HTTP 400.
+        const reasoningActive = reqBody.reasoning != null || reasoningRequiredForTools;
+        if (!reasoningActive) {
+            if (params.temperature != null) {
+                reqBody.temperature = params.temperature;
+            }
+            if (params.topP != null) {
+                reqBody.top_p = params.topP;
+            }
+        }
+
+        const textConfig = this.buildResponsesTextConfig(params);
+        if (textConfig) {
+            reqBody.text = textConfig;
+        }
+
+        let resp: OpenAI.Responses.Response;
+        try {
+            resp = await this.OpenAI.responses.create(reqBody, this.buildRequestOptions(params));
+        } catch (error) {
+            if (this.IsCancellationError(error, params.cancellationToken)) {
+                return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
+            }
+            throw error;
+        }
+
+        return this.normalizeResponsesResult(resp, startTime, new Date());
+    }
+
+    /**
+     * Converts MemberJunction {@link ChatMessage}s into OpenAI Responses API input items:
+     * - `system` → `{ role: 'developer', content }`
+     * - `user` → string or `input_text` / `input_image` parts
+     * - `assistant` → optional `output_text` message plus `function_call` items for prior tool calls
+     * - `tool` → one `function_call_output` item per `tool_result` block
+     */
+    private convertMJToResponsesInput(messages: ChatMessage[]): OpenAI.Responses.ResponseInputItem[] {
+        const input: OpenAI.Responses.ResponseInputItem[] = [];
+
+        for (const m of messages) {
+            if (m.role === ChatMessageRole.tool) {
+                const blocks = getToolResultBlocks(m.content);
+                if (blocks.length === 0) {
+                    console.warn('OpenAI provider: a tool-role message carried no tool_result blocks; skipping it.');
+                    continue;
+                }
+                for (const block of blocks) {
+                    const serialized = typeof block.content === 'string'
+                        ? block.content
+                        : JSON.stringify(block.content ?? '');
+                    input.push({
+                        type: 'function_call_output',
+                        call_id: block.toolCallId,
+                        output: block.isError ? `ERROR: ${serialized}` : serialized,
+                    });
+                }
+                continue;
+            }
+
+            const role = this.ConvertMJToOpenAIRole(m.role);
+            if (role === 'system') {
+                const text = this.extractPlainText(m.content);
+                if (text) {
+                    input.push({ role: 'developer', content: text });
+                }
+                continue;
+            }
+
+            if (role === 'user') {
+                if (typeof m.content === 'string') {
+                    input.push({ role: 'user', content: m.content });
+                } else if (Array.isArray(m.content)) {
+                    const parts: OpenAI.Responses.ResponseInputMessageContentList = [];
+                    for (const part of m.content) {
+                        if (part.type === 'text') {
+                            parts.push({ type: 'input_text', text: part.content });
+                        } else if (part.type === 'image_url' || (part.type === 'file_url' && part.mimeType?.startsWith('image/'))) {
+                            parts.push({ type: 'input_image', image_url: part.content, detail: 'auto' });
+                        } else {
+                            console.warn(`Unsupported content type for OpenAI Responses API: ${part.type} (mime: ${part.mimeType}). This content will be skipped.`);
+                        }
+                    }
+                    input.push({ role: 'user', content: parts.length > 0 ? parts : '' });
+                } else {
+                    input.push({ role: 'user', content: String(m.content ?? '') });
+                }
+                continue;
+            }
+
+            // role === 'assistant'
+            const text = this.extractPlainText(m.content);
+            if (text) {
+                input.push({
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'completed',
+                    content: [{ type: 'output_text', text, annotations: [] }],
+                } as OpenAI.Responses.ResponseInputItem);
+            }
+            if (m.toolCalls && m.toolCalls.length > 0) {
+                for (const tc of m.toolCalls) {
+                    input.push({
+                        type: 'function_call',
+                        call_id: tc.id,
+                        name: tc.name,
+                        arguments: JSON.stringify(tc.arguments ?? {}),
+                    });
+                }
+            }
+        }
+
+        return input;
+    }
+
+    /** Extracts concatenated text content from a string or MJ content block array. */
+    private extractPlainText(content: ChatMessage['content']): string {
+        if (typeof content === 'string') {
+            return content;
+        }
+        if (!Array.isArray(content)) {
+            return content == null ? '' : String(content);
+        }
+        return content
+            .filter(c => c.type === 'text')
+            .map(c => c.content ?? '')
+            .join('\n');
+    }
+
+    /**
+     * Converts MJ tool declarations into OpenAI Responses API function tools with `strict: false`
+     * (Responses API defaults `strict: true`, unlike Chat Completions).
+     */
+    private buildResponsesTools(params: ChatParams): OpenAI.Responses.FunctionTool[] | undefined {
+        if (!params.tools || params.tools.length === 0) {
+            return undefined;
+        }
+        return params.tools.map(t => ({
+            type: 'function' as const,
+            name: t.name,
+            description: t.description ?? null,
+            parameters: (t.inputSchema as Record<string, unknown>) ?? null,
+            strict: false,
+        }));
+    }
+
+    /** Maps MJ's normalized `toolChoice` onto the Responses API `tool_choice` shape. */
+    private buildResponsesToolChoice(
+        params: ChatParams
+    ): OpenAI.Responses.ResponseCreateParamsNonStreaming['tool_choice'] {
+        const choice = params.toolChoice;
+        if (choice === undefined) {
+            return undefined;
+        }
+        if (typeof choice === 'string') {
+            return choice;
+        }
+        return { type: 'function', name: choice.name };
+    }
+
+    /** Maps MJ's `responseFormat` onto the Responses API `text.format` config. */
+    private buildResponsesTextConfig(
+        params: ChatParams
+    ): OpenAI.Responses.ResponseCreateParamsNonStreaming['text'] {
+        const format = params.responseFormat;
+        if (format !== 'JSON' && format !== 'ModelSpecific') {
+            return undefined;
+        }
+        if (params.tools && params.tools.length > 0 && !this.SupportsResponseFormatWithTools) {
+            console.warn(
+                `${this.constructor.name}: dropping response_format ('${format}') from the request to ` +
+                `'${params.model}' because it declares tools — upstream models reject combining ` +
+                `response_format with tools.`
+            );
+            return undefined;
+        }
+        if (format === 'JSON') {
+            return { format: { type: 'json_object' } };
+        }
+        const rawFormat = params.modelSpecificResponseFormat as Record<string, unknown> | undefined;
+        if (!rawFormat) {
+            return undefined;
+        }
+        return { format: this.convertResponseFormatForResponsesAPI(rawFormat) };
+    }
+
+    /**
+     * Converts a Chat Completions `response_format` object into the Responses API `text.format`
+     * shape. Chat Completions nests `json_schema` fields under `{ type: 'json_schema', json_schema:
+     * { name, schema, strict?, description? } }`, whereas `/v1/responses` expects those fields flat
+     * directly on `text.format`.
+     */
+    private convertResponseFormatForResponsesAPI(
+        rawFormat: Record<string, unknown>
+    ): OpenAI.Responses.ResponseFormatTextConfig {
+        if (
+            rawFormat.type === 'json_schema'
+            && rawFormat.json_schema != null
+            && typeof rawFormat.json_schema === 'object'
+        ) {
+            const nested = rawFormat.json_schema as Record<string, unknown>;
+            const flattened: Record<string, unknown> = {
+                type: 'json_schema',
+                name: nested.name,
+                schema: nested.schema,
+            };
+            if (nested.strict !== undefined) {
+                flattened.strict = nested.strict;
+            }
+            if (nested.description !== undefined) {
+                flattened.description = nested.description;
+            }
+            return flattened as unknown as OpenAI.Responses.ResponseFormatTextConfig;
+        }
+        return rawFormat as unknown as OpenAI.Responses.ResponseFormatTextConfig;
+    }
+
+    /** Maps known OpenAI Responses API error codes to HTTP statuses for {@link ErrorAnalyzer}. */
+    private responsesErrorCodeToHttpStatus(code?: string | null): number | undefined {
+        if (!code) {
+            return undefined;
+        }
+        switch (code) {
+            case 'server_error':
+                return 500;
+            case 'rate_limit_exceeded':
+                return 429;
+            case 'vector_store_timeout':
+                return 504;
+            case 'invalid_prompt':
+            case 'invalid_image':
+            case 'invalid_image_format':
+            case 'invalid_base64_image':
+            case 'invalid_image_url':
+            case 'image_too_large':
+            case 'image_too_small':
+            case 'image_parse_error':
+            case 'image_content_policy_violation':
+            case 'invalid_image_mode':
+            case 'image_file_too_large':
+            case 'unsupported_image_media_type':
+            case 'empty_image_file':
+            case 'failed_to_download_image':
+            case 'image_file_not_found':
+                return 400;
+            default:
+                return undefined;
+        }
+    }
+
+    /** Normalizes a `/v1/responses` {@link OpenAI.Responses.Response} into a {@link ChatResult}. */
+    private normalizeResponsesResult(
+        resp: OpenAI.Responses.Response,
+        startTime: Date,
+        endTime: Date
+    ): ChatResult {
+        // OpenAI Responses API `usage.input_tokens` INCLUDES both `cached_tokens` AND
+        // `cache_write_tokens` (when present on extended caching tiers). Subtract BOTH so
+        // `ModelUsage.promptTokens` stays strictly disjoint (uncached input only).
+        const rawUsage = resp?.usage as (OpenAI.Responses.ResponseUsage & {
+            input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+            output_tokens_details?: { reasoning_tokens?: number };
+        }) | undefined;
+        const cacheReadTokens = rawUsage?.input_tokens_details?.cached_tokens ?? 0;
+        const cacheWriteTokens = rawUsage?.input_tokens_details?.cache_write_tokens ?? 0;
+        const netPromptTokens = Math.max(0, (rawUsage?.input_tokens ?? 0) - cacheReadTokens - cacheWriteTokens);
+        const completionTokens = rawUsage?.output_tokens ?? 0;
+        const reasoningTokens = rawUsage?.output_tokens_details?.reasoning_tokens;
+
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: netPromptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            thinkingTokens: typeof reasoningTokens === 'number' ? reasoningTokens : undefined,
+            promptTokensAlreadyExcludesCache: true,
+        });
+
+        // Responses API can return HTTP 200 with `status: 'failed'` and/or a non-null `error`
+        // payload. Convert that into a failed ChatResult with structured ErrorAnalyzer metadata so
+        // callers and AIPromptRunner failover handle it cleanly instead of treating it as success.
+        if (!resp || resp.status === 'failed' || resp.error != null) {
+            const errCode = resp?.error?.code;
+            const errMsg = resp?.error?.message;
+            const errorMessage = errCode && errMsg
+                ? (errMsg.includes(errCode) ? errMsg : `${errCode}: ${errMsg}`)
+                : errMsg
+                    || (errCode ? `OpenAI Responses API error: ${errCode}` : `OpenAI Responses API returned status '${resp?.status ?? 'failed'}'`);
+            const httpStatus = this.responsesErrorCodeToHttpStatus(errCode);
+            const failureError = Object.assign(new Error(errorMessage), {
+                ...(errCode ? { code: errCode } : {}),
+                ...(httpStatus !== undefined ? { status: httpStatus } : {}),
+            });
+
+            const failedResult = new ChatResult(false, startTime, endTime);
+            failedResult.data = { choices: [], usage };
+            failedResult.statusText = 'error';
+            failedResult.errorMessage = errorMessage;
+            failedResult.exception = failureError;
+            failedResult.errorInfo = ErrorAnalyzer.analyzeError(failureError, this.constructor.name);
+            failedResult.cacheInfo = {
+                cacheHit: cacheReadTokens > 0,
+                cachedTokenCount: cacheReadTokens,
+            };
+            failedResult.modelSpecificResponseDetails = {
+                provider: 'openai',
+                api: 'responses',
+                model: resp?.model,
+                created: resp?.created_at,
+                id: resp?.id,
+                status: resp?.status,
+                error: resp?.error ?? null,
+                usage_details: {
+                    reasoning_tokens: reasoningTokens,
+                    cached_tokens: cacheReadTokens,
+                    cache_write_tokens: cacheWriteTokens,
+                    input_tokens_details: rawUsage?.input_tokens_details,
+                    output_tokens_details: rawUsage?.output_tokens_details,
+                },
+                raw: ToJSONSafe(resp),
+            };
+            return failedResult;
+        }
+
+        const timeElapsed = endTime.getTime() - startTime.getTime();
+        const textParts: string[] = [];
+        const refusalParts: string[] = [];
+        const thinkingParts: string[] = [];
+        const rawFunctionCalls: ChatCompletionMessageToolCall[] = [];
+
+        for (const item of resp.output ?? []) {
+            if (item.type === 'message' && Array.isArray(item.content)) {
+                for (const part of item.content) {
+                    if (part.type === 'output_text' && typeof part.text === 'string') {
+                        textParts.push(part.text);
+                    } else if (part.type === 'refusal' && typeof part.refusal === 'string') {
+                        refusalParts.push(part.refusal);
+                    }
+                }
+            } else if (item.type === 'reasoning') {
+                const reasoningItem = item as OpenAI.Responses.ResponseReasoningItem & {
+                    content?: Array<{ text?: string }>;
+                };
+                for (const s of reasoningItem.summary ?? []) {
+                    if (s.text) thinkingParts.push(s.text);
+                }
+                for (const c of reasoningItem.content ?? []) {
+                    if (c.text) thinkingParts.push(c.text);
+                }
+            } else if (item.type === 'function_call') {
+                rawFunctionCalls.push({
+                    id: item.call_id || item.id || '',
+                    type: 'function',
+                    function: {
+                        name: item.name,
+                        arguments: item.arguments ?? '{}',
+                    },
+                });
+            }
+        }
+
+        // Reuse the shared tool-call parser so malformed JSON arguments follow the exact same
+        // contract as Chat Completions (toolCalls=undefined, finish_reason=malformed_tool_call).
+        const read = this.extractToolCalls(rawFunctionCalls.length > 0 ? rawFunctionCalls : undefined);
+        const toolCalls = read.Calls;
+
+        const hasRefusal = refusalParts.length > 0;
+        const combinedContent = hasRefusal
+            ? [...textParts, ...refusalParts].join('\n')
+            : textParts.join('\n');
+
+        const finishReason = toolCalls
+            ? CHAT_FINISH_REASON_TOOL_CALLS
+            : read.Malformed
+                ? CHAT_FINISH_REASON_MALFORMED_TOOL_CALL
+                : resp.status === 'incomplete'
+                    ? (resp.incomplete_details?.reason === 'content_filter' ? 'content_filter' : 'length')
+                    : hasRefusal
+                        ? 'content_filter'
+                        : 'stop';
+
+        const finishMessage = read.Malformed ?? (hasRefusal ? refusalParts.join('\n') : undefined);
+
+        const chatResult: ChatResult = {
+            data: {
+                choices: [{
+                    message: {
+                        role: ChatMessageRole.assistant,
+                        content: combinedContent,
+                        thinking: thinkingParts.length > 0 ? thinkingParts.join('\n').trim() : undefined,
+                        toolCalls,
+                    },
+                    finish_reason: finishReason,
+                    ...(finishMessage ? { finishMessage } : {}),
+                    index: 0,
+                    logprobs: null,
+                }],
+                usage,
+            },
+            success: true,
+            statusText: 'success',
+            startTime,
+            endTime,
+            timeElapsed,
+            errorMessage: null,
+            exception: null,
+        } as ChatResult;
+
+        chatResult.cacheInfo = {
+            cacheHit: cacheReadTokens > 0,
+            cachedTokenCount: cacheReadTokens,
+        };
+
+        chatResult.modelSpecificResponseDetails = {
+            provider: 'openai',
+            api: 'responses',
+            model: resp.model,
+            created: resp.created_at,
+            id: resp.id,
+            status: resp.status,
+            ...(resp.incomplete_details ? { incomplete_details: resp.incomplete_details } : {}),
+            ...(hasRefusal ? { refusal: refusalParts.join('\n') } : {}),
+            usage_details: {
+                reasoning_tokens: reasoningTokens,
+                cached_tokens: cacheReadTokens,
+                cache_write_tokens: cacheWriteTokens,
+                input_tokens_details: rawUsage?.input_tokens_details,
+                output_tokens_details: rawUsage?.output_tokens_details,
+            },
+            raw: ToJSONSafe(resp),
+        };
+
+        return chatResult;
+    }
+
+    /**
      * Create a streaming request for OpenAI
      */
     /**
@@ -531,18 +1201,7 @@ export class OpenAILLM extends BaseLLM {
         // Handle reasoning for GPT-OSS models via system prompt
         if (params.effortLevel && this.supportsReasoningViaSystemPrompt(params.model)) {
             const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
-            // Add or append to system message
-            const systemMsg = messages.find(m => m.role === 'system');
-            if (systemMsg) {
-                // Append to existing system message
-                systemMsg.content = `${systemMsg.content}\n\nReasoning: ${reasoningLevel}`;
-            } else {
-                // Prepend new system message
-                messages = [
-                    { role: 'system', content: `Reasoning: ${reasoningLevel}` },
-                    ...messages
-                ];
-            }
+            messages = this.applySystemPromptReasoning(messages, reasoningLevel);
         }
 
         const formattedMessages = this.ConvertMJToOpenAIChatMessages(messages);
@@ -607,6 +1266,200 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Parses OpenAI usage from either Chat Completions (`prompt_tokens` / `completion_tokens`)
+     * or Responses API (`input_tokens` / `output_tokens`) layouts. Returns `null` when absent or
+     * when no numeric token count is present (e.g., an empty `{}` object).
+     */
+    private parseOpenAIUsage(rawUsage: unknown): ParsedOpenAIUsage | null {
+        if (rawUsage === null || typeof rawUsage !== 'object') {
+            return null;
+        }
+        const usage = rawUsage as OpenAIRawUsage;
+        const promptTokens = isFiniteNumber(usage.prompt_tokens)
+            ? usage.prompt_tokens
+            : isFiniteNumber(usage.input_tokens)
+                ? usage.input_tokens
+                : undefined;
+        const completionTokens = isFiniteNumber(usage.completion_tokens)
+            ? usage.completion_tokens
+            : isFiniteNumber(usage.output_tokens)
+                ? usage.output_tokens
+                : undefined;
+        if (promptTokens === undefined && completionTokens === undefined) {
+            return null;
+        }
+        const promptDetails = usage.prompt_tokens_details ?? usage.input_tokens_details;
+        const completionDetails = usage.completion_tokens_details ?? usage.output_tokens_details;
+        const cacheReadTokens = isFiniteNumber(promptDetails?.cached_tokens) ? promptDetails.cached_tokens : 0;
+        const thinkingTokens = isFiniteNumber(completionDetails?.reasoning_tokens)
+            ? completionDetails.reasoning_tokens
+            : undefined;
+        const hasProviderCost = isFiniteNumber(usage.cost);
+        return {
+            rawPromptTokens: Math.max(0, promptTokens ?? 0),
+            completionTokens: Math.max(0, completionTokens ?? 0),
+            cacheReadTokens: Math.max(0, cacheReadTokens),
+            thinkingTokens,
+            cost: hasProviderCost ? usage.cost : undefined,
+            costCurrency: hasProviderCost ? 'USD' : undefined,
+            promptTokensDetails: promptDetails,
+            completionTokensDetails: completionDetails,
+            costDetails: usage.cost_details,
+            isEstimated: false,
+        };
+    }
+
+    /**
+     * Resolves effective usage, falling back to character-based estimation when the provider
+     * omits usage or reports zero across all token fields for a non-empty exchange.
+     */
+    private resolveEffectiveUsage(
+        parsedUsage: ParsedOpenAIUsage | null,
+        messages: ChatMessage[] | undefined,
+        completionText: string
+    ): ParsedOpenAIUsage {
+        if (parsedUsage && (parsedUsage.rawPromptTokens > 0 || parsedUsage.completionTokens > 0)) {
+            return parsedUsage;
+        }
+        const estimated = this.estimateUsageFromChars(messages, completionText);
+        if (estimated.rawPromptTokens === 0 && estimated.completionTokens === 0) {
+            return parsedUsage ?? {
+                rawPromptTokens: 0,
+                completionTokens: 0,
+                cacheReadTokens: 0,
+                isEstimated: false,
+            };
+        }
+        return {
+            ...estimated,
+            cost: parsedUsage?.cost,
+            costCurrency: parsedUsage?.costCurrency,
+            costDetails: parsedUsage?.costDetails,
+        };
+    }
+
+    /** Estimates token usage from message and completion character lengths (~4 chars/token). */
+    private estimateUsageFromChars(
+        messages: ChatMessage[] | undefined,
+        completionText: string
+    ): ParsedOpenAIUsage {
+        const promptChars = this.countMessageChars(messages);
+        const promptTokens = promptChars > 0 ? Math.ceil(promptChars / ESTIMATED_CHARS_PER_TOKEN) : 0;
+        const completionTokens = completionText.length > 0
+            ? Math.ceil(completionText.length / ESTIMATED_CHARS_PER_TOKEN)
+            : 0;
+        return {
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens: 0,
+            isEstimated: true,
+        };
+    }
+
+    /** Counts text characters across outgoing chat messages, including serialized tool calls. */
+    private countMessageChars(messages: ChatMessage[] | undefined): number {
+        if (!messages || messages.length === 0) {
+            return 0;
+        }
+        let chars = 0;
+        for (const message of messages) {
+            if (typeof message.content === 'string') {
+                chars += message.content.length;
+            } else if (Array.isArray(message.content)) {
+                for (const part of message.content) {
+                    if (part && part.type === 'text' && typeof part.content === 'string') {
+                        chars += part.content.length;
+                    }
+                }
+            }
+            if (message.toolCalls && message.toolCalls.length > 0) {
+                chars += JSON.stringify(message.toolCalls).length;
+            }
+        }
+        return chars;
+    }
+
+    /** Collects text emitted in a completion choice (content, thinking, and serialized tool calls). */
+    private collectCompletionText(
+        content: unknown,
+        thinking: string | undefined,
+        toolCalls: ChatToolCall[] | undefined
+    ): string {
+        let text = '';
+        if (typeof content === 'string') {
+            text += content;
+        } else if (Array.isArray(content)) {
+            for (const part of content) {
+                if (part && typeof part === 'object' && 'content' in part && typeof (part as { content?: unknown }).content === 'string') {
+                    text += (part as { content: string }).content;
+                }
+            }
+        }
+        if (thinking) {
+            text += thinking;
+        }
+        if (toolCalls && toolCalls.length > 0) {
+            text += JSON.stringify(toolCalls);
+        }
+        return text;
+    }
+
+    /**
+     * Wraps base streaming execution so a successful stream that received no usable usage chunk
+     * still produces estimated token counts flagged as `usage_estimated: true`.
+     */
+    protected override async handleStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
+        const result = await super.handleStreamingChatCompletion(params);
+        return this.applyStreamingUsageFallback(result, params);
+    }
+
+    /** Applies character-based usage estimation to a completed stream when no tokens were reported. */
+    private applyStreamingUsageFallback(result: ChatResult, params: ChatParams): ChatResult {
+        if (!result.success || !result.data) {
+            return result;
+        }
+        const existingUsage = result.data.usage;
+        const reportedTotal = (existingUsage?.promptTokens ?? 0)
+            + (existingUsage?.cacheReadTokens ?? 0)
+            + (existingUsage?.cacheWriteTokens ?? 0)
+            + (existingUsage?.completionTokens ?? 0);
+        if (reportedTotal > 0) {
+            return result;
+        }
+        const choice = result.data.choices?.[0];
+        const completionText = this.collectCompletionText(
+            choice?.message?.content,
+            choice?.message?.thinking,
+            choice?.message?.toolCalls
+        );
+        const estimated = this.estimateUsageFromChars(params.messages, completionText);
+        if (estimated.rawPromptTokens === 0 && estimated.completionTokens === 0) {
+            return result;
+        }
+        result.data.usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: estimated.rawPromptTokens,
+            completionTokens: estimated.completionTokens,
+            cacheReadTokens: 0,
+            cost: existingUsage?.cost,
+            costCurrency: existingUsage?.costCurrency,
+        });
+        const existingDetails = result.modelSpecificResponseDetails ?? {};
+        const existingUsageDetails = (existingDetails.usage_details ?? {}) as Record<string, unknown>;
+        result.modelSpecificResponseDetails = {
+            ...existingDetails,
+            provider: existingDetails.provider ?? 'openai',
+            streaming: true,
+            usage_estimated: true,
+            usage_details: {
+                ...existingUsageDetails,
+                usage_estimated: true,
+                usage_source: 'char_estimate',
+            },
+        };
+        return result;
+    }
+
+    /**
      * Process a streaming chunk from OpenAI
      */
     protected processStreamingChunk(chunk: any): {
@@ -616,22 +1469,19 @@ export class OpenAILLM extends BaseLLM {
     } {
         // Handle potential null/undefined values safely
         let content = '';
-        const usage = chunk?.usage || null;
+        const parsedUsage = this.parseOpenAIUsage(chunk?.usage) ?? this.parseOpenAIUsage(chunk?.response?.usage);
 
         // Normalize the streaming usage once, to the uniform ModelUsage contract.
-        const streamCacheReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
-        const streamNetPromptTokens = Math.max(0, (usage?.prompt_tokens || 0) - streamCacheReadTokens);
-        const streamReasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
-        const streamUsage = usage ? {
-            promptTokens: streamNetPromptTokens,
-            completionTokens: usage.completion_tokens || 0,
-            totalTokens: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
-            cacheReadTokens: streamCacheReadTokens,
-            ...(typeof streamReasoningTokens === 'number' ? { thinkingTokens: Math.max(0, streamReasoningTokens) } : {}),
+        const streamUsage: StreamedUsageSummary | null = parsedUsage ? {
+            promptTokens: Math.max(0, parsedUsage.rawPromptTokens - parsedUsage.cacheReadTokens),
+            completionTokens: parsedUsage.completionTokens,
+            totalTokens: parsedUsage.rawPromptTokens + parsedUsage.completionTokens,
+            cacheReadTokens: parsedUsage.cacheReadTokens,
+            ...(parsedUsage.thinkingTokens !== undefined ? { thinkingTokens: Math.max(0, parsedUsage.thinkingTokens) } : {}),
             // Provider-reported cost (OpenRouter et al.) arrives on the final usage chunk; carry it
             // forward so finalizeStreamingResponse can surface it as the authoritative cost.
-            cost: typeof usage.cost === 'number' ? usage.cost : undefined,
-            costCurrency: typeof usage.cost === 'number' ? 'USD' : undefined
+            cost: parsedUsage.cost,
+            costCurrency: parsedUsage.costCurrency,
         } : null;
 
         // Check if chunk contains reasoning content (for o1 models)
@@ -731,15 +1581,17 @@ export class OpenAILLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
-        if (lastChunk?.usage?.completion_tokens_details || modelUsage.thinkingTokens !== undefined) {
+        const rawLastUsage = lastChunk?.usage ?? lastChunk?.response?.usage;
+        const lastCompletionDetails = rawLastUsage?.completion_tokens_details ?? rawLastUsage?.output_tokens_details;
+        if (lastCompletionDetails || modelUsage.thinkingTokens !== undefined) {
             result.modelSpecificResponseDetails = {
                 provider: 'openai',
-                model: lastChunk?.model,
+                model: lastChunk?.model ?? lastChunk?.response?.model,
                 streaming: true,
                 usage_details: {
                     reasoning_tokens: modelUsage.thinkingTokens,
                     cached_tokens: cacheReadTokens,
-                    completion_tokens_details: lastChunk?.usage?.completion_tokens_details,
+                    completion_tokens_details: lastCompletionDetails,
                 },
             };
         }

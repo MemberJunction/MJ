@@ -11,16 +11,22 @@
  * 2. Fallback to `userRecord.TenantContext` — for middleware that stamps UserInfo
  *    directly (vanilla MJ deployments or non-BCSaaS middleware).
  *
- * On the client, `GraphQLDataProvider.GetCurrentUser()` batches this query alongside
- * `CurrentUser` — making plugins stack-layer agnostic without any client-side code.
+ * On the client, `GraphQLDataProvider.GetCurrentUser()` batches `CurrentUserTenantContext`
+ * and `CurrentDatabasePlatform` alongside `CurrentUser` — making plugins stack-layer
+ * agnostic and letting browser-side providers report the server's real SQL platform
+ * without any client-side configuration.
  *
- * Returns `null` when no middleware has set TenantContext (vanilla MJ deployment).
+ * `CurrentUserTenantContext` returns `null` when no middleware has set TenantContext
+ * (vanilla MJ deployment).
  */
 
 import { Query, Resolver, Ctx } from 'type-graphql';
 import { GraphQLJSONObject } from 'graphql-type-json';
+import { DEFAULT_DATABASE_PLATFORM, ResolvePlatformKey, type DatabasePlatform } from '@memberjunction/core';
+import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { GetReadOnlyProvider } from '../util.js';
 
 /** Well-known key for request-scoped TenantContext on UserPayload */
 const RESOLVED_TENANT_CONTEXT_KEY = '__bcResolvedTenantContext';
@@ -51,5 +57,16 @@ export class CurrentUserContextResolver extends ResolverBase {
     }
 
     return { ...userRecord.TenantContext } as Record<string, unknown>;
+  }
+
+  @Query(() => String, {
+    description: 'Returns the database platform key (e.g. "sqlserver" or "postgresql") for the active server connection.',
+  })
+  async CurrentDatabasePlatform(
+    @Ctx() context: AppContext
+  ): Promise<DatabasePlatform> {
+    await this.CheckAPIKeyScopeAuthorization('user:read', '*', context.userPayload);
+    const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
+    return ResolvePlatformKey(provider, resolveDbPlatformFromEnv() ?? DEFAULT_DATABASE_PLATFORM);
   }
 }

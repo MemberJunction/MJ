@@ -330,4 +330,35 @@ describe('FeaturePipelineGoldenSetDriver evaluation cost', () => {
         expect(result.errorMessage).toBe('could not read the AI Prompt Runs to report their cost: timeout');
         expect(r.record).not.toHaveBeenCalled();
     });
+
+    it('threads context.provider instead of driver.Provider to InferProcessor, run context, cost reads, and StoreResult', async () => {
+        const results = new Map<string, RecordResult>([
+            ['golden-g1', answered('RUN-A')],
+            ['golden-g2', answered('RUN-A')],
+            ['golden-g3', answered('RUN-A')],
+        ]);
+        const r = await harness({ cases, outputs: [output('SeniorityLevel')], results });
+        const driverProvider = new EntitiesOnlyProvider([]);
+        const contextProvider = new EntitiesOnlyProvider([]);
+        const driverSpy = vi.spyOn(driverProvider, 'RunView');
+        const contextSpy = vi.spyOn(contextProvider, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [{ ID: 'RUN-A', TotalCost: 0.001 }],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        });
+        const fromRecordProcessSpy = InferProcessor.FromRecordProcess as unknown as Mock;
+        r.driver.Provider = driverProvider;
+        r.context.provider = contextProvider;
+
+        const result = await r.driver.Execute(r.context);
+        expect(result.status).toBe('Passed');
+        expect(fromRecordProcessSpy).toHaveBeenCalledWith(expect.anything(), contextProvider);
+        expect(r.processBatch.mock.calls[0][1].Provider).toBe(contextProvider);
+        expect(r.record.mock.calls[0][0].Provider).toBe(contextProvider);
+        expect(contextSpy).toHaveBeenCalledTimes(1);
+        expect(driverSpy).not.toHaveBeenCalled();
+    });
 });

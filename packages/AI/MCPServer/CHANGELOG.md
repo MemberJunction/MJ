@@ -1,5 +1,124 @@
 # @memberjunction/ai-mcp-server
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- cefd3c7: Extract Section 2 P1–P2 reusable templates (agent tool documentation, diagram spec references, realtime identity verification email, comms confirmation page, MCP OAuth consent page, and skill activation refused note) into declarative `metadata/templates/` records backed by `TemplateEngineServer` with exact built-in fallbacks and parity/XSS-escaping unit tests.
+- 2bbabad: Add governed `RuntimeActionBridge` support to `Execute Code` with declared action metadata parameters, explicit language/bridge validation, and `AbortSignal` propagation; wire `actorJwt` verification into `MCPServer` `AuthGate`; and add the typed `includeRuntimeMeter` trailing-message readout backed by `AgentTreeBudget`, `ResolveEffectiveWorkflowCostCap`, `ResolveCumulativeWorkflowCostUsd`, and per-turn conversation context token accounting.
+
+### Patch Changes
+
+- d489c8b: Add Agent Substrate sandbox provider support with aligned `ateapi.v1` wire payloads, Day-1 portable `DISK` fidelity and warm idle TTL defaults (with `MEMORY` as an optional turbo fast-path), synchronous snapshot durability before `CreateTag`, zero-credential placeholder-only environment resolution (blocking vendor key fallbacks and plaintext delegated GitHub tokens), `actorJwt` verification in `MCPServer`, and kind setup script improvements for arm64 hosts without `/dev/kvm`.
+- 5a3cc42: Add two read-only MCP file tools, off by default (`mcpServerSettings.fileTools.enabled`). `List_Record_Files` lists the files attached to a record and `Get_File_Text` returns the text of a PDF, Word, Excel or plain text file, in parts when it is long. Both run as the signed-in user, so `MJ: Files` permissions, row filters and the storage access check apply, and `allowedCategories` can limit them to named file categories.
+- 5a3cc42: Fix protected tables reading as empty through the MCP server. The server now applies `rlsEnforcement` from `mj.config.cjs` (default `sensitive`, as in MJAPI), so the database knows which user is asking. Before, a database with native row security returned no `MJ: Files`, `MJ: Conversations` or other protected rows to any MCP user, with no error.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [5e2c67a]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [5746490]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [38d7d9e]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [36b6066]
+- Updated dependencies [f3daadc]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [20453db]
+- Updated dependencies [e87e567]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [786c6fe]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [838602d]
+- Updated dependencies [5d0e278]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [93be090]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [c7a508c]
+- Updated dependencies [29987c6]
+- Updated dependencies [d374cd5]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [b50a69f]
+- Updated dependencies [37c0a91]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/server@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/credentials@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/ai-agent-manager@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/encryption@6.3.0-edge.7
+  - @memberjunction/api-keys@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/auth-providers@6.3.0-edge.7
+  - @memberjunction/storage@6.3.0-edge.7
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.7
+  - @memberjunction/document-parsing@6.3.0-edge.7
+  - @memberjunction/config@6.3.0-edge.7
+  - @memberjunction/dynamic-packages@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

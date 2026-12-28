@@ -292,6 +292,8 @@ export interface UpgradeOptions {
      * to apply changes made in a local app folder without a version bump.
      */
     Reapply?: boolean;
+    /** Force upgrade even if other installed apps declare incompatible version ranges */
+    Force?: boolean;
     /** Enable verbose output */
     Verbose?: boolean;
     /**

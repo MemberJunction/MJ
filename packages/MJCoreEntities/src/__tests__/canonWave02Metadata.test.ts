@@ -188,14 +188,14 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 {
                     name: 'UI: Accessible Graphs',
                     id: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
-                    filterTextSha256: 'a9dd3ebd4214da0143dfe10820d51c4fa545f1f1fe58d837b23f59c43e38c549',
-                    platformVariantsSha256: '8fc74b3191e438315cb2c46f2b88c5a538fb12482d6a28623622823c74c02e33',
+                    filterTextSha256: 'f64f57f30a492398530decb23c078d701c954c539628d04bb0af560a6fee8ead',
+                    platformVariantsSha256: 'c426d9b8708e0c859e2f4d25bea0a61fc3329059e8fed1c69ea0768099f02dcb',
                 },
                 {
                     name: 'Graph: Accessible Edges',
                     id: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
-                    filterTextSha256: 'cb49423af5b3807a51a41ade5b186a7a1d73f6f4c20f1862130e83fe27313e97',
-                    platformVariantsSha256: '3802ee9a9f2c69ff5f0dc931f42f0d08b1047be744e95d9a52f132fedc256e82',
+                    filterTextSha256: 'eb2ebd1136f248106d9f0c45f16cbd2c3ebda6a5bac0e2cd722a2787b7391602',
+                    platformVariantsSha256: 'beccaa909466273d13f023d2e77a825a86eb7bc24def610278e79241546686af',
                 },
             ] as const;
 

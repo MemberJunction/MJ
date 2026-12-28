@@ -83,6 +83,9 @@ export class ScheduledJobsService {
             if (this.config.missingDriverGraceMinutes != null) {
                 this.engine.MissingDriverGraceMs = this.config.missingDriverGraceMinutes * 60_000;
             }
+            if (this.config.jobReconcileIntervalMs != null) {
+                this.engine.JobReconcileIntervalMs = this.config.jobReconcileIntervalMs;
+            }
 
             await this.engine.StartPolling(this.systemUser);
             this.isRunning = true;

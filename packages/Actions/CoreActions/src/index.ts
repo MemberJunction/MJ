@@ -74,6 +74,7 @@ export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
 export * from './custom/data/get-graph-context.action';
 export * from './custom/data/find-graph-path.action';
+export * from './custom/data/personal-graph-actions';
 export * from './custom/data/document-outline.action';
 export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/review-canon-proposals.action';
@@ -119,6 +120,11 @@ export * from './custom/esignature/void-signature-request.action';
 
 // Security Actions
 export * from './custom/security/password-strength.action';
+export * from './custom/security/pii/base-pii.action';
+export * from './custom/security/pii/detect-pii.action';
+export * from './custom/security/pii/redact-text.action';
+export * from './custom/security/pii/rehydrate-redacted-text.action';
+export * from './custom/security/pii/scrub-structured-data.action';
 
 // Workflow Control Actions
 export * from './custom/workflow/conditional.action';
@@ -222,6 +228,9 @@ export * from './custom/meetings';
 
 // User View Actions
 export * from './custom/views';
+
+// Saved Query Actions
+export * from './custom/queries';
 
 
 

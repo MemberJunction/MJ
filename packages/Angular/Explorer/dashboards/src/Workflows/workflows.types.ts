@@ -6,6 +6,7 @@
  *
  * @module @memberjunction/ng-dashboards
  */
+import type { TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntity, MJTaskEntity } from '@memberjunction/core-entities';
 import type { BlueprintSvgLayout, RunSparkBar } from './workflow-blueprint.util';
 
@@ -44,8 +45,8 @@ export const WORKFLOW_START_OPTIONS: readonly WorkflowStartOption[] = [
         Mode: 'describe',
         Icon: 'fa-solid fa-wand-magic-sparkles',
         Title: 'Describe it',
-        Blurb: 'Say what you want done. We draft the steps; you refine them on the canvas.',
-        Meta: 'Nothing is saved until you approve it.',
+        Blurb: 'Ask Agent Manager to draft steps from a brief.',
+        Meta: 'Nothing is saved to the live workflow until you publish.',
     },
     {
         Mode: 'past-run',
@@ -59,7 +60,7 @@ export const WORKFLOW_START_OPTIONS: readonly WorkflowStartOption[] = [
 /** The door the front door opens on. */
 export const DEFAULT_WORKFLOW_START_MODE: WorkflowStartMode = 'describe';
 
-/** Starter recipe chip on the Create Front Door (pure D18 vocabulary). */
+/** Starter workflow template chip on the Create Front Door (pure D18 vocabulary). */
 export type WorkflowStarterRecipe = {
     ID: string;
     Label: string;
@@ -70,32 +71,20 @@ export type WorkflowStarterRecipe = {
 
 export const WORKFLOW_STARTER_RECIPES: readonly WorkflowStarterRecipe[] = [
     {
-        ID: 'support-digest',
-        Label: 'Weekly Support Digest',
-        Icon: 'fa-solid fa-inbox',
-        Name: 'Weekly Support Digest',
-        Prompt: 'Pull the last 7 days of support tickets, cluster the top recurring themes with an AI step, ask a team lead to review via a person step, and send the summary email.',
+        ID: 'brief', Label: 'Morning brief', Icon: 'fa-solid fa-mug-hot', Name: 'Morning brief',
+        Prompt: 'Every weekday at 8:00 AM, summarize member inquiries into a Slack brief for the Operations Team.',
     },
     {
-        ID: 'invoice-approval',
-        Label: 'Invoice Approval',
-        Icon: 'fa-solid fa-file-invoice-dollar',
-        Name: 'Invoice Approval Pipeline',
-        Prompt: 'Extract vendor and line items from an incoming invoice, verify amounts against purchase orders, route invoices over $5,000 to a finance manager person step, and post approved entries to accounting.',
+        ID: 'grants', Label: 'Grant review', Icon: 'fa-solid fa-file-signature', Name: 'Grant review',
+        Prompt: "When a new grant proposal is submitted, score its fit and send it to the designated Approver.",
     },
     {
-        ID: 'lead-enrichment',
-        Label: 'Lead Enrichment',
-        Icon: 'fa-solid fa-user-plus',
-        Name: 'Lead Enrichment & Routing',
-        Prompt: 'Enrich new inbound leads with company profile details, score fit against our ideal customer rubric, and route high-priority leads to the territory owner while archiving low-fit entries.',
+        ID: 'invoice', Label: 'Donor follow-up', Icon: 'fa-solid fa-file-invoice-dollar', Name: 'Donor follow-up',
+        Prompt: 'When a donor invoice goes overdue, draft a personalized follow-up for the Finance Team to review.',
     },
     {
-        ID: 'incident-triage',
-        Label: 'Incident Triage',
-        Icon: 'fa-solid fa-shield-halved',
-        Name: 'Incident Triage & Escalation',
-        Prompt: 'Collect recent error logs, classify severity and root-cause hypothesis, page on-call for critical issues after a quick person verification step, and open a tracked follow-up item.',
+        ID: 'renewals', Label: 'Membership renewal', Icon: 'fa-solid fa-address-card', Name: 'Membership renewal',
+        Prompt: 'Every Monday, list memberships expiring this month and ask Member Services to review reminders.',
     },
 ] as const;
 
@@ -129,11 +118,21 @@ export type WorkflowListItem = {
     ID: string;
     Name: string;
     Description: string | null;
+    /** Optional MJ: AI Agent Categories link for sidebar folder grouping. */
+    CategoryID?: string | null;
+    CategoryName?: string | null;
+    /** Set when this entry represents an unpublished Workflow draft artifact not yet published as an agent. */
+    DraftArtifactID?: string | null;
+    /** True when the workflow has an unpublished draft (either standalone artifact or unpinned RecordArtifact). */
+    HasUnpublishedDraft?: boolean;
+    /** True when this entry has no published agent yet and opens directly as a draft artifact. */
+    IsUnpublishedDraft?: boolean;
     /** Derived from MJAIAgentEntity['Status']. `Active` fires; others stay dormant. */
     Status: MJAIAgentEntity['Status'];
     /** How it starts — reconciled from Scheduled Jobs / Entity Actions, or "On demand". */
     TriggerSummary: string;
     TriggerKind?: WorkflowTriggerKind;
+    HasEventTrigger?: boolean;
     UpdatedAt: Date | null;
     IconClass?: string;
     StepCount?: number;
@@ -165,5 +164,5 @@ export type WorkflowDraftRequest = {
     /** The run being promoted, for `past-run`. */
     SourceRunID?: string;
     /** Drafted or projected steps ready for saving into the studio. */
-    Draft?: { workflowName: string; reasoning?: string; tasks: unknown[] };
+    Draft?: TaskGraphSpec;
 };

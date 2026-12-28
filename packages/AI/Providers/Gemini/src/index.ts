@@ -976,6 +976,13 @@ export class GeminiLLM extends BaseLLM {
             this.warnToolsWithJsonModeOnce(modelName);
         }
 
+        // Apply the caller's budget after provider-specific defaults so a format override cannot raise it.
+        if (params.maxOutputTokens != null) {
+            const configured = modelOptions.maxOutputTokens;
+            modelOptions.maxOutputTokens = typeof configured === 'number' && configured > 0
+                ? Math.min(configured, params.maxOutputTokens)
+                : params.maxOutputTokens;
+        }
         if (params.stopSequences != null && params.stopSequences.length > 0) {
             modelOptions.stopSequences = params.stopSequences;
         }
@@ -1241,6 +1248,7 @@ export class GeminiLLM extends BaseLLM {
         if (systemInstructionText) {
             requestConfig.systemInstruction = systemInstructionText;
         }
+        this.applyToolParams(requestConfig, params);
         this.applyThinkingConfig(requestConfig, modelName, params.effortLevel);
         this.applyCancellationToken(requestConfig, params.cancellationToken);
 

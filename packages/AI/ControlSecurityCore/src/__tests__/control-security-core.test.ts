@@ -48,6 +48,8 @@ describe('@memberjunction/ai-control-security-core', () => {
             expect(SupportPermissionLadder.GetVerbCategory('suggestTarget')).toBe('highlight');
             expect(SupportPermissionLadder.GetVerbCategory('mouseClick')).toBe('mutating');
             expect(SupportPermissionLadder.GetVerbCategory('typeText')).toBe('mutating');
+            expect(SupportPermissionLadder.GetVerbCategory('moveActiveWindowToDisplay')).toBe('mutating');
+            expect(SupportPermissionLadder.GetVerbCategory('setElementValue')).toBe('mutating');
             expect(SupportPermissionLadder.GetVerbCategory('totallyUnknownVerb')).toBe('mutating');
         });
 

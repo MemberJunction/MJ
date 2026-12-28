@@ -1,0 +1,33 @@
+---
+title: MJ Docs, Sheets & Slides
+description: Collaborative documents, formula spreadsheets, and fixed-coordinate presentations grounded in live governed MemberJunction data, Brand Kits, and AI co-editing.
+---
+
+MemberJunction ships native **MJ Docs**, **MJ Sheets**, and **MJ Slides** workspaces unified inside the **Library** application and available inline inside **Chat**, **Explorer Split Drawers**, and **Collaboration Spaces**. Every artifact inherits MemberJunction's entity permissions, row-level security, real-time Yjs CRDT co-editing, and Brand Kit design system.
+
+## Core L0/L1 Charts & Pivot Tables Everywhere
+
+MemberJunction's analytical visualization engines (`@memberjunction/display-core`, `@memberjunction/viewing-core`, `@memberjunction/ng-charts`, `@memberjunction/ng-pivot`, `@memberjunction/display-react`) power every surface consistently — **Data Explorer**, **Entity Views**, **Query Viewer**, **Dashboards**, **MJ Docs**, **MJ Sheets**, and **MJ Slides**:
+
+- **WCAG-Verified & Brand Kit-Aware Palettes** — Crisp light and dark surface legibility with scoped `--mj-display-*` theme and paper isolation.
+- **Financial & Analytical Fidelity** — Signed negative domains with zero-relative bars, independent positive/negative stacks, combo charts with white-haloed markers, benchmark lines, direct peak callouts, collision-managed SVG data labels, and preserved worksheet category order.
+- **Interactive Pivot Tables & Heatmaps** — Multi-level row/column hierarchies, conditional heatmap shading, subtotals/grand totals, and drill-down identity into underlying records.
+
+## MJ Docs & MJ Sheets Workspaces
+
+- **Live ↔ Frozen Governed Blocks (`● Live ↔ ❄ Freeze`)** — Embed live queries, entity views, charts, and pivot heatmaps directly inside documents and spreadsheets. Every live block evaluates strictly as the viewing user under RLS/FLS. Freezing captures an **HMAC-SHA256 signed snapshot** verified before render, print, Word/PDF export, or clipboard copy.
+- **Responsive Split Drawers** — Open any Doc or Sheet cleanly inside a compact Split Drawer beside Chat or an entity record without losing context, with collapsible **Charts & Model Insights** panels in Sheets and `Stable Ref ✓` formula bindings across live tables.
+- **Suggesting View & `@Agent` Comments** — In-place WYSIWYG tracked changes synced over Yjs, floating margin comment cards, and fire-and-forget `@Agent` mentions (`InvokeAgentInCommentThread`) for collaborative AI review and synthesis.
+
+## MJ Slides & Brand Kits
+
+- **Fixed-Coordinate Logical Canvas (`1280×720` 16:9 / `960×720` 4:3)** — Uniform `transform: scale(s)` stage across full Studio, Split Drawer (auto-collapsing filmstrip below `900px`), Presenter View, Audience Window, and Print/PDF with deterministic 3-tier fit checks (`0 Overflow`).
+- **Paired Brand Kits** — Surface-matched logo variants (`ForLightSurface` + `ForDarkSurface`), curated light/dark palettes, typography tokens, and versioned Brand Kit snapshots applied automatically across Docs, Sheets, and Slides.
+- **Presenter View & 1:1 Office Export** — Live Presenter View with Frozen Presentation Snapshot mode, next-slide miniature preview, elapsed timer, and speaker notes — plus high-fidelity round-trip `.pptx`, `.docx`, `.xlsx`, and PDF export.
+
+## Deep-Dive Guides
+
+- **[MJ Docs, Slides, Sheets & Library Architecture](../../guides/docs-slides-sheets-architecture/)** — Full system architecture, Yjs collaboration server, live/frozen HMAC security, and export pipeline.
+- **[Docs, Comments & Record Notes](../../guides/mj-docs-comments-and-notes/)** — Embedded document panels, record-linked artifacts, and anchored suggestions.
+- **[Brand Kits & Brands](../../guides/brand-kits-and-brands/)** — Paired light/dark logos, palette tokens, and versioned publishing.
+- **[Viewing Components API](../../guides/viewing-components-api/)** — Consuming L0/L1 Charts, Pivot Tables, and Data Viewers across Angular and React.

@@ -3,6 +3,7 @@ import { Observable, BehaviorSubject, from, combineLatest } from 'rxjs';
 import { map, switchMap, shareReplay, tap } from 'rxjs/operators';
 import { RunView, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { MJTestRunFeedbackEntity } from '@memberjunction/core-entities';
+import { GroupByUUID, UUIDMap } from '@memberjunction/global';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 
 export interface TestingDashboardKPIs {
@@ -24,7 +25,7 @@ export interface TestRunSummary {
   suiteName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   testType: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   status: 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running' | 'Timeout';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  score: number; // 0-1.0000 — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  score: number | null; // 0-1.0000 or null while Running — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   duration: number; // milliseconds — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   cost: number; // USD — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   runDateTime: Date;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -48,6 +49,7 @@ export interface SuiteHierarchyNode {
   passRate: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   totalCost: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   averageScore: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  RunCount?: number;
   expanded?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
@@ -84,6 +86,7 @@ export interface FeedbackPending {
   automatedStatus: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   runDateTime: Date;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   reason: 'no-feedback' | 'high-score-failed' | 'low-score-passed';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  failureHint?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export interface TestAnalytics {
@@ -652,7 +655,7 @@ export class TestingInstrumentationService {
         suiteName: '', // Will be populated from join
         testType: run.Test || 'Unknown',
         status: run.Status as 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running',
-        score: run.Score || 0,
+        score: run.Score ?? null,
         duration: completedAt && startedAt
           ? completedAt.getTime() - startedAt.getTime()
           : (startedAt ? Date.now() - startedAt.getTime() : 0),
@@ -668,12 +671,17 @@ export class TestingInstrumentationService {
     const { start, end } = this._dateRange$.value;
     const rv = RunView.FromMetadataProvider(this.Provider);
 
-    // Get Test Suites from TestEngineBase cache instead of querying DB
+    // Get Test Suites & TestSuiteTests membership from TestEngineBase cache
     const engine = TestEngineBase.Instance;
+    await engine.Config(false);
     const suites = engine.TestSuites.filter(s => s.Status === 'Active');
+    const suiteTests = engine.TestSuiteTests ?? [];
+    const suiteTestsByTestId = GroupByUUID(suiteTests, st => st.TestID);
+    const suiteTestsBySuiteId = GroupByUUID(suiteTests, st => st.SuiteID);
 
-    // Only load test runs via RunView (not cached in engine) - use simple result type
-    const testRunsResult = await rv.RunView<{ID: string; TestID: string; Status: string; Score: number; CostUSD: number}>({
+    // Load test runs in period (simple result type)
+    type SimpleTestRun = {ID: string; TestID: string; Status: string; Score: number | null; CostUSD: number | null};
+    const testRunsResult = await rv.RunView<SimpleTestRun>({
       EntityName: 'MJ: Test Runs',
       ExtraFilter: `StartedAt >= '${start.toISOString()}' AND StartedAt <= '${end.toISOString()}'`,
       Fields: ['ID', 'TestID', 'Status', 'Score', 'CostUSD'],
@@ -683,54 +691,57 @@ export class TestingInstrumentationService {
 
     const testRuns = testRunsResult.Results || [];
 
-    // Build hierarchy
-    const nodes: SuiteHierarchyNode[] = suites.map(suite => ({
-      id: suite.ID,
-      name: suite.Name,
-      parentID: suite.ParentID || null,
-      level: 0,
-      children: [],
-      testCount: 0,
-      passRate: 0,
-      totalCost: 0,
-      averageScore: 0,
-      expanded: false
-    }));
-
-    // Calculate metrics for each suite (simplified - would need TestSuiteTest join for accuracy)
-    type SimpleTestRun = {ID: string; TestID: string; Status: string; Score: number; CostUSD: number};
-    const suiteTestRuns = new Map<string, SimpleTestRun[]>();
-
-    testRuns.forEach(run => {
-      // This is simplified - would need to query TestSuiteTest to get actual suite membership
-      const suiteID = run.TestID; // Placeholder
-      if (!suiteTestRuns.has(suiteID)) {
-        suiteTestRuns.set(suiteID, []);
+    // Join each test run to its parent suite(s) via TestSuiteTests in O(n) using UUIDMap
+    const runsBySuite = new UUIDMap<SimpleTestRun[]>();
+    for (const run of testRuns) {
+      if (run.Status === 'Running') {
+        continue;
       }
-      suiteTestRuns.get(suiteID)!.push(run);
+      const memberships = suiteTestsByTestId.Get(run.TestID);
+      if (!memberships || memberships.length === 0) {
+        continue;
+      }
+      for (const st of memberships) {
+        const list = runsBySuite.Get(st.SuiteID) ?? [];
+        list.push(run);
+        runsBySuite.Set(st.SuiteID, list);
+      }
+    }
+
+    // Build hierarchy nodes with real member testCount, RunCount, and passRate
+    const nodes: SuiteHierarchyNode[] = suites.map(suite => {
+      const members = suiteTestsBySuiteId.Get(suite.ID) ?? [];
+      const runs = runsBySuite.Get(suite.ID) ?? [];
+      const scoredRuns = runs.filter((r): r is SimpleTestRun & { Score: number } => r.Score != null);
+      return {
+        id: suite.ID,
+        name: suite.Name,
+        parentID: suite.ParentID || null,
+        level: 0,
+        children: [],
+        testCount: members.length,
+        RunCount: runs.length,
+        passRate: runs.length > 0
+          ? (runs.filter(r => r.Status === 'Passed').length / runs.length) * 100
+          : 0,
+        totalCost: runs.reduce((sum, r) => sum + (r.CostUSD || 0), 0),
+        averageScore: scoredRuns.length > 0
+          ? scoredRuns.reduce((sum, r) => sum + r.Score, 0) / scoredRuns.length
+          : 0,
+        expanded: false
+      };
     });
 
-    nodes.forEach(node => {
-      const runs = suiteTestRuns.get(node.id) || [];
-      node.testCount = runs.length;
-      node.passRate = runs.length > 0
-        ? (runs.filter(r => r.Status === 'Passed').length / runs.length) * 100
-        : 0;
-      node.totalCost = runs.reduce((sum, r) => sum + (r.CostUSD || 0), 0);
-      node.averageScore = runs.length > 0
-        ? runs.reduce((sum, r) => sum + (r.Score || 0), 0) / runs.length
-        : 0;
-    });
-
-    // Build tree structure
+    // Build tree structure using case-insensitive UUIDMap
     const rootNodes: SuiteHierarchyNode[] = [];
-    const nodeMap = new Map<string, SuiteHierarchyNode>();
+    const nodeMap = new UUIDMap<SuiteHierarchyNode>();
+    for (const node of nodes) {
+      nodeMap.Set(node.id, node);
+    }
 
-    nodes.forEach(node => nodeMap.set(node.id, node));
-
-    nodes.forEach(node => {
+    for (const node of nodes) {
       if (node.parentID) {
-        const parent = nodeMap.get(node.parentID);
+        const parent = nodeMap.Get(node.parentID);
         if (parent) {
           parent.children.push(node);
           node.level = parent.level + 1;
@@ -740,7 +751,7 @@ export class TestingInstrumentationService {
       } else {
         rootNodes.push(node);
       }
-    });
+    }
 
     return rootNodes;
   }
@@ -935,19 +946,44 @@ export class TestingInstrumentationService {
     };
   }
 
+  private extractFailureHint(resultDetails: string | null | undefined): string {
+    if (!resultDetails) return 'check failed';
+    try {
+      const parsed = JSON.parse(resultDetails) as unknown;
+      if (!Array.isArray(parsed)) return 'check failed';
+      const failed = parsed.filter(
+        (entry): entry is { oracleType?: unknown; isGate?: unknown; message?: unknown } =>
+          typeof entry === 'object' && entry !== null && (entry as { passed?: unknown }).passed === false
+      );
+      if (failed.length === 0) return 'check failed';
+      const hasGate = failed.some(
+        (entry) =>
+          entry.isGate === true ||
+          /gate/i.test(String(entry.oracleType ?? '')) ||
+          /gate/i.test(String(entry.message ?? ''))
+      );
+      if (hasGate) return 'gate failed';
+      const oracleType = String(failed[0].oracleType ?? '').trim();
+      if (oracleType) return `${oracleType} failed`;
+      return 'check failed';
+    } catch {
+      return 'check failed';
+    }
+  }
+
   private async loadPendingFeedback(): Promise<FeedbackPending[]> {
     const { start, end } = this._dateRange$.value;
     const rv = RunView.FromMetadataProvider(this.Provider);
 
     // Use simple result types with only needed fields
-    type FeedbackTestRun = {ID: string; Test: string; Score: number; Status: string; StartedAt: string | Date};
+    type FeedbackTestRun = {ID: string; Test: string; Score: number; Status: string; StartedAt: string | Date; ResultDetails?: string | null};
     type FeedbackItem = {TestRunID: string};
 
     const [testRunsResult, feedbackResult] = await rv.RunViews([
       {
         EntityName: 'MJ: Test Runs',
         ExtraFilter: `StartedAt >= '${start.toISOString()}' AND StartedAt <= '${end.toISOString()}'`,
-        Fields: ['ID', 'Test', 'Score', 'Status', 'StartedAt'],
+        Fields: ['ID', 'Test', 'Score', 'Status', 'StartedAt', 'ResultDetails'],
         ResultType: 'simple',
         CacheLocal: true
       },
@@ -970,6 +1006,8 @@ export class TestingInstrumentationService {
     testRuns.forEach(run => {
       const hasFeedback = feedbackTestRunIDs.has(run.ID);
       const runDateTime = run.StartedAt instanceof Date ? run.StartedAt : new Date(run.StartedAt);
+      const isHighScoreFailed = run.Status === 'Failed' && run.Score != null && run.Score >= 0.8;
+      const failureHint = isHighScoreFailed ? this.extractFailureHint(run.ResultDetails) : undefined;
 
       if (!hasFeedback) {
         pending.push({
@@ -978,18 +1016,20 @@ export class TestingInstrumentationService {
           automatedScore: run.Score || 0,
           automatedStatus: run.Status,
           runDateTime,
-          reason: 'no-feedback'
+          reason: 'no-feedback',
+          ...(failureHint ? { failureHint } : {})
         });
       } else {
         // Check for discrepancies
-        if (run.Status === 'Failed' && run.Score != null && run.Score >= 0.8) {
+        if (isHighScoreFailed) {
           pending.push({
             testRunID: run.ID,
             testName: run.Test || 'Unknown',
             automatedScore: run.Score,
             automatedStatus: run.Status,
             runDateTime,
-            reason: 'high-score-failed'
+            reason: 'high-score-failed',
+            failureHint
           });
         } else if (run.Status === 'Passed' && run.Score != null && run.Score < 0.5) {
           pending.push({
@@ -1260,7 +1300,7 @@ export class TestingInstrumentationService {
         suiteName: '',
         testType: run.Test || 'Unknown',
         status: run.Status as 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running' | 'Timeout',
-        score: run.Score || 0,
+        score: run.Score ?? null,
         duration: completedAt && startedAt
           ? completedAt.getTime() - startedAt.getTime()
           : (startedAt ? Date.now() - startedAt.getTime() : 0),
@@ -1331,7 +1371,7 @@ export class TestingInstrumentationService {
     const humanCorrectRate = reviewed.length > 0 ? (correct.length / reviewed.length) * 100 : 0;
 
     // Auto score metrics
-    const evaluated = runs.filter(r => r.score > 0);
+    const evaluated = runs.filter((r): r is TestRunWithFeedbackSummary & { score: number } => r.score != null && r.score > 0);
     const autoAvgScore = evaluated.length > 0
       ? evaluated.reduce((sum, r) => sum + r.score, 0) / evaluated.length
       : 0;
@@ -1340,12 +1380,12 @@ export class TestingInstrumentationService {
 
     // Agreement metrics
     const bothEvaluated = runs.filter(r =>
-      r.hasHumanFeedback && r.score > 0 && r.humanIsCorrect != null
+      r.hasHumanFeedback && r.score != null && r.score > 0 && r.humanIsCorrect != null
     );
     let agreementCount = 0;
 
     bothEvaluated.forEach(r => {
-      const autoConsideredPass = r.score >= 0.5;
+      const autoConsideredPass = (r.score ?? 0) >= 0.5;
       const humanConsideredPass = r.humanIsCorrect === true;
 
       if (autoConsideredPass === humanConsideredPass) {

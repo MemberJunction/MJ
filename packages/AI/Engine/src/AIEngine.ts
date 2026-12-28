@@ -1,4 +1,4 @@
-import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
+import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
          ParallelChatCompletionsCallbacks, GetAIAPIKey,
          EmbedTextResult,
          EmbedTextParams,
@@ -9,7 +9,7 @@ import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRol
          EmbeddingInputType,
          ApplyEmbeddingInputPrefix} from "@memberjunction/ai";
 import { SummarizeResult } from "@memberjunction/ai";
-import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from "@memberjunction/ai";
+import { AIModelConfiguration, DecisionCalibrationEntry, OpenAICompatibleProviderSettings, PlattCalibration } from "@memberjunction/ai";
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
@@ -71,6 +71,69 @@ export class AIActionParams {
 export class EntityAIActionParams extends AIActionParams {
     entityAIActionId: string  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     entityRecord: BaseEntity  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
+}
+
+/**
+ * Resolves a registered `BaseLLM` subclass for `driverClass` via `ClassFactory.CreateInstance`
+ * (preserving compatibility with test harnesses such as `TestLLM` that intercept `CreateInstance`)
+ * and fails fast with an actionable configuration error when the factory returns `null` or falls
+ * back to abstract `BaseLLM` (which otherwise crashes later with
+ * `this.nonStreamingChatCompletion is not a function`).
+ *
+ * - When **zero** `BaseLLM` drivers are registered process-wide (e.g. missing bootstrap), the error
+ *   carries `Fatal` / `canFailover: false` so failover stops immediately instead of walking
+ *   hundreds of candidates.
+ * - When **other** `BaseLLM` drivers are registered, the error carries `Retriable` /
+ *   `canFailover: true` with `immediateFailover` (without `skipVendorInFailover`, so other
+ *   registered driver classes on the same vendor remain eligible) so failover skips this
+ *   unregistered candidate immediately and proceeds to the next candidate.
+ */
+export function CreateRegisteredLLMInstance(
+    driverClass: string,
+    apiKey: string | undefined,
+    openAICompatibleConfig?: OpenAICompatibleProviderSettings | null
+): BaseLLM {
+    const instance = openAICompatibleConfig
+        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)
+        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
+
+    const isAbstractFallback = !instance
+        || instance.constructor === BaseLLM
+        || (
+            instance.constructor?.name === 'BaseLLM'
+            && typeof Reflect.get(instance, 'nonStreamingChatCompletion') !== 'function'
+        );
+    if (!isAbstractFallback) {
+        return instance;
+    }
+
+    const totalRegistrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM).length;
+    const hint = totalRegistrations === 0
+        ? ' No BaseLLM providers are registered in this process — ensure @memberjunction/server-bootstrap (or @memberjunction/mj-class-registrations and the required provider packages) is imported before running prompts.'
+        : ` Ensure the provider package for '${driverClass}' is installed and imported.`;
+    const error: Error & { errorInfo?: AIErrorInfo } = new Error(
+        `Missing LLM provider registration for driver class '${driverClass}'.${hint}`
+    );
+    // Omit `error` self-reference on `errorInfo` to avoid circular JSON serialization in prompt-run logging.
+    error.errorInfo = totalRegistrations === 0
+        ? {
+              errorType: 'InvalidRequest',
+              severity: 'Fatal',
+              canFailover: false,
+              context: { provider: driverClass, errorName: error.name, errorConstructor: error.constructor.name },
+          }
+        : {
+              errorType: 'ModelError',
+              severity: 'Retriable',
+              canFailover: true,
+              context: {
+                  provider: driverClass,
+                  errorName: error.name,
+                  errorConstructor: error.constructor.name,
+                  immediateFailover: true,
+              },
+          };
+    throw error;
 }
 
 /**
@@ -1111,9 +1174,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             ? apiKey
             : await this.ResolveModelAPIKey(modelToUse, contextUser, modelVendor, openAICompatibleConfig?.APIKeyEnvSuffix);
 
-        const modelInstance = openAICompatibleConfig
-            ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig)
-            : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
+        const modelInstance = CreateRegisteredLLMInstance(modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig);
 
         return { modelInstance, modelToUse };
     }

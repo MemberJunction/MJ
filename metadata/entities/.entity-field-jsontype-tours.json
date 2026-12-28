@@ -18,6 +18,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&Name=LaunchPolicy"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.690Z",
+            "checksum": "15e4143ac87a3ac13d0b5eb41797cbd7d72b1f8bfe199083fa6c37ba54fd1939"
           }
         },
         {
@@ -28,6 +32,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&Name=Goal"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.697Z",
+            "checksum": "3db7711090784a144e866f676fa3d11bc884745960df26e1adf760fb6412f5bf"
           }
         },
         {
@@ -38,6 +46,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&Name=StartLocation"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.703Z",
+            "checksum": "8260f847fdef3947cf1ca216e28a9756b99f5c7867b51ee9a17e8685ade79d9f"
           }
         },
         {
@@ -48,6 +60,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.711Z",
+            "checksum": "c390bf6a79165670d58fba54a27502f0826442b2eb9daec9b37c30e76a18bb71"
           }
         }
       ]
@@ -70,6 +86,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Versions&Name=Definition"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.722Z",
+            "checksum": "31808d4b991bbc3f94b3ee5fecc403fc6bbf87282b501166affda6f14b42946d"
           }
         }
       ]
@@ -92,6 +112,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Steps&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.730Z",
+            "checksum": "ae41888ae59ebf3653aff8ae44df716c4aebb64d0c92262dc63efe30c4c4708a"
           }
         },
         {
@@ -102,6 +126,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Steps&Name=Anchor"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.737Z",
+            "checksum": "e71c7d620aae95114549b6a71f53476acfef8b80482dc8b8aa1e275feb21e78b"
           }
         },
         {
@@ -112,6 +140,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Steps&Name=Prepare"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.743Z",
+            "checksum": "c8f4782c71b9a363fc6f6d80b4cb2317a451edc7e919d78fdab8bc10fe12cad6"
           }
         },
         {
@@ -122,6 +154,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Steps&Name=Completion"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.751Z",
+            "checksum": "065567112dacf969bf4dc4db6f6c9d34783a65243fbfc487113d6c7b66605fa0"
           }
         }
       ]
@@ -144,6 +180,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Step Paths&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.763Z",
+            "checksum": "af68dd80ee0b8443fb666ab4c0be60c62a44f92250baf59c504faa2c5e7a7ecd"
           }
         }
       ]
@@ -166,6 +206,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Triggers&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.772Z",
+            "checksum": "6a80898a0e8e340e5dcebe4d649d4c4fddb417f1fea7ebbe585dcf5736e0dd5b"
           }
         }
       ]
@@ -188,6 +232,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Learning Paths&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.779Z",
+            "checksum": "4a4c58a5a72dc200820adc98eedb656792ff51e6d086179294dcaf2791b7baeb"
           }
         }
       ]
@@ -210,6 +258,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Surface Tours&Name=StartLocationOverride"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.787Z",
+            "checksum": "8260f847fdef3947cf1ca216e28a9756b99f5c7867b51ee9a17e8685ade79d9f"
           }
         }
       ]
@@ -232,6 +284,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Runs&Name=PathTaken"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.804Z",
+            "checksum": "ed2ebda482e771ba72d35ca8fdd5b6cc4797302a41f089c480673d931f1a42da"
           }
         }
       ]

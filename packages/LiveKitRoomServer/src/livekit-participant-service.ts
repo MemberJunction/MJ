@@ -11,6 +11,11 @@
 
 import { DataPacket_Kind, ParticipantInfo, ParticipantPermission, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
+import {
+  LIVEKIT_CALL_CONTROL_TOPIC,
+  SerializeCallControlMessage,
+  type LiveKitCallControlAction,
+} from './call-control';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP } from './livekit-sip-service';
@@ -530,6 +535,42 @@ export class LiveKitParticipantService {
       return Boolean(room?.activeRecording);
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Dispatches a server-originated `mj.callControl` data packet (empty `FromIdentity` on clients,
+   * proving server authority) for L0 session-lifecycle tools (`EndVoiceCall`, `StopScreenShare`, `StopCamera`).
+   */
+  public async BroadcastCallControlEvent(
+    roomName: string,
+    payload: { Action: LiveKitCallControlAction; Reason?: string; TimestampMs?: number },
+    destinationIdentities?: string[],
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.sendData) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.sendData is unavailable.' };
+    }
+    try {
+      const encoded = new TextEncoder().encode(
+        SerializeCallControlMessage({
+          Action: payload.Action,
+          ...(payload.Reason ? { Reason: payload.Reason } : {}),
+          TimestampMs: payload.TimestampMs ?? Date.now(),
+        }),
+      );
+      await this.client.sendData(roomName, encoded, DataPacket_Kind.RELIABLE, {
+        ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
+        topic: LIVEKIT_CALL_CONTROL_TOPIC,
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
     }
   }
 

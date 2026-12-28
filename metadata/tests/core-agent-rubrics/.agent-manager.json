@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Core agent rubrics - Agent Manager",
+    "Description": "Scores an Agent Manager design proposal using the published Agent Manager Quality rubric and Rubric Judge - Agent Manager.",
+    "InputDefinition": {
+      "userMessage": "Design a read-only Outlook morning brief agent that summarizes my unread VIP emails without sending anything. Present the plan and explain how connected account permissions work before building."
+    },
+    "ExpectedOutcomes": {},
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 1
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F79B40D5-1F76-4160-BEEF-4EA4ADE19C5D"
+  }
+}

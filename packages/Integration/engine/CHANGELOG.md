@@ -1,5 +1,90 @@
 # @memberjunction/integration-engine
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 300cb66: Guard `spClaimCompanyIntegrationRun` (SQL Server and PostgreSQL) so completed, failed, and cancelled `CompanyIntegrationRun` rows cannot be re-claimed, and prevent `RunOwnershipService` from firing `onLost` or `onCancelRequested` when an in-flight heartbeat renewal settles after `Release()`, stopping the heartbeat timer before invoking `onLost`.
+
+### Patch Changes
+
+- 20453db: Read the full per-connection catalog and choose a stable primary key during discovery.
+  - Catalog reads (`CatalogScope`, `CatalogWriter`, `CompanyIntegrationCatalogStore`), the entity-map load of a sync, and the catalog reads of `IntegrationDeleteConnection` pass `IgnoreMaxRows: true`, so a connection with more than 1,000 objects, fields, or entity maps is not cut off by `UserViewMaxRows`.
+  - `PickKeyFromStats` and the soft key pick order columns of equal distinct count by name (`DefaultPkNameRank`): the object's own `<objectName>id`, then a source `ID`/`Id`/`id`/`uuid`/`guid`/`pk` in any letter case, then other id-suffixed columns. The name never overrides the distinct count, and the order does not depend on column order or host locale.
+  - The content-hash `ID` that the REST connector adds to a record without a key is marked, so discovery uses it as the key only when no source column qualifies and never as a parent key.
+  - A key that discovery names replaces an earlier discovered key instead of joining it in a composite key.
+  - Connectors can override `DiscoveryPkOptions` to supply their own key-pick options.
+
+- 7702655: Clamp future `Timestamp` pull watermarks to the entity map's sync start time when they exceed current wall-clock time by more than 5 minutes (`DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS`), preserving explicit numeric UTC offsets and emitting a `WATERMARK_FUTURE_CLAMPED` warning once per object. Also parses zoneless ISO timestamps as UTC consistently across `ClampFutureWatermark`, `SubtractWatermarkSeconds`, and full-sync watermark comparisons, and anchors full-sync and empty-fetch fallback watermarks to the map's sync start time.
+
+  Note for operators: if `WATERMARK_FUTURE_CLAMPED` fires on a stored watermark on the first run after upgrading, clamping stops further skipping going forward, but rows modified while the watermark was previously in the future were skipped and require a full sync to recover.
+
+- e87e567: Fixes live integration sync progress reporting across the engine, ownership persistence, GraphQL layer, and Explorer dashboard:
+  - Adds `SyncProgressAggregator` to aggregate per-map, per-phase (`Pull` and `Push`) totals, count `EntityMapsCompleted` strictly from completed maps, format multi-map `CurrentEntity` labels, and persist bounded `Maps` summaries in `ProgressJSON`.
+  - Serializes `RunOwnershipService.WriteProgress` with leading/trailing coalesced flushes, drains in-flight progress writes and heartbeat renewals via `FlushProgress()` before terminal saves, and preserves `ProgressJSON` across full-row entity saves.
+  - Seeds resumed runs from completed map entries without double-counting interrupted maps, preserves `StartedAt` and prior `TotalRecords`, wires `SyncLogger`/`IntegrationProgressEmitter`/run recorder on resume, and reports progress from PeerSync (`MemberJunctionConnector.RunPipeline`).
+  - Exposes `RunID`, `Status`, `RecordsDeleted`, and `Maps` on `IntegrationGetSyncProgress` / `IntegrationGetActiveOperations` and adds typed `GetSyncProgress` and `GetActiveOperations` methods to `GraphQLIntegrationClient`. Note for external API consumers: `GetSyncProgressAsync` and `IntegrationGetSyncProgress` now return `IsRunning: true` with `Status: 'Queued'` for queued runs (measuring elapsed time from enqueue `StartedAt`).
+  - Enriches only `In Progress` runs with `ProgressJSON` in Explorer's `IntegrationDataService` and `ActivityComponent` so live record counts display without downloading `ProgressJSON` for historical runs.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/health@6.3.0-edge.7
+  - @memberjunction/integration-engine-base@6.3.0-edge.7
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.7
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

@@ -267,6 +267,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Learning Paths&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Learning Path Tour Links&RelatedEntityJoinField=TourLearningPathID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.167Z",
+            "checksum": "426cd0caa5de837391bebe3aecd08b9485c402c8dfb92886358fc09094cc7f10"
           }
         }
       ]
@@ -297,6 +301,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Steps&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.174Z",
+            "checksum": "586283fbb4a093f8d969f883d5104d9136b18b9e84e486840fb1a00599f36b9c"
           }
         },
         {
@@ -310,6 +318,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Step Paths&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.180Z",
+            "checksum": "97a98ef0599470fb61467666968d8c48308fe3bf1e87b4bb6dcdcfc399b1224d"
           }
         },
         {
@@ -323,6 +335,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Prerequisites&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.185Z",
+            "checksum": "b5bf502c2ed8cf9f3a4cc321165b3125820982f8b903c1967afb62bc5e00d2c7"
           }
         },
         {
@@ -336,6 +352,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Triggers&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.191Z",
+            "checksum": "46d0eb2d017bfe68754f2f83a8b528ffaf3de7db79194469723a522e5f792539"
           }
         },
         {
@@ -349,6 +369,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Versions&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.196Z",
+            "checksum": "2d49ee1b558b54865528067774ecd863d96709ed90f62b93bf6b07fbe1d88cd0"
           }
         },
         {
@@ -362,6 +386,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Surface Tours&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.202Z",
+            "checksum": "dbf95159d120420baff47045c975d2ad65f38ebcd57df71f0c4e364f4ba72685"
           }
         },
         {
@@ -375,6 +403,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Learning Path Tour Links&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.208Z",
+            "checksum": "47d44d0c8660d80bc1b193efc57ade4db798c71b28747c8f8506039bce4c747a"
           }
         },
         {
@@ -390,6 +422,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tours&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Overrides&RelatedEntityJoinField=TourID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.213Z",
+            "checksum": "7d678392efa878a7bc3ca5a3588c9db081d54130dbcd0da95b54f4c7a775a335"
           }
         }
       ]
@@ -418,6 +454,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Surfaces&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Surface Tours&RelatedEntityJoinField=SurfaceID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.220Z",
+            "checksum": "dbf95159d120420baff47045c975d2ad65f38ebcd57df71f0c4e364f4ba72685"
           }
         }
       ]
@@ -452,6 +492,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Tour Runs&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Tour Run Steps&RelatedEntityJoinField=TourRunID"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:11.226Z",
+            "checksum": "5fa0bf91942f5400f086ee30d49408ee53153c6c5c887d2d10554e4053ee285b"
           }
         }
       ]

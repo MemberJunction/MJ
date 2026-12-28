@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/mcp-oauth-consent.html",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.024Z",
+          "checksum": "f4d8ec186bbc71857ebf863d58261b6eb0c9500e39b903c67defb4b5dfc8ab56"
         }
       }
     ],
@@ -33,6 +37,10 @@
           "Name": "styles",
           "Type": "Scalar",
           "Description": "Trusted static OAuth CSS styles from GetOAuthStyles()."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.038Z",
+          "checksum": "0abde2f3ca40dd826dc6d8d72592762771f53d05673c963f1b190b7c17c50686"
         }
       },
       {
@@ -44,6 +52,10 @@
           "Name": "logoSvg",
           "Type": "Scalar",
           "Description": "Trusted static inline SVG logo markup."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.048Z",
+          "checksum": "39352d5cad4060b8cbd461e6a68f2fc7a6595a137816d618abc8c04282139e1c"
         }
       },
       {
@@ -55,6 +67,10 @@
           "Name": "userEmail",
           "Type": "Scalar",
           "Description": "Signed-in user email address (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.058Z",
+          "checksum": "c92a02d6aef28a1564e408e5396de09659a704e1dd328e8477a59511dbc3b076"
         }
       },
       {
@@ -66,6 +82,10 @@
           "Name": "displayClientName",
           "Type": "Scalar",
           "Description": "Human-readable requesting OAuth client name (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.067Z",
+          "checksum": "81150e9f91ab3897621d7c553f8e5d28b70b6a9e0a14837b7357e04d884d6c9b"
         }
       },
       {
@@ -77,6 +97,10 @@
           "Name": "requestId",
           "Type": "Scalar",
           "Description": "OAuth consent session request identifier (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.077Z",
+          "checksum": "8caca8831125e251a30efb10507b59a1a44d6150c691920a7d8a8d29f064df0a"
         }
       },
       {
@@ -88,8 +112,16 @@
           "Name": "scopeCheckboxes",
           "Type": "Scalar",
           "Description": "Pre-escaped server-rendered HTML markup for the scope selection tree and script."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.085Z",
+          "checksum": "4585350b04bf07f0d468052a6470a1d58cabef80c7a25e2de45829f6f264ecbb"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:05.687Z",
+    "checksum": "25001faf308838ae0dd1e9f0311f00b42394b9c456495dfd35d5ba40b3e5d86f"
   }
 }

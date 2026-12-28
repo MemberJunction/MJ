@@ -1,5 +1,36 @@
 # @memberjunction/export-engine
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [1056b62]
+- Updated dependencies [44f9588]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [15b8d88]
+- Updated dependencies [bdedecb]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [26d8f46]
+- Updated dependencies [f64e92d]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

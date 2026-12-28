@@ -450,12 +450,8 @@ export class HyperFramesRenderBackend implements RenderBackend {
             errors.push(`Chromium check failed: ${error instanceof Error ? error.message : String(error)}`);
         }
 
-        try {
-            const ffmpegBin = await getFfmpegBinary();
-            ffmpegVersion = await probeBinaryFirstLine(ffmpegBin, ['-version']);
-        } catch (error) {
-            errors.push(`ffmpeg check failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        ffmpegVersion = await probeHealthDependency('ffmpeg', getFfmpegBinary, ['-version'], errors);
+        await probeHealthDependency('ffprobe', resolveFfprobeBinary, ['-version'], errors);
 
         return {
             Healthy: errors.length === 0,
@@ -773,6 +769,21 @@ function findFileRecursive(dir: string, targetName: string): string | undefined 
         return undefined;
     }
     return undefined;
+}
+
+async function probeHealthDependency(
+    name: string,
+    resolveBinary: () => string | Promise<string>,
+    args: string[],
+    errors: string[],
+): Promise<string | undefined> {
+    try {
+        const bin = await resolveBinary();
+        return await probeBinaryFirstLine(bin, args);
+    } catch (error) {
+        errors.push(`${name} check failed: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+    }
 }
 
 async function resolveFfprobeBinary(): Promise<string> {

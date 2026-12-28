@@ -4,13 +4,15 @@ const calls: string[] = [];
 const mocks = vi.hoisted(() => ({
   tryStartPublicPage: vi.fn<(config: object) => Promise<boolean>>(),
   bootstrapModule: vi.fn<(module: object) => Promise<void>>(),
+  preloadCatalog: vi.fn<(graphqlUri: string, timeoutMs?: number, mjapiUri?: string) => Promise<void>>(),
+  loadLoginScreen: vi.fn<(graphqlUri: string, timeoutMs?: number, mjapiUri?: string) => Promise<void>>(),
 }));
 
 vi.mock('@memberjunction/ng-public-host/bootstrap', () => ({ TryStartPublicPage: mocks.tryStartPublicPage }));
 vi.mock('@angular/platform-browser', () => ({ platformBrowser: () => ({ bootstrapModule: mocks.bootstrapModule }) }));
 vi.mock('@memberjunction/ng-auth-services/preload', () => ({
-  AuthProviderCatalog: { Preload: async (uri: string) => { calls.push(`catalog ${uri}`); } },
-  LoginScreenLoader: { Load: async (uri: string) => { calls.push(`login-screen ${uri}`); } },
+  AuthProviderCatalog: { Preload: mocks.preloadCatalog },
+  LoginScreenLoader: { Load: mocks.loadLoginScreen },
   PreloadActiveAuthProvider: async () => { calls.push('auth-provider'); },
 }));
 
@@ -33,6 +35,8 @@ describe('StartExplorer', () => {
     calls.length = 0;
     mocks.tryStartPublicPage.mockReset();
     mocks.bootstrapModule.mockReset().mockImplementation(async () => { calls.push('bootstrap'); });
+    mocks.preloadCatalog.mockReset().mockImplementation(async (uri: string) => { calls.push(`catalog ${uri}`); });
+    mocks.loadLoginScreen.mockReset().mockImplementation(async (uri: string) => { calls.push(`login-screen ${uri}`); });
   });
 
   it('starts only the public host on a public page address', async () => {
@@ -67,6 +71,27 @@ describe('StartExplorer', () => {
     expect(calls.slice(0, 2).sort()).toEqual(['catalog http://localhost:4000/', 'login-screen http://localhost:4000/']);
     expect(calls.slice(2)).toEqual(['auth-provider', 'app-module', 'bootstrap']);
     expect(mocks.bootstrapModule).toHaveBeenCalledWith(FakeAppModule);
+  });
+
+  it('forwards MJAPI_URI as the third argument to AuthProviderCatalog.Preload and LoginScreenLoader.Load', async () => {
+    mocks.tryStartPublicPage.mockResolvedValue(false);
+    await StartExplorer({
+      ...options(),
+      Environment: {
+        GRAPHQL_URI: 'https://app.example.com/api/graphql',
+        MJAPI_URI: 'https://app.example.com/api',
+      },
+    });
+    expect(mocks.preloadCatalog).toHaveBeenCalledWith(
+      'https://app.example.com/api/graphql',
+      undefined,
+      'https://app.example.com/api',
+    );
+    expect(mocks.loadLoginScreen).toHaveBeenCalledWith(
+      'https://app.example.com/api/graphql',
+      undefined,
+      'https://app.example.com/api',
+    );
   });
 
   it('logs a failed start and does not reject', async () => {

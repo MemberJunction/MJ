@@ -11,7 +11,17 @@ import { QueryBrowserResourceComponent } from './query-browser-resource.componen
 function browser(): QueryBrowserResourceComponent {
     const c = Object.create(QueryBrowserResourceComponent.prototype) as QueryBrowserResourceComponent;
     Object.defineProperty(c, 'cdr', { value: { markForCheck: () => undefined, detectChanges: () => undefined } });
-    Object.defineProperty(c, 'metadata', { value: { CurrentUser: { ID: 'u-1', Type: 'User', UserRoles: [] }, Authorizations: [] } });
+    const queriesEntity = {
+        GetUserPermisions: () => ({ CanCreate: true, CanUpdate: true, CanRead: true, CanDelete: false }),
+        UserExemptFromRowLevelSecurity: () => true,
+    };
+    Object.defineProperty(c, 'metadata', {
+        value: {
+            CurrentUser: { ID: 'u-1', Type: 'User', UserRoles: [] },
+            Authorizations: [],
+            EntityByName: (name: string) => (name === 'MJ: Queries' ? queriesEntity : undefined),
+        },
+    });
     return c;
 }
 

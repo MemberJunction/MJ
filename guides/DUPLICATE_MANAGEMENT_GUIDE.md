@@ -450,7 +450,7 @@ that key:
 |---|---|---|---|---|---|---|
 | `Prompt` *(default)* | `PromptReasoningProvider` (`ai-vector-dupe`) | One call to the **Duplicate Resolution** prompt (or `ReasoningPromptID`) | `Merge` / `NotDuplicate` / `Uncertain` | Yes | Yes | `AIPromptRunID` |
 | `Agent` | `DuplicateReasoningAgentProvider` (`ai-agents`) | The **Duplicate Resolution Agent** (or `ReasoningAgentID`), a Loop agent running the same instructions with memory notes | Same as `Prompt` | Yes | Yes | `AIAgentRunID` |
-| `Decision` | `DecisionReasoningProvider` (`ai-vector-dupe`) | One typed decision (the **Default Decision** prompt) with one `Likelihood` per candidate | `Uncertain` (flag for review) or `NotDuplicate` — never `Merge` | No | No | `AIPromptRunID` |
+| `Decision` | `DecisionReasoningProvider` (`ai-vector-dupe`) | One typed decision (the **Calibrated Decision** prompt) with one `Likelihood` per candidate | `Uncertain` (flag for review) or `NotDuplicate` — never `Merge` | No | No | `AIPromptRunID` |
 | `DecisionThenPrompt` | `DecisionThenPromptReasoningProvider` (`ai-vector-dupe`) | The decision drops implausible candidates; the prompt reasons over the survivors | As `Prompt` for survivors; `NotDuplicate` for dropped ones | Yes | Yes | Survivors: the prompt run; dropped: the decision run |
 
 Guidance:
@@ -514,7 +514,7 @@ No model is named in code.
 |---|---|---|
 | `Prompt`, `DecisionThenPrompt` (prompt stage) | The **Duplicate Resolution** prompt's `MJ: AI Prompt Models` rows (or the prompt named by `ReasoningPromptID`) | GPT-OSS-120B (Groq, Cerebras) and Gemini 3.1 Flash-Lite (Google, Vertex AI) |
 | `Agent` | The **Duplicate Resolution Agent** (or `ReasoningAgentID`); it runs the same Duplicate Resolution prompt | As above |
-| `Decision`, `DecisionThenPrompt` (decision stage) | The **Default Decision** prompt's model bindings | — |
+| `Decision`, `DecisionThenPrompt` (decision stage) | The **Calibrated Decision** prompt's model bindings | — |
 
 To switch the reasoning model, change the prompt's model bindings — one metadata change, no rebuild.
 Because `Prompt` and `Agent` share the Duplicate Resolution prompt, the swap applies to both. A small,
@@ -972,7 +972,7 @@ pgvector provider. Everywhere else, queries are pure vector and the two hybrid o
 |---|---|---|
 | `AllowRecordMerge` | `MJ: Entities` | Permits merging (manual and automatic) |
 | `throughput.maxConcurrentRequests` | `MJ: Vector Databases.Configuration` | Concurrent vector queries (default 10) |
-| Model bindings | `MJ: AI Prompt Models` for **Duplicate Resolution** / **Default Decision** | The reasoning and decision models ([§6.5](#65-choosing-and-swapping-models)) |
+| Model bindings | `MJ: AI Prompt Models` for **Duplicate Resolution** / **Calibrated Decision** | The reasoning and decision models ([§6.5](#65-choosing-and-swapping-models)) |
 | `Vectorize Entity` scheduled job | `MJ: Scheduled Jobs` | Keeps vectors current ([§4](#4-keeping-vectors-current)) |
 
 ### 10.5 Fixed engine limits

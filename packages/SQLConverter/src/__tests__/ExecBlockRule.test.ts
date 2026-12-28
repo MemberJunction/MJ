@@ -362,4 +362,22 @@ describe('ExecBlockRule — last save with the logger trailer (issues #6097, #59
     ].join('\n');
     expect(convert(sql)).toContain("p_SQL_ab12 := 'SELECT ISNULL(a, 0) FROM t WHERE n = N''x''';");
   });
+
+  it('leaves SQL Server CAST type names inside string literals untouched while converting CAST in code (#5567 item 3)', () => {
+    const sql = [
+      'DECLARE @SQL_ab12 NVARCHAR(MAX), @Code_ab12 NVARCHAR(MAX), @ID_ab12 UNIQUEIDENTIFIER',
+      'SET',
+      "  @SQL_ab12 = N'SELECT CAST(x AS NVARCHAR(MAX)), CAST(y AS UNIQUEIDENTIFIER), ''nvarchar'', ''bit'', ''datetime'''",
+      'SET',
+      "  @Code_ab12 = CAST(N'abc' AS NVARCHAR(MAX)) + N' tail'",
+      'SET',
+      "  @ID_ab12 = '7955CA7C-9599-48AB-B62F-519228ECE31E'",
+      'EXEC [__mj].spUpdateQuery @ID = @ID_ab12, @SQL = @SQL_ab12, @Code = @Code_ab12',
+    ].join('\n');
+    const out = convert(sql);
+    expect(out).toContain(
+      "p_SQL_ab12 := 'SELECT CAST(x AS NVARCHAR(MAX)), CAST(y AS UNIQUEIDENTIFIER), ''nvarchar'', ''bit'', ''datetime''';"
+    );
+    expect(out).toContain("p_Code_ab12 := CAST('abc' AS TEXT) || ' tail';");
+  });
 });

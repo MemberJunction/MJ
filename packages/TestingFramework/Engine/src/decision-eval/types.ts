@@ -10,6 +10,7 @@
  * @module @memberjunction/testing-engine
  */
 
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { z } from 'zod';
 
 /** The labels a corpus point can carry. `continue` means the previous agent should handle the message. */
@@ -49,7 +50,7 @@ export type DecisionEvalStateLayout = (typeof DECISION_EVAL_STATE_LAYOUTS)[numbe
 export const DEFAULT_LABEL_SOURCE = 'construction';
 
 /** The decision prompt a cell runs unless it names another. */
-export const DEFAULT_DECISION_PROMPT_NAME = 'Default Decision';
+export const DEFAULT_DECISION_PROMPT_NAME = CALIBRATED_DECISION_PROMPT_NAME;
 
 /** One earlier conversation row, as a corpus point records it. */
 export const DecisionCorpusHistoryRowSchema = z.object({

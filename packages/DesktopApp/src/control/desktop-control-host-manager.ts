@@ -58,6 +58,9 @@ import type {
     INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
 import {
+    ShouldRelocateWindowToDisplay,
+} from './command-runner.js';
+import {
     DeserializeControlAuditEntries,
     SerializeControlAuditEntry,
     SerializeControlLease,
@@ -100,6 +103,10 @@ export interface DesktopControlHostManagerOptions {
     readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
     readonly StateStore?: DesktopStateStore;
     readonly AuditSink?: DesktopControlAuditSink;
+    /** Decision D1: must be explicitly `true` to enable desktop OS control; defaults to `false`. */
+    readonly DesktopControlEnabled?: boolean;
+    /** Active brand display name used to title overlay windows and exclude them from relocation. */
+    readonly AppName?: string;
     readonly ManagedPolicy?: EnterpriseManagedPolicy | null;
     readonly PreloadScriptPath?: string;
     readonly BorderOverlayUrl?: string;
@@ -108,6 +115,7 @@ export interface DesktopControlHostManagerOptions {
     readonly MouseTakeoverThresholdPx?: number;
     readonly TakeoverPollIntervalMs?: number;
     readonly Clock?: () => number;
+    readonly OwnProcessId?: number;
     readonly OnStateChanged?: (snapshot: DesktopControlStateSnapshot) => void;
     readonly OnConsentRequested?: (lease: ControlLease) => void;
     readonly OnAuditEntry?: (entry: ControlAuditLogEntry) => void;
@@ -124,6 +132,9 @@ export class DesktopControlHostManager {
     private readonly shortcutHost: ElectronGlobalShortcutHost;
     private readonly stateStore?: DesktopStateStore;
     private readonly auditSink?: DesktopControlAuditSink;
+    private readonly desktopControlEnabled: boolean;
+    private readonly appName: string;
+    private readonly ownOverlayWindowTitles: ReadonlySet<string>;
     private readonly preloadScriptPath?: string;
     private readonly borderOverlayUrl: string;
     private readonly controlHudUrl: string;
@@ -131,6 +142,7 @@ export class DesktopControlHostManager {
     private readonly mouseTakeoverThresholdPx: number;
     private readonly takeoverPollIntervalMs: number;
     private readonly clock: () => number;
+    private readonly ownProcessId: number;
     private readonly onStateChanged?: (snapshot: DesktopControlStateSnapshot) => void;
     private readonly onConsentRequested?: (lease: ControlLease) => void;
     private readonly onAuditEntry?: (entry: ControlAuditLogEntry) => void;
@@ -169,6 +181,9 @@ export class DesktopControlHostManager {
         this.shortcutHost = options.GlobalShortcutHost;
         this.stateStore = options.StateStore;
         this.auditSink = options.AuditSink;
+        this.desktopControlEnabled = options.DesktopControlEnabled === true;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
+        this.ownOverlayWindowTitles = buildOwnOverlayWindowTitleSet(this.appName);
         this.preloadScriptPath = options.PreloadScriptPath;
         this.borderOverlayUrl = options.BorderOverlayUrl ?? DEFAULT_CONTROL_BORDER_URL;
         this.controlHudUrl = options.ControlHudUrl ?? DEFAULT_CONTROL_HUD_URL;
@@ -176,15 +191,33 @@ export class DesktopControlHostManager {
         this.mouseTakeoverThresholdPx = options.MouseTakeoverThresholdPx ?? DEFAULT_MOUSE_TAKEOVER_THRESHOLD_PX;
         this.takeoverPollIntervalMs = options.TakeoverPollIntervalMs ?? DEFAULT_TAKEOVER_POLL_INTERVAL_MS;
         this.clock = options.Clock ?? (() => Date.now());
+        this.ownProcessId = options.OwnProcessId ?? process.pid;
         this.onStateChanged = options.OnStateChanged;
         this.onConsentRequested = options.OnConsentRequested;
         this.onAuditEntry = options.OnAuditEntry;
 
+        const effectivePolicy = this.enforceDesktopControlGatePolicy(options.ManagedPolicy ?? null);
         this.leaseManager = new ControlLeaseManager({
-            ManagedPolicy: options.ManagedPolicy ?? null,
+            ManagedPolicy: effectivePolicy,
             Clock: this.clock,
         });
-        this.sensitiveGuard = buildSensitiveGuardFromPolicy(options.ManagedPolicy ?? null);
+        this.sensitiveGuard = buildSensitiveGuardFromPolicy(effectivePolicy);
+    }
+
+    /** Returns `true` only when Decision D1 opt-in desktop control is explicitly enabled. */
+    public get DesktopControlEnabled(): boolean {
+        return this.desktopControlEnabled;
+    }
+
+    private enforceDesktopControlGatePolicy(policy: EnterpriseManagedPolicy | null): EnterpriseManagedPolicy | null {
+        if (this.desktopControlEnabled) {
+            return policy;
+        }
+        return {
+            ...(policy ?? {}),
+            AllowDesktopControl: false,
+            LockedSupportPermissionCeiling: 'Disabled',
+        };
     }
 
     /** Returns the full-monitor border overlay window handle if currently created and alive. */
@@ -243,8 +276,9 @@ export class DesktopControlHostManager {
 
     /** Updates the MDM managed policy at runtime and refreshes Sensitive-App Guard + active lease. */
     public async UpdateManagedPolicy(policy: EnterpriseManagedPolicy | null): Promise<DesktopControlStateSnapshot> {
-        this.leaseManager.SetManagedPolicy(policy);
-        this.sensitiveGuard = buildSensitiveGuardFromPolicy(policy);
+        const effectivePolicy = this.enforceDesktopControlGatePolicy(policy);
+        this.leaseManager.SetManagedPolicy(effectivePolicy);
+        this.sensitiveGuard = buildSensitiveGuardFromPolicy(effectivePolicy);
         if (!this.leaseManager.GetActiveLease()) {
             this.stopActiveSafetyGuards();
             await this.syncOverlayWindows();
@@ -731,6 +765,54 @@ export class DesktopControlHostManager {
             };
         }
 
+        if (request.Kind === 'setElementValue') {
+            if (!request.Role.trim() || !Number.isFinite(request.Value)) {
+                const audit = await this.recordAudit({
+                    SessionId: sessionId,
+                    LeaseId: decision.LeaseId,
+                    Actor: actor,
+                    ActorKind: actorKind,
+                    PermissionTier: decision.EffectiveLevel,
+                    ActionVerb: verb,
+                    Outcome: 'blocked',
+                    ErrorCode: 'invalid_element_value_request',
+                    Reason: 'setElementValue requires a non-empty Role and finite numeric Value.',
+                });
+                return {
+                    Allowed: false,
+                    Executed: false,
+                    ErrorCode: 'invalid_element_value_request',
+                    Reason: 'setElementValue requires a non-empty Role and finite numeric Value.',
+                    AuditId: audit.AuditId,
+                };
+            }
+            const sensitiveElement = this.sensitiveGuard.IsSensitiveFieldDescriptor({
+                Role: request.Role,
+                Name: request.Name,
+                AriaLabel: request.Name,
+            });
+            if (sensitiveElement) {
+                const audit = await this.recordAudit({
+                    SessionId: sessionId,
+                    LeaseId: decision.LeaseId,
+                    Actor: actor,
+                    ActorKind: actorKind,
+                    PermissionTier: decision.EffectiveLevel,
+                    ActionVerb: verb,
+                    Outcome: 'blocked',
+                    ErrorCode: 'sensitive_app_password-field',
+                    Reason: 'Refused setElementValue targeting a sensitive or password-like accessibility element.',
+                });
+                return {
+                    Allowed: false,
+                    Executed: false,
+                    ErrorCode: 'sensitive_app_password-field',
+                    Reason: 'Refused setElementValue targeting a sensitive or password-like accessibility element.',
+                    AuditId: audit.AuditId,
+                };
+            }
+        }
+
         const translatedPoints = this.resolveRequestPointsOnce(request);
         if (translatedPoints.Error) {
             const audit = await this.recordAudit({
@@ -1050,7 +1132,12 @@ export class DesktopControlHostManager {
     private async executeOnBackend(
         request: DesktopControlActionRequest,
         activeWindow: DesktopActiveWindowInfo
-    ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds'>> {
+    ): Promise<
+        Pick<
+            DesktopControlActionResult,
+            'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds' | 'WindowMoved' | 'ValueUpdated' | 'AppliedValue'
+        >
+    > {
         this.RefreshSharedDisplayBounds();
         this.syncOverlayDisplayForAction(request, activeWindow);
         switch (request.Kind) {
@@ -1110,7 +1197,67 @@ export class DesktopControlHostManager {
             case 'keyPress':
                 await this.inputBackend.KeyPress(request.Key, request.Modifiers);
                 return {};
+            case 'moveActiveWindowToDisplay': {
+                const bounds = this.sharedDisplayBounds;
+                if (!bounds || isOwnDesktopOverlayWindow(activeWindow, this.ownProcessId, this.ownOverlayWindowTitles)) {
+                    return {
+                        ActiveWindow: activeWindow,
+                        WindowMoved: false,
+                        ...(bounds ? { SharedDisplayBounds: bounds } : {}),
+                    };
+                }
+                if (activeWindow.Bounds && !ShouldRelocateWindowToDisplay(activeWindow.Bounds, bounds)) {
+                    return {
+                        ActiveWindow: activeWindow,
+                        WindowMoved: false,
+                        SharedDisplayBounds: bounds,
+                    };
+                }
+                const moved = this.inputBackend.MoveActiveWindowToDisplay
+                    ? await this.inputBackend.MoveActiveWindowToDisplay(bounds, this.ownProcessId)
+                    : false;
+                const refreshedWin = moved ? await this.inputBackend.GetActiveWindowInfo() : activeWindow;
+                return {
+                    ActiveWindow: refreshedWin,
+                    WindowMoved: moved,
+                    SharedDisplayBounds: bounds,
+                };
+            }
+            case 'setElementValue': {
+                if (!this.inputBackend.SetElementValue) {
+                    return { ValueUpdated: false };
+                }
+                const resolvedBounds = request.Bounds
+                    ? this.resolveElementBounds(request.Bounds, request.CoordinateSpace)
+                    : undefined;
+                const res = await this.inputBackend.SetElementValue({
+                    Role: request.Role,
+                    ...(request.Name ? { Name: request.Name } : {}),
+                    ...(resolvedBounds ? { Bounds: resolvedBounds } : {}),
+                    Value: request.Value,
+                    Normalized: request.Normalized === true,
+                    CoordinateSpace: 'global',
+                });
+                return {
+                    ValueUpdated: res.Updated,
+                    ...(res.AppliedValue !== undefined ? { AppliedValue: res.AppliedValue } : {}),
+                };
+            }
         }
+    }
+
+    private resolveElementBounds(bounds: DisplayBounds, space?: 'global' | 'shared-display'): DisplayBounds {
+        this.RefreshSharedDisplayBounds();
+        const shared = this.sharedDisplayBounds;
+        if (space !== 'global' && shared && shared.Width > 0 && shared.Height > 0) {
+            return {
+                X: Math.round(shared.X + bounds.X),
+                Y: Math.round(shared.Y + bounds.Y),
+                Width: Math.round(bounds.Width),
+                Height: Math.round(bounds.Height),
+            };
+        }
+        return bounds;
     }
 
     private async runPointerAction(
@@ -1273,7 +1420,7 @@ export class DesktopControlHostManager {
         }
         const bounds = targetDisplay.Bounds;
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Desktop Control Indicator',
+            Title: `${this.appName} Desktop Control Indicator`,
             Width: bounds.Width,
             Height: bounds.Height,
             X: bounds.X,
@@ -1315,7 +1462,7 @@ export class DesktopControlHostManager {
         }
         const bounds = this.computeHudBounds(targetDisplay);
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Desktop Control HUD',
+            Title: `${this.appName} Desktop Control HUD`,
             Width: bounds.Width,
             Height: bounds.Height,
             X: bounds.X,
@@ -1576,6 +1723,10 @@ function extractRequestTargetPoints(request: DesktopControlActionRequest): Deskt
             ];
         case 'scroll':
             return request.X !== undefined && request.Y !== undefined ? [{ X: request.X, Y: request.Y }] : [];
+        case 'setElementValue':
+            return request.Bounds
+                ? [{ X: request.Bounds.X + request.Bounds.Width / 2, Y: request.Bounds.Y + request.Bounds.Height / 2 }]
+                : [];
         default:
             return [];
     }
@@ -1626,6 +1777,10 @@ function mapActionKindToVerb(kind: DesktopControlActionRequest['Kind']): string 
             return 'typeText';
         case 'keyPress':
             return 'keyPress';
+        case 'moveActiveWindowToDisplay':
+            return 'moveActiveWindowToDisplay';
+        case 'setElementValue':
+            return 'setElementValue';
     }
 }
 
@@ -1653,7 +1808,36 @@ function describeSafeAction(request: DesktopControlActionRequest): string {
             return request.Modifiers && request.Modifiers.length > 0
                 ? `Pressed ${request.Modifiers.join('+')}+${request.Key}`
                 : `Pressed key ${request.Key}`;
+        case 'moveActiveWindowToDisplay':
+            return 'Relocated active window onto shared display';
+        case 'setElementValue': {
+            const safeLabel = request.Name ? ` "${request.Name.slice(0, 40)}"` : '';
+            const mode = request.Normalized ? 'normalized' : 'raw';
+            return `Set ${request.Role}${safeLabel} value (${mode}: ${Number(request.Value.toFixed(3))})`;
+        }
     }
+}
+
+function buildOwnOverlayWindowTitleSet(appName: string): ReadonlySet<string> {
+    const normalized = appName.trim().toLowerCase();
+    return new Set([
+        'memberjunction desktop control indicator',
+        'memberjunction desktop control hud',
+        `${normalized} desktop control indicator`,
+        `${normalized} desktop control hud`,
+    ]);
+}
+
+function isOwnDesktopOverlayWindow(
+    target: DesktopActiveWindowInfo,
+    ownProcessId: number,
+    ownOverlayTitles: ReadonlySet<string>
+): boolean {
+    if (typeof target.ProcessId === 'number' && ownProcessId > 0 && target.ProcessId === ownProcessId) {
+        return true;
+    }
+    const title = (target.WindowTitle ?? '').trim().toLowerCase();
+    return ownOverlayTitles.has(title);
 }
 
 const UNGROUNDED_SURFACE_APPS = new Set(['windowserver', 'dock', 'com.apple.dock', 'explorer.exe', 'desktop']);

@@ -1,7 +1,10 @@
+import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
+import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
+    DatabaseProviderBase,
     EntityDeleteOptions,
     EntitySaveOptions,
     GetDataHooks,
@@ -614,6 +617,11 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * 2) Automatically extract attributes from the Content field using the ExtractRules from the ArtifactType.
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const source = this.ProviderToUse;
+        const db = source instanceof DatabaseProviderBase ? source : undefined;
+        const token = db?.CapturePostCommitToken();
+        const group = this.TransactionGroup;
+        let workflow = false;
         const saveType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
         const actor = this.ContextCurrentUser;
         const trustedRestoreSet = getGlobalWeakSet(GLOBAL_KEY_TRUSTED_RESTORE);
@@ -623,6 +631,12 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const isTrustedAgentDraft = trustedDraftSet.has(this);
         const isTrustedCompaction = trustedCompactionSet.has(this);
         const provider = resolveMetadataProvider(this.ProviderToUse, actor);
+
+        if (this.IsSaved && provider?.ProviderType === 'Database' && !HasWorkflowDraftRolePrivilege(this) &&
+            ['Content','ContentHash','Configuration','ContentMode','FileID','VersionNumber'].some(name => this.safeGetField(name)?.Dirty) &&
+            await IsWorkflowReceipt(this.safeReadId(), provider, actor)) {
+            return this.recordPermissionFailure('update', 'Published workflow receipts are immutable.');
+        }
 
         const preParsedXlsxCache = new Map<string, WorkbookSpec>();
 
@@ -712,14 +726,14 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         EntityName: 'MJ: Artifacts',
                         ExtraFilter: 'ID=@id',
                         Parameters: { id: authArtifactId },
-                        Fields: ['ID', 'UserID'],
+                        Fields: ['ID', 'UserID', 'Type'],
                         MaxRows: 1,
                         SkipTotalRowCount: true,
                         ResultType: 'simple'
                     };
                     getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(artParams);
                     ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
-                    const artRes = await RunView.FromMetadataProvider(provider).RunView<{ ID?: string; UserID?: string | null }>(
+                    const artRes = await RunView.FromMetadataProvider(provider).RunView<Pick<MJArtifactEntity, 'ID' | 'UserID' | 'Type'>>(
                         artParams,
                         systemActor
                     );
@@ -730,6 +744,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         );
                     }
                     const artRow = artRes.Results?.[0];
+                    workflow = artRow?.Type === 'Workflow';
                     if (artRow?.UserID && UUIDsEqual(artRow.UserID, actor.ID)) {
                         isArtifactOwner = true;
                     }
@@ -1044,6 +1059,20 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             const configDirty = this.IsSaved === false || configurationField?.Dirty;
             const currentContentMode = this.hasInitializedFields() ? this.ContentMode : null;
 
+            if (contentDirty || this.safeGetField('ContentMode')?.Dirty) {
+                if (db && isServerSystemUser(actor) && IsValidUUID(this.ArtifactID)) {
+                    // Trusted compaction must obey the same schema as an interactive save.
+                    const parent = await RunView.FromMetadataProvider(db).RunView<Pick<MJArtifactEntity, 'Type'>>({
+                        EntityName: 'MJ: Artifacts', ExtraFilter: 'ID=@id', Parameters: {id: this.ArtifactID},
+                        Fields: ['Type'], ResultType: 'simple', BypassCache: true,
+                    }, actor);
+                    if (!parent.Success) return this.recordPermissionFailure(saveType, 'Cannot verify artifact type.');
+                    workflow = parent.Results[0]?.Type === 'Workflow';
+                }
+                if (workflow && (currentContentMode === 'File' || !ParseWorkflowDraftContent(this.safeReadStringProp('Content') ?? '')))
+                    return this.recordPermissionFailure(saveType, 'Invalid Workflow draft content. No version was saved.');
+            }
+
             if ((contentDirty || configDirty) && currentContentMode !== 'File') {
                 const effectiveContent = this.safeReadStringProp('Content') ?? '';
                 const effectiveConfig = this.safeReadStringProp('Configuration');
@@ -1131,12 +1160,30 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         IsRestore: isTrustedRestore,
                         UpdatedByUserID: updatedByUserId
                     };
-                    MJGlobal.Instance.RaiseEvent({
-                        component: this,
-                        event: MJEventType.ComponentEvent,
-                        eventCode: ARTIFACT_VERSION_SAVED_EVENT_CODE,
-                        args: payload
-                    });
+                    const publish = async () => {
+                        MJGlobal.Instance.RaiseEvent({
+                            component: this,
+                            event: MJEventType.ComponentEvent,
+                            eventCode: ARTIFACT_VERSION_SAVED_EVENT_CODE,
+                            args: payload
+                        });
+                    };
+                    const schedule = () => {
+                        if (db && token?.Epoch != null) {
+                            // A rebase writes a baseline and then the editable head. Rooms should
+                            // see only the final committed version, never a rolled-back savepoint.
+                            db.ScheduleAfterCommit(ARTIFACT_VERSION_SAVED_EVENT_CODE + NormalizeUUID(payload.ArtifactID),
+                                publish, ARTIFACT_VERSION_SAVED_EVENT_CODE, token);
+                        } else {
+                            void publish().catch(error => LogError(String(error)));
+                        }
+                    };
+                    if (group?.TransactionNotifications$) {
+                        const subscription = group.TransactionNotifications$.subscribe(notification => {
+                            subscription.unsubscribe();
+                            if (notification.success) schedule();
+                        });
+                    } else schedule();
                 } catch (error) {
                     LogError(
                         `Error raising ${ARTIFACT_VERSION_SAVED_EVENT_CODE} in MJArtifactVersionEntityServer.Save: ${
@@ -1176,6 +1223,10 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         const actor = this.ContextCurrentUser;
         const provider = resolveMetadataProvider(this.ProviderToUse, actor);
+        if (provider?.ProviderType === 'Database' && !HasWorkflowDraftRolePrivilege(this) &&
+            await IsWorkflowReceipt(this.safeReadId(), provider, actor)) {
+            return this.recordPermissionFailure('delete', 'Published workflow receipts cannot be deleted.');
+        }
         if (!isServerSystemUser(actor)) {
             if (provider?.ProviderType === 'Network') {
                 return super.Delete(options);

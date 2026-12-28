@@ -175,7 +175,7 @@ vi.mock('@memberjunction/aiengine', async () => {
             Instance: {
                 Config: vi.fn().mockResolvedValue(undefined),
                 Prompts: [
-                    { ID: 'prompt-decision', Name: 'Default Decision' },
+                    { ID: 'prompt-decision', Name: 'Calibrated Decision' },
                     { ID: 'prompt-reasoning', Name: 'Duplicate Resolution' },
                 ],
                 GetVectorIndexByID: mocks.GetVectorIndexByID,

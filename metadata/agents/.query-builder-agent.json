@@ -44,6 +44,9 @@
             "timeoutMs": 30000,
             "actionNames": [
               "Search Query Catalog",
+              "Get Query Display Schema",
+              "Create Saved Query",
+              "Update Saved Query",
               "Create Governed Artifact",
               "Inspect Governed Artifact",
               "Mutate Governed Artifact",
@@ -51,6 +54,7 @@
               "Create User View",
               "Update User View",
               "List User Views",
+              "Search User Views",
               "Get View Type Schema"
             ]
           }
@@ -301,6 +305,46 @@
             "lastModified": "2026-12-14T19:04:19.516Z",
             "checksum": "ae7e4e7213fe3a27b363ecc6445dbb929444f00160d14a91eb3fdc2e38cb5466"
           }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Search User Views",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B238FD43-6119-4DC9-8854-0C4AEB7F26FA"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Query Display Schema",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B17861F5-939D-477D-B75B-8A784C023FCC"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Saved Query",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "559FE62F-64B4-41C1-81B1-866181FE2ADC"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update Saved Query",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "13F04E25-6C2B-4A42-8A59-8EB650FAD2F3"
+          }
         }
       ],
       "MJ: AI Agent Relationships": [
@@ -531,6 +575,26 @@
                 "sync": {
                   "lastModified": "2026-12-14T19:04:19.586Z",
                   "checksum": "ae7e4e7213fe3a27b363ecc6445dbb929444f00160d14a91eb3fdc2e38cb5466"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "ActionID": "@lookup:MJ: Actions.Name=Search User Views",
+                  "Status": "Active"
+                },
+                "primaryKey": {
+                  "ID": "126502CF-9FCE-405C-A61E-6D1B5CDB38BE"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "ActionID": "@lookup:MJ: Actions.Name=Get Query Display Schema",
+                  "Status": "Active"
+                },
+                "primaryKey": {
+                  "ID": "A2BC03BA-C518-4A7E-931D-D86D4360CC06"
                 }
               }
             ],

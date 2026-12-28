@@ -31,6 +31,7 @@ import {
 import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import path from 'path';
 import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
@@ -190,11 +191,8 @@ WHERE con.contype = 'f'
 
         const dpConfig = new PostgreSQLProviderConfigData(
             {
-                Host: pgConfig.Host,
+                ...pgConfig,
                 Port: pgConfig.Port ?? 5432,
-                Database: pgConfig.Database,
-                User: pgConfig.User,
-                Password: pgConfig.Password,
             },
             coreSchema,
             1, // checkRefreshIntervalSeconds: must be > 0 to trigger initial metadata load
@@ -321,7 +319,7 @@ WHERE con.contype = 'f'
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
 
         const selectParts = this.buildBaseViewSelectParts(context, alias);
         const fromParts = this.buildBaseViewFromParts(context, entity, alias);
@@ -1981,15 +1979,20 @@ $$ LANGUAGE sql STABLE;
     }
 
     public getHierarchyMetaFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_hierarchy_meta`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_hierarchy_meta');
     }
 
     public getDescendantsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_descendants`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_descendants');
     }
 
     public getAncestorsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_ancestors`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_ancestors');
+    }
+
+    /** `fn_<table>_<field>`, the shared stem of an entity field's hierarchy function names. */
+    protected HierarchyFunctionPrefix(entity: EntityInfo, field: EntityFieldInfo): string {
+        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}`;
     }
 
     /** @inheritdoc */
@@ -2087,7 +2090,7 @@ $$ LANGUAGE sql STABLE;
      * is consistent with how downstream views are emitted.
      */
     public getRootIDFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_root_id`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_root_id');
     }
 
     /** @inheritdoc */
@@ -3335,8 +3338,12 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
      * because node-pg's simple query protocol would then abort the whole
      * batch on the first failure; running them separately gives a per-routine
      * error signal. Phase 3 installs the full-text objects, whose search
-     * function returns the base view's rowtype and so depends on phase 1.
-     * Phase 4 applies view-level GRANTs.
+     * Phase 3 installs the full-text objects, whose search function returns
+     * the base view's rowtype and so depends on phase 1. Phase 4 creates the
+     * entity's foreign-key and soft-PK indexes, one statement at a time;
+     * ownership/privilege errors log a warning and continue, while other failed
+     * indexes are reported (phase `indexes`) without skipping phase 5, the
+     * view-level GRANTs.
      */
     override async executeEntityPhased(opts: {
         entity: EntityInfo;
@@ -3346,6 +3353,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         crudUpdateSQL: string;
         crudDeleteSQL: string;
         ftsSQL: string;
+        indexStatements?: ReadonlyArray<string>;
         viewPermSQL: string;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
@@ -3428,7 +3436,16 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 }
             }
 
-            // ── Phase 4: view permissions ────────────────────────────────
+            // ── Phase 4: indexes ─────────────────────────────────────────
+            // CodeGen generated these and wrote them to the index file, but no
+            // phase ran them on PostgreSQL, so FK and soft-PK indexes were never
+            // created (#5217). Each statement runs on its own so one bad index
+            // does not stop the rest. Ownership/privilege errors on tables owned
+            // by another role (e.g. Open App installers) warn and continue; other
+            // failures are reported without skipping the permissions phase.
+            const indexFailure = await this.RunIndexPhase(client, opts.entity, opts.indexStatements ?? []);
+
+            // ── Phase 5: view permissions ────────────────────────────────
             if (opts.viewPermSQL && opts.viewPermSQL.trim()) {
                 try {
                     await client.query(opts.viewPermSQL);
@@ -3441,9 +3458,84 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 }
             }
 
+            if (indexFailure) {
+                return { success: false, phase: 'indexes', error: indexFailure };
+            }
             return { success: true, phase: null };
         } finally {
             client.release();
+        }
+    }
+
+    /**
+     * Runs the entity's index statements one at a time (`CREATE INDEX IF NOT EXISTS`, so a rerun is
+     * a no-op), then reports any index on the entity's table that PostgreSQL marks invalid
+     * (`pg_index.indisvalid = false`, left behind by an interrupted build): `IF NOT EXISTS` skips
+     * such an index forever, so it needs a manual `REINDEX`.
+     *
+     * PostgreSQL requires table ownership to run `CREATE INDEX` (even with `IF NOT EXISTS`), so on
+     * installer-owned Open App tables a privilege error (`42501` / `must be owner of`) is logged as
+     * a warning rather than failing the entity. Returns an error only for non-privilege failures.
+     */
+    protected async RunIndexPhase(client: PGQueryable, entity: EntityInfo, statements: ReadonlyArray<string>): Promise<Error | null> {
+        const runnable = statements.filter(statement => statement.trim().length > 0);
+        if (runnable.length === 0) {
+            return null;
+        }
+        const failures: string[] = [];
+        for (const statement of runnable) {
+            try {
+                await client.query(statement);
+            } catch (e) {
+                const message = e instanceof Error ? e.message : String(e);
+                if (this.isIndexPrivilegeError(e, message)) {
+                    LogWarning(
+                        `Skipped index creation on ${entity.SchemaName}.${entity.BaseTable} due to table ownership/privileges: ${message}`
+                    );
+                } else {
+                    failures.push(message);
+                }
+            }
+        }
+        await this.ReportInvalidIndexes(client, entity);
+        if (failures.length === 0) {
+            return null;
+        }
+        return new Error(
+            `${failures.length} of ${runnable.length} index statement(s) failed on ${entity.SchemaName}.${entity.BaseTable}: ${failures.join('; ')}`
+        );
+    }
+
+    /** Returns true when a PostgreSQL error indicates insufficient table ownership/privileges (`42501`). */
+    private isIndexPrivilegeError(error: unknown, message: string): boolean {
+        const pgCode = typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        return pgCode === '42501' || /must be owner of|permission denied/i.test(message);
+    }
+
+    /** Logs a warning naming each invalid index on the entity's table. Never throws. */
+    protected async ReportInvalidIndexes(client: PGQueryable, entity: EntityInfo): Promise<void> {
+        try {
+            const result = await client.query(
+                `SELECT c.relname AS "IndexName"
+                   FROM pg_index i
+                   JOIN pg_class c ON c.oid = i.indexrelid
+                   JOIN pg_class t ON t.oid = i.indrelid
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                  WHERE n.nspname = '${EscapeSQLString(entity.SchemaName)}'
+                    AND t.relname = '${EscapeSQLString(entity.BaseTable)}'
+                    AND i.indisvalid = false`
+            );
+            const names = (result.rows ?? []).map(row => String((row as { IndexName?: unknown }).IndexName));
+            if (names.length > 0) {
+                LogWarning(
+                    `Invalid index(es) on ${entity.SchemaName}.${entity.BaseTable}: ${names.join(', ')}. ` +
+                    `CREATE INDEX IF NOT EXISTS skips an existing invalid index; run REINDEX INDEX on each to rebuild it.`
+                );
+            }
+        } catch (e) {
+            LogWarning(`Could not check for invalid indexes on ${entity.SchemaName}.${entity.BaseTable}: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -3514,14 +3606,6 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     /** Gets the base view name for an entity */
     private getBaseViewName(entity: EntityInfo): string {
         return entity.BaseView || `vw_${this.toSnakeCase(entity.CodeName)}`;
-    }
-
-    /** Builds the WHERE clause for soft-delete filtering */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string): string {
-        if (entity.DeleteType === 'Soft') {
-            return `WHERE\n    ${alias}.${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL\n`;
-        }
-        return '';
     }
 
     /** Assembles the SELECT parts for a base view */
@@ -3684,7 +3768,11 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
 
         let deleteBody: string;
         if (entity.DeleteType === 'Hard') {
-            deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM ${pgDialect.QuoteSchema(desc.SchemaName, desc.BaseTable)}\n    WHERE ${whereClause}\n        AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NOT NULL;\n`;
+            }).join('');
+            deleteBody = `${softDescendantPurgeSQL}    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
     SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW()
@@ -4399,4 +4487,24 @@ WHERE vf."IsVirtual" = true
 `;
     }
 
+}
+
+/** PostgreSQL's identifier limit (NAMEDATALEN - 1). Longer names are silently truncated. */
+export const PG_MAX_IDENTIFIER_LENGTH = 63;
+
+/**
+ * `prefix + suffix` when it fits PostgreSQL's 63-character identifier limit; otherwise the suffix is
+ * kept whole and the prefix's tail is replaced with `_` plus the first 8 hex characters of a SHA-256
+ * of the full name. PostgreSQL truncates a longer name silently, so `fn_<long table>_<field>_get_descendants`
+ * and `..._get_ancestors` could truncate to the same name and overwrite each other (#5541). The hash
+ * keeps each fitted name distinct and stable across runs; a name that already fits is unchanged.
+ */
+export function FitPGIdentifier(prefix: string, suffix: string): string {
+    const full = `${prefix}${suffix}`;
+    if (full.length <= PG_MAX_IDENTIFIER_LENGTH) {
+        return full;
+    }
+    const hash = createHash('sha256').update(full).digest('hex').substring(0, 8);
+    const keep = Math.max(0, PG_MAX_IDENTIFIER_LENGTH - suffix.length - hash.length - 1);
+    return `${prefix.substring(0, keep)}_${hash}${suffix}`;
 }

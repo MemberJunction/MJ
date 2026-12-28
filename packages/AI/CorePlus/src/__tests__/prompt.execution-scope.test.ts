@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
-import { AIPromptParams, PickPromptExecutionScope } from '../prompt.types';
+import { AIPromptParams, PickPromptExecutionScope } from '../prompt.types.js';
 
 describe('PickPromptExecutionScope', () => {
   it('copies every field that decides who the prompt runs as and which credentials it spends', () => {
@@ -12,6 +12,10 @@ describe('PickPromptExecutionScope', () => {
     params.credentialId = 'credential-1';
     params.CredentialScope = 'RuntimeOnly';
     params.OmitResultAndMessagesInRunLog = true;
+    params.piiPolicy = { Mode: 'Pseudonymize', VaultID: 'vault' };
+    params.agentId = 'agent';
+    params.agent = { RedactionModeID: 'mode' };
+    params.conversationId = 'conversation';
 
     expect(PickPromptExecutionScope(params)).toEqual({
       contextUser: params.contextUser,
@@ -22,6 +26,10 @@ describe('PickPromptExecutionScope', () => {
       credentialId: 'credential-1',
       CredentialScope: 'RuntimeOnly',
       OmitResultAndMessagesInRunLog: true,
+      piiPolicy: params.piiPolicy,
+      agentId: params.agentId,
+      agent: params.agent,
+      conversationId: params.conversationId,
     });
   });
 
@@ -34,7 +42,8 @@ describe('PickPromptExecutionScope', () => {
     const scope = PickPromptExecutionScope(params);
 
     expect(Object.keys(scope).sort()).toEqual(
-      ['APIKeyResolver', 'CredentialScope', 'OmitResultAndMessagesInRunLog', 'apiKeys', 'configurationId', 'contextUser', 'credentialId', 'provider']
+      ['APIKeyResolver', 'CredentialScope', 'OmitResultAndMessagesInRunLog', 'agent', 'agentId', 'apiKeys',
+        'configurationId', 'contextUser', 'conversationId', 'credentialId', 'piiPolicy', 'provider']
     );
   });
 });

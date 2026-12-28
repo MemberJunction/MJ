@@ -89,7 +89,12 @@ export * from './runaway-governance';
 export * from './limits-operations';
 export * from './workflow-budget';
 export * from './bound-approval-operations';
+export * from './ai-experiment-interceptor';
 
 
 
 export * from './egress-governance';
+export * from './workflow-draft/workflow-draft-adapter';
+export * from './workflow-draft/workflow-collaboration';
+export * from './workflow-draft/workflow-operation-contracts';
+export * from './workflow-draft/compile-workflow';

@@ -5,6 +5,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { testIdOf } from '../../scripts/lib/test-names.cjs';
 import { ReadCollected } from './collect.mjs';
 import { ClassifyFailure, ExitMeaning, LaneCounts, OverallExit, TargetExit } from './summary.mjs';
 
@@ -36,7 +37,7 @@ function parseTsv(text) {
 }
 
 function testNumberOf(name) {
-    return String(name ?? '').match(/^T\d+/)?.[0] ?? null;
+    return testIdOf(name);
 }
 
 function extractStatus(reason) {

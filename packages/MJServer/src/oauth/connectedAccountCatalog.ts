@@ -68,6 +68,8 @@ export interface ConnectedAccountTypeAvailability {
     readonly AuthFlow: ConnectedAccountAuthFlow;
     readonly AllowMultiplePerUser: boolean;
     readonly EnabledForOrg: boolean;
+    readonly PolicyAllowed: boolean;
+    readonly PolicyBlockedReason: string | null;
     readonly Configured: boolean;
     readonly Available: boolean;
     readonly FieldSchema: ConnectedAccountFieldSchema | null;
@@ -226,12 +228,15 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
     {
         Provider: 'Microsoft 365',
         Slug: 'microsoft365',
-        DefaultScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+        DefaultScopes: 'openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite',
         AvailableScopes: [
             'User.Read',
+            'User.ReadBasic.All',
             'Mail.Read',
             'Mail.ReadWrite',
             'Mail.Send',
+            'Mail.ReadWrite.Shared',
+            'Mail.Send.Shared',
             'Calendars.Read',
             'Calendars.ReadWrite',
             'OnlineMeetings.ReadWrite',
@@ -239,7 +244,10 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'Team.ReadBasic.All',
             'Channel.ReadBasic.All',
             'ChannelMessage.Read.All',
+            'ChannelMessage.Send',
             'Chat.Read',
+            'Chat.ReadWrite',
+            'ChatMessage.Send',
         ],
         CredentialNames: ['OAuth - Microsoft 365', 'ConnectedAccount:Microsoft 365', 'OAuth:microsoft365'],
         EnvPrefix: 'OAUTH_MICROSOFT365',

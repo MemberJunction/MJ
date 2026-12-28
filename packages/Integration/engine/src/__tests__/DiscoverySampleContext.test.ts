@@ -90,6 +90,12 @@ describe('discovery intent reaches the connector through FetchContext', () => {
         expect(c.seen[0].WatermarkValue).toBeNull();
     });
 
+    it('names no source fields, so discovery sees every field and not only the mapped ones', async () => {
+        const c = new CapturingConnector();
+        await c.DiscoverFieldsViaFetch(CI, 'Widgets', USER, { MaxRecords: 10, TimeBudgetMs: 30_000 });
+        expect(c.seen[0].RequestedSourceFields).toBeUndefined();
+    });
+
     it('leaves the SYNC path untouched — no discovery marker when nobody asked for a sample', async () => {
         // The guard that matters for correctness: a real sync must still walk everything. A connector
         // keys its early stop off IsDiscoverySample, so this being absent is what preserves sync.

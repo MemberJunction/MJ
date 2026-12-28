@@ -12,6 +12,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Observations&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.616Z",
+      "checksum": "531b38ef293b0833534bd1ad45ad6c22d3b52ee3dd4bfb27be0be33c4fc40c13"
     }
   },
   {
@@ -27,6 +31,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Observations&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.629Z",
+      "checksum": "fac638f336ef0317d35006d5afb5d287717e6ba48687023754e531b5ae216972"
     }
   },
   {
@@ -42,6 +50,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Observations&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.635Z",
+      "checksum": "868e929b73ba6c6f2689cd383ed24d7b1eeb3e590acb4a2d276b43185313b6b3"
     }
   },
   {
@@ -56,6 +68,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Observations&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.681Z",
+      "checksum": "a93544a588eedd7a1f40fb9a38fb51498f974ce936666d327539e2791e8cc411"
     }
   },
   {
@@ -71,6 +87,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Scores&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.689Z",
+      "checksum": "88ebaa9dbd4659ffb40f71fe7db0735cbd3e803555b3a101953266eaf1e1acb5"
     }
   },
   {
@@ -86,6 +106,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Scores&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.695Z",
+      "checksum": "bf50024145cd65f36bf3047bc8410e42cf1024ec2205afc372be7441f07fa106"
     }
   },
   {
@@ -101,6 +125,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Scores&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.701Z",
+      "checksum": "fecf2c6d24243473c711eb1a017b2b1428eb0cb204e52a91838ecf28fc7a530c"
     }
   },
   {
@@ -115,6 +143,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Scores&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:24.714Z",
+      "checksum": "af82717f90fd53f72735247747a12cf0f896f5139128dc3e49befa6fe5b9c6e6"
     }
   }
 ]

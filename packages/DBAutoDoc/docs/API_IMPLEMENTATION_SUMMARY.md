@@ -7,7 +7,7 @@ A clean, well-typed programmatic API has been created for DBAutoDoc, allowing it
 ## What Was Created
 
 ### 1. **DBAutoDocAPI Class** (`src/api/DBAutoDocAPI.ts`)
-   - **Location**: `/Users/amith/Dropbox/develop/Mac/MJ/packages/DBAutoDoc/src/api/DBAutoDocAPI.ts`
+   - **Location**: `packages/DBAutoDoc/src/api/DBAutoDocAPI.ts`
    - **Size**: ~19KB with comprehensive JSDoc documentation
    - **Public Methods**:
      - `analyze()` - Run full analysis

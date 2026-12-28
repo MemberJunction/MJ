@@ -6,6 +6,26 @@ Advanced AI prompt execution engine for MemberJunction. Provides hierarchical te
 
 - **[Assistant Prefill & Stop Sequences](PREFILL_AND_STOP_SEQUENCES.md)** — How to use `assistantPrefill` and `stopSequences` to control output format, reduce token usage, and eliminate verbose format instructions from prompts.
 
+## Protecting prompt text
+
+Set `params.piiPolicy` on an `AIPromptParams` instance to override the prompt, agent and AI configuration defaults. The runner checks child prompts depth-first before the system prompt, then the agent and the configuration chain from child to parent. An unknown configuration ID fails closed. Protection is off when all defaults are unset. Explicit `'Off'` bypasses them.
+
+```ts
+params.piiPolicy = {
+    Mode: 'Pseudonymize',
+    ConversationID: conversation.ID,
+    UnknownTokenBehavior: 'Redact'
+};
+params.contextUser = currentUser;
+const result = await runner.ExecutePrompt(params);
+```
+
+Use `Redact` for one-way removal or `BlockOnDetect` to stop before sending detected data. A configured `RedactionModeID` requires the registered MJ service and an active mode. An unresolved mode or mandatory detection failure returns `PII_EGRESS_BLOCKED`. Bypass a trust tier only after verifying the actual deployment.
+
+Pseudonymization restores recognized tokens in response text, JSON keys and values, and streaming callbacks. The authenticated vault owner also receives restored arguments for declared framework control tools such as `complete_task` and `ask_user`. External Action arguments stay pseudonymized unless the owner opts in with `RehydrateToolArguments`. Treat the returned values as sensitive. Prompt runs retain scrubbed text snapshots and omit template inputs and provider details. A trusted bypass sends text unchanged and withholds the prompt-run payload. Reversible policies still restore earlier tokens on the return path. Media bytes, opaque provider signatures and tool declarations are outside text detection.
+
+Authenticated turns can reuse the same conversation or vault ID. The MJ service encrypts those mappings. Without the service, built-in policies use an in-process vault with a one-hour lifetime. Anonymous or unscoped calls use an ephemeral vault.
+
 ## Architecture
 
 ```mermaid
@@ -305,7 +325,7 @@ if (result.Success) {
 
 ### Decisions
 
-`AIDecisionRunner` runs typed decisions (Likelihood, Choice and Score questions) on `Decision`-type models. It does for a decision what `AIPromptRunner` does for a chat call: it picks a model from the decision prompt's bindings (`Default Decision` binds Jev, then LLM Decision), resolves credentials, fails over, and writes an `MJ: AI Prompt Runs` row with tokens and cost.
+`AIDecisionRunner` runs typed decisions (Likelihood, Choice and Score questions) on `Decision`-type models. It does for a decision what `AIPromptRunner` does for a chat call: it picks a model from the decision prompt's bindings (`Default Decision` binds Gemini Decision 2, then Jev, then LLM Decision), resolves credentials, fails over, and writes an `MJ: AI Prompt Runs` row with tokens and cost.
 
 - **Model limits.** Each request is fitted to the candidate model's declared `ModelConfiguration.Decision` limits:
   - more questions than `MaxQuestionsPerCall`: the request is split into several calls to the same model, at most four at once (`MAX_CONCURRENT_CHUNK_CALLS`), and the answers are merged;
@@ -314,7 +334,14 @@ if (result.Success) {
 - **Media.** `AIDecisionParams.Media` carries images, audio, video or PDFs alongside the text state. Only drivers whose `SupportedMediaTypes` include every item's type are tried; the others are skipped with failover. `GeminiDecision` reads all four. The run row records each item's type, MIME type and URI or size, never its data.
 - **The answering model.** `LLMDecision` reports the chat model that actually answered as the `ResolvedModel`, even after a failover inside its chat prompt, so the right calibration is applied.
 
-**Calibration.** A decision model's raw probabilities are not calibrated. Fits are model metadata: `ModelConfiguration.Decision.Calibrations` on the answering AI model, one entry per decision use, question and exact resolved model. A consumer looks one up with `AIEngine.Instance.FindDecisionCalibration({ Use, Question }, answeredBy)` or `CalibrateDecisionProbability({ Use, Question }, probability, answeredBy)` (`AIEngineBase.Instance` in the browser); an answer from a model with no fit is treated as unsure. The `fit-decision-calibration` rig in the integration test suite fits new entries from labelled runs.
+**Two prompts.** MJ ships two decision prompts:
+
+| Prompt | Bound to, in order | Asked by |
+|---|---|---|
+| `Default Decision` | Gemini Decision 2 (Google), Jev (OpenRouter), LLM Decision | everything that does not act on a fitted calibration |
+| `Calibrated Decision` | Jev (OpenRouter), LLM Decision | conversation routing, agent discovery, the Memory Manager note gate, duplicate detection |
+
+**Calibration.** A decision model's raw probabilities are not calibrated. Fits are model metadata: `ModelConfiguration.Decision.Calibrations` on the answering AI model, one entry per decision use, question and exact resolved model. A consumer looks one up with `AIEngine.Instance.FindDecisionCalibration({ Use, Question }, answeredBy)` or `CalibrateDecisionProbability({ Use, Question }, probability, answeredBy)` (`AIEngineBase.Instance` in the browser); an answer from a model with no fit is treated as unsure. The `fit-decision-calibration` rig in the integration test suite fits new entries from labelled runs. Gemini Decision 2 has no fits yet, so the consumers that need one ask `Calibrated Decision` (`CALIBRATED_DECISION_PROMPT_NAME` in `@memberjunction/ai-core-plus`), which binds only models that have them.
 
 **Shadow decisions.** `StartShadowDecision` runs a decision beside the path that decides today, never lets it change the outcome, and records whether the two agreed. The decision's run is tagged `RunName = 'Shadow: <use>'` and its `Comments` hold the comparison as JSON. That is how a closed-set LLM call moves to a decision model: shadow first, then calibrate on the recorded runs, then switch.
 

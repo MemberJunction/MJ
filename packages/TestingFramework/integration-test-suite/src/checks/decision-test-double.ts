@@ -11,13 +11,14 @@
  * row's `DriverClass`. Registering the stand-in under those names keeps everything else real (the
  * prompt, the binding, the candidate selection, the `MJ: AI Prompt Runs` row) and makes sure no
  * decision call can reach a provider, whichever candidate this environment's credentials select.
- * `LLMDecision` needs no credential, so a runner with no keys at all (CI) selects it; a host with an
- * OpenRouter key selects Jev's `OpenRouterDecision`. Both names go to the stand-in, and so do
- * `CloudflareDecision`, `SystemOneDecision`, `PerplexityDecision`, `OpenAIDecision`, `SubQDecision`,
- * `InceptionDecision` and `GeminiDecision`: the Clef, Kev, Perplexity Decider, GPT-6 Luna Decisions, SubQ
- * Snap, Mercury Decide, Gemini Decision 1 and Gemini Decision 2 models are in no shipped prompt's bindings, but as active Decision models they join the Default
- * Decision prompt's power-matched fallback candidates, so a host with their credentials could otherwise
- * reach a provider on a failover.
+ * `LLMDecision` needs no credential, so a runner with no keys at all (CI) selects it; a host with a
+ * Google key selects Gemini Decision 2's `GeminiDecision`, and one with only an OpenRouter key selects
+ * Jev's `OpenRouterDecision`. All three names go to the stand-in, and so do
+ * `CloudflareDecision`, `SystemOneDecision`, `PerplexityDecision`, `OpenAIDecision`, `SubQDecision` and
+ * `InceptionDecision`: the Clef, Kev, Perplexity Decider, GPT-6 Luna Decisions, SubQ Snap, Mercury Decide
+ * and Gemini Decision 1 models are in no shipped prompt's bindings, but as active Decision models they
+ * join the Default Decision prompt's power-matched fallback candidates, so a host with their credentials
+ * could otherwise reach a provider on a failover.
  */
 import { MJGlobal } from '@memberjunction/global';
 import {
@@ -30,10 +31,11 @@ import {
 } from '@memberjunction/ai';
 
 /**
- * The decision driver classes the shipped decision prompts can reach: LLM Decision and Jev, which they
- * bind to, and Clef, self-hosted Kev, the Perplexity Decider, GPT-6 Luna Decisions on OpenAI, SubQ Snap,
- * Mercury Decide on Inception and Gemini Decision 1 and 2 on Google, power-matched fallbacks (Kev-4B, Mercury Decide and
- * Gemini Decision 1 on OpenRouter use Jev's driver).
+ * The decision driver classes the shipped decision prompts can reach: LLM Decision, Jev and Gemini
+ * Decision 2 on Google, which they bind to, and Clef, self-hosted Kev, the Perplexity Decider, GPT-6 Luna
+ * Decisions on OpenAI, SubQ Snap, Mercury Decide on Inception and Gemini Decision 1 on Google,
+ * power-matched fallbacks (Kev-4B, Mercury Decide and Gemini Decision 1 on OpenRouter use Jev's driver;
+ * Gemini Decision 1 on Google uses Gemini Decision 2's).
  */
 export const SCRIPTED_DECISION_DRIVER_CLASSES: readonly string[] = [
     'LLMDecision',
@@ -75,6 +77,12 @@ export class ScriptedDecision extends BaseDecision {
      */
     public LikelihoodFor: (instructions: string) => number = () => 0.97;
 
+    /**
+     * When set, a call for any other model (`DecisionParams.Model`, the vendor row's `APIName`) fails as
+     * `ServiceUnavailable`, so a candidate that shares the target's driver class is unavailable too.
+     */
+    public AnswerOnlyModel: string | undefined;
+
     constructor(apiKey = 'it-scripted-decision') {
         super(apiKey);
     }
@@ -98,6 +106,7 @@ export class ScriptedDecision extends BaseDecision {
     public Reset(): void {
         this.calls.length = 0;
         this.LikelihoodFor = () => 0.97;
+        this.AnswerOnlyModel = undefined;
     }
 
     protected async DoDecide(params: DecisionParams): Promise<DecisionResult> {
@@ -106,6 +115,12 @@ export class ScriptedDecision extends BaseDecision {
             const refused = new DecisionResult(false, now, now);
             refused.errorMessage = 'The integration-test decision stand-in is not armed: no bundle that uses it is running';
             return refused;
+        }
+        if (this.AnswerOnlyModel !== undefined && params.Model !== this.AnswerOnlyModel) {
+            const unavailable = new DecisionResult(false, now, now);
+            unavailable.errorMessage = `The integration-test decision stand-in answers only '${this.AnswerOnlyModel}'`;
+            unavailable.errorInfo = { errorType: 'ServiceUnavailable', severity: 'Retriable', canFailover: true };
+            return unavailable;
         }
         const questions = Object.entries(params.Questions);
         this.calls.push({

@@ -1,0 +1,14 @@
+/**
+ * @memberjunction/ng-inbox — Pure L1A standalone Angular wrappers mounting `@memberjunction/inbox-core/dom`.
+ */
+
+export { MJInboxWorkspaceComponent } from './lib/mj-inbox-workspace.component';
+export {
+  MJInboxThreadListComponent,
+  MJInboxThreadDetailComponent,
+  MJInboxComposerComponent,
+  MJInboxComposeModalComponent,
+  MJInboxAttachModalComponent,
+  MJInboxChannelRegistryModalComponent,
+  MJInboxRulesModalComponent,
+} from './lib/mj-inbox-widgets.components';

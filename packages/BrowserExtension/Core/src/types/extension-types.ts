@@ -473,9 +473,12 @@ export interface IChromeDebuggerTransport {
  * Signal extraction specification inside a {@link BrowserContextRuleSpec}.
  */
 export interface BrowserContextSignalSpec {
+    /** Optional logical signal key mapped into `SignalsByKey[Key]` for filter interpolation. */
+    Key?: string;
     Source:
         | 'FullUrl'
         | 'HostnameRoot'
+        | 'UrlParam'
         | 'UrlRegexGroup'
         | 'OpenGraph'
         | 'SchemaOrgJsonLd'
@@ -483,7 +486,55 @@ export interface BrowserContextSignalSpec {
         | 'DomCssSelector'
         | 'DomXPath';
     SelectorOrPattern?: string;
+    /** Optional HTML attribute name for `DomCssSelector` (`css-attr`) signal extraction. */
+    Attribute?: string;
     Normalize?: 'Lowercase' | 'Trim' | 'StripTrailingSlash' | 'HostnameRoot';
+}
+
+/**
+ * Post-query row validation comparing a normalized field on a returned row against
+ * an extracted page signal (e.g. exact LinkedIn handle or registrable website domain)
+ * so SQL `LIKE` prefix/substring collisions are rejected before binding.
+ */
+export interface BrowserContextExactSignalMatchSpec {
+    /** Column name on the returned entity row (e.g. `'Value'` or `'Website'`). */
+    Field: string;
+    /** Signal key in `ExtractedPageSignals.SignalsByKey` to compare against (e.g. `'LinkedInHandle'` or `'HostnameRoot'`). */
+    SignalKey: string;
+    /** Normalization applied to both the row field value and expected signal value before strict equality comparison. */
+    Normalizer?: 'LinkedInHandle' | 'RegistrableDomain' | 'Lowercase';
+}
+
+/**
+ * Match provenance confidence for a Stage 1 Anchor Entity match.
+ * - `'identity'`: matched on a unique canonical identifier (e.g. LinkedIn handle, exact website domain).
+ * - `'name-only'`: matched solely on a non-unique display name fallback.
+ */
+export type BrowserAnchorMatchConfidence = 'identity' | 'name-only';
+
+/**
+ * Optional secondary/junction lookup evaluated in Stage 1 alongside a {@link BrowserContextRuleSpec}
+ * (for example, matching a LinkedIn profile URL in `MJ_BizApps_Common: Contact Methods` and resolving
+ * its `PersonID` to a `MJ_BizApps_Common: People` anchor).
+ */
+export interface BrowserContextRelatedLookupSpec {
+    /** Entity to query (e.g. `'MJ_BizApps_Common: Contact Methods'`). */
+    EntityName: string;
+    /** Field on the related entity row holding the target anchor record ID (e.g. `'PersonID'`). */
+    AnchorIdField: string;
+    /** Optional field on the related entity row holding a human display name for the anchor (e.g. `'Person'`). */
+    DisplayNameField?: string;
+    /** Parameterized SQL filter template using extracted signal placeholders. */
+    FilterTemplate: string;
+    /** Maximum rows to fetch (defaults to 5). */
+    MaxRows?: number;
+    /**
+     * When `true`, validated related identity matches outrank primary rows, and primary-only
+     * rows for the same rule are dropped whenever at least one related match succeeds.
+     */
+    PreferOverPrimary?: boolean;
+    /** Optional post-query exact signal match filter applied to returned related rows. */
+    ExactSignalMatch?: BrowserContextExactSignalMatchSpec;
 }
 
 /**
@@ -493,12 +544,57 @@ export interface BrowserContextSignalSpec {
 export interface BrowserContextRuleSpec {
     Name: string;
     UrlPattern: string;
+    /** Optional wildcard URL patterns excluded from matching this rule (e.g. LinkedIn profiles, webmail). */
+    ExcludeUrlPatterns?: string[];
     Signals: BrowserContextSignalSpec[];
     TargetEntityName: string;
     LookupFilterTemplate: string;
+    /** Optional fallback SQL filter template executed when `LookupFilterTemplate` succeeds with zero rows. */
+    FallbackLookupFilterTemplate?: string;
+    /** Optional post-query exact signal match filter applied to primary lookup rows. */
+    ExactSignalMatch?: BrowserContextExactSignalMatchSpec;
+    /** Optional post-query exact signal match filter applied to fallback lookup rows. */
+    FallbackExactSignalMatch?: BrowserContextExactSignalMatchSpec;
+    /** Optional confidence classification assigned to primary lookup matches (defaults to `'identity'`). */
+    PrimaryMatchConfidence?: BrowserAnchorMatchConfidence;
+    /** Optional confidence classification assigned to fallback lookup matches (defaults to `PrimaryMatchConfidence ?? 'identity'`). */
+    FallbackMatchConfidence?: BrowserAnchorMatchConfidence;
+    /**
+     * When `true`, primary lookup rows are only auto-bound if exactly one distinct record matches
+     * (multiple matches are surfaced as `AmbiguousCandidates` instead of arbitrarily binding `Matches[0]`).
+     */
+    RequireUniquePrimaryMatch?: boolean;
+    /** Optional related/junction entity lookup evaluated in Stage 1 to resolve the target anchor record ID. */
+    RelatedLookup?: BrowserContextRelatedLookupSpec;
+    /** Maximum rows to fetch in Stage 1 (defaults to 5). */
+    MaxRows?: number;
     CustomExtractorClass?: string;
     AllowCreateIfUnmatched?: boolean;
     Priority?: number;
+}
+
+/**
+ * Optional display format hint for a Stage 2 facet card field rendered in the end-user side panel.
+ * - `'text'`: render verbatim text without numeric/date reformatting.
+ * - `'date'`: format ISO date / timestamp values as a human-friendly UTC calendar date (e.g. `Jan 31, 2027`).
+ * - `'currency'`: format numeric values as a formatted currency string (e.g. `$45,000`).
+ */
+export type BrowserFacetCardFieldFormat = 'text' | 'date' | 'currency';
+
+/**
+ * Optional batched lookup resolved after Stage 2 facet rows return (for example,
+ * resolving `ProductID` -> `Name` on `MJ_BizApps_Orders: Event Products` when the facet view
+ * exposes only the foreign key ID).
+ */
+export interface BrowserFacetTitleLookupSpec {
+    /** Target entity to query in one batched `IN (...)` lookup (e.g. `'MJ_BizApps_Orders: Event Products'`). */
+    EntityName: string;
+    /** Column on each Stage 2 facet row holding the lookup key (e.g. `'ProductID'`). */
+    RowForeignKeyField: string;
+    /** Match column on the target lookup entity (e.g. `'ID'`). */
+    LookupKeyField: string;
+    /** Field on the target lookup entity containing the human-readable display title (e.g. `'Name'`). */
+    LookupTitleField: string;
 }
 
 /**
@@ -509,15 +605,29 @@ export interface BrowserEntityFacetSpec {
     FacetEntityName: string;
     ForeignKeyField: string;
     ExtraFilter?: string;
+    /** Optional client-side row filter applied after Stage 2 RunViews (defense-in-depth alongside ExtraFilter). */
+    RowFilter?: (row: Record<string, unknown>) => boolean;
+    /** Optional batched lookup to resolve human-readable titles from a foreign key column on Stage 2 rows. */
+    TitleLookup?: BrowserFacetTitleLookupSpec;
     OrderBy?: string;
     MaxRecords?: number;
+    /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
+    ProviderKey?: string;
+    /** Optional owning Open App slug (e.g. `'bizapps-sales'`). */
+    OpenAppSlug?: string;
     CardTemplate: {
         HeaderTitle: string;
         Icon?: string;
-        TitleField: string;
+        /** Column on the facet row holding the card title; may be omitted when `TitleLookup` resolves titles. */
+        TitleField?: string;
+        /** Plain-English fallback title used when neither `TitleLookup` nor `TitleField` yields a value (avoids showing raw GUIDs). */
+        FallbackTitle?: string;
         SubtitleField?: string;
+        SubtitleFormat?: BrowserFacetCardFieldFormat;
         BadgeField?: string;
+        BadgeFormat?: BrowserFacetCardFieldFormat;
         SummaryFields?: string[];
+        SummaryFieldFormats?: Record<string, BrowserFacetCardFieldFormat>;
     };
 }
 
@@ -531,6 +641,8 @@ export interface BrowserAnchorEntityMatch {
     RecordDisplayName: string;
     RecordFields: Record<string, string | number | boolean | null>;
     ExtractedPageSignals: Record<string, string>;
+    /** Match provenance confidence (`'identity'` vs `'name-only'`). */
+    MatchConfidence?: BrowserAnchorMatchConfidence;
 }
 
 /**
@@ -552,8 +664,14 @@ export interface BraidedEntityFacetResult {
     EntityName: string;
     HeaderTitle: string;
     Icon?: string;
+    /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
+    ProviderKey?: string;
+    /** Optional owning Open App slug (e.g. `'bizapps-sales'`). */
+    OpenAppSlug?: string;
     TotalCount: number;
     Items: BraidedEntityFacetItem[];
+    /** Populated when the Stage 2 facet view query failed (`Success === false`), distinguishing unavailable facets from confirmed zero rows. */
+    ErrorMessage?: string;
 }
 
 /**
@@ -587,12 +705,52 @@ export interface UnmatchedPageEntityCandidate {
 }
 
 /**
+ * Error recorded when a Stage 1 Anchor Entity lookup fails (`Success === false`), kept distinct
+ * from genuine zero-row unmatched results so callers show an error state rather than prompting
+ * duplicate record creation.
+ */
+export interface BrowserContextLookupError {
+    RuleName: string;
+    EntityName: string;
+    ErrorMessage: string;
+}
+
+/**
+ * Recorded when a rule requiring a unique primary match returns multiple distinct candidate
+ * records without an authoritative identity match, preventing arbitrary auto-binding.
+ */
+export interface AmbiguousPageEntityMatch {
+    RuleName: string;
+    EntityName: string;
+    CandidateCount: number;
+    CandidateDisplayNames: string[];
+}
+
+/**
+ * Recorded when a Stage 1 or fallback lookup returned a truncated result set
+ * (`TotalRowCount > Results.length`) without an exact match, making non-existence
+ * inconclusive so callers must not offer duplicate record creation.
+ */
+export interface TruncatedPageEntityLookup {
+    RuleName: string;
+    EntityName: string;
+    ReturnedCount: number;
+    TotalRowCount: number;
+}
+
+/**
  * Complete Multi-App Braided Context payload resolved for the active browser tab.
  */
 export interface BraidedPageContextPayload {
     PageSnapshot: BrowserPageStateSnapshot;
     Matches: BraidedEntityContextMatch[];
     UnmatchedCandidates: UnmatchedPageEntityCandidate[];
+    /** Non-empty when one or more Stage 1 lookups failed (`Success === false`). */
+    LookupErrors?: BrowserContextLookupError[];
+    /** Non-empty when a name-only lookup matched multiple distinct records without an identity match. */
+    AmbiguousCandidates?: AmbiguousPageEntityMatch[];
+    /** Non-empty when a Stage 1 or fallback lookup was truncated (`TotalRowCount > Results.length`) without an exact match. */
+    TruncatedLookups?: TruncatedPageEntityLookup[];
     ResolvedAtIso: string;
 }
 
@@ -749,6 +907,13 @@ export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'safari';
 export type ExtensionOAuthProviderKind = 'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc';
 
 /**
+ * Browser Extension distribution flavor per Decision D3:
+ * - `'public-cws'`: Least-privilege public Chrome Web Store / Edge Add-ons build (no localhost, no offscreen, no debugger, activeTab + optional_host_permissions).
+ * - `'enterprise-mdm'`: Managed enterprise rollout preserving org allowlist host permissions and `managed-schema.json`.
+ */
+export type ExtensionDistributionFlavor = 'public-cws' | 'enterprise-mdm';
+
+/**
  * Strongly typed OAuth 2.0 / OIDC PKCE provider configuration declared in {@link ExtensionBrandProfile.OAuthProviders}.
  */
 export interface ExtensionOAuthProviderConfig {
@@ -787,7 +952,7 @@ export interface ExtensionBrandProfile {
     BrandName: string;
     /** Short name for toolbar/launcher (max 12 chars). */
     ShortName: string;
-    /** Semver version string (e.g. `'6.3.0'`). */
+    /** Chrome MV3 numeric manifest version string (1-4 dot-separated integers 0-65535, not all zero, e.g. `'6.3.0'`). */
     Version: string;
     /** Store/package description (max 132 chars). */
     Description: string;
@@ -835,6 +1000,8 @@ export interface ExtensionBrandProfile {
     SupportedBrowsers?: BrowserTarget[];
     /** Optional resolved `MJ: Brand Kits` ID when built from MJ metadata rows. */
     BrandKitID?: string;
+    /** Optional Decision D3 distribution flavor (`'public-cws' | 'enterprise-mdm'`). */
+    DistributionFlavor?: ExtensionDistributionFlavor;
     /** Default control backend for this brand (`'content-script'` recommended default). */
     DefaultControlBackend: BrowserControlBackendMode;
     /**
@@ -842,12 +1009,28 @@ export interface ExtensionBrandProfile {
      * When `true`, `"debugger"` is placed in `optional_permissions` on Chromium targets so Mode 1 installs cleanly with zero banner.
      */
     IncludeDebuggerPermission: boolean;
+    /** Whether Chromium `"offscreen"` permission is included (defaults to `false` under `public-cws` / `enterprise-mdm` D3 builds). */
+    IncludeOffscreenPermission?: boolean;
     /** Host permissions placed in `manifest.json`. */
     HostPermissions: string[];
+    /** Optional user-approved host permission patterns placed in `optional_host_permissions`. */
+    OptionalHostPermissions?: string[];
     /** Origins allowed to connect via `externally_connectable` for zero-blip session handoff. */
     ExternallyConnectableMatches: string[];
     /** Default blocked domain patterns for `SensitivePageGuard`. */
     BlockedDomains: string[];
+    /** Optional relative path to a single `.svg` or `.png` master icon rasterized via `@resvg/resvg-js`. */
+    SourceIconSvgPath?: string;
+    /**
+     * Runtime allowlist of enabled context providers enforced by `ExtensionContextProviderRegistry`
+     * and the Side Panel's Connected Apps drawer. Accepts canonical `ProviderKey` values
+     * (e.g. `'linkedin-person'`, `'company-website-org'`, `'bizapps-sales'`, `'bizapps-events'`,
+     * `'inbox-capture'`, `'coach-mark-playbooks'`), `OpenAppSlug` values (e.g. `'bizapps-common'`,
+     * `'mj-inbox'`, `'mj-coach-marks'`), custom registered plugin keys, or shorthand aliases
+     * (e.g. `'linkedin'`, `'hubspot'`, `'sales'`, `'events'`, `'inbox'`, `'guides'`).
+     * When omitted or empty, all providers with `EnabledByDefault: true` are enabled.
+     */
+    EnabledContextProviders?: string[];
     /** `@memberjunction/theme-engine` brand seeds (`primary`, `accent`, `tertiary`, `neutralChroma`, `vibrancy`, `radius`, `fontFamily`). */
     ThemeSeeds: {
         primary: string;

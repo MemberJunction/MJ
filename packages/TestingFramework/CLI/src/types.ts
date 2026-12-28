@@ -230,4 +230,8 @@ export interface BenchmarkFlags extends CommonFlags {
     FilterTests?: string[];
     /** Exclude these suite tests from execution, by exact name. */
     ExcludeTests?: string[];
+    /** Number of repeated identical-config runs for empirical variance calibration (`--calibrate <N>`). */
+    Calibrate?: number;
+    /** Shadow/advisory gate mode: report regressions with `[ADVISORY]` while exiting `0`. */
+    Advisory?: boolean;
 }

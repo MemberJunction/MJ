@@ -368,7 +368,7 @@ The LLM can then process these results in the next step.
 | `collectionPath` | string | Yes | - | Path to array in payload (e.g., "payload.items") |
 | `itemVariable` | string | No | "item" | Variable name for current item |
 | `indexVariable` | string | No | "index" | Variable name for loop counter |
-| `maxIterations` | number | No | 1000 | Max iterations (undefined=1000, 0=unlimited, >0=limit) |
+| `maxIterations` | number | No | 1000 | Max iterations (`undefined` = default limit, 1000 per `ForEachOperation` or resolved `ForEachMaxIterations` runtime ceiling; any other value is the limit, including `0` = zero iterations, `> 0` = specified limit) |
 | `continueOnError` | boolean | No | false | Continue if an iteration fails |
 
 ### While Configuration
@@ -378,18 +378,20 @@ The LLM can then process these results in the next step.
 | `type` | string | Yes | - | Must be "While" |
 | `condition` | string | Yes | - | Boolean expression (e.g., "payload.count < 5") |
 | `itemVariable` | string | No | "attempt" | Variable name for attempt context |
-| `maxIterations` | number | No | 100 | Max iterations (undefined=100, 0=unlimited, >0=limit) |
+| `maxIterations` | number | No | 100 | Max iterations (`undefined` = default limit, 100 per `WhileOperation` or resolved `WhileLoopMaxIterations` runtime ceiling; any other value is the limit, including `0` = zero iterations, `> 0` = specified limit) |
 | `continueOnError` | boolean | No | false | Continue if an iteration fails |
 | `delayBetweenIterationsMs` | number | No | 0 | Delay in milliseconds between iterations (useful for polling) |
 
 ### MaxIterations Behavior
 
+Both `ForEach` and `While` treat `maxIterations` as an upper bound (never as unlimited):
+
 | Value | Behavior |
 |-------|----------|
-| `undefined` | Use safe default (ForEach: 1000, While: 100) |
-| `0` | Unlimited iterations (⚠️ dangerous, use with caution) |
-| `> 0` | Use specified limit |
-| `< 0` | Validation error |
+| `undefined` | Use default limit (resolved runtime limit `ForEachMaxIterations` / `WhileLoopMaxIterations`, falling back to `1_000_000` in `CODE_FALLBACK_LIMITS`; `ForEachOperation` / `WhileOperation` JSDoc notes legacy defaults of 1000 / 100) |
+| `0` | Zero iterations (loop body does not execute — `0` does **not** mean unlimited) |
+| `> 0` | Use specified limit (capped by the resolved runtime limit in `TaskLoopExecutor`) |
+| `< 0` | Zero iterations in sequential ForEach, While, and `TaskLoopExecutor` (which clamps via `Math.max(0, Math.floor(maxIterations))`); avoid negative values (in parallel ForEach, `collection.slice(0, negative)` uses JS negative-index slicing) |
 
 ---
 
@@ -495,11 +497,11 @@ When resolving a mapping value like `"customer.email"`:
     "maxIterations": 1000  // Explicit limit
 }
 
-// Dangerous: Unlimited
+// Zero iterations: Disables loop execution (does NOT mean unlimited)
 {
     "type": "ForEach",
     "collectionPath": "records",
-    "maxIterations": 0  // ⚠️ No limit - use only if you're certain
+    "maxIterations": 0  // Runs 0 iterations — omit maxIterations to use the default limit
 }
 ```
 
@@ -1045,7 +1047,9 @@ ForEach loops now support parallel execution for significant performance improve
 #### Parallel Mode
 - Processes multiple iterations concurrently
 - Dramatically faster for independent operations (I/O-bound tasks, API calls, web scraping)
-- Results collected in parallel, then applied to payload sequentially to maintain order
+- Every iteration starts from the same `initialPayload` snapshot (`AgentIterationHelper.executeForEachIterationsParallel`). Results are collected in parallel, sorted by index, and replayed by `AgentStepDispatcher.ApplyForEachResultsSequentially`:
+  - **With `outputMapping` folds** (`action` or `steps[]` bodies): folds apply sequentially onto the running payload; use array-append targets ending in `[]` (e.g., `{"itemResult": "items[]"}`) to preserve every iteration's output.
+  - **Without output folds** (including `subAgent` bodies, since `ForEachOperation.subAgent` has no `outputMapping`): each changed iteration **replaces** the running payload, so earlier iterations' payloads are overwritten and **only the last changed iteration's payload survives**. (Multi-step `steps[]` bodies without any `outputMapping` leave the running payload at `initialPayload`.) To keep every sub-agent result in parallel mode, save each item's result (e.g., to the database) and read them back after the loop, or use `executionMode: 'sequential'`.
 - Use when iterations don't depend on each other
 
 ### Configuration
@@ -1132,13 +1136,13 @@ ForEach loops now support parallel execution for significant performance improve
 1. **Batch Creation**: Collection divided into batches of `maxConcurrency` size
 2. **Parallel Execution**: All items in a batch execute concurrently
 3. **Result Collection**: Results collected with original indices
-4. **Sequential Application**: Results sorted by index and applied to payload in order
+4. **Sequential Application**: Results sorted by index and replayed in order via `ApplyForEachResultsSequentially` — `outputMapping` folds accumulate onto the running payload (use `target[]` to append), while iterations without folds (including `subAgent` bodies) replace the running payload so only the last changed iteration survives (and `steps[]` bodies with no `outputMapping` leave the payload at `initialPayload`)
 5. **Next Batch**: Process next batch until all items complete
 
 This ensures:
 - **Performance**: Parallel execution for I/O-bound operations
-- **Safety**: Sequential payload updates maintain data consistency
-- **Order**: Results applied in original collection order
+- **Safety**: Deterministic index-ordered replay without concurrent payload mutation races
+- **Order**: Results replayed in original collection order (only `outputMapping` folds merge across iterations)
 
 ---
 

@@ -98,8 +98,9 @@ GitHub withholds secrets from `pull_request` runs originating in forks, so exter
 get a local cache only. This is correct and expected — the preflight passes with no token
 precisely so it never reds an external contribution.
 
-No MJ workflow uses `pull_request_target` or `issue_comment`, so fork-authored code never executes
-with these credentials in scope. **Keep it that way.** Adding either trigger to a workflow holding
+No workflow that holds these credentials uses `pull_request_target` or `issue_comment`, so fork-authored
+code never executes with them in scope. (`backport.yml` uses `pull_request_target`, but holds no Turbo
+credentials and never runs pull request code.) **Keep it that way.** Adding either trigger to a workflow holding
 `TURBO_TOKEN` would hand a cache-write credential to unreviewed code.
 
 ---

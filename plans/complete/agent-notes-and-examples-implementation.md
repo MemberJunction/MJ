@@ -21,7 +21,7 @@
 - [ ] Populate in BaseAgent when returning results
 
 #### 3. Conversation Rating Performance
-- [ ] Study `/Users/amith/Dropbox/develop/Mac/MJ/metadata/queries/SQL/get-conversation-complete.sql`
+- [ ] Study `metadata/queries/SQL/get-conversation-complete.sql`
 - [ ] Modify query to return ratings as JSON aggregate
 - [ ] Update ConversationMessageRatingComponent to accept ratings as @Input
 - [ ] Pass ratings from parent component instead of fetching per message

@@ -45,3 +45,20 @@ describe('RegisterScriptedDecision', () => {
         expect(resolve('ITProbeDecisionB')).toBeInstanceOf(ProductionDecision);
     });
 });
+
+describe('ScriptedDecision.AnswerOnlyModel', () => {
+    it('fails a call for another model as ServiceUnavailable, unrecorded, and answers the named one', async () => {
+        const stand = new ScriptedDecision();
+        stand.Arm();
+        stand.AnswerOnlyModel = 'model-one';
+        const ask = (Model: string) => stand.Decide({ Model, State: 'state', Questions: { q: { Kind: 'Likelihood', Instructions: 'Yes?' } } });
+
+        const refused = await ask('model-two');
+        expect(refused.success).toBe(false);
+        expect(refused.errorInfo).toMatchObject({ errorType: 'ServiceUnavailable', canFailover: true });
+        expect(stand.Calls).toHaveLength(0);
+
+        expect((await ask('model-one')).success).toBe(true);
+        expect(stand.Calls).toHaveLength(1);
+    });
+});

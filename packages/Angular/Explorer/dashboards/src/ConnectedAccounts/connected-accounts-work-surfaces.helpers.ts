@@ -436,8 +436,8 @@ export function BuildAccountWorkSurfaceItems(
     preferences: readonly MJUserWorkSurfacePreferenceEntity[],
     allAccounts?: readonly MJUserConnectedAccountEntity[]
 ): AccountWorkSurfaceControlItem[] {
-    const isOrgDisabled = Boolean(accountType && !accountType.EnabledForOrg);
-    if (account.Status !== 'Connected' || isOrgDisabled || surfaceTypes.length === 0) {
+    const isBlockedByOrg = Boolean(accountType && (!accountType.EnabledForOrg || accountType.PolicyAllowed === false));
+    if (account.Status !== 'Connected' || isBlockedByOrg || surfaceTypes.length === 0) {
         return [];
     }
 

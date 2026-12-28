@@ -32,6 +32,12 @@ import { PickDesktopBrandLogoUrl } from '../../src/main/desktop-runtime-policy';
           [alt]="DisplayName"
           (error)="OnLogoLoadError()"
         />
+      } @else if (IsCustomBrand) {
+        <span
+          class="mj-brand-monogram"
+          aria-hidden="true"
+          data-testid="brand-monogram-logo"
+        >{{ BrandMonogram }}</span>
       } @else {
         <svg
           class="mj-brand-bowtie-svg"
@@ -104,6 +110,25 @@ import { PickDesktopBrandLogoUrl } from '../../src/main/desktop-runtime-policy';
       display: block;
       object-fit: contain;
     }
+
+    .mj-brand-monogram {
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      user-select: none;
+    }
+
+    .mj-brand-badge.size-sm .mj-brand-monogram {
+      font-size: 10px;
+    }
+
+    .mj-brand-badge.size-md .mj-brand-monogram {
+      font-size: 12px;
+    }
+
+    .mj-brand-badge.size-lg .mj-brand-monogram {
+      font-size: 18px;
+    }
   `],
 })
 export class DesktopBrandLogoComponent {
@@ -120,6 +145,7 @@ export class DesktopBrandLogoComponent {
 
   @Input() public Theme: 'light' | 'dark' = 'light';
   @Input() public DisplayName = 'MemberJunction';
+  @Input() public BrandSlug: string | null = null;
   @Input() public Size: 'sm' | 'md' | 'lg' = 'lg';
 
   public get ActiveLogoUrl(): string | null {
@@ -128,6 +154,34 @@ export class DesktopBrandLogoComponent {
       return null;
     }
     return candidate;
+  }
+
+  /** Returns `true` when a non-MemberJunction white-label brand is active. */
+  public get IsCustomBrand(): boolean {
+    const slug = this.BrandSlug?.trim().toLowerCase() ?? '';
+    if (slug.length > 0) {
+      return slug !== 'memberjunction';
+    }
+    const name = this.DisplayName?.trim().toLowerCase() ?? '';
+    if (!name || name === 'desktop workspace') {
+      return false;
+    }
+    return !name.includes('memberjunction');
+  }
+
+  /** Computes a concise 1-2 character uppercase monogram for white-label brands without remote logos. */
+  public get BrandMonogram(): string {
+    const words = (this.DisplayName ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length > 0);
+    if (words.length === 0) {
+      return 'W';
+    }
+    if (words.length === 1) {
+      return words[0].slice(0, 2).toUpperCase();
+    }
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
   }
 
   public OnLogoLoadError(): void {

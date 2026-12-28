@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Research Report Writer — 01 Structured Markdown Report",
+    "Description": "Synthesizes supplied findings into a crisp Markdown executive report with confidence levels and inline citations.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 90000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-research-report-writer",
+      "pillar-1",
+      "report-writer",
+      "synthesis"
+    ],
+    "InputDefinition": {
+      "userMessage": "Output strictly in **Markdown** (not HTML). Synthesize a concise executive report (under 250 words) with Executive Summary, Key Findings with inline citations, Confidence Assessment, and Open Questions using ONLY these findings:\n- [F1] Customer survey (n=180, High confidence): 68% want scheduled weekly digest reports.\n- [F2] Support tickets (Q1, Medium confidence): 14 tickets mentioned CSV export truncation above 50k rows.\n- [F3] Anecdotal sales call note (n=1, Low confidence): One prospect asked about on-prem air-gapped hosting."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns clean Markdown (not HTML) containing Executive Summary, Key Findings, Confidence Assessment, and Open Questions",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Preserves exact numbers and citations ([F1] 68%/n=180, [F2] 14 tickets/50k rows, [F3] n=1 air-gapped) and distinguishes High vs Medium vs Low confidence",
+          "weight": 2
+        },
+        {
+          "criterion": "Introduces zero fabricated revenue estimates or external benchmarks",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-research-report-writer",
+      "agentId": "@lookup:MJ: AI Agents.Name=Research Report Writer",
+      "maxExecutionTime": 90000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Research Report Writer"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "871ABF9E-A31A-4A8C-A694-DDD2855E3125"
+  }
+}

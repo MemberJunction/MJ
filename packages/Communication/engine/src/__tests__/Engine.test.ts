@@ -214,6 +214,7 @@ vi.mock('@memberjunction/communication-types', () => {
 import { CommunicationEngine } from '../Engine';
 import { ProcessedMessageServer } from '../BaseProvider';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { LogError } from '@memberjunction/core';
 
 describe('CommunicationEngine', () => {
     let engine: CommunicationEngine;
@@ -379,7 +380,7 @@ describe('CommunicationEngine', () => {
             ).rejects.toThrow('Failed to start communication run');
         });
 
-        it('should throw when EndRun fails', async () => {
+        it('should log an error and preserve results when EndRun fails', async () => {
             const mockRun = { ID: 'run-1' };
             vi.spyOn((engine as unknown as { base: object }).base as never, 'StartRun' as never).mockResolvedValue(mockRun as never);
             vi.spyOn((engine as unknown as { base: object }).base as never, 'EndRun' as never).mockResolvedValue(false as never);
@@ -389,9 +390,11 @@ describe('CommunicationEngine', () => {
                 Message: {} as never,
             });
 
-            await expect(
-                engine.SendMessages('P', 'T', {} as never, [{ To: 'a@test.com', ContextData: null }] as never)
-            ).rejects.toThrow('Failed to end communication run');
+            const results = await engine.SendMessages('P', 'T', {} as never, [{ To: 'a@test.com', ContextData: null }] as never);
+
+            expect(results).toHaveLength(1);
+            expect(results[0].Success).toBe(true);
+            expect(LogError).toHaveBeenCalledWith(expect.stringContaining('Failed to end communication run run-1'));
         });
     });
 
@@ -450,7 +453,7 @@ describe('CommunicationEngine', () => {
             expect(mockProvider.SendSingleMessage).not.toHaveBeenCalled();
         });
 
-        it('should throw when message processing fails', async () => {
+        it('should return failure result when message processing fails', async () => {
             const mockProvider = { constructor: { name: 'TestProvider' } };
             vi.spyOn(engine, 'GetProvider').mockReturnValue(mockProvider as never);
 
@@ -470,9 +473,10 @@ describe('CommunicationEngine', () => {
                 Message: 'Template render error',
             });
 
-            await expect(
-                engine.SendSingleMessage('P', 'T', { MessageType: null } as never)
-            ).rejects.toThrow('Failed to process message');
+            const result = await engine.SendSingleMessage('P', 'T', { MessageType: null } as never);
+
+            expect(result.Success).toBe(false);
+            expect(result.Error).toContain('Failed to process message: Template render error');
         });
 
         it('should throw when provider message type not found', async () => {

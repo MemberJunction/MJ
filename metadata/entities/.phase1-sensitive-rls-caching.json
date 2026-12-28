@@ -141,6 +141,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: User Push Devices"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:10.915Z",
+      "checksum": "712c8385de544dde65269abf1a33d26fc369a5089faafe0e4652efe8ab932382"
     }
   },
   {

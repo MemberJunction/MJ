@@ -50,7 +50,7 @@ import { ConnectorRunRecorder, HTTPStatusFromError, type ConnectorObjectOutcome 
 import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
 import { ResolveConnectorVersion, ResolvePackageVersion } from './ConnectorVersion.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
-import { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
+import { CollectUnmergedAttributes, ComputeThreeWayFieldMerge, CreateMJFieldReader, ValuesEqual, type ThreeWayFieldMapping } from './ThreeWayMerge.js';
 import { MatchEngine } from './MatchEngine.js';
 import { WatermarkService } from './WatermarkService.js';
 import { SyncLogger } from './SyncLogger.js';
@@ -72,6 +72,8 @@ import { IntegrationProgressEmitter } from '@memberjunction/integration-progress
 import type { BaseIntegrationConnector, FetchContext, FetchBatchResult } from './BaseIntegrationConnector.js';
 import { CollapseDuplicateIdentities } from './BatchIdentity.js';
 import { ApplyRecordFilter, ParseRecordFilter, type RecordFilterCondition } from './RecordFilter.js';
+import { HasPullEligibleFieldMaps, SelectPushFieldMappings } from './FieldMapEligibility.js';
+import { CollectRequestedSourceFields } from './RequestedSourceFields.js';
 import {
     ApplyResolvedReferences, DescribeUnresolvedReference, LoadReferenceLookups, ParseReferenceFields,
     type ReferenceField,
@@ -391,6 +393,16 @@ interface EntityMapEngineConfig {
 
 /** The integration tombstone columns; an entity with neither cannot be archived (#3528). */
 export const TOMBSTONE_COLUMNS: ReadonlyArray<string> = ['__mj_integration_IsTombstoned', '__mj_integration_SyncStatus'];
+
+/** Marks a source-deleted record in a partition rollup. The reserved prefix keeps it apart from any mapped column. */
+const SOURCE_DELETED_HASH_KEY = '__mj_integration_SourceDeleted';
+
+/**
+ * Starts every stored partition rollup of a map with a source delete flag. Rollups saved before they covered
+ * deletion lack it, so they match nothing and each partition is applied once more. Compared as they are, one
+ * holding a deleted record would equal that record's live rollup, and its revival would be skipped.
+ */
+const DELETE_AWARE_ROLLUP_PREFIX = 'delete-aware-v1:';
 
 /** True when an entity has at least one integration tombstone column, so SoftDelete can actually archive it. */
 export function CanArchive(fields: ReadonlyArray<{ Name: string }> | undefined): boolean {
@@ -3232,7 +3244,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             await this.rateLimit(config);
             return await this.withFetchGate(config, () => WithRetry(
                 () => WithTimeout(
-                    config.connector.FetchChanges(ctx),
+                    config.connector.FetchChanges(this.copyFetchContext(ctx)),
                     fetchTimeoutMs,
                     `FetchChanges(${objectName})`,
                 ),
@@ -3282,6 +3294,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
             throw err;
         }
+    }
+
+    /**
+     * The connector's own copy of the context, list included. The engine reuses its context for every retry
+     * and spreads it into the prefetch of the next page, so a connector that edits what it is handed (sorts
+     * the list, or fills an unset one with `ctx.RequestedSourceFields ??= [...]`) would otherwise change
+     * what those later calls ask for. Copied, not frozen, because freezing would make that connector throw.
+     */
+    private copyFetchContext(ctx: FetchContext): FetchContext {
+        return { ...ctx, RequestedSourceFields: ctx.RequestedSourceFields?.slice() };
     }
 
     /** Minimum ms between outbound requests for this integration (Integration.BatchRequestWaitTime; 0 = disabled). */
@@ -3696,6 +3718,27 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     }
 
     /**
+     * The result for a pull of a map whose active field maps all push. A pull has nothing it may write, so
+     * nothing is fetched. Unlike a map with no field maps this is a usable setup (a push map caught by a
+     * pull-only run, a bidirectional map used one way), so it is a warning and not a run error, as the push
+     * side does for a map with nothing to push.
+     */
+    private skipPullOfPushOnlyMap(entityMap: ICompanyIntegrationEntityMap, logger?: SyncLogger): SyncResult {
+        const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
+        const message =
+            `Every active field map of '${objectName}' is push-only (DestToSource), so a pull could not write ` +
+            `anything. The pull was skipped without fetching. Set a field map to SourceToDest or Both to pull it.`;
+        logger?.Emit('sync.entity-map.skipped', {
+            externalObjectName: entityMap.ExternalObjectName,
+            skippedReason: 'ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS',
+            message,
+        });
+        logger?.Warning(objectName, 'ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS', message, { entityMapID: entityMap.ID });
+        console.warn(`[IntegrationEngine] ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS: ${message}`);
+        return this.emptyResult();
+    }
+
+    /**
      * Pull sync: fetch from external → map → match → validate → apply to MJ.
      */
     private async processPullSync(
@@ -3717,6 +3760,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // the account later enables heals itself with no operator action.
         const fieldMaps = await this.loadFieldMaps(entityMapID, contextUser);
         if (fieldMaps.length === 0) return this.skipMapWithoutFieldMaps(entityMap, logger);
+        if (!HasPullEligibleFieldMaps(fieldMaps)) return this.skipPullOfPushOnlyMap(entityMap, logger);
         // Field-level exclusions declared by the connector (SourceFieldInfo.SyncDirective
         // -> IntegrationObjectField.Configuration). Resolved once per map, applied to every
         // batch below. Empty set on any lookup miss - exclusion can only ever narrow.
@@ -3748,6 +3792,12 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // throws here and fails this map only, before anything is fetched or written.
         const recordFilter = this.resolveRecordFilter(entityMap);
         const references = this.resolveReferenceFields(entityMap);
+        const requestedSourceFields = CollectRequestedSourceFields({
+            FieldMaps: fieldMaps,
+            RecordFilter: recordFilter,
+            SourceDeleteField: this.sourceDeleteFlag(entityMap)?.Field,
+            ExcludedSourceNames: excludedSourceNames,
+        });
 
         // A6: Validate watermark before using it — skip entirely when FullSync requested
         let initialWatermark = config.fullSync ? null : (watermark?.WatermarkValue ?? null);
@@ -4010,6 +4060,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 RateLimitReport: (throttledErr?: unknown) => this.reportRateOutcome(config, throttledErr),
                 MaxConcurrency: Math.max(1, this.getConfigOverrides(config).maxConcurrency ?? config.connector.MaxConcurrencyHint ?? 4),
                 RequiresCompleteSourceSet: requiresCompleteSourceSet,
+                // The prefetch context below spreads this one, so every page asks for the same fields.
+                RequestedSourceFields: requestedSourceFields,
             };
 
             logger?.emit('sync.fetch.batch.start', {
@@ -4923,9 +4975,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         };
 
         // Get push-direction field maps (DestToSource or Both)
-        const pushFieldMaps = fieldMaps.filter(
-            fm => fm.Direction === 'DestToSource' || fm.Direction === 'Both'
-        );
+        const pushFieldMaps = SelectPushFieldMappings(fieldMaps);
 
         // If no field maps are configured for push, skip this entity entirely
         if (pushFieldMaps.length === 0) {
@@ -5249,24 +5299,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         change: { RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> },
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
-        pushFieldMaps: ICompanyIntegrationFieldMap[],
+        pushFieldMaps: ThreeWayFieldMapping[],
         result: SyncResult,
         contextUser: UserInfo,
         logger?: SyncLogger
     ): Promise<void> {
         // Reverse-map MJ fields to external fields
+        const readField = CreateMJFieldReader(change.Fields);
         const externalAttributes: Record<string, unknown> = {};
         for (const fm of pushFieldMaps) {
-            const mjValue = change.Fields[fm.DestinationFieldName];
+            const mjValue = readField(fm.DestinationFieldName);
             if (mjValue !== undefined && mjValue !== null) {
                 externalAttributes[fm.SourceFieldName] = mjValue;
             }
-        }
-
-        // Nothing to push — all field values were null/undefined. Skip instead of erroring.
-        if (change.Type !== 'Delete' && Object.keys(externalAttributes).length === 0) {
-            result.RecordsSkipped++;
-            return;
         }
 
         // Look up the ExternalID from the record map
@@ -5294,6 +5339,13 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const externalID = mapResult.Results.length > 0
             ? mapResult.Results[0].ExternalSystemRecordID
             : null;
+
+        // Nothing to create — all field values were null/undefined. Skip instead of erroring. A record the vendor
+        // already has goes on to the merge, because clearing its last populated field is a change to send.
+        if (change.Type !== 'Delete' && !externalID && Object.keys(externalAttributes).length === 0) {
+            result.RecordsSkipped++;
+            return;
+        }
 
         const crudBase = {
             CompanyIntegration: config.companyIntegration,
@@ -5332,10 +5384,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // Pull-first 3-way combine: snapshot = common ancestor, MJ = ours, external = theirs.
             // Merge non-overlapping field changes; a same-field-both-sides change is a true conflict
             // resolved per the entity map's ConflictResolution policy. Safe fallbacks throughout:
-            // no snapshot / no GetRecord / fetch failure → push the full attribute set (prior
-            // last-write-wins behavior). Never throws, never blocks the push on infrastructure.
+            // no snapshot / no GetRecord / fetch failure → push every value MJ has (last write
+            // wins, see CollectUnmergedAttributes). Never throws, never blocks the push on infrastructure.
             const combine = await this.computePushCombine(
-                change, config, entityMap, pushFieldMaps, externalAttributes, externalID, contextUser, logger
+                change, config, entityMap, pushFieldMaps, externalID, contextUser, logger
             );
             if (combine.action === 'skip') {
                 result.RecordsSkipped++;
@@ -5437,24 +5489,26 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      *  - field only THEY changed → leave it (don't push; next pull brings it into MJ)
      *  - both changed, same value → converged, skip
      *  - both changed, different  → true conflict → ConflictResolution policy
+     *  - push-only field          → MJ owns it: push our value whatever the policy
      * Returns the attribute subset MJ should actually push. Safe fallbacks: no snapshot / no
-     * GetRecord support / fetch failure → push the full attribute set (prior behavior). Never throws.
+     * GetRecord support / fetch failure → {@link CollectUnmergedAttributes}. Never throws.
      */
     private async computePushCombine(
         change: { RecordID: string; Fields: Record<string, unknown> },
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
-        pushFieldMaps: ICompanyIntegrationFieldMap[],
-        fullAttributes: Record<string, unknown>,
+        pushFieldMaps: ThreeWayFieldMapping[],
         externalID: string,
         contextUser: UserInfo,
         logger?: SyncLogger
     ): Promise<{ action: 'proceed' | 'skip'; attributes: Record<string, unknown> }> {
         const snapRaw = change.Fields['__mj_integration_LastSyncedSnapshot'];
-        if (typeof snapRaw !== 'string' || snapRaw.length === 0) return { action: 'proceed', attributes: fullAttributes };
-        let base: Record<string, unknown>;
-        try { base = JSON.parse(snapRaw) as Record<string, unknown>; } catch { return { action: 'proceed', attributes: fullAttributes }; }
-        if (!config.connector.SupportsGet) return { action: 'proceed', attributes: fullAttributes };
+        let base: Record<string, unknown> | null = null;
+        if (typeof snapRaw === 'string' && snapRaw.length > 0) {
+            try { base = JSON.parse(snapRaw) as Record<string, unknown> | null; } catch { /* unreadable: same as no snapshot */ }
+        }
+        const unmerged = { action: 'proceed' as const, attributes: CollectUnmergedAttributes(change.Fields, pushFieldMaps, base) };
+        if (!base || !config.connector.SupportsGet) return unmerged;
 
         let ext: ExternalRecord | null;
         try {
@@ -5466,20 +5520,22 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 ContextUser: contextUser,
             });
         } catch {
-            return { action: 'proceed', attributes: fullAttributes }; // re-fetch failed → don't block push
+            return unmerged; // re-fetch failed → don't block push
         }
-        if (!ext) return { action: 'proceed', attributes: fullAttributes };
+        if (!ext) return unmerged;
 
         const policy = (entityMap.ConflictResolution as string) || 'DestWins';
         // MostRecent is a per-record decision: compare the MJ row's last update against the
         // external record's ModifiedAt once, up front. null = indeterminate (a timestamp is
         // missing/unparseable) → the conflict falls back to DestWins so it's never dropped.
         const mostRecentWinner = policy === 'MostRecent' ? this.resolveMostRecentWinner(change.Fields, ext) : null;
+        // A mapped field the row does not carry is unknown, not cleared.
+        const readField = CreateMJFieldReader(change.Fields);
         const mergeResult = ComputeThreeWayFieldMerge({
             Base: base,
             Ours: change.Fields,
             Theirs: ext.Fields,
-            FieldMappings: pushFieldMaps,
+            FieldMappings: pushFieldMaps.filter(fm => readField(fm.DestinationFieldName) !== undefined),
             ConflictResolution: policy,
             MostRecentWinner: mostRecentWinner,
             OutputKeyMode: 'source',
@@ -6071,6 +6127,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     }
 
     /**
+     * What a record contributes to its partition's rollup: its mapped fields, plus a marker when the source
+     * says it is deleted. The delete flag (#5202) usually has no field map, so without the marker a record
+     * that is flagged, or whose flag clears, and is otherwise unchanged would leave its partition "identical"
+     * and never be tombstoned or revived. The marker names the record: with a plain one, a record being deleted
+     * and an identical one being revived in the same partition would cancel out. A live record adds nothing.
+     */
+    private partitionHashBasis(record: MappedRecord, entityMap: ICompanyIntegrationEntityMap): Record<string, unknown> {
+        const isDeleted = record.ChangeType === 'Delete' || this.isSourceFlaggedDeleted(record, entityMap);
+        return isDeleted ? { ...record.MappedFields, [SOURCE_DELETED_HASH_KEY]: record.ExternalRecord.ExternalID } : record.MappedFields;
+    }
+
+    /**
      * Partition (Merkle) hash-diff reconcile (§7). Given ALL mapped records of a watermark-less object,
      * bucket them by stable identity, fold each bucket's content hashes into one order-independent rollup,
      * compare against last sync's rollups, and deep-apply (match + upsert) ONLY the partitions whose rollup
@@ -6105,10 +6173,12 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Bucket + rollup the just-fetched full set.
         const buckets = PartitionRecords(mappedRecords, idOf, partitionOf);
         const newRollups = new Map<string, string>();
+        const rollupPrefix = this.hasSourceDeleteFlag(entityMap) ? DELETE_AWARE_ROLLUP_PREFIX : '';
         for (const [partition, recs] of buckets) {
             // Content-hash basis: MAPPED fields only — an unmapped/custom key must never move a
             // partition rollup (its capture + promotion is handled out-of-band via CustomKeyStats).
-            newRollups.set(partition, PartitionRollupHash(recs, r => r.MappedFields));
+            // The one exception is a deletion, which need not touch a mapped field (see partitionHashBasis).
+            newRollups.set(partition, rollupPrefix + PartitionRollupHash(recs, r => this.partitionHashBasis(r, entityMap)));
         }
 
         // Diff against last sync's snapshot; only changed/added partitions need a deep apply. On a FORCED

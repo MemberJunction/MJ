@@ -6,12 +6,13 @@
  *
  * Uses MJ's RunView + Metadata directly for strongly typed entity operations.
  */
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDSet } from '@memberjunction/global';
 import { Metadata, RunView, CompositeKey } from '@memberjunction/core';
 import type { UserInfo, TransactionGroupBase, BaseEntity, IMetadataProvider } from '@memberjunction/core';
 import type { MJOpenAppEntity, MJOpenAppInstallHistoryEntity, MJOpenAppDependencyEntity } from '@memberjunction/core-entities';
 import type { AppStatus, InstallAction, ErrorPhase, InstalledAppInfo, AppInstallCallbacks, InstallStep, UpgradeStep, RemoveStep } from '../types/open-app-types.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
+import { BuildManifestAppFields } from './manifest-app-fields.js';
 
 
 /**
@@ -81,25 +82,26 @@ function SetAppFields(
   subpath?: string,
   repositoryUrl?: string,
 ): void {
+  const manifestFields = BuildManifestAppFields(manifest);
   entity.Name = manifest.name;
-  entity.DisplayName = manifest.displayName;
-  entity.Description = manifest.description ?? null;
-  entity.Version = manifest.version;
-  entity.Publisher = manifest.publisher.name;
-  entity.PublisherEmail = manifest.publisher.email ?? null;
-  entity.PublisherURL = manifest.publisher.url ?? null;
+  entity.DisplayName = manifestFields.DisplayName;
+  entity.Description = manifestFields.Description;
+  entity.Version = manifestFields.Version;
+  entity.Publisher = manifestFields.Publisher;
+  entity.PublisherEmail = manifestFields.PublisherEmail;
+  entity.PublisherURL = manifestFields.PublisherURL;
   // Where upgrade and remove find the app again: the source locator, else the manifest's repository.
   entity.RepositoryURL = repositoryUrl ?? manifest.repository;
   // Subpath persists which in-repo directory a multi-app repo installed from, so
   // upgrade/remove re-fetch the right manifest. null = manifest at the repo root.
   entity.Subpath = subpath ?? null;
   entity.SchemaName = manifest.schema?.name ?? null;
-  entity.MJVersionRange = manifest.mjVersionRange;
-  entity.License = manifest.license ?? null;
-  entity.Icon = manifest.icon ?? null;
-  entity.Color = manifest.color ?? null;
-  entity.ManifestJSON = JSON.stringify(manifest);
-  entity.ConfigurationSchemaJSON = manifest.configuration ? JSON.stringify(manifest.configuration) : null;
+  entity.MJVersionRange = manifestFields.MJVersionRange;
+  entity.License = manifestFields.License;
+  entity.Icon = manifestFields.Icon;
+  entity.Color = manifestFields.Color;
+  entity.ManifestJSON = manifestFields.ManifestJSON;
+  entity.ConfigurationSchemaJSON = manifestFields.ConfigurationSchemaJSON;
   entity.InstalledByUserID = contextUser.ID;
   entity.Status = status;
 }
@@ -465,19 +467,29 @@ export async function ListInstalledApps(contextUser: UserInfo): Promise<Installe
 }
 
 /**
- * Checks if any installed apps depend on the given app.
+ * An installed Open App that depends on another app, together with the
+ * semver version range it recorded in `MJ: Open App Dependencies`.
+ */
+export interface DependentAppInfo {
+  AppName: string;
+  VersionRange: MJOpenAppDependencyEntity['VersionRange'];
+}
+
+/**
+ * Finds all non-removed installed apps that depend on the given app, along with
+ * each dependent's recorded version range.
  *
  * @param contextUser - The context user for the query
  * @param appName - The app name to check dependents for
- * @returns List of app names that depend on this app
+ * @returns List of dependent app names and recorded version ranges
  */
-export async function FindDependentApps(contextUser: UserInfo, appName: string): Promise<string[]> {
+export async function FindDependentAppRanges(contextUser: UserInfo, appName: string): Promise<DependentAppInfo[]> {
   const rv = new RunView();
-  const depResult = await rv.RunView<{ OpenAppID: string }>(
+  const depResult = await rv.RunView<{ OpenAppID: string; VersionRange: MJOpenAppDependencyEntity['VersionRange'] }>(
     {
       EntityName: 'MJ: Open App Dependencies',
       ExtraFilter: `DependsOnAppName = '${EscapeSQLString(appName)}'`,
-      Fields: ['OpenAppID'],
+      Fields: ['OpenAppID', 'VersionRange'],
       ResultType: 'simple',
     },
     contextUser,
@@ -487,17 +499,17 @@ export async function FindDependentApps(contextUser: UserInfo, appName: string):
     throw new Error(`Failed to find dependent apps: ${depResult.ErrorMessage}`);
   }
 
-  const appIds = depResult.Results.map((r) => r.OpenAppID);
-  if (appIds.length === 0) {
+  if (depResult.Results.length === 0) {
     return [];
   }
 
-  const idList = appIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-  const appResult = await rv.RunView<{ Name: string }>(
+  const uniqueIds = Array.from(new UUIDSet(depResult.Results.map((r) => r.OpenAppID)));
+  const idList = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+  const appResult = await rv.RunView<{ ID: string; Name: string }>(
     {
       EntityName: 'MJ: Open Apps',
       ExtraFilter: `ID IN (${idList}) AND Status NOT IN ('Removed')`,
-      Fields: ['Name'],
+      Fields: ['ID', 'Name'],
       ResultType: 'simple',
     },
     contextUser,
@@ -507,5 +519,25 @@ export async function FindDependentApps(contextUser: UserInfo, appName: string):
     throw new Error(`Failed to resolve dependent app names: ${appResult.ErrorMessage}`);
   }
 
-  return appResult.Results.map((r) => r.Name);
+  const appById = IndexByUUID(appResult.Results);
+  const dependents: DependentAppInfo[] = [];
+  for (const dep of depResult.Results) {
+    const app = appById.Get(dep.OpenAppID);
+    if (app) {
+      dependents.push({ AppName: app.Name, VersionRange: dep.VersionRange });
+    }
+  }
+  return dependents;
+}
+
+/**
+ * Checks if any installed apps depend on the given app.
+ *
+ * @param contextUser - The context user for the query
+ * @param appName - The app name to check dependents for
+ * @returns List of app names that depend on this app
+ */
+export async function FindDependentApps(contextUser: UserInfo, appName: string): Promise<string[]> {
+  const dependents = await FindDependentAppRanges(contextUser, appName);
+  return dependents.map((d) => d.AppName);
 }

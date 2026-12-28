@@ -93,7 +93,7 @@ describe('SchemaEvolution', () => {
             expect(diff.ModifiedColumns).toHaveLength(0);
         });
 
-        it('should detect modified columns (type change within same family)', () => {
+        it('should detect modified columns (type change within same family) when AllowColumnModifications is enabled', () => {
             const target = MakeTargetConfig([
                 { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'NVARCHAR(500)', IsNullable: true, MaxLength: 500, Precision: null, Scale: null, DefaultValue: null },
             ]);
@@ -101,10 +101,16 @@ describe('SchemaEvolution', () => {
                 { Name: 'Email', SqlType: 'NVARCHAR(255)', IsNullable: true },
             ]);
 
-            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
-            expect(diff.ModifiedColumns).toHaveLength(1);
-            expect(diff.ModifiedColumns[0].OldType).toBe('NVARCHAR(255)');
-            expect(diff.ModifiedColumns[0].NewType).toBe('NVARCHAR(500)');
+            const defaultDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(defaultDiff.ModifiedColumns).toHaveLength(0);
+            expect(defaultDiff.SkippedModifications).toHaveLength(1);
+            expect(defaultDiff.Warnings).toHaveLength(1);
+            expect(defaultDiff.Warnings[0]).toContain('add-only by default');
+
+            const optInDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(optInDiff.ModifiedColumns).toHaveLength(1);
+            expect(optInDiff.ModifiedColumns[0].OldType).toBe('NVARCHAR(255)');
+            expect(optInDiff.ModifiedColumns[0].NewType).toBe('NVARCHAR(500)');
         });
 
         it('should warn and skip cross-family type changes on existing columns (e.g. NVARCHAR to INT or DECIMAL)', () => {
@@ -127,7 +133,7 @@ describe('SchemaEvolution', () => {
             expect(diff.Warnings[2]).toContain("Column 'CreatedAt' type family changed from NVARCHAR(255) to DATETIMEOFFSET");
         });
 
-        it('should detect modified columns (nullability change)', () => {
+        it('should detect modified columns (nullability change) when AllowColumnModifications is enabled', () => {
             const target = MakeTargetConfig([
                 { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'NVARCHAR(255)', IsNullable: false, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
             ]);
@@ -135,10 +141,57 @@ describe('SchemaEvolution', () => {
                 { Name: 'Email', SqlType: 'NVARCHAR(255)', IsNullable: true },
             ]);
 
-            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
-            expect(diff.ModifiedColumns).toHaveLength(1);
-            expect(diff.ModifiedColumns[0].OldNullable).toBe(true);
-            expect(diff.ModifiedColumns[0].NewNullable).toBe(false);
+            const defaultDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(defaultDiff.ModifiedColumns).toHaveLength(0);
+            expect(defaultDiff.SkippedModifications).toHaveLength(1);
+            expect(defaultDiff.Warnings).toHaveLength(1);
+
+            const optInDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(optInDiff.ModifiedColumns).toHaveLength(1);
+            expect(optInDiff.ModifiedColumns[0].OldNullable).toBe(true);
+            expect(optInDiff.ModifiedColumns[0].NewNullable).toBe(false);
+        });
+
+        it('should still reject invalid platform types and cross-family changes even when AllowColumnModifications is enabled', () => {
+            const target = MakeTargetConfig([
+                { SourceFieldName: 'created_at', TargetColumnName: 'CreatedAt', TargetSqlType: 'DATETIMEOFFSET(4000)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'is_active', TargetColumnName: 'IsActive', TargetSqlType: 'BIT(4000)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'amount', TargetColumnName: 'Amount', TargetSqlType: 'DECIMAL(4000,2)', IsNullable: true, MaxLength: null, Precision: 4000, Scale: 2, DefaultValue: null },
+                { SourceFieldName: 'external_id', TargetColumnName: 'ExternalId', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+            ]);
+            const existing = MakeExistingTable([
+                { Name: 'CreatedAt', SqlType: 'DATETIME2', IsNullable: false },
+                { Name: 'IsActive', SqlType: 'BIT', IsNullable: false },
+                { Name: 'Amount', SqlType: 'DECIMAL(10,2)', IsNullable: true },
+                { Name: 'ExternalId', SqlType: 'UNIQUEIDENTIFIER', IsNullable: false },
+            ]);
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(diff.ModifiedColumns).toEqual([]);
+            expect(diff.SkippedModifications).toHaveLength(4);
+            expect(diff.Warnings).toHaveLength(4);
+            expect(diff.Warnings[0]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[1]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[2]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[3]).toContain("type family changed");
+        });
+
+        it('should normalize PostgreSQL type aliases without emitting spurious warnings', () => {
+            const target = MakeTargetConfig([
+                { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'VARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'count', TargetColumnName: 'Count', TargetSqlType: 'INTEGER', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'updated_at', TargetColumnName: 'UpdatedAt', TargetSqlType: 'TIMESTAMPTZ(6)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+            ]);
+            const existing = MakeExistingTable([
+                { Name: 'Email', SqlType: 'character varying(255)', IsNullable: true },
+                { Name: 'Count', SqlType: 'int4', IsNullable: true },
+                { Name: 'UpdatedAt', SqlType: 'timestamp(6) with time zone', IsNullable: true },
+            ]);
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'postgresql');
+            expect(diff.ModifiedColumns).toEqual([]);
+            expect(diff.SkippedModifications).toBeUndefined();
+            expect(diff.Warnings).toEqual([]);
         });
 
         it('should detect removed columns', () => {

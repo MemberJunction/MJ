@@ -271,7 +271,7 @@ describe('DuplicateRecordDetector — decision reasoning modes', () => {
         vi.clearAllMocks();
         mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
         engineState.Prompts = [
-            { ID: 'prompt-decision', Name: 'Default Decision' },
+            { ID: 'prompt-decision', Name: 'Calibrated Decision' },
             { ID: 'prompt-reasoning', Name: 'Duplicate Resolution' },
         ];
         detector = new TestableDetector();

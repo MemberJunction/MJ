@@ -37,6 +37,7 @@ export {
   LIVEKIT_BRIDGE_DRIVER_CLASS,
   type BridgeOps,
   type RealtimeSessionFactory,
+  type RoomConversationArtifactSummary,
   type RealtimeSessionStartContext,
   type AgentRoomHostOptions,
   type StartAgentRoomSessionParams,
@@ -178,6 +179,15 @@ export {
   type CaptionsScribeSessionState,
   type StopCaptionsScribeResult,
 } from './livekit-captions-scribe';
+
+export {
+  LIVEKIT_CALL_CONTROL_TOPIC,
+  LIVEKIT_CALL_CONTROL_ACTIONS,
+  IsValidCallControlAction,
+  SerializeCallControlMessage,
+  type LiveKitCallControlAction,
+  type LiveKitCallControlMessage,
+} from './call-control';
 
 export { DEFAULT_LIVEKIT_NATIVE_MODULE, ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 

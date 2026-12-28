@@ -99,7 +99,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('startup-mode', {
     async Setup(): Promise<void> {
         // Reference-only bundle — no fixtures to create.
     },
-    async Teardown(ctx: IntegrationCheckContext): Promise<void> {
+    async ResourceTeardown(ctx: IntegrationCheckContext): Promise<void> {
         // Best-effort restore of the canonical full-mode state so a mid-bundle
         // failure never leaves the process with a task-mode cached Startup result.
         try {
@@ -107,5 +107,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('startup-mode', {
         } catch (e) {
             console.warn('startup-mode teardown: full-mode restore failed:', e instanceof Error ? e.message : e);
         }
+    },
+    async Teardown(): Promise<void> {
+        // No DB rows created by this bundle; full-mode restore runs in ResourceTeardown.
     }
 });

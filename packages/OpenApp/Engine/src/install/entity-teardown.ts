@@ -45,11 +45,18 @@ export interface TeardownPlanItem {
 }
 
 /**
- * The result of {@link buildEntityTeardownPlan}: the executable `statements` (in dependency
- * order), the structured `plan` (for a dry-run report), and any `warnings` (e.g. FK cycles).
+ * The result of {@link buildEntityTeardownPlan}: the plain `statements` (in dependency order), the
+ * `batchStatements` that {@link RunFkGraphTeardown} executes, the structured `plan` (for a dry-run
+ * report), and any `warnings` (e.g. FK cycles).
  */
 export interface TeardownPlan {
   statements: string[];
+  /**
+   * The same work in the same order as `statements`, but on SQL Server each block of statements is
+   * skipped when no row matches it (see {@link skipBlockWhenNoRows}). Identical to `statements` on
+   * PostgreSQL.
+   */
+  batchStatements: string[];
   plan: TeardownPlanItem[];
   warnings: string[];
 }
@@ -172,6 +179,28 @@ function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
 }
 
 /**
+ * On SQL Server, wraps `block` so it is compiled and run only when `table` has a row matching
+ * `where`. Every statement in the block must be a no-op when there is no such row. Other platforms
+ * get `block` back unchanged.
+ *
+ * An app rarely has rows in more than a few of the 150+ dependent tables, but SQL Server compiles
+ * every statement of a batch before running any of it, and an UPDATE or DELETE that matches nothing
+ * still fires (and compiles) the table's triggers. That was nearly all of the batch's run time, and
+ * on a slow server it exceeded the driver's 15-second request timeout. `EXEC` defers the compile
+ * until the check passes. PostgreSQL plans the whole batch in milliseconds, so it needs no check.
+ *
+ * READCOMMITTEDLOCK makes the check wait for another session's uncommitted row, as the DELETE or
+ * UPDATE itself does. Without it, a database using READ_COMMITTED_SNAPSHOT would skip that row.
+ */
+function skipBlockWhenNoRows(dialect: SQLDialect, table: string, where: string, block: string[]): string[] {
+  if (dialect.PlatformKey !== 'sqlserver' || block.length === 0) {
+    return block;
+  }
+  const body = block.join(';\n').replace(/'/g, "''");
+  return [`IF EXISTS (SELECT 1 FROM ${table} WITH (READCOMMITTEDLOCK) WHERE ${where}) EXEC(N'${body}')`];
+}
+
+/**
  * Builds the FULL FK-dependent teardown for the doomed `Entity` rows, deepest-first. PURE — no DB.
  *
  * Recursively clears all of `Entity`'s FK-dependents via set-based DELETE (NOT-NULL FK or
@@ -206,18 +235,36 @@ export function BuildEntityTeardownPlan(
   const emitted = new Set<string>();
   const q = (t: string): string => dialect.QuoteSchema(mjSchema, t);
   const col = (c: string): string => dialect.QuoteIdentifier(c);
-  const push = (sql: string, op: 'delete' | 'setnull', table: string, colName: string | null, where: string): void => {
+  const batchStatements: string[] = [];
+  const push = (block: string[], sql: string, op: 'delete' | 'setnull', table: string, colName: string | null, where: string): void => {
     if (emitted.has(sql)) return;
     emitted.add(sql);
+    const toRun = [sql];
     if (op === 'delete' && table === 'CommunicationConsentAuditLog') {
       const { enable, clear } = commsAuditEraseStatements(dialect);
-      statements.push(enable, sql, clear);
-    } else {
-      statements.push(sql);
+      toRun.unshift(enable);
+      toRun.push(clear);
     }
+    statements.push(...toRun);
+    block.push(...toRun);
     plan.push({ op, table, col: colName, where });
   };
-  const walk = (parentTable: string, parentDoomed: string, path: Set<string>): void => {
+  /** Adds one operation to `block`, together with the `dependents` that must be cleared before it. */
+  const pushBlock = (
+    block: string[],
+    sql: string,
+    op: 'delete' | 'setnull',
+    table: string,
+    colName: string,
+    where: string,
+    dependents: string[] = [],
+  ): void => {
+    push(dependents, sql, op, table, colName, where);
+    block.push(...skipBlockWhenNoRows(dialect, q(table), where, dependents));
+  };
+  // Appends to `block`. Everything it adds is scoped by `parentDoomed`, so all of it is a no-op when
+  // no `parentTable` row matches: the caller can put the whole walk behind that one check.
+  const walk = (parentTable: string, parentDoomed: string, path: Set<string>, block: string[]): void => {
     const rawChildren = byParent.get(parentTable) ?? [];
     // Execute DELETE provenance edges before nullable SET NULL unlinks on the same parent/child
     // table (e.g. PrincipalGroupMember.SourceEntityID DELETE before PrincipalHierarchyEntityID NULL).
@@ -241,39 +288,41 @@ export function BuildEntityTeardownPlan(
         const endpointCol = col('CommunicationEndpointID');
         const unlinkWhere = `${where} AND ${endpointCol} IS NOT NULL`;
         const deleteWhere = `${where} AND ${endpointCol} IS NULL`;
-        push(`UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${unlinkWhere}`, 'setnull', c.childTable, c.childCol, unlinkWhere);
+        pushBlock(block, `UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${unlinkWhere}`, 'setnull', c.childTable, c.childCol, unlinkWhere);
         const next = new Set(path);
         next.add(c.childTable);
-        walk(c.childTable, deleteWhere, next);
-        push(`DELETE FROM ${q(c.childTable)} WHERE ${deleteWhere}`, 'delete', c.childTable, c.childCol, deleteWhere);
+        const dependents: string[] = [];
+        walk(c.childTable, deleteWhere, next, dependents);
+        pushBlock(block, `DELETE FROM ${q(c.childTable)} WHERE ${deleteWhere}`, 'delete', c.childTable, c.childCol, deleteWhere, dependents);
         continue;
       }
 
       const deleteEdge = shouldDeleteChildEdge(parentTable, c);
       if (c.childTable === parentTable) {
-        if (!deleteEdge) push(setNull, 'setnull', c.childTable, c.childCol, where);
+        if (!deleteEdge) pushBlock(block, setNull, 'setnull', c.childTable, c.childCol, where);
         continue; // self-ref; NOT NULL covered by the table's own set-delete
       }
       if (path.has(c.childTable)) {
         warnings.push(`FK cycle at ${c.childTable} via ${parentTable}.${c.childCol} — cleared edge without recursing`);
-        if (deleteEdge) push(del, 'delete', c.childTable, c.childCol, where);
-        else push(setNull, 'setnull', c.childTable, c.childCol, where);
+        if (deleteEdge) pushBlock(block, del, 'delete', c.childTable, c.childCol, where);
+        else pushBlock(block, setNull, 'setnull', c.childTable, c.childCol, where);
         continue;
       }
       if (!deleteEdge) {
-        push(setNull, 'setnull', c.childTable, c.childCol, where); // row survives -> no recursion
+        pushBlock(block, setNull, 'setnull', c.childTable, c.childCol, where); // row survives -> no recursion
       } else {
         const next = new Set(path);
         next.add(c.childTable);
-        walk(c.childTable, where, next); // grandchildren first
-        push(del, 'delete', c.childTable, c.childCol, where);
+        const dependents: string[] = [];
+        walk(c.childTable, where, next, dependents); // grandchildren first
+        pushBlock(block, del, 'delete', c.childTable, c.childCol, where, dependents);
       }
     }
   };
-  walk('Entity', rootDoomedPredicate, new Set<string>(['Entity']));
-  push(`DELETE FROM ${q('Entity')} WHERE ${rootDoomedPredicate}`, 'delete', 'Entity', null, rootDoomedPredicate);
-  push(`DELETE FROM ${q('SchemaInfo')} WHERE ${rootDoomedPredicate}`, 'delete', 'SchemaInfo', null, rootDoomedPredicate);
-  return { statements, plan, warnings };
+  walk('Entity', rootDoomedPredicate, new Set<string>(['Entity']), batchStatements);
+  push(batchStatements, `DELETE FROM ${q('Entity')} WHERE ${rootDoomedPredicate}`, 'delete', 'Entity', null, rootDoomedPredicate);
+  push(batchStatements, `DELETE FROM ${q('SchemaInfo')} WHERE ${rootDoomedPredicate}`, 'delete', 'SchemaInfo', null, rootDoomedPredicate);
+  return { statements, batchStatements, plan, warnings };
 }
 
 /** @deprecated Use {@link BuildEntityTeardownPlan}. */
@@ -490,5 +539,5 @@ export async function RunFkGraphTeardown(
   const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate, existingTableColumns);
   for (const w of planned.warnings) callbacks?.OnWarn?.('Metadata', `Teardown: ${w}`);
   await ReportTeardownPlan(dbProvider, dialect, mjSchema, planned.plan, callbacks);
-  await ExecTeardownBatch(dbProvider, dialect, planned.statements);
+  await ExecTeardownBatch(dbProvider, dialect, planned.batchStatements);
 }

@@ -38,6 +38,7 @@ export class TrainerModelLineageReader {
   public static CalibrationHoldOf(lineage: string | null | undefined): CalibrationHold | null {
     const hold = TrainerModelLineageReader.objectKey(lineage, 'calibrationHold');
     if (hold === null) return null;
+    if ('p10P90Coverage' in hold) return { slope: null, p10P90Coverage: JsonParse.JsonNumber(hold, 'p10P90Coverage') };
     return { slope: JsonParse.JsonNumber(hold, 'slope') };
   }
 

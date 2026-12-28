@@ -58,7 +58,7 @@ import { ANSWERING_MODEL, ANSWERING_RESOLVED_MODEL, AnsweredBy, RawFor, SHIPPED_
 // Fixtures
 // ─────────────────────────────────────────────
 
-const DECISION_PROMPT = { ID: 'prompt-decision', Name: 'Default Decision' };
+const DECISION_PROMPT = { ID: 'prompt-decision', Name: 'Calibrated Decision' };
 const CONTEXT_USER = { ID: 'user-1' } as UserInfo;
 
 /** Exposes the shared prompt-data helper, so the state can be checked against it. */
@@ -172,7 +172,7 @@ describe('DecisionReasoningProvider', () => {
             expect(questions[2].Instructions).toContain('"Acme" (recordId ID|c3)');
         });
 
-        it('runs the Default Decision prompt as the context user', async () => {
+        it('runs the Calibrated Decision prompt as the context user', async () => {
             answerByRecord({ 'ID|c1': 0.9, 'ID|c2': 0.1, 'ID|c3': 0.6 });
             await reason();
 
@@ -526,7 +526,7 @@ describe('DecisionReasoningProvider', () => {
             engineState.Prompts = [];
             const output = await reason();
 
-            expectFailed(output, 'Default Decision');
+            expectFailed(output, 'Calibrated Decision');
             expect(mockExecuteDecision).not.toHaveBeenCalled();
         });
 

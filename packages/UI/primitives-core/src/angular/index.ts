@@ -11,3 +11,4 @@ export * from './card.component.js';
 export * from './stat-tile.component.js';
 export * from './workspace-list.component.js';
 export * from './agent-components.js';
+export * from './announcer.service.js';

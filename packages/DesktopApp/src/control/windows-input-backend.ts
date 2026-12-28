@@ -6,13 +6,15 @@
  * Fails closed whenever UAC / Secure Desktop is active.
  */
 
-import type { DesktopPlatform, ElectronScreenHost } from '../contracts/electron-host.js';
+import type { DesktopPlatform, DisplayBounds, ElectronScreenHost } from '../contracts/electron-host.js';
 import {
     DesktopControlPermissionError,
     type DesktopAccessibilityNode,
     type DesktopActiveWindowInfo,
     type DesktopControlCommandRunner,
     type DesktopCursorPoint,
+    type DesktopElementValueRequest,
+    type DesktopElementValueResult,
     type DesktopMouseButton,
     type INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
@@ -235,6 +237,16 @@ export class WindowsDesktopInputBackend implements INativeDesktopInputBackend {
             return null;
         }
         return ParseAccessibilityNodeJson(res.Stdout);
+    }
+
+    /** Safe cross-platform no-op until native Win32 SetWindowPos relocation is implemented. */
+    public async MoveActiveWindowToDisplay(_bounds: DisplayBounds, _excludeProcessId?: number): Promise<boolean> {
+        return false;
+    }
+
+    /** Safe cross-platform no-op until native UIA RangeValuePattern setting is implemented. */
+    public async SetElementValue(_request: DesktopElementValueRequest): Promise<DesktopElementValueResult> {
+        return { Updated: false };
     }
 
     public async CaptureScreenSnapshot(): Promise<string> {

@@ -146,6 +146,7 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
     const result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, adminUser, provider);
 
     expect(result.Success).toBe(true);
+    expect(result.DescriptorFingerprint).toEqual(expect.any(String));
     expect(result.EntityName).toBe('Orders');
     expect(result.ViewID).toBe(viewId);
     expect(result.ViewName).toBe('Orders by Channel');

@@ -24,6 +24,12 @@ import { MJResourcePermissionShareAdapter, ResourceShareContext } from '@memberj
 /** `MJ: Resource Types.ID` for Conversations. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 import { STOP_RETRY_AFTER_MS, MessageAttachment } from '../message/message-item.component';
+import { AgentPreviewPopoverService } from '../agent/agent-preview-popover.service';
+import {
+  AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS,
+  AGENT_PREVIEW_HOVER_OPEN_DELAY_MS,
+  type AgentPreviewActionEvent,
+} from '../agent/agent-preview-popover.model';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
 import { MessageInputComponent } from '../message/message-input.component';
 import { ExpectedAgentID, type ChatSendProgress } from '../message/send-progress';
@@ -1053,7 +1059,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * (350 ms). On by default; false makes no decision call and keeps today's routing. See
    * `MessageInputComponent.EnableDecisionRouting`.
    *
-   * While it is on, each qualifying message sends conversation text to the model behind the `Default Decision` prompt, which
+   * While it is on, each qualifying message sends conversation text to the model behind the `Calibrated Decision` prompt, which
    * can be a different vendor from the agents' own: the first 1,000 characters of the new message,
    * the last 6 turns (150 characters each), each participant's name, description and last reply,
    * and the names of their artifact versions. Each call writes an `MJ: AI Prompt Runs` row, even
@@ -1691,6 +1697,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() configureAgentBindings = this.ConfigureAgentBindings;
 
   /**
    * A realtime session that CREATED its own conversation has ended — the new
@@ -3781,7 +3792,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     private uiCommandHandler: UICommandHandlerService,
     private interactiveFormApplyService: InteractiveFormApplyService,
     private agentClientService: AgentClientService,
-    @Optional() private homeConversationService?: HomeConversationService
+    @Optional() private homeConversationService?: HomeConversationService,
+    @Optional() private agentPreviewPopover?: AgentPreviewPopoverService
   ) {
   super();}
 
@@ -9550,6 +9562,44 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   /** @deprecated Use {@link OnOpenEntityRecord}. */
   onOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     return this.OnOpenEntityRecord(event);
+  }
+
+  /** Forwards agent bindings configuration requests from inline `@Agent` hover preview cards. */
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    this.ConfigureAgentBindings.emit(event);
+  }
+
+  /** Opens the hover preview card for the active thread header agent chip (`.with-chip`). */
+  public OnHeaderAgentPreviewEnter(event: MouseEvent | FocusEvent, immediate: boolean = false): void {
+    const owner = this.CurrentOwnerAgent;
+    const triggerEl = event.currentTarget as HTMLElement | null;
+    if (!owner?.ID || !triggerEl || !this.agentPreviewPopover) {
+      return;
+    }
+    this.agentPreviewPopover.RequestOpen({
+      SourceID: `chat-header:${this.ConversationId ?? 'new'}:agent:${owner.ID}`,
+      AgentID: owner.ID,
+      AgentName: owner.Name,
+      AnchorElement: triggerEl,
+      CurrentUser: this.CurrentUser ?? null,
+      Provider: this.Provider,
+      HoverDelayMs: immediate ? AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS : AGENT_PREVIEW_HOVER_OPEN_DELAY_MS,
+      OnConfigureBindings: (actionEvent) => this.ConfigureAgentBindings.emit(actionEvent),
+      OnOpenAgent: (actionEvent) => {
+        const entityName = 'MJ: AI Agents';
+        const compositeKey = CompositeKey.FromID(actionEvent.AgentID);
+        this.OpenEntityRecord.emit({ entityName, compositeKey });
+      },
+    });
+  }
+
+  /** Starts the 250ms hover-close grace timer when leaving the header agent chip. */
+  public OnHeaderAgentPreviewLeave(): void {
+    const owner = this.CurrentOwnerAgent;
+    if (!owner?.ID || !this.agentPreviewPopover) {
+      return;
+    }
+    this.agentPreviewPopover.RequestClose(`chat-header:${this.ConversationId ?? 'new'}:agent:${owner.ID}`);
   }
 
   /**

@@ -206,6 +206,9 @@ function makeProvider(
                 { ID: '9C1E2F00-0000-4000-8000-0000000000F4', Name: 'Is A', GraphID: null, IsDirected: true, AllowStored: false },
             ];
         }
+        if (params.EntityName === 'MJ: Graphs') {
+            return [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'Preload' }];
+        }
         if (params.EntityName === 'MJ: Graph Edges') {
             return existingEdgeRows;
         }
@@ -614,6 +617,9 @@ function makeConceptProvider(
         Entities: entities,
         EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graphs') {
+                return viewResult([{ ID: GRAPH_ID, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'Preload' }]);
+            }
             if (params.EntityName === 'MJ: Graph Permissions') {
                 return viewResult(options?.graphPermissions ?? []);
             }
@@ -810,6 +816,15 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         await expect(store.LoadAuthorityTiers(runUser, provider)).rejects.toThrow('db down');
         await expect(store.LoadExtractionSectionHashes(CONTENT_ITEM_ID, GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
         await expect(store.SaveExtractionSectionHashes(CONTENT_ITEM_ID, GRAPH_ID, { a: 'h' }, runUser, provider)).rejects.toThrow('db down');
+        // Allow graph-scope classification to succeed so UpsertEdges reaches the failing edge-check read.
+        const graphAwareRunView = async (p: RunViewParams): Promise<RunViewResult> =>
+            p.EntityName === 'MJ: Graphs'
+                ? viewResult([{ ID: GRAPH_ID, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'Preload' }])
+                : { ...viewResult([]), Success: false, ErrorMessage: 'db down' };
+        Object.assign(provider, {
+            RunView: graphAwareRunView,
+            RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => Promise.all(params.map(graphAwareRunView)),
+        });
         await expect(store.UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, provider)).rejects.toThrow('db down');
     });
 

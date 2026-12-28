@@ -154,7 +154,8 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJBrands', sectionName: 'Brands', isExpanded: false },
             { sectionKey: 'mJEngagementEventsPrincipalEntityID', sectionName: 'Engagement Events (Principal Entity ID)', isExpanded: false },
             { sectionKey: 'mJEngagementEventsSourceEntityID', sectionName: 'Engagement Events (Source Entity ID)', isExpanded: false },
-            { sectionKey: 'mJScopedNotificationTargets', sectionName: 'Scoped Notification Targets', isExpanded: false }
+            { sectionKey: 'mJScopedNotificationTargets', sectionName: 'Scoped Notification Targets', isExpanded: false },
+            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false }
         ]);
     }
 }

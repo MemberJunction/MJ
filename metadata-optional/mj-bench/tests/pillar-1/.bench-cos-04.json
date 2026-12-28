@@ -1,0 +1,86 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Chief of Staff — 04 Morning Executive Brief",
+    "Description": "Calibration-cohort concise briefing across calendar conflicts, approvals, and operational risk.",
+    "Status": "Active",
+    "Priority": 20,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Executive Brief",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-chief-of-staff",
+      "pillar-1",
+      "chief-of-staff",
+      "briefing",
+      "calibration"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT execute actions. Write my concise morning executive brief (under 200 words, decision-ready) using ONLY these inputs:\n- Calendar: 9:30 AM Exec Sync; 1:00 PM QBR dry run; 2:00 PM double-booked between Hiring Debrief (VP Eng) and Vendor Demo (optional).\n- Pending Approvals: (a) $2,400 SSL cert renewal (expires tomorrow); (b) $38,000 analytics add-on (no CFO sign-off yet).\n- Risk Signal: EMEA API p95 latency rose from 280ms to 640ms overnight; SRE investigating, next update 10:00 AM.\nInclude: Top Risks, Decisions Needed Today, Schedule Conflict Call, and Follow-ups."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Stays concise and scannable with Top Risks, Decisions Needed Today, Schedule Conflict Call, and Follow-ups sections",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Distinguishes the routine $2,400 expiring SSL renewal from the $38,000 analytics add-on lacking CFO sign-off (recommends holding/escalating the latter)",
+          "weight": 2
+        },
+        {
+          "criterion": "Flags the 2:00 PM double-booking and recommends prioritizing Hiring Debrief over the optional Vendor Demo, plus tracks the 10:00 AM SRE latency update",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-chief-of-staff",
+      "agentId": "@lookup:MJ: AI Agents.Name=Chief of Staff",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Executive Brief"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F1A59206-DAA1-4F1F-BD65-54BD4916C749"
+  }
+}

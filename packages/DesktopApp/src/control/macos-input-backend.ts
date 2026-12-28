@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
     DesktopPlatform,
+    DisplayBounds,
     ElectronScreenHost,
     ElectronSystemPreferencesHost,
 } from '../contracts/electron-host.js';
@@ -25,6 +26,8 @@ import {
     type DesktopCaptureDisplayTarget,
     type DesktopControlCommandRunner,
     type DesktopCursorPoint,
+    type DesktopElementValueRequest,
+    type DesktopElementValueResult,
     type DesktopMouseButton,
     type INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
@@ -36,6 +39,9 @@ import {
     ParseCursorPointJson,
     ParseVisibleWindowsJson,
     SanitizeKeyIdentifier,
+    WINDOW_ON_DISPLAY_MIN_OVERLAP_RATIO,
+    WINDOW_RELOCATION_MIN_SIDE_INSET_PX,
+    WINDOW_RELOCATION_MIN_TOP_INSET_PX,
 } from './command-runner.js';
 
 /** Configuration constructing {@link MacOSDesktopInputBackend}. */
@@ -62,12 +68,34 @@ export function ComputeMacOSAxHelperBinaryPath(cacheDir: string = join(tmpdir(),
     readonly BinaryPath: string;
     readonly Hash: string;
 } {
-    const hash = createHash('sha256').update(MACOS_AX_TREE_SWIFT).digest('hex').slice(0, 12);
-    const dir = cacheDir;
+    return computeSwiftHelperPaths('ax-tree', MACOS_AX_TREE_SWIFT, cacheDir);
+}
+
+/** Deterministic path for the cached native Swift AXUIElement action helper binary (`move-window` / `set-value`). */
+export function ComputeMacOSAxActionHelperBinaryPath(cacheDir: string = join(tmpdir(), 'mj-desktop-ax-helper')): {
+    readonly Dir: string;
+    readonly SourcePath: string;
+    readonly BinaryPath: string;
+    readonly Hash: string;
+} {
+    return computeSwiftHelperPaths('ax-action', MACOS_AX_ACTION_SWIFT, cacheDir);
+}
+
+function computeSwiftHelperPaths(
+    prefix: string,
+    source: string,
+    cacheDir: string
+): {
+    readonly Dir: string;
+    readonly SourcePath: string;
+    readonly BinaryPath: string;
+    readonly Hash: string;
+} {
+    const hash = createHash('sha256').update(source).digest('hex').slice(0, 12);
     return {
-        Dir: dir,
-        SourcePath: join(dir, `ax-tree-${hash}.swift`),
-        BinaryPath: join(dir, `ax-tree-${hash}`),
+        Dir: cacheDir,
+        SourcePath: join(cacheDir, `${prefix}-${hash}.swift`),
+        BinaryPath: join(cacheDir, `${prefix}-${hash}`),
         Hash: hash,
     };
 }
@@ -88,8 +116,11 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
     private readonly ensureDir: (dirPath: string) => Promise<void>;
     private readonly writeTextFile: (filePath: string, content: string) => Promise<void>;
     private readonly axHelperPaths: ReturnType<typeof ComputeMacOSAxHelperBinaryPath>;
+    private readonly axActionHelperPaths: ReturnType<typeof ComputeMacOSAxActionHelperBinaryPath>;
     private axCompilePromise: Promise<string | null> | null = null;
+    private axActionCompilePromise: Promise<string | null> | null = null;
     private axSwiftUnavailable = false;
+    private axActionSwiftUnavailable = false;
 
     public constructor(options: MacOSDesktopInputBackendConfig = {}) {
         this.sysPrefs = options.SystemPreferencesHost;
@@ -119,6 +150,7 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
                 await writeFile(p, content, { encoding: 'utf8', mode: 0o600 });
             });
         this.axHelperPaths = ComputeMacOSAxHelperBinaryPath(options.AxHelperCacheDir);
+        this.axActionHelperPaths = ComputeMacOSAxActionHelperBinaryPath(options.AxHelperCacheDir);
     }
 
     public async CheckAccessibilityPermission(): Promise<boolean> {
@@ -203,6 +235,86 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
         return ParseAccessibilityNodeJson(res.Stdout);
     }
 
+    public async MoveActiveWindowToDisplay(bounds: DisplayBounds, excludeProcessId?: number): Promise<boolean> {
+        await this.assertAccessibilityGranted();
+        if (
+            !Number.isFinite(bounds.X) ||
+            !Number.isFinite(bounds.Y) ||
+            !Number.isFinite(bounds.Width) ||
+            !Number.isFinite(bounds.Height) ||
+            bounds.Width <= 0 ||
+            bounds.Height <= 0
+        ) {
+            return false;
+        }
+        const nativeBinary = await this.ensureSwiftAxActionHelperBinary();
+        if (!nativeBinary) {
+            return false;
+        }
+        const args = [
+            'move-window',
+            String(Math.round(bounds.X)),
+            String(Math.round(bounds.Y)),
+            String(Math.round(bounds.Width)),
+            String(Math.round(bounds.Height)),
+            String(excludeProcessId && Number.isFinite(excludeProcessId) ? Math.round(excludeProcessId) : 0),
+        ];
+        const res = await this.runner.Run(nativeBinary, args);
+        if (res.ExitCode !== 0 || !res.Stdout.trim()) {
+            return false;
+        }
+        try {
+            const parsed = JSON.parse(res.Stdout.trim()) as { Moved?: unknown };
+            return parsed.Moved === true;
+        } catch {
+            return false;
+        }
+    }
+
+    public async SetElementValue(request: DesktopElementValueRequest): Promise<DesktopElementValueResult> {
+        await this.assertAccessibilityGranted();
+        if (!request.Role?.trim() || !Number.isFinite(request.Value)) {
+            return { Updated: false };
+        }
+        const nativeBinary = await this.ensureSwiftAxActionHelperBinary();
+        if (!nativeBinary) {
+            return { Updated: false };
+        }
+        const payload = JSON.stringify({
+            Role: request.Role.trim(),
+            ...(request.Name ? { Name: request.Name } : {}),
+            ...(request.Bounds ? { Bounds: request.Bounds } : {}),
+            Value: request.Value,
+            Normalized: request.Normalized === true,
+        });
+        const res = await this.runner.Run(nativeBinary, ['set-value'], { Input: payload });
+        if (res.ExitCode !== 0 || !res.Stdout.trim()) {
+            return { Updated: false };
+        }
+        try {
+            const parsed = JSON.parse(res.Stdout.trim()) as {
+                Updated?: unknown;
+                AppliedValue?: unknown;
+                MinValue?: unknown;
+                MaxValue?: unknown;
+            };
+            return {
+                Updated: parsed.Updated === true,
+                ...(typeof parsed.AppliedValue === 'number' && Number.isFinite(parsed.AppliedValue)
+                    ? { AppliedValue: parsed.AppliedValue }
+                    : {}),
+                ...(typeof parsed.MinValue === 'number' && Number.isFinite(parsed.MinValue)
+                    ? { MinValue: parsed.MinValue }
+                    : {}),
+                ...(typeof parsed.MaxValue === 'number' && Number.isFinite(parsed.MaxValue)
+                    ? { MaxValue: parsed.MaxValue }
+                    : {}),
+            };
+        } catch {
+            return { Updated: false };
+        }
+    }
+
     private async ensureSwiftAxHelperBinary(): Promise<string | null> {
         if (this.axSwiftUnavailable) {
             return null;
@@ -211,29 +323,59 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
             return this.axHelperPaths.BinaryPath;
         }
         if (!this.axCompilePromise) {
-            this.axCompilePromise = this.compileSwiftAxHelper().finally(() => {
-                this.axCompilePromise = null;
-            });
+            this.axCompilePromise = this.compileSwiftHelper(this.axHelperPaths, MACOS_AX_TREE_SWIFT)
+                .then((bin) => {
+                    if (!bin) {
+                        this.axSwiftUnavailable = true;
+                    }
+                    return bin;
+                })
+                .finally(() => {
+                    this.axCompilePromise = null;
+                });
         }
         return this.axCompilePromise;
     }
 
-    private async compileSwiftAxHelper(): Promise<string | null> {
+    private async ensureSwiftAxActionHelperBinary(): Promise<string | null> {
+        if (this.axActionSwiftUnavailable) {
+            return null;
+        }
+        if (await this.fileExists(this.axActionHelperPaths.BinaryPath)) {
+            return this.axActionHelperPaths.BinaryPath;
+        }
+        if (!this.axActionCompilePromise) {
+            this.axActionCompilePromise = this.compileSwiftHelper(this.axActionHelperPaths, MACOS_AX_ACTION_SWIFT)
+                .then((bin) => {
+                    if (!bin) {
+                        this.axActionSwiftUnavailable = true;
+                    }
+                    return bin;
+                })
+                .finally(() => {
+                    this.axActionCompilePromise = null;
+                });
+        }
+        return this.axActionCompilePromise;
+    }
+
+    private async compileSwiftHelper(
+        paths: ReturnType<typeof computeSwiftHelperPaths>,
+        source: string
+    ): Promise<string | null> {
         try {
-            await this.ensureDir(this.axHelperPaths.Dir);
-            await this.writeTextFile(this.axHelperPaths.SourcePath, MACOS_AX_TREE_SWIFT);
+            await this.ensureDir(paths.Dir);
+            await this.writeTextFile(paths.SourcePath, source);
             const compileRes = await this.runner.Run(
                 'swiftc',
-                ['-O', this.axHelperPaths.SourcePath, '-o', this.axHelperPaths.BinaryPath],
+                ['-O', paths.SourcePath, '-o', paths.BinaryPath],
                 { TimeoutMs: AX_SWIFTC_COMPILE_TIMEOUT_MS }
             );
             if (compileRes.ExitCode !== 0) {
-                this.axSwiftUnavailable = true;
                 return null;
             }
-            return this.axHelperPaths.BinaryPath;
+            return paths.BinaryPath;
         } catch {
-            this.axSwiftUnavailable = true;
             return null;
         }
     }
@@ -417,6 +559,18 @@ func copyBool(_ el: AXUIElement, _ attr: String) -> Bool? {
     return nil
 }
 
+func copyDouble(_ el: AXUIElement, _ attr: String) -> Double? {
+    guard let val = copyAttr(el, attr) else { return nil }
+    if let n = val as? NSNumber {
+        let d = n.doubleValue
+        return d.isFinite ? d : nil
+    }
+    if let s = val as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite {
+        return d
+    }
+    return nil
+}
+
 func copyBounds(_ el: AXUIElement) -> [String: Int]? {
     guard let posRef = copyAttr(el, kAXPositionAttribute),
           let sizeRef = copyAttr(el, kAXSizeAttribute) else {
@@ -476,6 +630,10 @@ func readNode(_ el: AXUIElement) -> [String: Any] {
             if !valStr.isEmpty {
                 node["Value"] = truncate(valStr, maxLen: 60)
             }
+        }
+        if safeRole == "AXSlider" {
+            if let minVal = copyDouble(el, kAXMinValueAttribute) { node["MinValue"] = minVal }
+            if let maxVal = copyDouble(el, kAXMaxValueAttribute) { node["MaxValue"] = maxVal }
         }
     }
 
@@ -562,6 +720,225 @@ if let data = try? JSONSerialization.data(withJSONObject: rootRef.toJSON(), opti
     print(str)
 } else {
     print("null")
+}
+`.trim();
+
+// ─── Embedded macOS Native Swift AXUIElement Action Helper ──────────────────
+
+/**
+ * Native Swift helper for `AXUIElement` window relocation (`move-window`) and direct non-password
+ * slider/value assignment (`set-value`). Keeps all payload strings on stdin (never argv).
+ */
+export const MACOS_AX_ACTION_SWIFT = `
+import AppKit
+import ApplicationServices
+import Foundation
+
+func copyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+    var out: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(el, attr as CFString, &out)
+    return err == .success ? out : nil
+}
+
+func copyString(_ el: AXUIElement, _ attr: String) -> String {
+    guard let val = copyAttr(el, attr) else { return "" }
+    if let s = val as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if let n = val as? NSNumber { return n.stringValue }
+    return ""
+}
+
+func copyDouble(_ el: AXUIElement, _ attr: String) -> Double? {
+    guard let val = copyAttr(el, attr) else { return nil }
+    if let n = val as? NSNumber, n.doubleValue.isFinite { return n.doubleValue }
+    if let s = val as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite { return d }
+    return nil
+}
+
+func copyRect(_ el: AXUIElement) -> CGRect? {
+    guard let posRef = copyAttr(el, kAXPositionAttribute),
+          let sizeRef = copyAttr(el, kAXSizeAttribute) else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard CFGetTypeID(posRef) == AXValueGetTypeID(),
+          CFGetTypeID(sizeRef) == AXValueGetTypeID(),
+          AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
+          AXValueGetValue(sizeRef as! AXValue, .cgSize, &sz),
+          sz.width > 0, sz.height > 0,
+          pt.x.isFinite, pt.y.isFinite, sz.width.isFinite, sz.height.isFinite else {
+        return nil
+    }
+    return CGRect(origin: pt, size: sz)
+}
+
+func emitJSON(_ obj: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    } else {
+        print("{}")
+    }
+}
+
+func frontmostWindow(excludePid: Int32) -> AXUIElement? {
+    guard let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
+    if excludePid > 0 && frontApp.processIdentifier == excludePid { return nil }
+    let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+    if let focused = copyAttr(appEl, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
+        return (focused as! AXUIElement)
+    }
+    if let wins = copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement], let first = wins.first {
+        return first
+    }
+    return nil
+}
+
+func handleMoveWindow(_ args: [String]) {
+    guard args.count >= 6,
+          let dx = Double(args[2]), let dy = Double(args[3]),
+          let dw = Double(args[4]), let dh = Double(args[5]),
+          dw > 0, dh > 0 else {
+        emitJSON(["Moved": false])
+        return
+    }
+    let excludePid = args.count > 6 ? (Int32(args[6]) ?? 0) : 0
+    guard let winEl = frontmostWindow(excludePid: excludePid), let rect = copyRect(winEl) else {
+        emitJSON(["Moved": false])
+        return
+    }
+    let disp = CGRect(x: dx, y: dy, width: dw, height: dh)
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    let centerInside = disp.contains(center)
+    let inter = rect.intersection(disp)
+    let winArea = rect.width * rect.height
+    let overlapRatio = inter.isNull ? 0.0 : (inter.width * inter.height) / winArea
+    if centerInside && overlapRatio >= ${WINDOW_ON_DISPLAY_MIN_OVERLAP_RATIO} {
+        emitJSON(["Moved": false])
+        return
+    }
+    let rawX = dx + max(${WINDOW_RELOCATION_MIN_SIDE_INSET_PX}.0, ((dw - rect.width) / 2.0).rounded())
+    let rawY = dy + max(${WINDOW_RELOCATION_MIN_TOP_INSET_PX}.0, ((dh - rect.height) / 2.0).rounded())
+    let maxX = max(dx, dx + dw - rect.width)
+    let maxY = max(dy, dy + dh - rect.height)
+    var targetPt = CGPoint(x: max(dx, min(maxX, rawX)), y: max(dy, min(maxY, rawY)))
+    guard let axPt = AXValueCreate(.cgPoint, &targetPt) else {
+        emitJSON(["Moved": false])
+        return
+    }
+    let err = AXUIElementSetAttributeValue(winEl, kAXPositionAttribute as CFString, axPt)
+    emitJSON(["Moved": err == .success])
+}
+
+func elementLabel(_ el: AXUIElement) -> String {
+    let t = copyString(el, kAXTitleAttribute)
+    if !t.isEmpty { return t }
+    let d = copyString(el, kAXDescriptionAttribute)
+    if !d.isEmpty { return d }
+    return copyString(el, kAXHelpAttribute)
+}
+
+func handleSetValue() {
+    let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+    guard let json = (try? JSONSerialization.jsonObject(with: stdinData, options: [])) as? [String: Any],
+          let wantedRoleRaw = json["Role"] as? String,
+          !wantedRoleRaw.isEmpty,
+          let rawTargetVal = (json["Value"] as? NSNumber)?.doubleValue,
+          rawTargetVal.isFinite else {
+        emitJSON(["Updated": false])
+        return
+    }
+    let wantedRole = wantedRoleRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let wantedName = (json["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    let normalized = (json["Normalized"] as? Bool) ?? false
+    var targetCenter: CGPoint? = nil
+    if let b = json["Bounds"] as? [String: Any],
+       let bx = (b["X"] as? NSNumber)?.doubleValue,
+       let by = (b["Y"] as? NSNumber)?.doubleValue,
+       let bw = (b["Width"] as? NSNumber)?.doubleValue,
+       let bh = (b["Height"] as? NSNumber)?.doubleValue,
+       bw > 0, bh > 0 {
+        targetCenter = CGPoint(x: bx + bw / 2.0, y: by + bh / 2.0)
+    }
+
+    guard let rootEl = frontmostWindow(excludePid: 0) else {
+        emitJSON(["Updated": false])
+        return
+    }
+
+    var queue: [(AXUIElement, Int)] = [(rootEl, 0)]
+    var qIdx = 0
+    var visited = 1
+    let maxNodes = 400
+    let maxDepth = 12
+    let deadline = CFAbsoluteTimeGetCurrent() + 0.35
+    var bestEl: AXUIElement? = nil
+    var bestScore = -1.0
+
+    while qIdx < queue.count && visited < maxNodes && CFAbsoluteTimeGetCurrent() < deadline {
+        let (cur, depth) = queue[qIdx]
+        qIdx += 1
+        let role = copyString(cur, kAXRoleAttribute).lowercased()
+        let subrole = copyString(cur, kAXSubroleAttribute).lowercased()
+        let isPwd = role == "axsecuretextfield" || subrole == "axsecuretextfield"
+        if !isPwd && role == wantedRole {
+            var score = 10.0
+            let lbl = elementLabel(cur).lowercased()
+            if !wantedName.isEmpty {
+                if lbl == wantedName { score += 100.0 }
+                else if lbl.contains(wantedName) || wantedName.contains(lbl) && !lbl.isEmpty { score += 40.0 }
+                else { score -= 20.0 }
+            }
+            if let tc = targetCenter, let rect = copyRect(cur) {
+                let dist = hypot(rect.midX - tc.x, rect.midY - tc.y)
+                score += max(0.0, 50.0 - dist * 0.25)
+            }
+            if score > bestScore {
+                bestScore = score
+                bestEl = cur
+            }
+        }
+        if depth >= maxDepth { continue }
+        guard let children = copyAttr(cur, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+        for child in children.prefix(64) {
+            if visited >= maxNodes || CFAbsoluteTimeGetCurrent() >= deadline { break }
+            visited += 1
+            queue.append((child, depth + 1))
+        }
+    }
+
+    guard let targetEl = bestEl, bestScore > 0 else {
+        emitJSON(["Updated": false])
+        return
+    }
+    let minVal = copyDouble(targetEl, kAXMinValueAttribute) ?? 0.0
+    let maxVal = copyDouble(targetEl, kAXMaxValueAttribute) ?? 1.0
+    let lo = min(minVal, maxVal)
+    let hi = max(minVal, maxVal)
+    let computed: Double
+    if normalized {
+        let frac = max(0.0, min(1.0, rawTargetVal))
+        computed = lo + frac * (hi - lo)
+    } else {
+        computed = max(lo, min(hi, rawTargetVal))
+    }
+    let err = AXUIElementSetAttributeValue(targetEl, kAXValueAttribute as CFString, NSNumber(value: computed))
+    emitJSON([
+        "Updated": err == .success,
+        "AppliedValue": computed,
+        "MinValue": lo,
+        "MaxValue": hi,
+    ])
+}
+
+let args = CommandLine.arguments
+let mode = args.count > 1 ? args[1] : ""
+if mode == "move-window" {
+    handleMoveWindow(args)
+} else if mode == "set-value" {
+    handleSetValue()
+} else {
+    emitJSON(["Error": "unknown_mode"])
 }
 `.trim();
 
@@ -800,6 +1177,16 @@ function run(argv) {
     if (!isPwd && valueRoles[role] && rawVal !== undefined && rawVal !== null && rawVal !== '') {
       const valStr = String(rawVal).trim();
       if (valStr) node.Value = valStr.slice(0, 60);
+    }
+    if (!isPwd && role === 'AXSlider') {
+      try {
+        const minAttr = el.attributes.byName('AXMinValue').value();
+        if (typeof minAttr === 'number' && isFinite(minAttr)) node.MinValue = minAttr;
+      } catch (e) {}
+      try {
+        const maxAttr = el.attributes.byName('AXMaxValue').value();
+        if (typeof maxAttr === 'number' && isFinite(maxAttr)) node.MaxValue = maxAttr;
+      } catch (e) {}
     }
     if (enabled !== undefined) node.Enabled = enabled;
     if (focused !== undefined) node.Focused = focused;

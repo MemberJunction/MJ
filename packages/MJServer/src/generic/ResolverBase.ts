@@ -93,6 +93,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } f
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { CanMemoizeMappedView, MappedViewBody, PrepareMappedWireView } from './columnarWireFormat.js';
+import { ClientSafeViewFailure, ClientSafeViewResult } from './viewQueryFailure.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { Subscription } from 'rxjs';
 
@@ -2056,7 +2057,8 @@ export class ResolverBase {
           ReadOnlyColumnarResult: prepareWire && this.canReuseViewRows(entityInfo),
         },
         user
-      );
+      ).catch((err: unknown) => ClientSafeViewFailure(err, viewInfo.Entity));
+      result = ClientSafeViewResult(result, viewInfo.Entity);
 
       // A refresh can replace the metadata while RunView is awaiting the database.
       // Check the current policy, just as ArrayFilterEncryptedFieldsForAPI does.
@@ -2261,12 +2263,15 @@ export class ResolverBase {
       }
 
       // Fix #4: Run only the validated views in a single batch through RunViews
-      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
+      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser).catch((err: unknown) => {
+        const failed = ClientSafeViewFailure(err);
+        return runViewParams.map(() => failed);
+      });
 
       // Process results and stitch them back into their original batch slots
       for (let j = 0; j < validIndices.length; j++) {
         const origIndex = validIndices[j];
-        const runViewResult = runViewResults[j];
+        const runViewResult = ClientSafeViewResult(runViewResults[j], params[origIndex]?.viewInfo?.Entity);
         if (runViewResult?.Success && runViewResult.Results?.length) {
           const entityName = params[origIndex]?.viewInfo?.Entity;
           if (entityName && wireInputs?.[origIndex]) {
