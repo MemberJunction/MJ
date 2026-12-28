@@ -25,7 +25,6 @@ import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/co
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner.js';
-import { SUB_AGENT_CONTEXT_PREFIX } from '../../constants';
 import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
@@ -34,6 +33,10 @@ import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
+import {
+    IsPriorSubAgentContextMessage,
+    PrepareContextMessageForSubAgent,
+} from './SubAgentContextMessageHelper';
 import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
 
 /**
@@ -101,7 +104,7 @@ export class AgentSubAgentExecutionHelper {
 
         const history = params.conversationMessages
             .filter((m) => (m as AgentChatMessage).metadata?.volatileState !== true)
-            .filter((m) => !contextMessage || !this.isPriorSubAgentContextMessage(m, contextMessage))
+            .filter((m) => !contextMessage || !IsPriorSubAgentContextMessage(m, contextMessage, subAgent.ID))
             .map((m) => this.CloneMessageForSubAgent(m));
 
         switch (messageMode) {
@@ -144,7 +147,9 @@ export class AgentSubAgentExecutionHelper {
         }
 
         if (contextMessage) {
-            messages.push(this.CloneMessageForSubAgent(contextMessage));
+            messages.push(
+                PrepareContextMessageForSubAgent(contextMessage, subAgent.ID, (m) => this.CloneMessageForSubAgent(m))
+            );
         }
 
         if (consultQuestion) {
@@ -162,25 +167,6 @@ export class AgentSubAgentExecutionHelper {
         }
 
         return messages;
-    }
-
-    /**
-     * Identifies a prior `SubAgentContextPaths` context message in conversation history so
-     * a fresh `contextMessage` replaces it instead of accumulating duplicates across consult rounds.
-     */
-    private isPriorSubAgentContextMessage(message: ChatMessage, incomingContextMessage: ChatMessage): boolean {
-        if (message.role !== 'user' && message.role !== 'system') {
-            return false;
-        }
-        const meta = (message as AgentChatMessage).metadata;
-        // Never strip persisted human conversation messages even if they quote the prefix verbatim.
-        if (meta?.conversationDetailId || meta?.userId) {
-            return false;
-        }
-        if (typeof message.content === 'string' && message.content.startsWith(SUB_AGENT_CONTEXT_PREFIX)) {
-            return true;
-        }
-        return message.role === incomingContextMessage.role && _.isEqual(message.content, incomingContextMessage.content);
     }
 
     public CloneMessageForSubAgent(msg: ChatMessage): ChatMessage {

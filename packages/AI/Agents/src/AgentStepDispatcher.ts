@@ -2,6 +2,7 @@ import { LogError, ToPlainJSON } from '@memberjunction/core';
 import { ChatMessage } from '@memberjunction/ai';
 import {
     AgentAction,
+    type AgentChatMessage,
     AgentPayloadChangeRequest,
     ApplyOutputMapping,
     BaseAgentNextStep,
@@ -434,19 +435,22 @@ export class AgentStepDispatcher {
 
     /**
      * Prepares a context message containing parent payload data or conversation messages for a related sub-agent.
+     * When `subAgentId` is provided, stamps `metadata.subAgentId` so downstream dispatches can distinguish
+     * inherited ancestor contexts from stale copies addressed to the same recipient.
      */
     public PrepareRelatedSubAgentContextMessage(
         parentPayload: Record<string, unknown>,
         contextPaths: string[],
         params?: ExecuteAgentParams,
         getPathFn?: (obj: unknown, path: string) => unknown,
+        subAgentId?: string,
     ): ChatMessage | null {
         if (!contextPaths || contextPaths.length === 0) {
             return null;
         }
 
         if (contextPaths.includes('*')) {
-            return this.buildRelatedSubAgentContextMessage(JSON.stringify(parentPayload, null, 2));
+            return this.buildRelatedSubAgentContextMessage(JSON.stringify(parentPayload, null, 2), subAgentId);
         }
 
         const pathGetter = getPathFn ?? GetValueFromPath;
@@ -475,10 +479,18 @@ export class AgentStepDispatcher {
             return `${key}:\n${valueStr}`;
         });
 
-        return this.buildRelatedSubAgentContextMessage(contextLines.join('\n\n'));
+        return this.buildRelatedSubAgentContextMessage(contextLines.join('\n\n'), subAgentId);
     }
 
-    private buildRelatedSubAgentContextMessage(body: string): ChatMessage {
+    private buildRelatedSubAgentContextMessage(body: string, subAgentId?: string): ChatMessage {
+        if (subAgentId) {
+            const message: AgentChatMessage = {
+                role: 'user',
+                content: `${SUB_AGENT_CONTEXT_PREFIX}${body}`,
+                metadata: { subAgentId },
+            };
+            return message;
+        }
         return {
             role: 'user',
             content: `${SUB_AGENT_CONTEXT_PREFIX}${body}`,
