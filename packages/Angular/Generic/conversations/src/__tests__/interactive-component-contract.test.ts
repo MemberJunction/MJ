@@ -221,12 +221,23 @@ describe('DeriveComponentContract: events and inputs', () => {
 });
 
 describe('DeriveComponentContract: which verbs return the component\'s data', () => {
-    it('get_data_state, validate and is_dirty return state; the verbs that only act do not', () => {
+    it('get_data_state, validate and is_dirty return state and are ReadsOnly; the verbs that act are not', () => {
         const contract = DeriveComponentContract(
             MakeSpec({ methods: methods({ standardMethodsSupported: { refresh: true, getCurrentDataState: true, validate: true, isDirty: true, reset: true, print: true, scrollTo: true, focus: true } }) })
         );
         const flags = Object.fromEntries(contract.Verbs.map((v) => [v.Verb.Name, v.Verb.ReturnsChannelData ?? null]));
         expect(flags).toEqual({ refresh: null, get_data_state: 'state', validate: 'state', is_dirty: 'state', reset: null, print: null, scroll_to: null, focus: null });
+        const readOnlyFlags = Object.fromEntries(contract.Verbs.map((v) => [v.Verb.Name, v.ReadsOnly === true]));
+        expect(readOnlyFlags).toEqual({
+            refresh: false,
+            get_data_state: true,
+            validate: true,
+            is_dirty: true,
+            reset: false,
+            print: false,
+            scroll_to: false,
+            focus: false,
+        });
     });
 
     it('a custom method that returns anything is treated as returning data; a void one is not', () => {

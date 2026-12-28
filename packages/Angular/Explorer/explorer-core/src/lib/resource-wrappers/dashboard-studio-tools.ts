@@ -21,6 +21,7 @@ import {
   PANEL_PLACEMENTS,
   ResizePanel,
   SimplifyLayout,
+  SwapPanels,
   type DashboardConfig,
   type DashboardPanel,
   type LayoutPathStep,
@@ -179,6 +180,7 @@ export function BuildDashboardStudioTools(host: DashboardStudioHost, includePane
       addPanelTool(host, edits),
       removePanelTool(host, edits),
       movePanelTool(host, edits),
+      swapPanelsTool(host, edits),
       resizePanelTool(host, edits),
       updatePanelSettingsTool(host, edits),
     ] : []),
@@ -259,7 +261,7 @@ function movePanelTool(host: DashboardStudioHost, edits: EditQueue): DashboardTa
     Description:
       'Moves a panel beside another panel (left, right, above or below), into another panel\'s tab stack (tab), or to the right end ' +
       `of the layout (end). ${EDIT_NOTE} The rows and columns the panel leaves and joins can share their space evenly afterwards; ` +
-      'adjust sizes with ResizePanel. Returns the panel\'s new path.',
+      'adjust sizes with ResizePanel. To exchange two panels without changing the surrounding layout or split percentages, use SwapPanels instead. Returns the panel\'s new path.',
     ParameterSchema: {
       type: 'object',
       properties: { dashboardId: DASHBOARD_ID_SCHEMA, panelId: PANEL_ID_SCHEMA, position: positionSchema('Where the panel goes.') },
@@ -269,6 +271,38 @@ function movePanelTool(host: DashboardStudioHost, edits: EditQueue): DashboardTa
       runEdit(edits, host, params, () => checkMovePanel(host, params), async move => {
         await host.ApplyLayout(move.layout);
         return { Success: true, Data: { moved: true, panelId: move.panelId, path: host.GetPanelPath(move.panelId) } };
+      }),
+  };
+}
+
+function swapPanelsTool(host: DashboardStudioHost, edits: EditQueue): DashboardTabAgentTool {
+  return {
+    Name: 'SwapPanels',
+    Description:
+      'Exchanges the positions of two panels in place without altering the rest of the layout tree or any row/column split percentages. ' +
+      `${EDIT_NOTE} Always use this instead of chaining MovePanel calls when swapping two panels. Returns both panels' new paths.`,
+    ParameterSchema: {
+      type: 'object',
+      properties: {
+        dashboardId: DASHBOARD_ID_SCHEMA,
+        panelIdA: { type: 'string', description: 'The first panel id or title from GetDashboardState.' },
+        panelIdB: { type: 'string', description: 'The second panel id or title from GetDashboardState.' },
+      },
+      required: ['dashboardId', 'panelIdA', 'panelIdB'],
+    },
+    Handler: async params =>
+      runEdit(edits, host, params, () => checkSwapPanels(host, params), async swap => {
+        await host.ApplyLayout(swap.layout);
+        return {
+          Success: true,
+          Data: {
+            swapped: true,
+            panelIdA: swap.panelIdA,
+            pathA: host.GetPanelPath(swap.panelIdA),
+            panelIdB: swap.panelIdB,
+            pathB: host.GetPanelPath(swap.panelIdB),
+          },
+        };
       }),
   };
 }
@@ -784,6 +818,13 @@ interface LayoutChange {
   layout: ResolvedLayoutConfig;
 }
 
+/** A checked SwapPanels layout edit, ready to apply. */
+interface SwapLayoutChange {
+  panelIdA: string;
+  panelIdB: string;
+  layout: ResolvedLayoutConfig;
+}
+
 /** A checked UpdatePanelSettings call. */
 interface PanelSettingsChange {
   panelId: string;
@@ -827,6 +868,23 @@ function checkMovePanel(host: DashboardStudioHost, params: Record<string, unknow
   const target = position.value;
   if (!target) return refuse('position is required: { relativeTo: <panel id>, placement: left|right|above|below|tab } or { placement: "end" }.');
   return editLayout(panelId, () => MovePanel(layout, panelId, target));
+}
+
+function checkSwapPanels(host: DashboardStudioHost, params: Record<string, unknown>): Check<SwapLayoutChange> {
+  const layout = host.GetConfig()?.layout ?? null;
+  const panels = ExtractPanelsFromLayout(layout);
+  const first = readPanel(params['panelIdA'], panels, 'panelIdA');
+  if (!first.ok) return first;
+  const second = readPanel(params['panelIdB'], panels, 'panelIdB');
+  if (!second.ok) return second;
+  const panelIdA = first.value.id;
+  const panelIdB = second.value.id;
+  if (panelIdA === panelIdB) return refuse('Choose two different panels to swap.');
+  try {
+    return { ok: true, value: { panelIdA, panelIdB, layout: SwapPanels(layout, panelIdA, panelIdB) } };
+  } catch (error) {
+    return refuse(error instanceof LayoutEditError ? error.message : errorText(error));
+  }
 }
 
 function checkResizePanel(host: DashboardStudioHost, params: Record<string, unknown>): Check<LayoutChange> {

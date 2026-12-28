@@ -1,4 +1,5 @@
 import { BaseEntity, TransactionGroupBase } from "@memberjunction/core";
+import { StampClassName } from "@memberjunction/global";
 import { BaseRecordComponent } from "./base-record-component";
 
 // This is a base class for form sections, it is used to have a clear hiearchy for all sections to subclass
@@ -50,3 +51,7 @@ export class BaseFormSectionComponent extends BaseRecordComponent {
         // Nothing to do for a section with no state of its own.
     }
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormSectionComponent, 'BaseFormSectionComponent');

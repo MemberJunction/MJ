@@ -63,6 +63,8 @@ import { LoadPartInterface } from '../models/dashboard-part-interfaces';
                 [QueryId]="queryId"
                 [ViewTypeID]="ViewTypeID"
                 [AutoRun]="true"
+                [ShowHeader]="ShowHeader"
+                [ShowExecutionMetadata]="ShowExecutionMetadata"
                 [ShowToolbar]="showToolbar"
                 [PersistState]="true"
                 [PersistParameters]="true"
@@ -175,6 +177,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
     public set queryId(value: string | null) {
       this.QueryId = value;
     }
+    public ShowHeader = false;
+    public ShowExecutionMetadata = false;
     public ShowToolbar = true;
 
     /** @deprecated Use {@link ShowToolbar}. */
@@ -268,6 +272,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
                 return;
             }
             this.HasQuery = true;
+            this.ShowHeader = (config?.['showHeader'] as boolean) ?? false;
+            this.ShowExecutionMetadata = (config?.['showExecutionMetadata'] as boolean) ?? false;
             this.ShowToolbar = (config?.['showParameterControls'] as boolean) !== false;
 
             // Set auto-refresh if configured

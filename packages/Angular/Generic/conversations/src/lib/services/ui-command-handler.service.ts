@@ -31,7 +31,8 @@ export interface ActionableCommandRequest {
   DraftCopiedToClipboard?: boolean;
   /**
    * Optional explicit claim flag set synchronously by a host subscriber on `ActionableCommandRequested`
-   * when handling an unregistered `invoke:handler` command. Passive subscribers (e.g. listeners that
+   * when it handles an unregistered `invoke:handler` command, or opens a Dashboard for `open:resource`, so
+   * that no other subscriber opens it again. Passive subscribers (e.g. listeners that
    * only handle `open:resource` or `compose:email`) leave this unset so unregistered `invoke:handler`
    * commands return a clear failure instead of silently resetting to idle.
    */

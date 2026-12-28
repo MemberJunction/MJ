@@ -15,6 +15,9 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
  * their names from the same source. The field is a real `<input>`, so
  * {@link MJNamedControlBase.InputId} IS a valid `<label for>` target.
  *
+ * Escape with the calendar open closes the calendar and goes no further, so a dialog or popover
+ * around the field stays open. With the calendar closed, Escape goes on to the host as usual.
+ *
  * @example
  * ```html
  * <mj-datepicker AriaLabel="Due date" [(ngModel)]="dueDate" [Min]="minDate" />
@@ -48,15 +51,23 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
       <span class="mj-datepicker-sr-only" aria-hidden="true" [attr.id]="SecondaryWordId('calendar-word')">Calendar for</span>
       <button type="button" class="mj-datepicker-toggle" tabindex="-1" [disabled]="IsDisabled"
         (click)="Toggle()"
+        (keydown)="OnToggleKeyDown($event)"
         [attr.aria-labelledby]="ToggleLabelledBy || null"
         [attr.aria-label]="ToggleLabelledBy ? null : ToggleLabel">
         <i class="fa-solid fa-calendar"></i>
       </button>
     </div>
+    <!--
+      The overlay's own Escape close is off: it cancels the key but lets it go on to the page.
+      OnOverlayKeyDown closes the calendar on Escape instead and stops the key there.
+    -->
     <ng-template cdkConnectedOverlay [cdkConnectedOverlayOrigin]="overlayOrigin"
       [cdkConnectedOverlayOpen]="IsOpen" [cdkConnectedOverlayPositions]="Positions"
-      [cdkConnectedOverlayHasBackdrop]="true" cdkConnectedOverlayBackdropClass="mj-dropdown-backdrop"
-      (backdropClick)="Close()" (detach)="Close()">
+      [cdkConnectedOverlayHasBackdrop]="true"
+      [cdkConnectedOverlayDisableClose]="true"
+      cdkConnectedOverlayBackdropClass="mj-dropdown-backdrop"
+      (backdropClick)="Close()" (detach)="Close()"
+      (overlayKeydown)="OnOverlayKeyDown($event)">
       <div class="mj-calendar" role="grid"
         [attr.aria-labelledby]="CalendarLabelledBy || null"
         [attr.aria-label]="CalendarLabelledBy ? null : CalendarLabel"
@@ -221,14 +232,42 @@ export class MJDatepickerComponent extends MJNamedControlBase implements Control
   }
   OnBlur(): void { this.onTouched(); }
   OnKeyDown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') this.Close();
+    if (event.key === 'Escape') {
+      if (this.IsOpen) this.closeCalendarOnEscape(event);
+    }
     else if (event.key === 'Enter' && !this.IsOpen) this.Open();
     else if (event.key === 'Tab') this.returnTabToField();
   }
 
-  /** Tab in the calendar closes it and returns to the field. The key is not cancelled, so the browser moves on from that field. */
+  /** Escape on the calendar toggle button closes only the open calendar and returns focus to the input. */
+  OnToggleKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.IsOpen) this.closeCalendarOnEscape(event);
+  }
+
+  /** Escape or Tab in the calendar closes it and returns focus to the field. Tab is not cancelled so the browser moves on. */
   OnCalendarKeyDown(event: KeyboardEvent): void {
-    if (event.key === 'Tab') this.returnTabToField();
+    if (event.key === 'Escape' && this.IsOpen) this.closeCalendarOnEscape(event);
+    else if (event.key === 'Tab') this.returnTabToField();
+  }
+
+  /**
+   * Keys the open calendar's overlay receives on the page body when focus left the input and
+   * calendar grid. Escape closes only the calendar and stops there.
+   */
+  OnOverlayKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.IsOpen) this.closeCalendarOnEscape(event);
+  }
+
+  /**
+   * Escape with the calendar open closes the calendar and nothing else (#5415). The key is
+   * cancelled and stopped here so a surrounding dialog or popover stays open, and focus returns
+   * to the date input.
+   */
+  private closeCalendarOnEscape(event: KeyboardEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.Close();
+    this.dateInputEl?.nativeElement.focus();
   }
 
   private returnTabToField(): void {
