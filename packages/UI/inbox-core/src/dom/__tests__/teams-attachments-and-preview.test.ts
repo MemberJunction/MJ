@@ -459,12 +459,14 @@ describe('Security & edge-case regressions (ReDoS, URL encoding, Unicode, hosted
     const brAttack = `<attachment id="x"></attachment>hi${'<br>\r\n'.repeat(500)}x`;
     const hostedImgAttack = `<img src="https://graph.microsoft.com/v1.0/chats/${'/messages/a/hostedContents/a'.repeat(1500)}">`;
     const unclosedAttAttack = `${'<attachment id="1">'.repeat(3000)}tail`;
+    const repeatedOpenPAttack = `<attachment id="x"></attachment>${'<p\t'.repeat(3000)}ok`;
 
     const t0 = performance.now();
     const out1 = StripTeamsAttachmentPlaceholders(nbspAttack);
     const out2 = StripTeamsAttachmentPlaceholders(brAttack);
     const out3 = StripTeamsHostedContentImages(hostedImgAttack);
     const out4 = StripTeamsAttachmentPlaceholders(unclosedAttAttack);
+    const out5 = StripTeamsAttachmentPlaceholders(repeatedOpenPAttack);
     const elapsedMs = performance.now() - t0;
 
     expect(out1).toBe(`<p>${'\u00a0'.repeat(500)}x</p>`);
@@ -472,7 +474,17 @@ describe('Security & edge-case regressions (ReDoS, URL encoding, Unicode, hosted
     expect(out2.endsWith('x')).toBe(true);
     expect(out3).toBe(hostedImgAttack);
     expect(out4).toBe('tail');
+    expect(out5.endsWith('ok')).toBe(true);
     expect(elapsedMs).toBeLessThan(200);
+
+    // Fixed-point sanitizer strips nested script tags and closing tags with trailing whitespace
+    expect(SanitizeInboxChannelHtml('<scr<script></script >ipt>alert(1)</script >hello')).toBe('hello');
+    expect(SanitizeEmailHtml('<scr<script></script >ipt>alert(1)</script ><p>safe</p>')).toBe('<p>safe</p>');
+    // Dot-anchored OneDrive/SharePoint host detection never matches spoofed prefixes
+    expect(InferAttachmentSourceLabel('https://icf-my.sharepoint.com/personal/a/doc.pdf')).toBe('OneDrive');
+    expect(InferAttachmentSourceLabel('https://evil-my.sharepoint.com.attacker.test/doc.pdf')).toBe(
+      'evil-my.sharepoint.com.attacker.test',
+    );
   });
 
   it('H1: ValidateSafeHttpsUrl encodes SharePoint spaces and apostrophes while rejecting unsafe schemes and hostnames', () => {

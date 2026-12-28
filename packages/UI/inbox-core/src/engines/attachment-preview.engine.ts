@@ -212,16 +212,24 @@ export function InferAttachmentSourceLabel(externalUrl?: string | null): string 
     const parsed = new URL(safeUrl);
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
+    const isSharePointSubdomain = host.endsWith('.sharepoint.com');
+    const sharePointTenantLabel = isSharePointSubdomain
+      ? host.slice(0, -'.sharepoint.com'.length)
+      : '';
+    const isOneDriveSharePointHost =
+      isSharePointSubdomain &&
+      !sharePointTenantLabel.includes('.') &&
+      sharePointTenantLabel.endsWith('-my');
     if (
-      host.endsWith('-my.sharepoint.com') ||
+      isOneDriveSharePointHost ||
       host === 'onedrive.live.com' ||
       host.endsWith('.onedrive.live.com') ||
       host === '1drv.ms' ||
-      (host.endsWith('.sharepoint.com') && path.startsWith('/personal/'))
+      (isSharePointSubdomain && path.startsWith('/personal/'))
     ) {
       return 'OneDrive';
     }
-    if (host === 'sharepoint.com' || host.endsWith('.sharepoint.com')) {
+    if (host === 'sharepoint.com' || isSharePointSubdomain) {
       return 'SharePoint';
     }
     if (host === 'teams.microsoft.com' || host.endsWith('.teams.microsoft.com')) {

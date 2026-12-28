@@ -5,7 +5,11 @@
  */
 
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
-import { StripTeamsAttachmentPlaceholders, StripTeamsHostedContentImages } from '../engines/message-format.engine.js';
+import {
+  StripHtmlBlockElement,
+  StripTeamsAttachmentPlaceholders,
+  StripTeamsHostedContentImages,
+} from '../engines/message-format.engine.js';
 import type {
   InboxAccountModel,
   InboxChannelTypeModel,
@@ -234,23 +238,49 @@ export function FormatAttachmentSize(sizeBytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+const EMAIL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
+  'script',
+  'noscript',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'base',
+];
+
 /**
  * Belt-and-suspenders HTML sanitizer applied before loading email HTML into a strict
  * sandboxed iframe. Strips scripts, active embeds, inline event handlers, and `javascript:` URLs,
  * and enforces `target="_blank" rel="noopener noreferrer"` on anchor tags.
  */
 export function SanitizeEmailHtml(rawHtml: string): string {
-  let cleaned = StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml))
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
-    .replace(/<\s*(?:iframe|object|embed|applet|form|base)\b[^>]*>[\s\S]*?<\/\s*(?:iframe|object|embed|applet|form|base)\s*>/gi, '')
-    .replace(/<\s*(?:iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
-    .replace(/<\s*meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi, '$1=$2#$2');
+  let cleaned = StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml));
+  let prev: string;
+  do {
+    prev = cleaned;
+    let blockPrev: string;
+    do {
+      blockPrev = cleaned;
+      for (const tag of EMAIL_DISALLOWED_BLOCK_TAGS) {
+        cleaned = StripHtmlBlockElement(cleaned, tag);
+      }
+    } while (cleaned !== blockPrev);
+    cleaned = cleaned
+      .replace(/<\/?\s*(?:script|iframe|object|embed|applet|base)\b[^<>]*\/?>/gi, '')
+      .replace(/<\s*meta\b[^<>]*>/gi, (tag) =>
+        /\bhttp-equiv\s*=\s*["']?refresh["']?/i.test(tag) ? '' : tag,
+      )
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  } while (cleaned !== prev);
+
+  cleaned = cleaned.replace(
+    /\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi,
+    '$1=$2#$2',
+  );
 
   // Ensure every anchor opens safely in a new tab with noopener noreferrer.
-  cleaned = cleaned.replace(/<a\b([^>]*)>/gi, (_match, attrs: string) => {
+  cleaned = cleaned.replace(/<a\b([^<>]*)>/gi, (_match, attrs: string) => {
     const withoutTargetRel = attrs
       .replace(/\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/\s+rel\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');

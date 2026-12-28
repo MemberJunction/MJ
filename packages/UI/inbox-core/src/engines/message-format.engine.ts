@@ -72,12 +72,80 @@ export function HasInboxRichFormattingOrLineBreaks(markdown: string): boolean {
 }
 
 const MAX_EMPTY_WRAPPER_COLLAPSE_PASSES = 3; // bounds nested <div><p><span></span></p></div> cleanup to O(n)
-const EMPTY_WRAPPER_TAG_RE = /<(div|p|span)(?:\s[^>]*)?>(?:&nbsp;|<br\s*\/?>|\s)*<\/\1>/gi;
+const EMPTY_WRAPPER_TAG_RE = /<(div|p|span)(?:\s[^<>]*)?>(?:&nbsp;|<br\s*\/?>|\s)*<\/\1>/gi;
 const SINGLE_BR_TAG_RE = /^<br\s*\/?>$/i;
-const TEAMS_HOSTED_IMG_TAG_RE =
-  /<img\b[^>]*\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')[^>]*\/?>/gi;
-const SAFE_INLINE_IMG_TAG_RE =
-  /<img\b[^>]*\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
+const SINGLE_IMG_TAG_RE = /<img\b[^<>]*>/gi;
+const TEAMS_HOSTED_IMG_SRC_RE =
+  /\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')/i;
+const SAFE_INLINE_IMG_SRC_RE =
+  /\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
+
+const BLOCK_ELEMENT_REGEXES: Readonly<Record<string, { Open: RegExp; Close: RegExp }>> = {
+  script: { Open: /<\s*script(?=[\s/>])/gi, Close: /<\/\s*script[^<>]*>/gi },
+  noscript: { Open: /<\s*noscript(?=[\s/>])/gi, Close: /<\/\s*noscript[^<>]*>/gi },
+  iframe: { Open: /<\s*iframe(?=[\s/>])/gi, Close: /<\/\s*iframe[^<>]*>/gi },
+  object: { Open: /<\s*object(?=[\s/>])/gi, Close: /<\/\s*object[^<>]*>/gi },
+  embed: { Open: /<\s*embed(?=[\s/>])/gi, Close: /<\/\s*embed[^<>]*>/gi },
+  applet: { Open: /<\s*applet(?=[\s/>])/gi, Close: /<\/\s*applet[^<>]*>/gi },
+  form: { Open: /<\s*form(?=[\s/>])/gi, Close: /<\/\s*form[^<>]*>/gi },
+  base: { Open: /<\s*base(?=[\s/>])/gi, Close: /<\/\s*base[^<>]*>/gi },
+  style: { Open: /<\s*style(?=[\s/>])/gi, Close: /<\/\s*style[^<>]*>/gi },
+};
+
+/**
+ * Remove all occurrences of an HTML block element (`<tag ...>...</tag ...>`) in strictly linear
+ * time without regex backtracking, handling arbitrary whitespace/attributes inside closing tags
+ * (e.g. `</script >`).
+ */
+export function StripHtmlBlockElement(
+  html: string,
+  tagName: keyof typeof BLOCK_ELEMENT_REGEXES,
+  replacement = '',
+): string {
+  if (!html) return '';
+  const pair = BLOCK_ELEMENT_REGEXES[tagName];
+  if (!pair) return html;
+  const openRe = new RegExp(pair.Open.source, 'gi');
+  const closeRe = new RegExp(pair.Close.source, 'gi');
+  let out = '';
+  let cursor = 0;
+  let removed = false;
+  let cachedClose: { Index: number; End: number } | null | undefined = undefined;
+
+  for (;;) {
+    openRe.lastIndex = cursor;
+    const openMatch = openRe.exec(html);
+    if (!openMatch) {
+      out += html.slice(cursor);
+      break;
+    }
+    const openEnd = html.indexOf('>', openMatch.index);
+    if (openEnd === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    out += html.slice(cursor, openMatch.index);
+    if (replacement) out += replacement;
+    removed = true;
+
+    if (html[openEnd - 1] === '/') {
+      cursor = openEnd + 1;
+      continue;
+    }
+    if (cachedClose !== null && (cachedClose === undefined || cachedClose.Index < openEnd + 1)) {
+      closeRe.lastIndex = openEnd + 1;
+      const closeMatch = closeRe.exec(html);
+      cachedClose = closeMatch ? { Index: closeMatch.index, End: closeMatch.index + closeMatch[0].length } : null;
+    }
+    if (!cachedClose) {
+      // Unclosed dangerous block (e.g. unclosed <script>): strip through end of input.
+      cursor = html.length;
+      break;
+    }
+    cursor = cachedClose.End;
+  }
+  return removed ? out : html;
+}
 
 function trimLeadingBreaks(input: string): string {
   let current = input;
@@ -204,16 +272,18 @@ export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
  * the strict `img-src data: blob:` sandboxed reader iframe.
  */
 export function StripTeamsHostedContentImages(rawHtml: string): string {
-  if (!rawHtml) {
-    return '';
+  if (!rawHtml || !rawHtml.toLowerCase().includes('/hostedcontents/')) {
+    return rawHtml || '';
   }
-  TEAMS_HOSTED_IMG_TAG_RE.lastIndex = 0;
-  if (!TEAMS_HOSTED_IMG_TAG_RE.test(rawHtml)) {
-    return rawHtml;
-  }
-  TEAMS_HOSTED_IMG_TAG_RE.lastIndex = 0;
-  const stripped = rawHtml.replace(TEAMS_HOSTED_IMG_TAG_RE, '');
-  return collapseEmptyWrappersAndBreaks(stripped);
+  let removed = false;
+  const stripped = rawHtml.replace(SINGLE_IMG_TAG_RE, (tag) => {
+    if (TEAMS_HOSTED_IMG_SRC_RE.test(tag)) {
+      removed = true;
+      return '';
+    }
+    return tag;
+  });
+  return removed ? collapseEmptyWrappersAndBreaks(stripped) : rawHtml;
 }
 
 /**
@@ -233,18 +303,33 @@ export function HasVisibleHtmlContent(rawHtml: string | null | undefined): boole
     return true;
   }
   // Sandboxed reader iframes enforce `img-src data: blob:`, so only inline data:/blob: images render visually.
-  if (SAFE_INLINE_IMG_TAG_RE.test(withoutPlaceholders)) {
+  const imgTags = withoutPlaceholders.match(SINGLE_IMG_TAG_RE);
+  if (imgTags && imgTags.some((tag) => SAFE_INLINE_IMG_SRC_RE.test(tag))) {
     return true;
   }
-  const textOnly = withoutPlaceholders
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/\u00a0/g, ' ')
-    .trim();
-  return textOnly.length > 0;
+  let textOnly = withoutPlaceholders;
+  let prevText: string;
+  do {
+    prevText = textOnly;
+    textOnly = StripHtmlBlockElement(StripHtmlBlockElement(textOnly, 'style'), 'script').replace(
+      /<[^<>]+>/g,
+      '',
+    );
+  } while (textOnly !== prevText);
+  return textOnly.replace(/&nbsp;/gi, ' ').replace(/\u00a0/g, ' ').trim().length > 0;
 }
+
+const CHANNEL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
+  'script',
+  'noscript',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'base',
+  'style',
+];
 
 /**
  * Sanitize caller-supplied HTML before dispatching to channel APIs such as Microsoft Teams.
@@ -256,14 +341,21 @@ export function SanitizeInboxChannelHtml(rawHtml: string): string {
   if (!rawHtml || !rawHtml.trim()) {
     return '';
   }
-  let cleaned = StripTeamsAttachmentPlaceholders(rawHtml)
-    .replace(/\u0000/g, '')
-    .replace(
-      /<\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\b[^>]*>[\s\S]*?<\/\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\s*>/gi,
-      '',
-    )
-    .replace(/<\s*(?:script|iframe|object|embed|applet|base|meta|link)\b[^>]*\/?>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  let cleaned = StripTeamsAttachmentPlaceholders(rawHtml).replace(/\u0000/g, '');
+  let prev: string;
+  do {
+    prev = cleaned;
+    let blockPrev: string;
+    do {
+      blockPrev = cleaned;
+      for (const tag of CHANNEL_DISALLOWED_BLOCK_TAGS) {
+        cleaned = StripHtmlBlockElement(cleaned, tag);
+      }
+    } while (cleaned !== blockPrev);
+    cleaned = cleaned
+      .replace(/<\/?\s*(?:script|iframe|object|embed|applet|base|meta|link)\b[^<>]*\/?>/gi, '')
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  } while (cleaned !== prev);
 
   cleaned = cleaned.replace(
     /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,

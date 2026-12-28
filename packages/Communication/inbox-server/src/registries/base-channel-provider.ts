@@ -35,6 +35,7 @@ import {
   RenderInboxMarkdownToSafeHtml,
   RenderInboxMarkdownToSlackMrkdwn,
   SanitizeInboxChannelHtml,
+  StripHtmlBlockElement,
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
   ValidateSafeHttpsUrl,
@@ -2175,6 +2176,15 @@ function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArra
   return ClassifyRecipientsServerSide(out, internalDomains);
 }
 
+const HTML_ENTITY_DECODE_MAP: Readonly<Record<string, string>> = {
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
 /**
  * Convert HTML explicitly declared as `contentType: 'html'` into plain text.
  * Callers MUST only invoke this when the provider explicitly declared HTML AND has not
@@ -2182,18 +2192,17 @@ function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArra
  */
 export function StripHtmlToPlainText(html: string): string {
   if (!html) return '';
-  return StripTeamsAttachmentPlaceholders(html)
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+  let stripped = StripTeamsAttachmentPlaceholders(html);
+  let prev: string;
+  do {
+    prev = stripped;
+    stripped = StripHtmlBlockElement(StripHtmlBlockElement(stripped, 'style', ' '), 'script', ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
+      .replace(/<[^<>]+>/g, '');
+  } while (stripped !== prev);
+  return stripped
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, (ent) => HTML_ENTITY_DECODE_MAP[ent.toLowerCase()] ?? ent)
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
