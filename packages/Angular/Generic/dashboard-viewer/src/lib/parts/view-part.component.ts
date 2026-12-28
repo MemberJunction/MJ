@@ -171,7 +171,7 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
     public ViewPropertyValues: Record<string, PropertyValue> | null = null;
 
     /** Default embedded chrome so dashboard cards maximize visualization space without redundant search/GUID-chip bars. */
-    private static readonly DefaultEmbeddedViewerConfig: EntityViewerConfig = {
+    private static readonly defaultEmbeddedViewerConfig: EntityViewerConfig = {
         chrome: 'embedded',
         showFilter: false,
         showViewModeToggle: false,
@@ -185,7 +185,7 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
     };
 
     /** Viewer chrome configuration passed to `<mj-entity-viewer>`. Uses compact chrome without grid toolbar when `config.compact === true`. */
-    public ViewerConfig: EntityViewerConfig = { ...ViewPartComponent.DefaultEmbeddedViewerConfig };
+    public ViewerConfig: EntityViewerConfig = { ...ViewPartComponent.defaultEmbeddedViewerConfig };
 
     /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
     public ViewTypeID: string | null = null;
@@ -266,10 +266,10 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
             if (!this.applyViewInputs()) return;
             this.ViewerConfig = config?.['compact'] === true
                 ? {
-                    ...ViewPartComponent.DefaultEmbeddedViewerConfig,
+                    ...ViewPartComponent.defaultEmbeddedViewerConfig,
                     gridShowToolbar: false,
                 }
-                : { ...ViewPartComponent.DefaultEmbeddedViewerConfig };
+                : { ...ViewPartComponent.defaultEmbeddedViewerConfig };
             this.HasView = true;
             this.setLoading(false);
         } catch (error) {
