@@ -21,8 +21,58 @@ const SVG_LABEL_KEYS: ReadonlySet<string> = new Set([
     'title', 'name', 'subtitle', 'description', 'metadata', 'width', 'height', 'timestamp', 'panelCount', 'totalWidth', 'totalHeight', 'alt', 'caption',
 ]);
 
-/** Matches optional leading XML prolog / comments, a root `<svg ...>` element, and closing `</svg>` with optional trailing comments. */
-const STANDALONE_SVG_REGEX = /^(?:<\?xml[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*)*<svg(?=[\s>/])[\s\S]*<\/svg>(?:\s*<!--[\s\S]*?-->)*$/i;
+/** True when the whole string is one SVG document, allowing an XML prolog, a DOCTYPE, and comments around it. */
+function isStandaloneSvg(text: string): boolean {
+    let start = 0;
+    let end = text.length;
+    const isSpace = (code: number): boolean => code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+
+    const skipStartSpace = () => {
+        while (start < end && isSpace(text.charCodeAt(start))) start++;
+    };
+    const skipEndSpace = () => {
+        while (end > start && isSpace(text.charCodeAt(end - 1))) end--;
+    };
+
+    skipStartSpace();
+    skipEndSpace();
+
+    for (;;) {
+        if (start >= end) return false;
+        const head = text.slice(start, Math.min(end, start + 9)).toLowerCase();
+        let closeToken: string | null = null;
+        let openLen = 0;
+        if (head.startsWith('<?xml')) {
+            closeToken = '?>';
+            openLen = 5;
+        } else if (head.startsWith('<!--')) {
+            closeToken = '-->';
+            openLen = 4;
+        } else if (head.startsWith('<!doctype')) {
+            closeToken = '>';
+            openLen = 9;
+        }
+        if (closeToken === null) break;
+        const closeAt = text.indexOf(closeToken, start + openLen);
+        if (closeAt < 0 || closeAt + closeToken.length > end) return false;
+        start = closeAt + closeToken.length;
+        skipStartSpace();
+    }
+
+    while (end - start >= 7 && text.slice(end - 3, end) === '-->') {
+        const openAt = text.lastIndexOf('<!--', end - 4);
+        if (openAt < start || openAt + 4 > end - 3) return false;
+        end = openAt;
+        skipEndSpace();
+    }
+
+    if (end - start < 11) return false;
+    const openPrefix = text.slice(start, start + 5).toLowerCase();
+    const afterSvg = openPrefix.charCodeAt(4);
+    const validOpen = openPrefix.startsWith('<svg') && (isSpace(afterSvg) || afterSvg === 62 || afterSvg === 47);
+    const validClose = text.slice(end - 6, end).toLowerCase() === '</svg>';
+    return validOpen && validClose;
+}
 
 /** Max recursion depth when locating an ECharts spec inside a nested agent payload object. */
 const MAX_CHART_WALK_DEPTH = 3;
@@ -147,7 +197,7 @@ export function ExtractPayloadSvg(payload: unknown): string | null {
             return null;
         }
         const trimmed = value.trim();
-        return STANDALONE_SVG_REGEX.test(trimmed) ? trimmed : null;
+        return isStandaloneSvg(trimmed) ? trimmed : null;
     };
 
     const directString = isSvgString(payload);

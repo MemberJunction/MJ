@@ -89,4 +89,32 @@ describe('payload SVG detection', () => {
         expect(resolve(payload)).toBe(SVG_IMAGE_ARTIFACT_TYPE_ID);
         expect(SerializePayloadForArtifactType(payload, SVG_IMAGE_ARTIFACT_TYPE_ID).SerializedContent).toBe(svgDoc);
     });
+
+    it('accepts standalone SVG documents with a DOCTYPE declaration and trailing comments', () => {
+        const svgDoc =
+            '<?xml version="1.0" encoding="UTF-8"?>\n' +
+            '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n' +
+            '<!-- generated --><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg><!-- end -->';
+
+        expect(ExtractPayloadSvg({ svg: svgDoc })).toBe(svgDoc);
+        expect(resolve({ svg: svgDoc })).toBe(SVG_IMAGE_ARTIFACT_TYPE_ID);
+    });
+
+    it('finishes in linear time on strings with 20,000 repeated leading/trailing comments or XML prologs', () => {
+        const manyLeadingComments = '<!--a-->'.repeat(20_000) + 'not-an-svg';
+        const manyTrailingComments = '<svg></svg>' + '<!--a-->'.repeat(20_000) + '!';
+        const manyXmlPrologs = '<?xml?>'.repeat(20_000) + 'not-an-svg';
+        const validWithManyComments = '<!--a-->'.repeat(20_000) + '<svg></svg>' + '<!--b-->'.repeat(20_000);
+
+        const start = performance.now();
+        expect(ExtractPayloadSvg({ text: manyLeadingComments })).toBeNull();
+        expect(ExtractPayloadSvg({ text: manyTrailingComments })).toBeNull();
+        expect(ExtractPayloadSvg({ text: manyXmlPrologs })).toBeNull();
+        expect(ExtractPayloadSvg({ svg: validWithManyComments })).toBe(validWithManyComments);
+        expect(ExtractPayloadSvg({ svg: '<!--><svg></svg>' })).toBeNull();
+        expect(ExtractPayloadSvg({ svg: '<svg></svg><!-->' })).toBeNull();
+        const elapsedMs = performance.now() - start;
+
+        expect(elapsedMs).toBeLessThan(500);
+    });
 });
