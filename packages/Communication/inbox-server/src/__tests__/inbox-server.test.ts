@@ -4591,6 +4591,16 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
     expect(internGetJson).not.toContain(SECRET_SNIPPET);
     expect(internGetJson).not.toContain(SECRET_SENDER);
 
+    // 3b. R5-H4: Shared-mailbox PreviewAudience MUST enforce the exact same FLS gate and
+    // NEVER disclose denied SenderAddress or RecipientsJSON to a restricted caller!
+    const internPreview = await svc.PreviewAudience(provider, internUser, {
+      ThreadID: sharedThreadId,
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(internPreview.Success).toBe(false);
+    expect(JSON.stringify(internPreview)).not.toContain(SECRET_SENDER);
+
     // 4. Remote Operations and both Actions also withhold denied fields!
     const listOp = new InboxListThreadsServerOperation();
     const listOpOut = (await listOp.ExecuteServer({}, { provider, user: internUser })).Output!;
