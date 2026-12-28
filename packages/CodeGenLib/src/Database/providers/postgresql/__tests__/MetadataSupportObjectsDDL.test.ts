@@ -107,6 +107,16 @@ describe('spDeleteUnneededEntityFields — the base-view exclusion interlock', (
         expect(deletedBuild).toMatch(/ef\.is_virtual\s*=\s*FALSE/i);
         expect(deletedBuild).toMatch(/ef\.is_computed\s*=\s*TRUE/i);
     });
+
+    it('High #3: limits catalog-backed base-table column protection to CodeGen-generated views (BaseViewGenerated = TRUE) so app-owned custom views prune omitted columns', () => {
+        const actualBuild = body.slice(body.indexOf('INSERT INTO _del_actual ('), body.indexOf('ANALYZE _del_actual;'));
+        const unionIdx = actualBuild.indexOf('UNION ALL');
+        expect(unionIdx).toBeGreaterThan(-1);
+        const baseTableBranch = actualBuild.slice(unionIdx);
+        // Strip SQL line comments so prose cannot satisfy the DDL pin.
+        const baseTableCodeOnly = baseTableBranch.replace(/--[^\n]*/g, '');
+        expect(baseTableCodeOnly).toMatch(/COALESCE\s*\(\s*e\."BaseViewGenerated"\s*,\s*FALSE\s*\)\s*=\s*TRUE/i);
+    });
 });
 
 describe('M10/M9 — PG support routines parse JSON/CSV schema lists losslessly and match wildcards everywhere', () => {

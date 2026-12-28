@@ -1840,16 +1840,17 @@ export class TaskGraphDispatcher implements IShutdownable {
                     return;
                 }
                 const hbProvider = provider;
-                const hbPromise = this.claims.Heartbeat(hbProvider, taskID, this.contextUser)
-                    .then((ok) => {
+                const hbPromise = this.claims.HeartbeatWithOutcome(hbProvider, taskID, this.contextUser)
+                    .then((outcome) => {
                         if (
                             heartbeatStopped ||
                             this.isGenerationRetired(taskGeneration)
                         ) {
                             return;
                         }
-                        if (!ok) {
+                        if (outcome === 'lost') {
                             claimLost = true;
+                            stopHeartbeatTimer();
                             // Lost ownership — reconciliation reclaimed it, or a human intervened.
                             LogError(`[TaskGraphDispatcher] Lost claim on task ${taskID} while executing; another instance may take it over.`);
                             // Announced so a viewer sees "this step's worker lost its lease" the moment
@@ -1860,9 +1861,27 @@ export class TaskGraphDispatcher implements IShutdownable {
                                 TaskID: taskID, TaskName: task.Name,
                                 ClaimEvent: 'heartbeat-lost', ClaimedBy: this.config.InstanceID,
                             });
+                        } else if (outcome === 'error') {
+                            // Transient SQL failure (deadlock, timeout, connection hiccup) — do NOT
+                            // latch claimLost or stop renewing; keep the timer alive for the next tick.
+                            LogWarning(
+                                `[TaskGraphDispatcher] Transient heartbeat error on task ${taskID}; ` +
+                                `keeping lease renewal active for next tick (${this.claims.LastWriteError ?? 'SQL error'}).`,
+                            );
                         }
                     })
-                    .catch(() => undefined)
+                    .catch((err) => {
+                        if (
+                            heartbeatStopped ||
+                            this.isGenerationRetired(taskGeneration)
+                        ) {
+                            return;
+                        }
+                        LogWarning(
+                            `[TaskGraphDispatcher] Heartbeat renewal threw on task ${taskID}; ` +
+                            `keeping lease renewal active for next tick: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    })
                     .finally(() => {
                         if (inFlightHeartbeat === hbPromise) {
                             inFlightHeartbeat = null;
@@ -5876,6 +5895,35 @@ export class TaskGraphDispatcher implements IShutdownable {
     }
 
     /**
+     * Atomically verifies and row-locks claim ownership inside a SQL-capable transition via
+     * `spTaskGraphHeartbeat`.
+     *
+     * Distinguishes a genuine loss of ownership (`false`, 0 rows affected) from a transient
+     * SQL/connection error (throws so any enclosing transaction rolls back cleanly rather than
+     * committing an aborted PostgreSQL transaction or misclassifying the error as claim loss).
+     */
+    private async verifyClaimOwnershipInTx(
+        provider: IMetadataProvider,
+        taskID: string,
+        transitionLabel: string,
+    ): Promise<boolean> {
+        if (!isSqlExecutableProvider(provider)) {
+            return true;
+        }
+        const outcome = await this.claims.HeartbeatWithOutcome(provider, taskID, this.contextUser);
+        if (outcome === 'extended') {
+            return true;
+        }
+        if (outcome === 'lost') {
+            return false;
+        }
+        const detail = this.claims.LastWriteError ?? 'spTaskGraphHeartbeat failed';
+        throw new Error(
+            `[TaskGraphDispatcher] Transient SQL error verifying claim ownership during ${transitionLabel} for task ${taskID}: ${detail}`,
+        );
+    }
+
+    /**
      * Persists updated `Configuration.runtime` onto the claimed task while this instance still holds
      * `Status = 'In Progress'` and `ClaimedBy = InstanceID`. Returns `false` only if ownership was lost
      * or saving the claimed row failed.
@@ -5886,11 +5934,11 @@ export class TaskGraphDispatcher implements IShutdownable {
         updatedConfig: string | undefined,
         claimGuard?: ClaimTransitionGuard,
     ): Promise<boolean> {
-        if (updatedConfig === undefined) {
-            return true;
-        }
         if (claimGuard && !claimGuard.IsStillAuthorized()) {
             return false;
+        }
+        if (updatedConfig === undefined) {
+            return true;
         }
         if (typeof provider.GetEntityObject !== 'function') {
             task.Configuration = updatedConfig;
@@ -5900,11 +5948,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (claimGuard && !claimGuard.IsStillAuthorized()) {
                 return false;
             }
-            if (isSqlExecutableProvider(provider)) {
-                const stillOwned = await this.claims.Heartbeat(provider, task.ID, this.contextUser);
-                if (!stillOwned) {
-                    return false;
-                }
+            if (!(await this.verifyClaimOwnershipInTx(provider, task.ID, 'attempt runtime persistence'))) {
+                return false;
             }
             const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
             const loaded = await freshTask.Load(task.ID);
@@ -8098,14 +8143,12 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
 
         const commitPausedTransition = async (): Promise<void> => {
-            if (isSqlExecutableProvider(provider)) {
-                // Acquires a row-level lock on Task inside the transaction and atomically proves
-                // Status = 'In Progress' AND ClaimedBy = this.config.InstanceID before saving.
-                const stillOwned = await this.claims.Heartbeat(provider, taskID, this.contextUser);
-                if (!stillOwned) {
-                    LogError(`[TaskGraphDispatcher] Lost atomic claim guard while pausing loop task ${taskID}; skipping cursor persistence.`);
-                    return;
-                }
+            // Acquires a row-level lock on Task inside the transaction and atomically proves
+            // Status = 'In Progress' AND ClaimedBy = this.config.InstanceID before saving.
+            // Throws on transient SQL error so RunInEntityTransaction rolls back cleanly.
+            if (!(await this.verifyClaimOwnershipInTx(provider, taskID, 'paused loop transition'))) {
+                LogError(`[TaskGraphDispatcher] Lost atomic claim guard while pausing loop task ${taskID}; skipping cursor persistence.`);
+                return;
             }
             const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
             if (!(await freshTask.Load(taskID))) {

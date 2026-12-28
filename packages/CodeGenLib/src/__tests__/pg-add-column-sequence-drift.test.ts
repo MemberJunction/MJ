@@ -214,6 +214,96 @@ describe('PG-BUG-08: ALTER TABLE ADD COLUMN on table with virtual FK columns kee
 
     const ok = await util.RecompileAllBaseViews(failingPool, [], false);
     expect(ok).toBe(false);
+    expect(util.LastRecompileHadHardFailure).toBe(true);
+  });
+
+  it('Med #6: Pass 1 base-view regeneration failure stays non-fatal (LastRecompileHadHardFailure=false) on PG and SQL Server, while catalog probe errors remain hard failures', async () => {
+    const entity = new EntityInfo({
+      ID: 'e-soft-delete-transition',
+      Name: 'MJ Quant: SoftDeleteTransition',
+      SchemaName: 'mj_quant',
+      BaseTable: 'SoftDeleteTransition',
+      BaseTableCodeName: 'SoftDeleteTransition',
+      BaseView: 'vwSoftDeleteTransitions',
+      BaseViewGenerated: true,
+      VirtualEntity: false,
+      IncludeInAPI: true,
+      EntityFields: [
+        { ID: 'sd1', Name: 'ID', Sequence: 1, IsVirtual: false, IsPrimaryKey: true },
+        { ID: 'sd2', Name: 'HiddenCol', Sequence: 2, IsVirtual: false },
+      ],
+      EntityPermissions: [],
+    });
+    vi.spyOn(Metadata.prototype, 'Entities', 'get').mockReturnValue([entity]);
+
+    // 1. PostgreSQL Pass 1 view regeneration error (e.g. __mj_DeletedAt not added yet) must NOT set LastRecompileHadHardFailure
+    const pgProvider = new PostgreSQLCodeGenProvider();
+    pgProvider.regenerateBaseView = vi.fn(async () => {
+      throw new Error('column b.__mj_DeletedAt does not exist');
+    });
+    const pgUtil = new SQLUtilityBase();
+    pgUtil.DBProvider = pgProvider as CodeGenDatabaseProvider;
+    const pgPool = makeFakeConnection(
+      vi.fn(async (sql: string) => {
+        if (sql.includes('pg_attribute')) {
+          return {
+            recordset: [
+              { SchemaName: 'mj_quant', ViewName: 'vwSoftDeleteTransitions', EntityName: 'MJ Quant: SoftDeleteTransition', MissingColumn: 'NewCol' },
+            ],
+          };
+        }
+        return { recordset: [] };
+      }),
+    );
+    const pgOk = await pgUtil.RecompileAllBaseViews(pgPool, [], false);
+    expect(pgOk).toBe(false);
+    expect(pgUtil.LastRecompileHadHardFailure).toBe(false);
+    expect(SQLUtilityBase.RepairedBaseViewEntityNames.has('MJ Quant: SoftDeleteTransition')).toBe(false);
+
+    // 2. SQL Server Pass 1 view regeneration failure must NOT set LastRecompileHadHardFailure
+    const ssProvider = new SQLServerCodeGenProvider();
+    const ssUtil = new SQLUtilityBase();
+    ssUtil.DBProvider = ssProvider as CodeGenDatabaseProvider;
+    vi.spyOn(ssUtil, 'ExecuteSQLScript').mockResolvedValue(false);
+    const ssRegenFailPool = makeFakeConnection(
+      vi.fn(async (sql: string) => {
+        if (sql.includes('vwSoftDeleteTransitions')) {
+          throw new Error('Invalid column name __mj_DeletedAt');
+        }
+        return { recordset: [] };
+      }),
+      new SQLServerDialect(),
+    );
+    const ssRegenOk = await ssUtil.RecompileAllBaseViews(ssRegenFailPool, [], false);
+    expect(ssRegenOk).toBe(false);
+    expect(ssUtil.LastRecompileHadHardFailure).toBe(false);
+    expect(SQLUtilityBase.RepairedBaseViewEntityNames.has('MJ Quant: SoftDeleteTransition')).toBe(false);
+
+    // 3. SQL Server catalog drift probe failure MUST still set LastRecompileHadHardFailure=true
+    const origExclusions = configInfo.baseViewExcludedFields;
+    try {
+      SetBaseViewExclusionsPermitted(true);
+      configInfo.baseViewExcludedFields = ['MJ Quant: SoftDeleteTransition.HiddenCol'];
+      const ssProbeUtil = new SQLUtilityBase();
+      ssProbeUtil.DBProvider = new SQLServerCodeGenProvider() as CodeGenDatabaseProvider;
+      vi.spyOn(ssProbeUtil, 'ExecuteSQLScript').mockResolvedValue(true);
+      const ssProbeFailPool = makeFakeConnection(
+        vi.fn(async (sql: string) => {
+          if (sql.includes('sys.columns')) {
+            throw new Error('VIEW DEFINITION permission denied on sys.columns');
+          }
+          return { recordset: [] };
+        }),
+        new SQLServerDialect(),
+      );
+      const ssProbeOk = await ssProbeUtil.RecompileAllBaseViews(ssProbeFailPool, [], false);
+      expect(ssProbeOk).toBe(false);
+      expect(ssProbeUtil.LastRecompileHadHardFailure).toBe(true);
+    } finally {
+      ResetBaseViewExclusionsPermitted();
+      configInfo.baseViewExcludedFields = origExclusions;
+      SQLUtilityBase.RepairedBaseViewEntityNames.clear();
+    }
   });
 
   it('FindPass2DriftEntities filters VirtualEntity=false, supports case-insensitive wildcard excludeSchemas, and surfaces probeFailed (Astra M14/M15/L5)', async () => {
@@ -301,7 +391,8 @@ describe('PG-BUG-08: ALTER TABLE ADD COLUMN on table with virtual FK columns kee
     expect(capturedDriftSql).toContain('LEFT JOIN pg_catalog.pg_class vw');
     expect(capturedDriftSql).toContain('ORDER BY t."EntityName", a.attnum');
 
-    // M15: SQL Server regeneration returning false from ExecuteSQLScript fails loudly and never marks repaired
+    // M15 + Med #6: SQL Server regeneration returning false from ExecuteSQLScript returns false
+    // and never marks repaired, while keeping LastRecompileHadHardFailure=false so later phases can repair it
     const ssProvider = new SQLServerCodeGenProvider();
     const ssUtil = new SQLUtilityBase();
     ssUtil.DBProvider = ssProvider as CodeGenDatabaseProvider;
@@ -317,7 +408,7 @@ describe('PG-BUG-08: ALTER TABLE ADD COLUMN on table with virtual FK columns kee
     );
     const ssOk = await ssUtil.RecompileAllBaseViews(ssPool, [], false);
     expect(ssOk).toBe(false);
-    expect(ssUtil.LastRecompileHadHardFailure).toBe(true);
+    expect(ssUtil.LastRecompileHadHardFailure).toBe(false);
     expect(SQLUtilityBase.RepairedBaseViewEntityNames.has('MJ Quant: MissingView')).toBe(false);
   });
 

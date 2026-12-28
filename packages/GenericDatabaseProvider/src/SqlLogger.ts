@@ -510,6 +510,8 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
 
   /**
    * Format SQL using sql-formatter library with the session's active SQL dialect.
+   * On PostgreSQL, merges newline-continued string literals into single equivalent literals
+   * first so `sql-formatter` never strips required newlines into invalid `'a' 'b'` syntax.
    * Masks Flyway placeholders (e.g. `${flyway:defaultSchema}`) outside string literals
    * and comments so PostgreSQL unquoted placeholders like `${flyway:defaultSchema}."Entity"`
    * parse cleanly.
@@ -518,7 +520,8 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
     if (!sql) return sql;
 
     const isPostgres = this._dialect.PlatformKey === 'postgresql';
-    const { maskedSql, placeholders, maskPrefix } = this._maskFlywayPlaceholdersForFormatting(sql, isPostgres);
+    const normalizedSql = isPostgres ? this._mergePgContinuedStringLiterals(sql) : sql;
+    const { maskedSql, placeholders, maskPrefix } = this._maskFlywayPlaceholdersForFormatting(normalizedSql, isPostgres);
 
     try {
       let formatted = formatSql(maskedSql, {
@@ -598,6 +601,234 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
       });
     }
     return segments.map((s) => s.text).join('');
+  }
+
+  /**
+   * Merges PostgreSQL newline-continued string literal fragments (`'a'\n'b'`, `E'a'\n'b'`,
+   * `U&'a'\n'b' [UESCAPE 'c']`, `B'10'\n'01'`, `X'ab'\n'cd'`) into a single equivalent literal
+   * before calling `sql-formatter`, which otherwise collapses the required newline into a space.
+   */
+  private _mergePgContinuedStringLiterals(sql: string): string {
+    const segments = this._tokenizeSql(sql, true);
+    let changed = false;
+    for (const seg of segments) {
+      if (seg.kind !== 'string') continue;
+      const merged = this._mergeSinglePgContinuedString(seg.text);
+      if (merged !== seg.text) {
+        seg.text = merged;
+        changed = true;
+      }
+    }
+    return changed ? segments.map((s) => s.text).join('') : sql;
+  }
+
+  /** Merges one PostgreSQL string segment's newline-continued fragments, or returns it unchanged if single-fragment. */
+  private _mergeSinglePgContinuedString(literalText: string): string {
+    const parsed = this._parsePgStringPrefix(literalText);
+    if (!parsed) return literalText;
+
+    const isEscape = parsed.kind === 'escape';
+    const firstEnd = this._scanQuotedStringEnd(literalText, parsed.prefixLen, isEscape);
+    if (firstEnd <= parsed.prefixLen + 1 || literalText[firstEnd - 1] !== "'") return literalText;
+    if (this._findPgContinuationQuote(literalText, firstEnd) === -1) return literalText;
+
+    const collected = this._collectPgContinuedFragments(literalText, parsed.prefixLen, firstEnd, isEscape);
+    if (!collected) return literalText;
+
+    if (isEscape) {
+      this._padPgEscapeFragmentBoundaries(collected.fragments);
+    }
+
+    const escapeFlyway = this.options.formatAsMigration === true || this.options.escapeFlywaySyntax === true;
+    const { prefix, body } = escapeFlyway
+      ? this._joinPgFragmentsGuardingFlywaySeam(parsed.prefix, parsed.kind, collected.fragments, literalText)
+      : { prefix: parsed.prefix, body: collected.fragments.join('') };
+
+    const mergedLiteral = `${prefix}'${body}'${collected.trailingSuffix}`;
+    return collected.gapComments.length > 0 ? `${mergedLiteral} ${collected.gapComments.join('\n')}\n` : mergedLiteral;
+  }
+
+  /** Parses the opening prefix (`''`, `N`, `E`, `B`, `X`, `U&`) of a PostgreSQL string literal. */
+  private _parsePgStringPrefix(
+    literalText: string,
+  ): { prefix: string; prefixLen: number; kind: DecodedPgLiteral['kind'] } | null {
+    if (/^[Uu]&'/.test(literalText)) {
+      return { prefix: literalText.slice(0, 2), prefixLen: 2, kind: 'unicode' };
+    }
+    if (/^[Ee]'/.test(literalText)) {
+      return { prefix: literalText.slice(0, 1), prefixLen: 1, kind: 'escape' };
+    }
+    if (/^[NnBbXx]'/.test(literalText)) {
+      return { prefix: literalText.slice(0, 1), prefixLen: 1, kind: 'plain' };
+    }
+    if (literalText.startsWith("'")) {
+      return { prefix: '', prefixLen: 0, kind: 'plain' };
+    }
+    return null;
+  }
+
+  /** Extracts raw fragment interiors, interleaved `--` comments, and any trailing suffix (`UESCAPE 'c'`). */
+  private _collectPgContinuedFragments(
+    literalText: string,
+    prefixLen: number,
+    firstEnd: number,
+    isEscape: boolean,
+  ): { fragments: string[]; gapComments: string[]; trailingSuffix: string } | null {
+    const fragments: string[] = [literalText.slice(prefixLen + 1, firstEnd - 1)];
+    const gapComments: string[] = [];
+    let cur = firstEnd;
+
+    while (cur < literalText.length) {
+      const nextQuote = this._findPgContinuationQuote(literalText, cur);
+      if (nextQuote === -1) break;
+      this._extractPgGapLineComments(literalText.slice(cur, nextQuote), gapComments);
+      const end = this._scanQuotedStringEnd(literalText, nextQuote, isEscape);
+      if (end <= nextQuote + 1 || literalText[end - 1] !== "'") return null;
+      fragments.push(literalText.slice(nextQuote + 1, end - 1));
+      cur = end;
+    }
+
+    return { fragments, gapComments, trailingSuffix: literalText.slice(cur) };
+  }
+
+  /** Collects any `-- ...` comments appearing in the whitespace gap between continued fragments. */
+  private _extractPgGapLineComments(gap: string, out: string[]): void {
+    let k = 0;
+    while (k < gap.length) {
+      if (gap[k] === '-' && k + 1 < gap.length && gap[k + 1] === '-') {
+        const start = k;
+        k += 2;
+        while (k < gap.length && gap[k] !== '\n' && gap[k] !== '\r') k++;
+        out.push(gap.slice(start, k));
+      } else {
+        k++;
+      }
+    }
+  }
+
+  /**
+   * Zero-pads trailing 1-hex (`\xH`) or 1–2 octal (`\O`/`\OO`) escapes in `E'...'` fragments
+   * when the next non-empty fragment begins with a character that would extend the escape.
+   */
+  private _padPgEscapeFragmentBoundaries(fragments: string[]): void {
+    for (let k = 0; k < fragments.length - 1; k++) {
+      let nextFirstChar = '';
+      for (let m = k + 1; m < fragments.length; m++) {
+        if (fragments[m].length > 0) {
+          nextFirstChar = fragments[m][0];
+          break;
+        }
+      }
+      if (nextFirstChar !== '') {
+        fragments[k] = this._padTrailingPgEscape(fragments[k], nextFirstChar);
+      }
+    }
+  }
+
+  /** Pads a fragment's final variable-width `\x` or octal escape if `nextFirstChar` would be absorbed. */
+  private _padTrailingPgEscape(frag: string, nextFirstChar: string): string {
+    let p = 0;
+    let lastKind: 'none' | 'hex1' | 'oct1' | 'oct2' = 'none';
+    let lastStart = -1;
+    while (p < frag.length) {
+      if (frag[p] === '\\' && p + 1 < frag.length) {
+        const start = p;
+        const next = frag[p + 1];
+        if (next === 'x') {
+          const hex = /^[0-9a-fA-F]{1,2}/.exec(frag.slice(p + 2))?.[0] ?? '';
+          p += 2 + hex.length;
+          lastKind = hex.length === 1 ? 'hex1' : 'none';
+          lastStart = start;
+        } else if (next === 'u') {
+          p += /^[0-9a-fA-F]{4}/.test(frag.slice(p + 2)) ? 6 : 2;
+          lastKind = 'none';
+        } else if (next === 'U') {
+          p += /^[0-9a-fA-F]{8}/.test(frag.slice(p + 2)) ? 10 : 2;
+          lastKind = 'none';
+        } else if (/[0-7]/.test(next)) {
+          const oct = /^[0-7]{1,3}/.exec(frag.slice(p + 1))?.[0] ?? '';
+          p += 1 + oct.length;
+          lastKind = oct.length === 1 ? 'oct1' : oct.length === 2 ? 'oct2' : 'none';
+          lastStart = start;
+        } else {
+          p += 2;
+          lastKind = 'none';
+        }
+      } else if (frag[p] === "'" && p + 1 < frag.length && frag[p + 1] === "'") {
+        p += 2;
+        lastKind = 'none';
+      } else {
+        p++;
+        lastKind = 'none';
+      }
+    }
+
+    if (lastKind === 'hex1' && /[0-9a-fA-F]/.test(nextFirstChar)) {
+      return `${frag.slice(0, lastStart + 2)}0${frag.slice(lastStart + 2)}`;
+    }
+    if (lastKind === 'oct1' && /[0-7]/.test(nextFirstChar)) {
+      return `${frag.slice(0, lastStart + 1)}00${frag.slice(lastStart + 1)}`;
+    }
+    if (lastKind === 'oct2' && /[0-7]/.test(nextFirstChar)) {
+      return `${frag.slice(0, lastStart + 1)}0${frag.slice(lastStart + 1)}`;
+    }
+    return frag;
+  }
+
+  /**
+   * Joins continued fragments while ensuring a `$` at the end of one fragment and `{` at the start
+   * of the next never fuse into a new unescaped Flyway `${` placeholder.
+   */
+  private _joinPgFragmentsGuardingFlywaySeam(
+    prefix: string,
+    kind: DecodedPgLiteral['kind'],
+    fragments: string[],
+    literalText: string,
+  ): { prefix: string; body: string } {
+    const seamIndices: number[] = [];
+    for (let k = 0; k < fragments.length - 1; k++) {
+      if (!fragments[k].endsWith('$')) continue;
+      for (let m = k + 1; m < fragments.length; m++) {
+        if (fragments[m].length === 0) continue;
+        if (fragments[m][0] === '{') seamIndices.push(k);
+        break;
+      }
+    }
+    if (seamIndices.length === 0) {
+      return { prefix, body: fragments.join('') };
+    }
+
+    if (kind === 'escape') {
+      const updated = [...fragments];
+      for (const idx of seamIndices) {
+        const beforeDollar = updated[idx].slice(0, -1);
+        let trailingBackslashes = 0;
+        for (let b = beforeDollar.length - 1; b >= 0 && beforeDollar[b] === '\\'; b--) {
+          trailingBackslashes++;
+        }
+        // Odd backslashes mean `\$` escaped the `$`; replace the whole `\$` pair so we don't emit `\\x24`.
+        const trimLen = trailingBackslashes % 2 === 1 ? 2 : 1;
+        updated[idx] = `${updated[idx].slice(0, -trimLen)}\\x24`;
+      }
+      return { prefix, body: updated.join('') };
+    }
+    if (kind === 'unicode') {
+      const esc = this._extractUescapeChar(literalText);
+      const updated = [...fragments];
+      for (const idx of seamIndices) {
+        if (esc === '$' && updated[idx].endsWith('$$')) {
+          updated[idx] = `${updated[idx].slice(0, -2)}$0024`;
+        } else if (esc !== '$') {
+          updated[idx] = `${updated[idx].slice(0, -1)}${esc}0024`;
+        }
+      }
+      return { prefix, body: updated.join('') };
+    }
+
+    // Plain `'...'` / `N'...'`: upgrade to `E'...'` so `\x24` works in every SQL context (including DO/EXECUTE).
+    const updated = fragments.map((f) => f.replace(/\\/g, '\\\\'));
+    for (const idx of seamIndices) updated[idx] = `${updated[idx].slice(0, -1)}\\x24`;
+    return { prefix: 'E', body: updated.join('') };
   }
 
   /**
@@ -999,27 +1230,26 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
 
   /**
    * Collects non-overlapping PostgreSQL schema placeholder edits across SQL code, quoted identifiers,
-   * and executable `DO` / routine `AS` bodies (dollar-quoted, single-quoted, `E'...'`, and `U&'...'`).
+   * and executable `DO` / routine `AS` / dynamic `EXECUTE` bodies (dollar-quoted, single-quoted,
+   * `E'...'`, and `U&'...'`). Emits granular edits inside nested bodies so outer escapes stay intact.
    */
-  private _collectPgSchemaPlaceholderEdits(sql: string, placeholderBySchema: Map<string, string>): TextEdit[] {
+  private _collectPgSchemaPlaceholderEdits(
+    sql: string,
+    placeholderBySchema: Map<string, string>,
+    inRoutineBody: boolean = false,
+  ): TextEdit[] {
     const tokens = this._lexPgNonTriviaTokens(sql);
     const { tokenScopes, objectPositionIndices } = this._analyzePgScopesAndObjectPositions(tokens);
     const edits: TextEdit[] = [];
 
     for (let idx = 0; idx < tokens.length; idx++) {
       const tok = tokens[idx];
-      if (tok.kind === 'dollar_string' && this._isExecutableBodyContext(tokens, idx)) {
-        const rewritten = this._rewritePgDollarBody(tok.text, placeholderBySchema);
-        if (rewritten !== tok.text) {
-          edits.push({ start: tok.start, end: tok.end, replacement: rewritten });
-        }
+      if (tok.kind === 'dollar_string' && this._isExecutableBodyContext(tokens, idx, inRoutineBody)) {
+        edits.push(...this._collectPgDollarBodyEdits(tok.text, tok.start, placeholderBySchema));
         continue;
       }
-      if (tok.kind === 'string' && this._isExecutableBodyContext(tokens, idx)) {
-        const rewritten = this._rewritePgQuotedExecutableBody(tok.text, placeholderBySchema);
-        if (rewritten !== tok.text) {
-          edits.push({ start: tok.start, end: tok.end, replacement: rewritten });
-        }
+      if (tok.kind === 'string' && this._isExecutableBodyContext(tokens, idx, inRoutineBody)) {
+        edits.push(...this._collectPgQuotedExecutableBodyEdits(tok.text, tok.start, placeholderBySchema));
         continue;
       }
       if (tok.kind !== 'word' && tok.kind !== 'quoted_ident') continue;
@@ -1400,11 +1630,14 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
     return tok !== undefined && (tok.kind === 'word' || tok.kind === 'quoted_ident');
   }
 
-  /** Returns true when a string or dollar-quoted token at `idx` is an executable `DO` or routine `AS` body. */
-  private _isExecutableBodyContext(tokens: PgToken[], idx: number): boolean {
+  /**
+   * Returns true when a string or dollar-quoted token at `idx` is an executable `DO`, routine `AS`,
+   * dynamic `EXECUTE` body, or (inside a routine body) the SQL format string of `EXECUTE format(...)`.
+   */
+  private _isExecutableBodyContext(tokens: PgToken[], idx: number, inRoutineBody: boolean): boolean {
     if (idx <= 0) return false;
     const prev = tokens[idx - 1];
-    if (prev.kind === 'word' && prev.upper === 'DO') return true;
+    if (prev.kind === 'word' && (prev.upper === 'DO' || prev.upper === 'EXECUTE')) return true;
     if (prev.kind === 'word' && prev.upper === 'AS') {
       const prev2 = idx >= 2 ? tokens[idx - 2] : undefined;
       return !(prev2?.kind === 'word' && PG_COPY_AS_OPTION_KEYWORDS.has(prev2.upper));
@@ -1419,31 +1652,64 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
     ) {
       return true;
     }
+    if (inRoutineBody && prev.kind === 'lparen' && this._isExecuteFormatCall(tokens, idx - 1)) {
+      return true;
+    }
     return false;
   }
 
-  /** Recursively rewrites schema qualifiers inside a PostgreSQL `$tag$...$tag$` executable body. */
-  private _rewritePgDollarBody(literalText: string, placeholderBySchema: Map<string, string>): string {
+  /** True when the `(` at `lparenIdx` opens `EXECUTE [pg_catalog.]format(...)` inside a PL/pgSQL body. */
+  private _isExecuteFormatCall(tokens: PgToken[], lparenIdx: number): boolean {
+    if (lparenIdx < 2) return false;
+    const fnTok = tokens[lparenIdx - 1];
+    if (fnTok.kind !== 'word' || fnTok.upper !== 'FORMAT') return false;
+    const beforeFn = tokens[lparenIdx - 2];
+    if (beforeFn.kind === 'word' && beforeFn.upper === 'EXECUTE') return true;
+    return (
+      lparenIdx >= 4 &&
+      beforeFn.kind === 'dot' &&
+      tokens[lparenIdx - 3].kind === 'word' &&
+      tokens[lparenIdx - 3].upper === 'PG_CATALOG' &&
+      tokens[lparenIdx - 4].kind === 'word' &&
+      tokens[lparenIdx - 4].upper === 'EXECUTE'
+    );
+  }
+
+  /** Collects granular schema-placeholder edits inside a PostgreSQL `$tag$...$tag$` executable body. */
+  private _collectPgDollarBodyEdits(
+    literalText: string,
+    tokenStart: number,
+    placeholderBySchema: Map<string, string>,
+  ): TextEdit[] {
     const tagMatch = /^\$(?:[A-Za-z_\x80-\uFFFF][A-Za-z0-9_\x80-\uFFFF]*)?\$/.exec(literalText);
-    if (!tagMatch) return literalText;
-    const tag = tagMatch[0];
-    const inner = literalText.slice(tag.length, literalText.length - tag.length);
-    const rewritten = this._applyPgSchemaPlaceholders(inner, placeholderBySchema);
-    return rewritten === inner ? literalText : `${tag}${rewritten}${tag}`;
+    if (!tagMatch) return [];
+    const tagLen = tagMatch[0].length;
+    const inner = literalText.slice(tagLen, literalText.length - tagLen);
+    const innerEdits = this._collectPgSchemaPlaceholderEdits(inner, placeholderBySchema, true);
+    return innerEdits.map((edit) => ({
+      start: tokenStart + tagLen + edit.start,
+      end: tokenStart + tagLen + edit.end,
+      replacement: edit.replacement,
+    }));
   }
 
   /**
    * Decodes a PostgreSQL single-quoted (`'...'`, `N'...'`), escape (`E'...'`), or Unicode (`U&'...'`)
-   * executable body, collects schema-placeholder edits on the decoded SQL (preserving embedded data
-   * literals), and splices only those edits back through the exact character span map so existing
-   * escapes (including `\x24` Flyway escapes and `\'` / `\n`) remain byte-for-byte intact.
+   * executable body, collects granular schema-placeholder edits on the decoded SQL (preserving embedded
+   * data literals), and maps only those edits back through the exact character span map so existing
+   * escapes (including `\x24` Flyway escapes and `\'` / `\n`) remain byte-for-byte intact even across
+   * nested `DO '...'` -> `EXECUTE '...'` bodies.
    */
-  private _rewritePgQuotedExecutableBody(literalText: string, placeholderBySchema: Map<string, string>): string {
+  private _collectPgQuotedExecutableBodyEdits(
+    literalText: string,
+    tokenStart: number,
+    placeholderBySchema: Map<string, string>,
+  ): TextEdit[] {
     const decoded = this._decodePgStringLiteral(literalText);
-    if (!decoded) return literalText;
+    if (!decoded) return [];
 
-    const innerEdits = this._collectPgSchemaPlaceholderEdits(decoded.decoded, placeholderBySchema);
-    if (innerEdits.length === 0) return literalText;
+    const innerEdits = this._collectPgSchemaPlaceholderEdits(decoded.decoded, placeholderBySchema, true);
+    if (innerEdits.length === 0) return [];
 
     const mappedEdits: TextEdit[] = [];
     for (const edit of innerEdits) {
@@ -1451,9 +1717,13 @@ export class SqlLoggingSessionImpl implements SqlLoggingSession {
       const rawStart = decoded.charSpans[edit.start].start;
       const rawEnd = decoded.charSpans[edit.end - 1].end;
       const encodedReplacement = this._encodeReplacementForPgLiteral(edit.replacement, decoded.kind, decoded.escapeChar);
-      mappedEdits.push({ start: rawStart, end: rawEnd, replacement: encodedReplacement });
+      mappedEdits.push({
+        start: tokenStart + rawStart,
+        end: tokenStart + rawEnd,
+        replacement: encodedReplacement,
+      });
     }
-    return this._applyTextEdits(literalText, mappedEdits);
+    return mappedEdits;
   }
 
   /** Encodes a spliced replacement string so it stays valid inside its enclosing PostgreSQL string literal. */

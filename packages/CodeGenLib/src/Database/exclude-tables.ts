@@ -47,24 +47,70 @@ export function parseExcludeTableEntry(entry: string | ExcludeTableEntry): Exclu
   return ParseExcludeTableEntry(entry);
 }
 
+type LikePatternToken =
+  | { Kind: 'wildcard' }
+  | { Kind: 'literal'; Value: string };
+
+/**
+ * Tokenizes a CodeGen SQL LIKE pattern into `%` wildcards and literal characters,
+ * honoring T-SQL bracket-escaped literal characters `[_]` (`_`), `[%]` (`%`), and `[[]` (`[`)
+ * so legacy SQL Server exclusion patterns like `[_]%` match consistently across JS, SQL Server,
+ * and PostgreSQL.
+ */
+function tokenizeLikePattern(pattern: string): LikePatternToken[] {
+  const tokens: LikePatternToken[] = [];
+  for (let i = 0; i < pattern.length; ) {
+    if (pattern.startsWith('[_]', i)) {
+      tokens.push({ Kind: 'literal', Value: '_' });
+      i += 3;
+    } else if (pattern.startsWith('[%]', i)) {
+      tokens.push({ Kind: 'literal', Value: '%' });
+      i += 3;
+    } else if (pattern.startsWith('[[]', i)) {
+      tokens.push({ Kind: 'literal', Value: '[' });
+      i += 3;
+    } else if (pattern[i] === '%') {
+      tokens.push({ Kind: 'wildcard' });
+      i += 1;
+    } else {
+      tokens.push({ Kind: 'literal', Value: pattern[i] });
+      i += 1;
+    }
+  }
+  return tokens;
+}
+
 function sqlLikePatternToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*');
-  return new RegExp(`^${escaped}$`, 'i');
+  const parts = tokenizeLikePattern(pattern).map((token) =>
+    token.Kind === 'wildcard'
+      ? '.*'
+      : token.Value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+  );
+  return new RegExp(`^${parts.join('')}$`, 'i');
 }
 
 /**
- * Escapes literal LIKE/ILIKE metacharacters (`\`, `_`, and on SQL Server `[`) while
- * preserving `%` as the wildcard so SQL predicates emitted with `ESCAPE '\'` match the
- * exact semantics of {@link sqlLikePatternToRegExp} (`tmp_%` never matches `TMPX`).
+ * Escapes literal LIKE/ILIKE metacharacters (`\`, `_`, `%` from `[%]`, and on SQL Server `[`)
+ * while preserving unescaped `%` as the wildcard and supporting T-SQL bracket-escaped literals
+ * (`[_]`, `[%]`, `[[]`) so SQL predicates emitted with `ESCAPE '\'` match the exact semantics of
+ * {@link sqlLikePatternToRegExp} (`tmp_%` never matches `TMPX`, and `[_]%` matches `_temp`).
  */
 export function EscapeSQLLikePattern(pattern: string, isPostgres: boolean): string {
-  // First escape the SQL LIKE escape char (`\`) and `_` (single-char wildcard); on SQL Server
-  // also escape `[` which starts a character class in T-SQL LIKE patterns.
-  let out = pattern.replace(/\\/g, '\\\\').replace(/_/g, '\\_');
-  if (!isPostgres) {
-    out = out.replace(/\[/g, '\\[');
-  }
-  return out;
+  return tokenizeLikePattern(pattern)
+    .map((token) => {
+      if (token.Kind === 'wildcard') {
+        return '%';
+      }
+      const ch = token.Value;
+      if (ch === '\\' || ch === '_' || ch === '%') {
+        return `\\${ch}`;
+      }
+      if (!isPostgres && ch === '[') {
+        return '\\[';
+      }
+      return ch;
+    })
+    .join('');
 }
 
 /**

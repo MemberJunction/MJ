@@ -1544,4 +1544,69 @@ describe('convertMigration — target schema header & ${flyway:defaultSchema} pr
     expect(appEntityRes.unhandled).toEqual([]);
     expect(appEntityRes.pgSQL).toMatch(/SELECT\s+1\s+UNION\s+SELECT\s+0/i);
   }, 30000);
+
+  it('never silently drops conditional DELETE or single-line CTE DELETE (Opus R5 Med #12)', async () => {
+    const seen: string[] = [];
+    const spyTranspiler: TSQLToPGTranspiler = {
+      transpile: async (tsql: string) => {
+        seen.push(tsql);
+        return {
+          sql: ['DELETE FROM app."Foo" WHERE "ID" = 1;'],
+          unhandled: [],
+        };
+      },
+    };
+
+    const condDel = await ConvertMigration(
+      'IF EXISTS (SELECT 1 FROM app.Foo WHERE ID = 1) DELETE app.Foo WHERE ID = 1;',
+      'V1__CondDelete.sql',
+      { transpiler: spyTranspiler, schema: 'app', includeHeader: false },
+    );
+    expect(condDel.status).toBe('converted');
+    expect(condDel.reconciliation.emittedStatements).toBeGreaterThan(0);
+
+    const cteDel = await ConvertMigration(
+      'WITH cte AS (SELECT ID FROM app.Foo) DELETE FROM app.Foo WHERE ID IN (SELECT ID FROM cte);',
+      'V2__CteDelete.sql',
+      { transpiler: spyTranspiler, schema: 'app', includeHeader: false },
+    );
+    expect(cteDel.status).toBe('converted');
+    expect(cteDel.reconciliation.emittedStatements).toBeGreaterThan(0);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('restores __mj_sync_default_schema__ sentinel in sync-log gap comments and snippets (Opus R5 Low #22)', async () => {
+    const brokenSyncLog = [
+      '-- Description: MetadataSync push operation',
+      '-- Save for ${flyway:defaultSchema}.Entity',
+      'DECLARE @id_deadbeef UNIQUEIDENTIFIER;',
+      'EXEC [${flyway:defaultSchema}].[spCreateBroken] @UnknownParam = (SELECT TOP 1 ID FROM [${flyway:defaultSchema}].[Foo] WHERE 1=1);',
+      'THROW 50000, \'boom\', 1;',
+      'GO',
+    ].join('\n');
+    const res = await ConvertMigration(brokenSyncLog, 'V1__Metadata_Sync.sql', {
+      schema: 'app',
+      coreSchema: '__mj',
+      includeHeader: false,
+    });
+    expect(res.pgSQL).not.toContain('__mj_sync_default_schema__');
+    for (const gap of res.unhandled) {
+      expect(gap.snippet).not.toContain('__mj_sync_default_schema__');
+    }
+  });
+
+  it('replaces schema placeholders in linear time on 80,000-char unbroken text (Opus R5 Low #23)', () => {
+    const longPrefix = 'a'.repeat(80_000);
+    const codeInput = `SELECT ${longPrefix}\${flyway:defaultSchema};`;
+    const stringInput = `SELECT '${longPrefix}\${flyway:defaultSchema}';`;
+
+    const t0 = performance.now();
+    const outCode = ReplaceSchemaPlaceholderContextAware(codeInput, ['${flyway:defaultSchema}'], 'Sales-West');
+    const outStr = ReplaceSchemaPlaceholderContextAware(stringInput, ['${flyway:defaultSchema}'], 'Sales-West');
+    const elapsedMs = performance.now() - t0;
+
+    expect(outCode).toBe(`SELECT "${longPrefix}Sales-West";`);
+    expect(outStr).toBe(`SELECT '${longPrefix}Sales-West';`);
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });

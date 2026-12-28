@@ -107,8 +107,8 @@ export type TableColumnOrderRef =
  * original-case column names for ordered `SELECT *` expansion).
  */
 export type SchemaColumnDelta =
-  | readonly [op: 'bit' | 'numeric' | 'non_bit' | 'drop_col', table: string, column: string, schema: string]
-  | readonly [op: 'drop_table' | 'create_table', table: string, column: '', schema: string];
+  | readonly [op: 'bit' | 'numeric' | 'non_bit' | 'unknown_col' | 'drop_col', table: string, column: string, schema: string]
+  | readonly [op: 'drop_table' | 'create_table' | 'invalidate_table_order', table: string, column: '', schema: string];
 
 /**
  * Default per-invocation Python sqlglot timeout (2 minutes): sufficient for standard migration files
@@ -168,9 +168,11 @@ function isSchemaColumnDelta(v: unknown): v is SchemaColumnDelta {
     (op === 'bit' ||
       op === 'numeric' ||
       op === 'non_bit' ||
+      op === 'unknown_col' ||
       op === 'drop_col' ||
       op === 'drop_table' ||
-      op === 'create_table') &&
+      op === 'create_table' ||
+      op === 'invalidate_table_order') &&
     typeof tbl === 'string' &&
     typeof col === 'string' &&
     typeof schema === 'string'

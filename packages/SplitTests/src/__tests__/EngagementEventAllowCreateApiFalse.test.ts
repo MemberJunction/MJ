@@ -256,7 +256,7 @@ function attachEngagementApiPolicy(
       if (options.onAdvisoryLockSql) {
         await options.onAdvisoryLockSql(sql, params);
       }
-      return [];
+      return sql.includes('sp_getapplock') ? [{ LockResult: 0 }] : [];
     };
   }
 
@@ -337,10 +337,11 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
     // EngagementEvent persisted through BaseEntity.Save({ AllowServerInternalCreate: true }) (invoking spCreateEngagementEvent)
     expect(EngagementSaves).toHaveLength(1);
     expect(EngagementSaves[0].Options?.AllowServerInternalCreate).toBe(true);
-    // SQL executed is ONLY the public-granted transaction advisory lock — zero raw table DML!
-    expect(AdvisoryLockSQL).toHaveLength(1);
-    expect(AdvisoryLockSQL[0].SQL).toContain('pg_advisory_xact_lock');
-    expect(AdvisoryLockSQL[0].SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
+    // SQL executed is ONLY bounded SET LOCAL lock_timeout + public-granted transaction advisory lock — zero raw table DML!
+    expect(AdvisoryLockSQL).toHaveLength(2);
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[1].SQL).toBe('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))');
+    expect(AdvisoryLockSQL.every((c) => !/\b(INSERT|UPDATE|DELETE)\b/i.test(c.SQL))).toBe(true);
   });
 
   it('uses sp_getapplock with @LockOwner=Transaction and ZERO raw table DML on SQL Server (H4)', async () => {
@@ -362,6 +363,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
     expect(AdvisoryLockSQL).toHaveLength(1);
     expect(AdvisoryLockSQL[0].SQL).toContain('sp_getapplock');
     expect(AdvisoryLockSQL[0].SQL).toContain("@LockOwner = 'Transaction'");
+    expect(AdvisoryLockSQL[0].SQL).toContain('SELECT @rc AS LockResult;');
     expect(AdvisoryLockSQL[0].SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
   });
 
@@ -665,10 +667,11 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
       { Provider: provider, ContextUser: user },
     );
 
-    // Must lock BOTH assignments in ascending canonical UUID order (aaaaaaaa... BEFORE ffffffff...)!
-    expect(AdvisoryLockSQL).toHaveLength(2);
-    expect(AdvisoryLockSQL[0].Params[0]).toBe(`mj:splittest:assignment:${visitorAssignId}`);
-    expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
+    // Must bound PostgreSQL lock_timeout once, then lock BOTH assignments in ascending canonical UUID order (aaaaaaaa... BEFORE ffffffff...)!
+    expect(AdvisoryLockSQL).toHaveLength(3);
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${visitorAssignId}`);
+    expect(AdvisoryLockSQL[2].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
   });
 
   it('scrubs persisted exposure PII even when Load() returns false during erasure race (Astra Round 4 H2 repro)', async () => {
@@ -836,7 +839,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
       { Provider: provider, ContextUser: user },
     );
 
-    expect(AdvisoryLockSQL.some((c) => c.Params[0] === `mj:splittest:visitor-privacy:${visitorID}`)).toBe(true);
+    expect(AdvisoryLockSQL.some((c) => c.Params[0] === `mj:visitor-privacy:${visitorID}`)).toBe(true);
     expect(EngagementSaves).toHaveLength(0);
     expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(0);
   });
@@ -935,10 +938,11 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
     );
 
     expect(result.MergedCount).toBe(1);
-    // Must acquire BOTH assignment locks in ascending canonical UUID order (11111111... BEFORE ffffffff...)!
-    expect(AdvisoryLockSQL).toHaveLength(2);
-    expect(AdvisoryLockSQL[0].Params[0]).toBe(`mj:splittest:assignment:${secondaryVisitorAssignId}`);
-    expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
+    // Must bound PostgreSQL lock_timeout once, then acquire BOTH assignment locks in ascending canonical UUID order (11111111... BEFORE ffffffff...)!
+    expect(AdvisoryLockSQL).toHaveLength(3);
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${secondaryVisitorAssignId}`);
+    expect(AdvisoryLockSQL[2].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
 
     // All 3 exposures (including the concurrent increment) must be transferred, and alias zeroed!
     const principalRow = provider.GetTableRows('MJ: Split Test Assignments').find((r) => r['ID'] === principalAssignId);
@@ -969,5 +973,93 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
 
     expect(AssignmentSaves).toHaveLength(1);
     expect(AssignmentSaves[0].Options?.ConcurrencyCheck).toBe('off');
+  });
+
+  it('uses canonical mj:visitor-privacy:<id> lock key and bounds PostgreSQL advisory waits with SET LOCAL lock_timeout (Opus Round 5 Med #5 & Low #15)', async () => {
+    const provider = CreateInMemorySplitTestProvider({ StrictVisitors: true });
+    const user = createUserWithRoles(['Developer']);
+    const visitorIDLower = '42000000-0000-4000-8000-0000000000ab';
+    const visitorIDUpper = visitorIDLower.toUpperCase();
+    provider.InsertRow('MJ: Visitors', {
+      ID: visitorIDLower,
+      IsErased: false,
+      TrackingConsentState: 'Granted',
+      MergedIntoVisitorID: null,
+      JurisdictionID: null,
+      Configuration: null,
+    });
+    const { AssignmentID } = await createRunningSplitTestAndAssignment(provider, visitorIDUpper);
+
+    const { AdvisoryLockSQL } = attachEngagementApiPolicy(provider, 'postgresql', {
+      canCreateRoles: ['Developer'],
+    });
+
+    const result = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID, Channel: 'Web' },
+      { Provider: provider, ContextUser: user },
+    );
+
+    expect(result.Recorded).toBe(true);
+    // Assignment lock call + visitor privacy lock call: each PostgreSQL lock batch must set SET LOCAL lock_timeout = '30000ms' before pg_advisory_xact_lock
+    const lockTimeoutIdx = AdvisoryLockSQL.findIndex((c) => c.SQL === "SET LOCAL lock_timeout = '30000ms'");
+    const privacyLockIdx = AdvisoryLockSQL.findIndex(
+      (c) =>
+        c.SQL === 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))' &&
+        c.Params[0] === `mj:visitor-privacy:${visitorIDLower}`,
+    );
+    expect(lockTimeoutIdx).toBeGreaterThanOrEqual(0);
+    expect(privacyLockIdx).toBeGreaterThan(lockTimeoutIdx);
+    // Must NEVER use the old split-tests-only prefix that CoreVisitorService did not share
+    expect(AdvisoryLockSQL.some((c) => String(c.Params[0] ?? '').startsWith('mj:splittest:visitor-privacy:'))).toBe(false);
+  });
+
+  it('rolls back exposure when PostgreSQL advisory lock hits lock_timeout or SQL Server sp_getapplock returns negative/invalid LockResult (Opus Round 5 Low #15)', async () => {
+    // 1. PostgreSQL lock_timeout rejection rolls back assignment increment
+    const pgProvider = CreateInMemorySplitTestProvider({ StrictVisitors: true });
+    const user = createUserWithRoles(['Developer']);
+    const visitorID = '42000000-0000-4000-8000-0000000000ac';
+    pgProvider.InsertRow('MJ: Visitors', {
+      ID: visitorID,
+      IsErased: false,
+      TrackingConsentState: 'Granted',
+      MergedIntoVisitorID: null,
+      JurisdictionID: null,
+      Configuration: null,
+    });
+    const { AssignmentID: pgAssignId } = await createRunningSplitTestAndAssignment(pgProvider, visitorID);
+    attachEngagementApiPolicy(pgProvider, 'postgresql', {
+      canCreateRoles: ['Developer'],
+      onAdvisoryLockSql: (sql, params) => {
+        if (sql.includes('pg_advisory_xact_lock') && params[0] === `mj:visitor-privacy:${visitorID}`) {
+          throw new Error('canceling statement due to lock timeout');
+        }
+      },
+    });
+    await expect(
+      SplitTestEngine.Instance.RecordExposure({ AssignmentID: pgAssignId }, { Provider: pgProvider, ContextUser: user }),
+    ).rejects.toThrow(/lock timeout/i);
+    expect(pgProvider.GetTableRows('MJ: Split Test Assignments')[0]['ExposureCount']).toBe(0);
+    expect(pgProvider.GetTableRows('MJ: Engagement Events')).toHaveLength(0);
+
+    // 2. SQL Server sp_getapplock returns SELECT @rc AS LockResult and fails closed on -1, -3, null, and empty result
+    for (const badLockResult of [-1, -3, null, undefined] as Array<number | null | undefined>) {
+      const ssProvider = CreateInMemorySplitTestProvider();
+      const { AssignmentID: ssAssignId } = await createRunningSplitTestAndAssignment(ssProvider);
+      const { AdvisoryLockSQL } = attachEngagementApiPolicy(ssProvider, 'sqlserver', {
+        canCreateRoles: ['Developer'],
+      });
+      const lockProv = ssProvider as Partial<AdvisoryLockProvider>;
+      lockProv.ExecuteSQL = async (sql: string, params: SqlParam[] = [], _opts?: { isMutation?: boolean }, contextUser?: UserInfo) => {
+        AdvisoryLockSQL.push({ SQL: sql, Params: params, ContextUser: contextUser });
+        return badLockResult === undefined ? [] : [{ LockResult: badLockResult }];
+      };
+
+      await expect(
+        SplitTestEngine.Instance.RecordExposure({ AssignmentID: ssAssignId }, { Provider: ssProvider, ContextUser: user }),
+      ).rejects.toThrow(/sp_getapplock/i);
+      expect(AdvisoryLockSQL[0].SQL).toContain('SELECT @rc AS LockResult;');
+      expect(ssProvider.GetTableRows('MJ: Split Test Assignments')[0]['ExposureCount']).toBe(0);
+      expect(ssProvider.GetTableRows('MJ: Engagement Events')).toHaveLength(0);
+    }
   });
 });

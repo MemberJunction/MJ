@@ -694,3 +694,58 @@ describe('a write that never ran reports itself as a failure, not as a lost race
         expect(store.ConsecutiveWriteFailures).toBe(0);
     });
 });
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// HeartbeatWithOutcome — distinguish extended vs lost vs transient SQL error (Opus Round 5 High #4)
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('HeartbeatWithOutcome — separates genuine claim loss from transient SQL errors', () => {
+    let store: TaskClaimStore;
+    beforeEach(() => { store = new TaskClaimStore('instance-1', 300); });
+
+    it('returns "extended" when spTaskGraphHeartbeat updates 1 row, and Heartbeat() stays true', async () => {
+        const { provider, calls } = recordingProvider(1);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('extended');
+        expect(callTo(calls, 'spTaskGraphHeartbeat').values).toEqual([PARENT, 'instance-1', 300]);
+        expect(store.LastWriteFailed).toBe(false);
+        expect(await store.Heartbeat(provider, PARENT, USER)).toBe(true);
+    });
+
+    it('returns "lost" when spTaskGraphHeartbeat updates 0 rows (or returns empty rows), and Heartbeat() returns false without flagging LastWriteFailed', async () => {
+        const { provider } = recordingProvider(0);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('lost');
+        expect(store.LastWriteFailed).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(0);
+        expect(await store.Heartbeat(provider, PARENT, USER)).toBe(false);
+
+        const emptyProvider = {
+            MJCoreSchemaName: '__mj',
+            PlatformKey: 'sqlserver',
+            QuoteIdentifier: (id: string) => `[${id}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            Dialect: new SQLServerDialect(),
+            ExecuteSQL: async () => [],
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        expect(await store.HeartbeatWithOutcome(emptyProvider, PARENT, USER)).toBe('lost');
+        expect(store.LastWriteFailed).toBe(false);
+    });
+
+    it('returns "error" when spTaskGraphHeartbeat throws a SQL error, records failure state, and recovers on subsequent renewal', async () => {
+        const denied = deniedProvider();
+        expect(await store.HeartbeatWithOutcome(denied, PARENT, USER)).toBe('error');
+        expect(store.LastWriteFailed).toBe(true);
+        expect(store.LastWriteError).toContain('spTaskGraphHeartbeat');
+        expect(store.ConsecutiveWriteFailures).toBe(1);
+
+        // Backward-compatible Heartbeat() returns false on transient error too
+        expect(await store.Heartbeat(denied, PARENT, USER)).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(2);
+
+        // Next successful call returns 'extended' and resets failure state
+        const { provider } = recordingProvider(1);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('extended');
+        expect(store.LastWriteFailed).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(0);
+    });
+});

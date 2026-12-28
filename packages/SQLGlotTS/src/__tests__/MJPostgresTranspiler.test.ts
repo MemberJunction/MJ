@@ -431,4 +431,51 @@ describe('MJPostgresTranspiler — Astra Round 4 regressions (C1, H6, H7, H9, M1
     },
     30000,
   );
+
+  it.skipIf(!hasSqlGlotPython)(
+    'handles Opus Round 5 High #1, #2, Med #9, #11, and Low #25 end-to-end through MJPostgresTranspiler',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+
+      // High #1: SELECT * over CROSS APPLY preserves APPLY columns
+      const h1 = await t.Transpile(
+        'CREATE TABLE Src(ID INT, A INT, B INT, F INT); ' +
+          'CREATE TABLE Item(ID INT, A INT, B INT, F BIT, P INT); ' +
+          'INSERT INTO Item(ID, A, B, F, P) SELECT * FROM Src CROSS APPLY (SELECT 7 AS P) x;',
+      );
+      expect(h1.unhandled).toEqual([]);
+      expect(h1.sql.join(' ')).toMatch(/"Src"\."ID",\s*"Src"\."A",\s*"Src"\."B",\s*\(\s*"Src"\."F"\s*<>\s*0\s*\),\s*"x"\."P"/);
+
+      // High #2: computed column delta emitted as unknown_col and preserved in UNION ALL star expansion
+      const h2Deltas = await t.CollectColumnDeltas(
+        "CREATE TABLE C1(A INT, B AS (A+1), F BIT); ALTER TABLE C1 ADD X INT MASKED WITH (FUNCTION = 'default()'), Y INT;",
+      );
+      expect(h2Deltas).toContainEqual(['unknown_col', 'c1', 'B', '']);
+      expect(h2Deltas).toContainEqual(['invalidate_table_order', 'c1', '', '']);
+
+      // Med #9: UPDATE ... INNER JOIN (VALUES ...) converts cleanly with 0 gaps
+      const m9 = await t.Transpile(
+        "CREATE TABLE T(ID INT, Name NVARCHAR(50)); UPDATE t SET Name = v.Name FROM T t INNER JOIN (VALUES (1, 'x')) v(ID, Name) ON v.ID = t.ID;",
+      );
+      expect(m9.unhandled).toEqual([]);
+      expect(m9.sql.join(' ')).toMatch(/UPDATE "T" AS "t" SET "Name" = "v"\."Name"\s+FROM \(VALUES/i);
+
+      // Med #11: INSERT ... SELECT v.F FROM (VALUES (1, N'a', 1)) v(ID, N, F) coerces v.F <> 0
+      const m11 = await t.Transpile(
+        "CREATE TABLE Dest(ID INT, N NVARCHAR(50), F BIT); INSERT INTO Dest(ID, N, F) SELECT v.ID, v.N, v.F FROM (VALUES (1, N'a', 1)) v(ID, N, F);",
+      );
+      expect(m11.unhandled).toEqual([]);
+      expect(m11.sql.join(' ')).toMatch(/\(\s*"v"\."F"\s*<>\s*0\s*\)/);
+
+      // Low #25: LEFT JOIN self-update clears schema qualifier on <alias>_mj
+      const l25 = await t.Transpile(
+        'CREATE TABLE dbo.Item(ID INT, Name NVARCHAR(50)); CREATE TABLE dbo.Other(ItemID INT, Val NVARCHAR(50)); ' +
+          'UPDATE dbo.Item SET Name = o.Val FROM dbo.Item LEFT JOIN dbo.Other o ON dbo.Item.ID = o.ItemID;',
+      );
+      expect(l25.unhandled).toEqual([]);
+      expect(l25.sql.join(' ')).toContain('"Item_mj"."ID" = "o"."ItemID"');
+      expect(l25.sql.join(' ')).not.toContain('"dbo"."Item_mj"');
+    },
+    30000,
+  );
 });

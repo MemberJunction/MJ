@@ -3468,9 +3468,210 @@ check(
 )
 
 
+# ── Opus Round 5 regression tests (High #1, High #2, Med #9, Med #11, Low #25) ──
+
+check(
+    "Opus R5 High #1a: SELECT * expansion over CROSS APPLY preserves APPLY columns in UNION ALL view and INSERT",
+    """
+    CREATE TABLE Src (ID INT, A INT, B INT, F INT);
+    CREATE TABLE SrcB (ID INT, A INT, B INT, F BIT);
+    CREATE TABLE Dst (ID INT, A INT, B INT, F INT, P INT);
+    CREATE TABLE Item (ID INT, A INT, B INT, F BIT, P INT);
+    GO
+    CREATE VIEW V_Apply AS
+    SELECT * FROM SrcB CROSS APPLY (SELECT 7 AS P) x
+    UNION ALL
+    SELECT ID, A, B, F, P FROM Dst;
+    GO
+    INSERT INTO Item (ID, A, B, F, P)
+    SELECT * FROM Src CROSS APPLY (SELECT 7 AS P) x;
+    """,
+    must_contain=[
+        'CAST("SrcB"."F" AS INT)',
+        '"x"."P"',
+        'SELECT "Src"."ID", "Src"."A", "Src"."B", ("Src"."F" <> 0), "x"."P" FROM "Src" INNER JOIN LATERAL (SELECT 7 AS "P") AS "x" ON TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Opus R5 High #1b: opaque/unresolvable CROSS APPLY TVF never expands SELECT * with missing columns",
+    """
+    CREATE TABLE Src (ID INT, A INT, B INT, F INT);
+    CREATE TABLE Item (ID INT, A INT, B INT, F BIT, P INT);
+    GO
+    INSERT INTO Item (ID, A, B, F, P)
+    SELECT * FROM Src CROSS APPLY dbo.GetExtra(Src.ID) x;
+    """,
+    must_not_contain=[
+        'SELECT "Src"."ID", "Src"."A", "Src"."B", ("Src"."F" <> 0) FROM',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Opus R5 High #1c: SELECT * expansion over VALUES source and correlated LATERAL APPLY",
+    """
+    CREATE TABLE Src (ID INT, F BIT);
+    CREATE TABLE Item (ID INT, N NVARCHAR(50), F BIT);
+    GO
+    INSERT INTO Item (ID, N, F)
+    SELECT * FROM (VALUES (1, N'a', 1)) v(ID, N, F);
+    GO
+    SELECT * FROM Src CROSS APPLY (SELECT Src.F AS F2) x WHERE x.F2 = 1;
+    """,
+    must_contain=[
+        'INSERT INTO "Item" ("ID", "N", "F") SELECT "ID", "N", ("F" <> 0) FROM (VALUES (1, \'a\', 1)) AS "v"("ID", "N", "F")',
+        'WHERE "x"."F2" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Opus R5 High #2a: SELECT * expansion preserves computed columns in UNION ALL view and INSERT",
+    """
+    CREATE TABLE C1 (A INT, B AS (A + 1), F BIT);
+    CREATE TABLE C2 (A INT, B INT, F INT);
+    CREATE TABLE C3 (A INT, B AS (A + 2), F INT);
+    CREATE TABLE Dest (A INT, B INT, F BIT);
+    GO
+    CREATE VIEW V_Computed AS
+    SELECT * FROM C1
+    UNION ALL
+    SELECT * FROM C2;
+    GO
+    CREATE VIEW V_ComputedBoth AS
+    SELECT * FROM C1
+    UNION ALL
+    SELECT * FROM C3;
+    GO
+    INSERT INTO Dest (A, B, F)
+    SELECT * FROM C3;
+    """,
+    must_contain=[
+        'CREATE VIEW "V_Computed" AS SELECT "A", "B", CAST("F" AS INT) FROM "C1" UNION ALL SELECT "A", "B", "F" FROM "C2"',
+        'CREATE VIEW "V_ComputedBoth" AS SELECT "A", "B", CAST("F" AS INT) FROM "C1" UNION ALL SELECT "A", "B", "F" FROM "C3"',
+        'INSERT INTO "Dest" ("A", "B", "F") SELECT "A", "B", ("F" <> 0) FROM "C3"',
+    ],
+    expect_unhandled=2,  # C1 and C3 have unsupported computed columns, NOT the views/INSERT
+)
+
+check(
+    "Opus R5 High #2b: unparseable ALTER TABLE ADD invalidates table column order so SELECT * never drops newly added columns",
+    """
+    CREATE TABLE T_Inc (A INT, F INT);
+    CREATE TABLE Dest (A INT, F BIT, X INT, Y INT);
+    ALTER TABLE T_Inc ADD X INT MASKED WITH (FUNCTION = 'default()'), Y INT;
+    GO
+    INSERT INTO Dest (A, F, X, Y)
+    SELECT * FROM T_Inc;
+    """,
+    must_not_contain=[
+        'SELECT "A", ("F" <> 0) FROM "T_Inc"',
+        'SELECT "A", ("F" <> 0), "X" FROM "T_Inc"',
+    ],
+    expect_unhandled=2,  # 1 unparseable ALTER + 1 BOOL-INT-RESIDUAL because * cannot safely expand
+)
+
+check(
+    "Opus R5 Med #9: UPDATE and DELETE joined against aliased VALUES convert cleanly with 0 gaps",
+    """
+    CREATE TABLE T (ID INT, Name NVARCHAR(50), Flag BIT);
+    CREATE TABLE Other (ID INT);
+    GO
+    UPDATE t SET Name = v.Name
+    FROM T t
+    INNER JOIN (VALUES (1, 'x')) v(ID, Name) ON v.ID = t.ID;
+    GO
+    UPDATE t SET Name = v.Name, Flag = v.Flag
+    FROM T t
+    INNER JOIN (VALUES (1, 'x', 1)) v(ID, Name, Flag) ON v.ID = t.ID
+    INNER JOIN Other o ON o.ID = t.ID;
+    GO
+    DELETE t
+    FROM T t
+    INNER JOIN (VALUES (1)) v(ID) ON v.ID = t.ID;
+    """,
+    must_contain=[
+        'UPDATE "T" AS "t" SET "Name" = "v"."Name" FROM (VALUES (1, \'x\')) AS "v"("ID", "Name") WHERE "v"."ID" = "t"."ID"',
+        'SET "Name" = "v"."Name", "Flag" = ("v"."Flag" <> 0)',
+        'FROM (VALUES (1, \'x\', 1)) AS "v"("ID", "Name", "Flag") CROSS JOIN "Other" AS "o"',
+        'DELETE FROM "T" AS "t" USING (VALUES (1)) AS "v"("ID") WHERE "v"."ID" = "t"."ID"',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Opus R5 Med #11: BIT values from VALUES tuples coerce numeric literals with <> 0 and flag non-numeric residuals",
+    """
+    CREATE TABLE Dest (ID INT, N NVARCHAR(50), F BIT);
+    GO
+    INSERT INTO Dest (ID, N, F)
+    SELECT v.ID, v.N, v.F FROM (VALUES (1, N'a', 1)) v(ID, N, F);
+    GO
+    INSERT INTO Dest (ID, N, F)
+    SELECT v.ID, v.N, v.F FROM (VALUES (1, N'a', NULL), (2, N'b', 0)) v(ID, N, F);
+    GO
+    INSERT INTO Dest (ID, N, F)
+    SELECT v.ID, v.N, v.F FROM (VALUES (1, N'a', N'not-a-bool')) v(ID, N, F);
+    """,
+    must_contain=[
+        'SELECT "v"."ID", "v"."N", ("v"."F" <> 0) FROM (VALUES (1, \'a\', 1)) AS "v"("ID", "N", "F")',
+        'SELECT "v"."ID", "v"."N", ("v"."F" <> 0) FROM (VALUES (1, \'a\', NULL), (2, \'b\', 0)) AS "v"("ID", "N", "F")',
+    ],
+    must_not_contain=[
+        'not-a-bool',
+    ],
+    expect_unhandled=1,  # string literal into BIT column surfaces BOOL-INT-RESIDUAL
+)
+
+check(
+    "Opus R5 Low #25: LEFT JOIN self-update clears schema qualifier when renaming base table to <alias>_mj",
+    """
+    CREATE TABLE dbo.Item (ID INT, Name NVARCHAR(50));
+    CREATE TABLE dbo.Other (ItemID INT, Val NVARCHAR(50));
+    GO
+    UPDATE dbo.Item
+    SET Name = o.Val
+    FROM dbo.Item
+    LEFT JOIN dbo.Other o ON dbo.Item.ID = o.ItemID;
+    """,
+    must_contain=[
+        'FROM "dbo"."Item" AS "Item_mj" LEFT JOIN "dbo"."Other" AS "o" ON "Item_mj"."ID" = "o"."ItemID"',
+    ],
+    must_not_contain=[
+        '"dbo"."Item_mj"',
+    ],
+    expect_unhandled=0,
+)
+
+
+def check_r5_delta_ops() -> None:
+    global _failures
+    import mj_postgres as mjp
+    orig: list[tuple[str, str, str, str]] = []
+    mjp._collect_schema_column_deltas_with_meta(
+        "CREATE TABLE C1 (A INT, B AS (A + 1), F BIT);\n"
+        "ALTER TABLE C1 ADD D AS (A * 2);\n"
+        "ALTER TABLE C1 ADD X INT MASKED WITH (FUNCTION = 'default()'), Y INT;",
+        orig_out=orig,
+    )
+    ok = (
+        ("unknown_col", "c1", "B", "") in orig
+        and ("unknown_col", "c1", "D", "") in orig
+        and ("invalidate_table_order", "c1", "", "") in orig
+    )
+    if not ok:
+        _failures += 1
+        print(f"FAIL: Opus R5 High #2 delta ops -> got {orig!r}")
+    else:
+        print("PASS: Opus R5 High #2 delta ops emit unknown_col and invalidate_table_order")
+
+
 check_r2_m7_deltas()
 check_r3_suite()
 check_r4_suite()
+check_r5_delta_ops()
 
 
 if _failures:

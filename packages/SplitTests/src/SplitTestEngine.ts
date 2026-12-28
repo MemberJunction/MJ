@@ -445,8 +445,28 @@ type AdvisoryLockSqlRow = Record<string, AdvisoryLockSqlParam | undefined>;
 /** Upper hop bound when following `MJ: Visitors.MergedIntoVisitorID` chains (mirrors CoreVisitorService). */
 const MAX_VISITOR_MERGE_CHAIN_HOPS = 16;
 
-/** Lock acquisition timeout (ms) for SQL Server `sp_getapplock` on split test assignment serialization. */
+/** Bounded lock acquisition timeout (ms) for transaction-scoped advisory/app locks on both PostgreSQL (`SET LOCAL lock_timeout`) and SQL Server (`sp_getapplock @LockTimeout`). */
 const ASSIGNMENT_LOCK_TIMEOUT_MS = 30_000;
+
+/** Canonical visitor privacy lock prefix shared with `CoreVisitorService.eraseVisitorCluster` to serialize erasure and exposure transactions. */
+const VISITOR_PRIVACY_LOCK_PREFIX = 'mj:visitor-privacy:';
+
+/** `sp_getapplock` return codes indicating the lock was granted (0 = immediate, 1 = after waiting). */
+const APP_LOCK_GRANTED_CODES: ReadonlyArray<number> = [0, 1];
+
+function parseAppLockResult(raw: AdvisoryLockSqlParam | undefined): number | null {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || raw instanceof Date) {
+    return null;
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return null;
+  }
+  const code = Number(raw);
+  if (!Number.isInteger(code)) {
+    return null;
+  }
+  return APP_LOCK_GRANTED_CODES.includes(code) ? code : code < 0 ? code : -code;
+}
 
 /**
  * ISO 3166-1 / group jurisdiction codes requiring explicit opt-in tracking consent
@@ -843,6 +863,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
             txOptions,
             false,
             scope.IsNested,
+            true,
           );
           await scope.Commit();
         } catch (err) {
@@ -1512,9 +1533,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   /**
    * Acquires transaction-scoped exclusive advisory locks for one or more resource keys in
    * deterministic sorted order. Uses built-in `public`-granted primitives on both engines
-   * (`pg_advisory_xact_lock` on PostgreSQL, `sp_getapplock` with `@LockOwner = 'Transaction'` on
-   * SQL Server), requiring zero raw table DML privileges under least-privilege `cdp_Developer` /
-   * `cdp_Integration` roles (H4, M1).
+   * (`SET LOCAL lock_timeout` + `pg_advisory_xact_lock` on PostgreSQL, `sp_getapplock` with
+   * `@LockOwner = 'Transaction'` on SQL Server), requiring zero raw table DML privileges under
+   * least-privilege `cdp_Developer` / `cdp_Integration` roles (H4, M1).
    */
   private async acquireAdvisoryLocks(
     md: IMetadataProvider,
@@ -1536,15 +1557,69 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return;
     }
     const isSqlServer = md.PlatformKey === 'sqlserver' || md.BuildParameterPlaceholder(0).startsWith('@');
+    if (isSqlServer) {
+      await this.acquireSqlServerAppLocks(md, sortedUnique, options, failureMessage);
+      return;
+    }
+    await this.acquirePostgreSqlAdvisoryLocks(md, sortedUnique, options, failureMessage);
+  }
+
+  private async acquireSqlServerAppLocks(
+    md: IMetadataProvider & AdvisoryLockSqlProvider,
+    sortedUnique: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+    failureMessage: string,
+  ): Promise<void> {
     const pKey = md.BuildParameterPlaceholder(0);
-    const escapedFailure = EscapeSQLString(failureMessage);
+    const lockSql =
+      `DECLARE @rc INT; ` +
+      `EXEC @rc = sp_getapplock @Resource = ${pKey}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = ${ASSIGNMENT_LOCK_TIMEOUT_MS}; ` +
+      `SELECT @rc AS LockResult;`;
     for (const resourceKey of sortedUnique) {
-      const lockSql = isSqlServer
-        ? `DECLARE @rc INT; ` +
-          `EXEC @rc = sp_getapplock @Resource = ${pKey}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = ${ASSIGNMENT_LOCK_TIMEOUT_MS}; ` +
-          `IF @rc < 0 THROW 51000, '${escapedFailure}', 1;`
-        : `SELECT pg_advisory_xact_lock(hashtextextended(${pKey}, 0)) AS "Locked"`;
-      await md.ExecuteSQL(lockSql, [resourceKey], { isMutation: false }, options.ContextUser);
+      const rows = await md.ExecuteSQL<{ LockResult?: AdvisoryLockSqlParam }>(
+        lockSql,
+        [resourceKey],
+        { isMutation: false },
+        options.ContextUser,
+      );
+      const code = parseAppLockResult(rows?.[0]?.LockResult);
+      if (code === null) {
+        throw new Error(
+          `${failureMessage} ('${resourceKey}'): sp_getapplock returned no usable result (${String(rows?.[0]?.LockResult)})`,
+        );
+      }
+      if (code < 0) {
+        throw new Error(`${failureMessage} ('${resourceKey}'): sp_getapplock returned ${code}`);
+      }
+    }
+  }
+
+  private async acquirePostgreSqlAdvisoryLocks(
+    md: IMetadataProvider & AdvisoryLockSqlProvider,
+    sortedUnique: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+    failureMessage: string,
+  ): Promise<void> {
+    const pKey = md.BuildParameterPlaceholder(0);
+    // `SET LOCAL` scopes the lock wait limit to the active transaction so pooled connections never retain it.
+    await md.ExecuteSQL(
+      `SET LOCAL lock_timeout = '${ASSIGNMENT_LOCK_TIMEOUT_MS}ms'`,
+      [],
+      { isMutation: false },
+      options.ContextUser,
+    );
+    for (const resourceKey of sortedUnique) {
+      try {
+        await md.ExecuteSQL(
+          `SELECT pg_advisory_xact_lock(hashtextextended(${pKey}, 0))`,
+          [resourceKey],
+          { isMutation: false },
+          options.ContextUser,
+        );
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`${failureMessage} ('${resourceKey}'): ${detail}`);
+      }
     }
   }
 
@@ -1576,9 +1651,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
     await this.acquireAdvisoryLocks(
       md,
-      [`mj:splittest:visitor-privacy:${normId}`],
+      [`${VISITOR_PRIVACY_LOCK_PREFIX}${normId}`],
       options,
-      'Failed to acquire split test visitor privacy transaction lock',
+      'Failed to acquire visitor privacy transaction lock',
     );
   }
 
@@ -2799,6 +2874,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
       const persistBlock = async (
         isNestedTx: boolean,
+        inTransaction: boolean,
       ): Promise<{
         Assignment: MJSplitTestAssignmentEntity;
         Variant: MJSplitTestVariantEntity;
@@ -2828,6 +2904,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
             txOptions,
             false,
             isNestedTx,
+            inTransaction,
           );
         }
         return { ...savedResult, PostCommitPrivacyCheck: postCommitPrivacyCheck };
@@ -2843,7 +2920,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           PostCommitPrivacyCheck: (() => Promise<void>) | null;
         };
         try {
-          txResult = await persistBlock(scope.IsNested);
+          txResult = await persistBlock(scope.IsNested, true);
           await scope.Commit();
         } catch (err) {
           try {
@@ -2862,7 +2939,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         }
         return txResult;
       }
-      return persistBlock(this.isCallerOwnedTransaction(txMd));
+      const callerInTx = this.isCallerOwnedTransaction(txMd);
+      return persistBlock(callerInTx, callerInTx);
     });
 
     return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, ctx.Group, {
@@ -2943,7 +3021,42 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): Promise<RecordExposureResult> {
     if (input.EmitEngagementEvent !== false) {
       await this.withOwnedTransactionProvider(md, async (txMd, txRv) => {
+        const txOptions: SplitTestExecutionOptions = { ...options, Provider: txMd };
         const inOuterTx = this.isCallerOwnedTransaction(txMd);
+        if (!inOuterTx && assignment.VisitorID?.trim() && this.isTransactionalProvider(txMd)) {
+          const scope = await txMd.BeginEntityTransaction();
+          let postCommitPrivacyCheck: (() => Promise<void>) | null = null;
+          try {
+            postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
+              txMd,
+              txRv,
+              assignment,
+              input.Channel ?? 'Web',
+              now,
+              input.Properties,
+              txOptions,
+              true,
+              scope.IsNested,
+              true,
+            );
+            await scope.Commit();
+          } catch (err) {
+            try {
+              await scope.Rollback();
+            } catch (rollbackErr) {
+              LogError(
+                `SplitTestEngine.RecordExposure machine-event rollback failed: ${
+                  rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+                }`,
+              );
+            }
+            throw err;
+          }
+          if (postCommitPrivacyCheck && !scope.IsNested) {
+            await postCommitPrivacyCheck();
+          }
+          return;
+        }
         const postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
           txMd,
           txRv,
@@ -2951,8 +3064,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           input.Channel ?? 'Web',
           now,
           input.Properties,
-          { ...options, Provider: txMd },
+          txOptions,
           true,
+          inOuterTx,
           inOuterTx,
         );
         if (postCommitPrivacyCheck && !inOuterTx) {
@@ -4372,13 +4486,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
     isMachineEvent: boolean = false,
     isNestedTx: boolean = false,
+    inTransaction: boolean = false,
   ): Promise<(() => Promise<void>) | null> {
     // Visitor-linked exposures must honor canonical visitor erasure and consent state
     // (mirroring EngagementEventService); principal-only assignments remain unaffected.
     const visitorId = assignment.VisitorID?.trim() || null;
-    const isInTransaction = isNestedTx || this.isCallerOwnedTransaction(md);
+    const hasActiveTransaction = inTransaction || isNestedTx || this.isCallerOwnedTransaction(md);
     if (visitorId) {
-      if (isInTransaction) {
+      if (hasActiveTransaction) {
         await this.acquireVisitorPrivacyLock(md, visitorId, options);
       }
       const eligible = await this.checkVisitorExposureEligibility(md, rv, visitorId, options);

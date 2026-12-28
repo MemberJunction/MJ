@@ -72,10 +72,11 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     'NEW', 'OLD', 'FOUND', 'LOOP', 'WHILE', 'EXIT', 'CONTINUE',
     'ELSIF', 'ELSEIF', 'STRICT',
     // Transaction / constraint control (used by SET CONSTRAINTS ALL IMMEDIATE
-    // emitted before ALTER TABLE so deferred trigger events flush). Without
-    // CONSTRAINTS / IMMEDIATE / DEFERRED in the keyword set, the tokenizer
+    // emitted before ALTER TABLE so deferred trigger events flush, and SET LOCAL
+    // lock_timeout used by transaction-scoped advisory locks). Without
+    // CONSTRAINTS / IMMEDIATE / DEFERRED / LOCAL in the keyword set, the tokenizer
     // double-quotes them as identifiers and PG rejects the resulting SQL.
-    'CONSTRAINTS', 'IMMEDIATE', 'DEFERRED', 'SAVEPOINT', 'RELEASE',
+    'CONSTRAINTS', 'IMMEDIATE', 'DEFERRED', 'SAVEPOINT', 'RELEASE', 'LOCAL',
     // MERGE (PostgreSQL 15+) and its MATCHED sub-keyword. Every other word in a MERGE statement was
     // already covered — USING, ON, WHEN, THEN, NOT, INSERT, UPDATE, SET, VALUES — so a converted
     // MERGE came out as `"MERGE" __mj."X" AS tgt … WHEN "MATCHED" THEN UPDATE`, which PostgreSQL

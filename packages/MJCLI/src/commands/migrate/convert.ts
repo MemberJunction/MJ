@@ -75,25 +75,170 @@ export interface RegistryCompletenessEvaluation {
   Reason: string;
 }
 
+/** One row returned by `information_schema.columns` during live PG catalog refreshes. */
+export interface LiveCatalogColumnRow {
+  TableSchema: string;
+  TableName: string;
+  ColumnName: string;
+  DataType: string;
+}
+
+/** Result of refreshing cross-file column types from the live working PostgreSQL catalog. */
+export interface LiveCatalogRefreshResult {
+  HasAuthoritativeSnapshot: boolean;
+  Error: RegistryErrorEntry | null;
+  BitColumnCount: number;
+}
+
+/** PostgreSQL `information_schema.columns.data_type` values classified as numeric for BIT coercion. */
+const PG_NUMERIC_CATALOG_TYPES: ReadonlySet<string> = new Set([
+  'smallint',
+  'integer',
+  'bigint',
+  'numeric',
+  'decimal',
+  'real',
+  'double precision',
+  'money',
+]);
+
+/**
+ * Refresh the transpiler's schema column registries from the live working PostgreSQL catalog
+ * (`information_schema.columns`). On query failure, returns `HasAuthoritativeSnapshot: false`
+ * together with a non-null `Error` entry so `--bake-codegen` reports `REGISTRY-COVERAGE-INCOMPLETE`
+ * and halts instead of silently continuing with a stale or empty BIT registry (Opus R5 Low #18).
+ */
+export async function RefreshLiveCatalogColumnRegistry(args: {
+  QueryColumns: (sql: string) => Promise<ReadonlyArray<LiveCatalogColumnRow>>;
+  ReplaceSchemaColumnTypes: MJPostgresTranspiler['ReplaceSchemaColumnTypes'];
+  Schema: string;
+  CoreSchema: string;
+  Initial: boolean;
+  Warn: (message: string) => void;
+}): Promise<LiveCatalogRefreshResult> {
+  try {
+    const physicalCore = NormalizePgPhysicalSchemaName(args.CoreSchema);
+    const physicalTarget = NormalizePgPhysicalSchemaName(args.Schema);
+    const physicalSchemas = [...new Set([physicalCore, physicalTarget])];
+    const schemaList = physicalSchemas.map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
+    const rows = await args.QueryColumns(
+      `SELECT table_schema, table_name, column_name, data_type, ordinal_position
+         FROM information_schema.columns
+        WHERE table_schema IN (${schemaList})
+        ORDER BY table_schema, table_name, ordinal_position`,
+    );
+    const managedSchemas = new Set<string>([
+      '',
+      args.CoreSchema.toLowerCase(),
+      args.Schema.toLowerCase(),
+      physicalCore.toLowerCase(),
+      physicalTarget.toLowerCase(),
+      '__mj_flyway_default_schema__',
+      '__mj_flyway_mjschema__',
+    ]);
+    const catalogBitCols: BitColumnRef[] = [];
+    const catalogNonBitCols: BitColumnRef[] = [];
+    const catalogNumericCols: BitColumnRef[] = [];
+    const tableOrderMap = new Map<string, { Schema: string; Table: string; Columns: string[] }>();
+    const pushWithAliases = (bucket: BitColumnRef[], rawSchema: string, t: string, c: string): void => {
+      const s = rawSchema.toLowerCase();
+      bucket.push([t, c, s]);
+      if (rawSchema === physicalTarget) {
+        bucket.push([t, c, '__mj_flyway_default_schema__']);
+      }
+      if (rawSchema === physicalCore) {
+        bucket.push([t, c, '__mj_flyway_mjschema__']);
+      }
+    };
+    const recordOrderedCol = (s: string, t: string, origCol: string): void => {
+      const key = `${s}\0${t}`;
+      let entry = tableOrderMap.get(key);
+      if (!entry) {
+        entry = { Schema: s, Table: t, Columns: [] };
+        tableOrderMap.set(key, entry);
+      }
+      entry.Columns.push(origCol);
+    };
+    for (const r of rows) {
+      const rawS = r.TableSchema;
+      const sLow = rawS.toLowerCase();
+      const t = r.TableName.toLowerCase();
+      const origC = r.ColumnName;
+      const c = origC.toLowerCase();
+      const dt = r.DataType.toLowerCase();
+      recordOrderedCol(sLow, t, origC);
+      if (rawS === physicalTarget) {
+        recordOrderedCol('__mj_flyway_default_schema__', t, origC);
+      }
+      if (rawS === physicalCore) {
+        recordOrderedCol('__mj_flyway_mjschema__', t, origC);
+      }
+      if (dt === 'boolean') {
+        pushWithAliases(catalogBitCols, rawS, t, c);
+      } else {
+        pushWithAliases(catalogNonBitCols, rawS, t, c);
+        if (PG_NUMERIC_CATALOG_TYPES.has(dt)) {
+          pushWithAliases(catalogNumericCols, rawS, t, c);
+        }
+      }
+    }
+    const catalogTableCols: TableColumnOrderRef[] = [...tableOrderMap.values()].map((e) => [
+      e.Table,
+      e.Columns,
+      e.Schema,
+    ]);
+    args.ReplaceSchemaColumnTypes(
+      managedSchemas,
+      catalogBitCols,
+      catalogNonBitCols,
+      catalogNumericCols,
+      catalogTableCols,
+    );
+    if (args.Initial && catalogBitCols.length === 0) {
+      args.Warn('No boolean columns found in the working database — bit/boolean coercion will rely on the baseline registry alone.');
+    }
+    return {
+      HasAuthoritativeSnapshot: rows.length > 0,
+      Error: null,
+      BitColumnCount: catalogBitCols.length,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    args.Warn(
+      `Could not read boolean columns from the working database (${msg}). ` +
+        'Reporting REGISTRY-COVERAGE-INCOMPLETE rather than continuing with a stale or empty BIT registry.',
+    );
+    return {
+      HasAuthoritativeSnapshot: false,
+      Error: { File: '<live PG catalog>', Error: msg },
+      BitColumnCount: 0,
+    };
+  }
+}
+
 /**
  * Evaluate whether the cross-file schema registry is complete BEFORE converting or baking a
  * migration (H10). An authoritative live PostgreSQL catalog snapshot replaces missing static
- * baseline coverage; otherwise any prior extraction failure returns `IsComplete: false` with
- * `REGISTRY-COVERAGE-INCOMPLETE` gaps so the caller quarantines output as `.needs-hand` and
- * halts dependent bakes without invoking conversion/baking.
+ * baseline coverage; otherwise any prior extraction or live-catalog failure returns
+ * `IsComplete: false` with `REGISTRY-COVERAGE-INCOMPLETE` gaps so the caller quarantines output
+ * as `.needs-hand` and halts dependent bakes without invoking conversion/baking.
  */
 export function EvaluateRegistryCompleteness(
   registryErrors: ReadonlyArray<RegistryErrorEntry>,
   hasAuthoritativeLiveSnapshot: boolean,
+  liveCatalogError?: RegistryErrorEntry | null,
 ): RegistryCompletenessEvaluation {
-  if (hasAuthoritativeLiveSnapshot || registryErrors.length === 0) {
+  const effectiveErrors: RegistryErrorEntry[] = liveCatalogError
+    ? [...registryErrors, liveCatalogError]
+    : [...registryErrors];
+  if ((hasAuthoritativeLiveSnapshot && !liveCatalogError) || effectiveErrors.length === 0) {
     return { IsComplete: true, Gaps: [], Reason: '' };
   }
-  const gaps = registryErrors.map((e) => ({
+  const gaps = effectiveErrors.map((e) => ({
     kind: REGISTRY_COVERAGE_INCOMPLETE_KIND,
     snippet: `Prior schema source ${e.File} failed delta extraction (${e.Error}); BIT/INT coercion coverage is incomplete. Increase --transpile-timeout or resolve the source DDL.`,
   }));
-  const reason = registryErrors.map((e) => `${e.File}: ${e.Error}`).join('; ');
+  const reason = effectiveErrors.map((e) => `${e.File}: ${e.Error}`).join('; ');
   return { IsComplete: false, Gaps: gaps, Reason: reason };
 }
 
@@ -314,12 +459,23 @@ export function CompareMigrationVersions(a: string, b: string): number {
 }
 
 /**
- * Compare two migration file names in chronological Flyway order: numeric version first,
- * baselines (`B*`) before versioned (`V*`) on equal version, then filename tiebreak.
+ * Compare two migration file names in chronological Flyway order:
+ * 1. Versioned files (`B*` / `V*`, non-empty version) always sort BEFORE unversioned and repeatable (`R__*`) files
+ *    so repeatable migrations run after all versioned schema changes and inherit the full BIT registry (Opus R5 Med #8).
+ * 2. Among versioned files: numeric version first, baselines (`B*`) before versioned (`V*`) on equal version.
+ * 3. Among non-versioned files: ad-hoc unversioned files before `R__*` repeatables, then filename tiebreak.
  */
 export function CompareMigrationFileNames(a: string, b: string): number {
   const va = migrationVersion(a);
   const vb = migrationVersion(b);
+  if (va && !vb) return -1;
+  if (!va && vb) return 1;
+  if (!va && !vb) {
+    const aRep = /^R__/i.test(a) ? 1 : 0;
+    const bRep = /^R__/i.test(b) ? 1 : 0;
+    if (aRep !== bRep) return aRep - bRep;
+    return a.localeCompare(b);
+  }
   const cmp = CompareMigrationVersions(va, vb);
   if (cmp !== 0) return cmp;
   const aBase = /^B/i.test(a) ? 0 : 1;
@@ -706,6 +862,30 @@ export class MigrationSchemaColumnState {
         this.numericCols.delete(k);
         this.nonBitCols.set(k, MigrationSchemaColumnState.toRef(t, c, s));
         this.appendOrderedColumn(t, s, rawCol);
+      } else if (op === 'unknown_col') {
+        const k = MigrationSchemaColumnState.key(t, c, s);
+        this.bitCols.delete(k);
+        this.nonBitCols.delete(k);
+        this.numericCols.delete(k);
+        this.appendOrderedColumn(t, s, rawCol);
+      } else if (op === 'invalidate_table_order') {
+        if (s) {
+          this.tableColsOrder.delete(MigrationSchemaColumnState.tableKey(t, s));
+        } else {
+          const bareKey = MigrationSchemaColumnState.tableKey(t, '');
+          const defKey = this.defaultSchema ? MigrationSchemaColumnState.tableKey(t, this.defaultSchema) : '';
+          if (this.tableColsOrder.has(bareKey)) {
+            this.tableColsOrder.delete(bareKey);
+          } else if (defKey && this.tableColsOrder.has(defKey)) {
+            this.tableColsOrder.delete(defKey);
+          } else {
+            for (const [entryKey, entry] of [...this.tableColsOrder.entries()]) {
+              if (entry.Table === t) {
+                this.tableColsOrder.delete(entryKey);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -1366,6 +1546,7 @@ export default class MigrateConvert extends Command {
       const registryCheck = EvaluateRegistryCompleteness(
         getRegistryErrors(),
         bakeDriver?.hasLiveCatalogSnapshot() ?? false,
+        bakeDriver?.getLiveCatalogError() ?? null,
       );
       let result: ConvertedShape;
       if (!registryCheck.IsComplete) {
@@ -1703,6 +1884,7 @@ export default class MigrateConvert extends Command {
     baker: IncrementalBaker;
     refreshBitColumns: () => Promise<void>;
     hasLiveCatalogSnapshot: () => boolean;
+    getLiveCatalogError: () => RegistryErrorEntry | null;
   }> {
     const { RunCodeGenBase, SQLCodeGenBase, PostgreSQLCodeGenProvider, initializeConfig, dbPlatform, configInfo } = await import('@memberjunction/codegen-lib');
 
@@ -1742,107 +1924,27 @@ export default class MigrateConvert extends Command {
     // run, so it warns loudly instead of aborting.
     // The catalog is read again after every applied migration (#6348): a column a migration in this
     // run adds is boolean in the working DB from then on, and a later file's view compares it.
-    const PG_NUMERIC_CATALOG_TYPES = new Set([
-      'smallint', 'integer', 'bigint', 'numeric', 'decimal', 'real', 'double precision', 'money',
-    ]);
     let liveCatalogAuthoritative = false;
+    let liveCatalogError: RegistryErrorEntry | null = null;
     const refreshBitColumns = async (initial: boolean): Promise<void> => {
-      try {
-        // M26: Query PostgreSQL's `information_schema.columns` using the exact physical
-        // schema spelling (`NormalizePgPhysicalSchemaName` folds unquoted simple names like
-        // `AppData` -> `appdata` while preserving exact case for quoted schemas like `Sales-West`
-        // or `ORDER`).
-        const physicalCore = NormalizePgPhysicalSchemaName(coreSchema);
-        const physicalTarget = NormalizePgPhysicalSchemaName(schema);
-        const physicalSchemas = [...new Set([physicalCore, physicalTarget])];
-        const schemaList = physicalSchemas.map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
-        const { recordset } = await ds.connection.query(
-          `SELECT table_schema, table_name, column_name, data_type, ordinal_position
-             FROM information_schema.columns
-            WHERE table_schema IN (${schemaList})
-            ORDER BY table_schema, table_name, ordinal_position`,
-        );
-        // Authoritatively replace the snapshot for both target schemas and their Flyway sentinel
-        // aliases (including non-boolean, numeric, and ordered original-case table columns) so
-        // altered/dropped BIT columns never linger in the registry across migrations.
-        const managedSchemas = new Set<string>([
-          '',
-          coreSchema.toLowerCase(),
-          schema.toLowerCase(),
-          physicalCore.toLowerCase(),
-          physicalTarget.toLowerCase(),
-          '__mj_flyway_default_schema__',
-          '__mj_flyway_mjschema__',
-        ]);
-        const catalogBitCols: BitColumnRef[] = [];
-        const catalogNonBitCols: BitColumnRef[] = [];
-        const catalogNumericCols: BitColumnRef[] = [];
-        const tableOrderMap = new Map<string, { Schema: string; Table: string; Columns: string[] }>();
-        const pushWithAliases = (bucket: BitColumnRef[], rawSchema: string, t: string, c: string): void => {
-          const s = rawSchema.toLowerCase();
-          bucket.push([t, c, s]);
-          if (rawSchema === physicalTarget) {
-            bucket.push([t, c, '__mj_flyway_default_schema__']);
-          }
-          if (rawSchema === physicalCore) {
-            bucket.push([t, c, '__mj_flyway_mjschema__']);
-          }
-        };
-        const recordOrderedCol = (s: string, t: string, origCol: string): void => {
-          const key = `${s}\0${t}`;
-          let entry = tableOrderMap.get(key);
-          if (!entry) {
-            entry = { Schema: s, Table: t, Columns: [] };
-            tableOrderMap.set(key, entry);
-          }
-          entry.Columns.push(origCol);
-        };
-        for (const r of recordset) {
-          const rawS = String(r.table_schema);
-          const sLow = rawS.toLowerCase();
-          const t = String(r.table_name).toLowerCase();
-          const origC = String(r.column_name);
-          const c = origC.toLowerCase();
-          const dt = String(r.data_type ?? '').toLowerCase();
-          recordOrderedCol(sLow, t, origC);
-          if (rawS === physicalTarget) {
-            recordOrderedCol('__mj_flyway_default_schema__', t, origC);
-          }
-          if (rawS === physicalCore) {
-            recordOrderedCol('__mj_flyway_mjschema__', t, origC);
-          }
-          if (dt === 'boolean') {
-            pushWithAliases(catalogBitCols, rawS, t, c);
-          } else {
-            pushWithAliases(catalogNonBitCols, rawS, t, c);
-            if (PG_NUMERIC_CATALOG_TYPES.has(dt)) {
-              pushWithAliases(catalogNumericCols, rawS, t, c);
-            }
-          }
-        }
-        const catalogTableCols: TableColumnOrderRef[] = [...tableOrderMap.values()].map((e) => [
-          e.Table,
-          e.Columns,
-          e.Schema,
-        ]);
-        transpiler.ReplaceSchemaColumnTypes(
-          managedSchemas,
-          catalogBitCols,
-          catalogNonBitCols,
-          catalogNumericCols,
-          catalogTableCols,
-        );
-        liveCatalogAuthoritative = recordset.length > 0;
-        if (initial && catalogBitCols.length === 0) {
-          this.warn('No boolean columns found in the working database — bit/boolean coercion will rely on the baseline registry alone.');
-        }
-      } catch (err) {
-        liveCatalogAuthoritative = false;
-        this.warn(
-          `Could not read boolean columns from the working database (${err instanceof Error ? err.message : String(err)}). ` +
-            'Seed INSERT/UPDATE values targeting core boolean columns may not be coerced.',
-        );
-      }
+      const refreshed = await RefreshLiveCatalogColumnRegistry({
+        QueryColumns: async (querySql: string) => {
+          const { recordset } = await ds.connection.query(querySql);
+          return recordset.map((r) => ({
+            TableSchema: String(r.table_schema),
+            TableName: String(r.table_name),
+            ColumnName: String(r.column_name),
+            DataType: String(r.data_type ?? ''),
+          }));
+        },
+        ReplaceSchemaColumnTypes: transpiler.ReplaceSchemaColumnTypes.bind(transpiler),
+        Schema: schema,
+        CoreSchema: coreSchema,
+        Initial: initial,
+        Warn: (msg) => this.warn(msg),
+      });
+      liveCatalogAuthoritative = refreshed.HasAuthoritativeSnapshot;
+      liveCatalogError = refreshed.Error;
     };
     await refreshBitColumns(true);
 
@@ -1920,6 +2022,7 @@ export default class MigrateConvert extends Command {
       baker: new IncrementalBaker({ transpiler, db, schema, coreSchema }),
       refreshBitColumns: () => refreshBitColumns(false),
       hasLiveCatalogSnapshot: () => liveCatalogAuthoritative,
+      getLiveCatalogError: () => liveCatalogError,
     };
   }
 

@@ -229,9 +229,10 @@ private describeCycleEdges(cycle: string[], entityMap: Map<string, EntityInfo>):
 }
 
 /**
- * Set to true by {@link RecompileAllBaseViews} when a hard failure occurred (catalog drift probe
- * error or an unrepaired base view), distinguishing actionable failures from expected legacy
- * `sp_refreshview` warnings.
+ * Set to true by {@link RecompileAllBaseViews} ONLY when a catalog drift probe fails (actual DB
+ * connectivity or catalog query error), distinguishing hard probe failures from transient Pass 1
+ * view refresh/regeneration errors (e.g., an entity transitioning to soft delete before
+ * `__mj_DeletedAt` is added later in the same run) that subsequent CodeGen phases repair.
  */
 public LastRecompileHadHardFailure: boolean = false;
 
@@ -388,7 +389,6 @@ public async RecompileAllBaseViews(ds: CodeGenConnection, excludeSchemas: string
         if (!regenerateSuccess) {
           logError('Failed to regenerate some base views after refresh failure');
           bSuccess = false;
-          this.LastRecompileHadHardFailure = true;
         }
         // The inner view was just recreated, so an application-owned outer view that selects
         // g.* is still cached against the previous column list. Refresh/rebind it after the rebuild

@@ -1016,6 +1016,19 @@ function chooseDisjointPatchSelector(
   return overlapsExisting ? `${name}@${version}` : `${name}@${caretRange}`;
 }
 
+/** Extracts the compatibility key of a bare global override value, or null if non-semver / cross-major union. */
+function bareOverrideCompatKey(value: string): string | null {
+  const trimmed = value.trim();
+  if (IsResolvedVersion(trimmed)) return CompatKeyOf(trimmed);
+  if (
+    trimmed.includes('||') ||
+    /^(?:npm:|workspace:|file:|link:|git\+|git:|github:|https?:)/i.test(trimmed)
+  ) {
+    return null;
+  }
+  return CompatKeyOfRange(trimmed);
+}
+
 /**
  * Pins a patched package to the exact version its patch is keyed to. A patch
  * `name@version` only ever applies to that version: letting a lockfile pin or a
@@ -1025,7 +1038,8 @@ function chooseDisjointPatchSelector(
  * consumer of MJ's server then type-checked against the wrong type-graphql).
  * Preserves any existing scoped selector (even when the patched line is the only
  * pinned line, e.g. `foo@^0.8` when `foo@0.9.8` exists at depth) rather than
- * collapsing it to an unscoped global key.
+ * collapsing it to an unscoped global key, and preserves an existing bare pin on
+ * another compatibility line under its own scoped selector (Round 5 Low #21).
  * Returns the override keys it wrote, or `[]` when the patch key is not pinnable
  * (a range or a bare name — pnpm allows those; there is nothing exact to pin).
  */
@@ -1042,17 +1056,29 @@ function pinPatchedPackage(
   const selector = SelectorForCompatKey(name, patchCompat);
   const existingForName = Object.keys(overrides).filter((key) => key === name || overrideKeyName(key) === name);
   const existingScopedSelectors = existingForName.filter((key) => key !== name);
+  const existingGlobalValue = name in overrides ? overrides[name] : undefined;
+  const existingGlobalCompat = existingGlobalValue !== undefined ? bareOverrideCompatKey(existingGlobalValue) : null;
+  const existingGlobalDiffersCompat = existingGlobalCompat !== null && existingGlobalCompat !== patchCompat;
 
-  if (existingScopedSelectors.length === 0 && !forceScoped) {
+  if (existingScopedSelectors.length === 0 && !forceScoped && !existingGlobalDiffersCompat) {
     displacePinsForName(overrides, name, version, superseded);
     overrides[name] = version;
     return [name];
   }
 
-  // M31: Never collapse an existing scoped selector (or multi-compat package) to a global key.
-  if (name in overrides) {
-    if (overrides[name] !== version) superseded.add(name);
+  // M31 + Low #21: Never collapse an existing scoped selector (or multi-compat package) to a global key,
+  // and re-scope an existing bare pin belonging to a different compatibility line instead of dropping it.
+  if (existingGlobalValue !== undefined) {
     delete overrides[name];
+    if (existingGlobalDiffersCompat) {
+      const preservedSelector = SelectorForCompatKey(name, existingGlobalCompat);
+      if (!(preservedSelector in overrides)) {
+        overrides[preservedSelector] = existingGlobalValue;
+        existingScopedSelectors.push(preservedSelector);
+      }
+    } else if (existingGlobalValue !== version) {
+      superseded.add(name);
+    }
   }
   if (existingScopedSelectors.includes(selector)) {
     if (overrides[selector] !== version) superseded.add(selector);

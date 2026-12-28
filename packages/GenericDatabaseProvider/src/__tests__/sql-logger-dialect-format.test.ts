@@ -453,4 +453,142 @@ describe('SqlLoggingSessionImpl — dialect-aware pretty printing (PG-BUG-01)', 
       expect(out).toContain("'-- not a comment';");
     }
   });
+
+  it('merges PostgreSQL newline-continued string literals before pretty-printing so sql-formatter never emits invalid adjacent literals (Round 5 Med #10)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const file = path.join(tmpDir, 'r5-m10-continued-strings.sql');
+    const session = new SqlLoggingSessionImpl(
+      'r5-m10',
+      file,
+      {
+        prettyPrint: true,
+        formatAsMigration: true,
+        defaultSchemaName: '__mj',
+      },
+      new PostgreSQLDialect(),
+    );
+
+    await session.initialize();
+    // Plain continued string literal
+    await session.LogSqlStatement("SELECT 'a'\n'b'", undefined, 'plain', true);
+    // Escaped quotes across continuation boundary
+    await session.LogSqlStatement("SELECT 'it''s '\n'''ok'''", undefined, 'quotes', true);
+    // E'...' escape continuations, including hex/octal boundary hazards and escaped backslashes
+    await session.LogSqlStatement("SELECT E'line1\\n'\n'line2'", undefined, 'escape-newline', true);
+    await session.LogSqlStatement("SELECT E'\\x4'\n'1'", undefined, 'escape-hex-boundary', true);
+    await session.LogSqlStatement("SELECT E'\\1'\n'2'", undefined, 'escape-oct-boundary', true);
+    await session.LogSqlStatement("SELECT E'\\\\1'\n'2'", undefined, 'escape-literal-backslash', true);
+    await session.LogSqlStatement("SELECT E'\\1'\n''\n'2'", undefined, 'escape-empty-middle', true);
+    // U&'...' Unicode continuations with and without UESCAPE
+    await session.LogSqlStatement("SELECT U&'d\\0061'\n't\\0061'", undefined, 'unicode-default', true);
+    await session.LogSqlStatement("SELECT U&'d!0061'\n't!0061' UESCAPE '!'", undefined, 'unicode-uescape', true);
+    // Bit and hex continuations
+    await session.LogSqlStatement("SELECT B'10'\n'01', X'ab'\n'cd'", undefined, 'bit-hex', true);
+    // Line comment inside continuation gap
+    await session.LogSqlStatement("SELECT 'a' -- split note\n'b'", undefined, 'gap-comment', true);
+    // Merging `$` + `{` across a seam in migration mode must not create an unescaped Flyway placeholder
+    await session.LogSqlStatement("SELECT '$'\n'{secret}', E'a\\$'\n'{esc}'", undefined, 'flyway-seam', true);
+    // Continued DO body keeps its rewritten Flyway schema placeholder and merges cleanly
+    await session.LogSqlStatement("DO 'BEGIN '\n'PERFORM __mj.f(); END'", undefined, 'continued-do', true);
+    await session.dispose();
+
+    const out = fs.readFileSync(file, 'utf8');
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(out).not.toContain("'a' 'b'");
+    expect(out).toContain("'ab'");
+    expect(out).toContain("'it''s ''ok'''");
+    expect(out).toContain("E'line1\\nline2'");
+    expect(out).toContain("E'\\x041'");
+    expect(out).not.toContain("E'\\x41'");
+    expect(out).toContain("E'\\0012'");
+    expect(out).not.toContain("E'\\12'");
+    expect(out).toContain("E'\\\\12'");
+    expect(out).toContain("U&'d\\0061t\\0061'");
+    expect(out).toContain("U&'d!0061t!0061' UESCAPE '!'");
+    expect(out).toContain("B'1001'");
+    expect(out).toContain("X'abcd'");
+    expect(out).toContain('-- split note');
+    expect(out).not.toContain('${secret}');
+    expect(out).toContain("E'\\x24{secret}'");
+    expect(out).not.toContain('${esc}');
+    expect(out).toContain("E'a\\x24{esc}'");
+    expect(out).not.toContain("E'a\\\\x24{esc}'");
+    expect(out).toContain("DO 'BEGIN PERFORM ${flyway:defaultSchema}.f(); END'");
+  });
+
+  it('rewrites schema qualifiers inside PostgreSQL EXECUTE dynamic SQL bodies while keeping data literals and prepared-stmt args untouched (Round 5 Low #26)', async () => {
+    for (const prettyPrint of [false, true]) {
+      const file = path.join(tmpDir, `r5-l26-execute-${prettyPrint}.sql`);
+      const session = new SqlLoggingSessionImpl(
+        `r5-l26-${prettyPrint}`,
+        file,
+        {
+          prettyPrint,
+          formatAsMigration: true,
+          defaultSchemaName: '__mj',
+        },
+        new PostgreSQLDialect(),
+      );
+
+      await session.initialize();
+      await session.LogSqlStatement(`EXECUTE 'GRANT SELECT ON __mj."T" TO r'`, undefined, 'direct EXECUTE', true);
+      await session.LogSqlStatement(
+        `DO $$ BEGIN EXECUTE 'GRANT SELECT ON __mj."T" TO r'; END $$`,
+        undefined,
+        'DO dollar + EXECUTE plain',
+        true,
+      );
+      await session.LogSqlStatement(
+        `DO $$ BEGIN EXECUTE E'GRANT SELECT ON "__mj"."T" TO r'; END $$`,
+        undefined,
+        'DO dollar + EXECUTE E-string',
+        true,
+      );
+      await session.LogSqlStatement(
+        `DO $$ BEGIN EXECUTE $dyn$GRANT SELECT ON __mj."T" TO r$dyn$; END $$`,
+        undefined,
+        'DO dollar + EXECUTE dollar-string',
+        true,
+      );
+      await session.LogSqlStatement(
+        `DO $$ BEGIN EXECUTE 'INSERT INTO __mj."T" ("Note") VALUES (''__mj.keep'')'; END $$`,
+        undefined,
+        'EXECUTE preserves embedded data literal',
+        true,
+      );
+      await session.LogSqlStatement(
+        `DO 'BEGIN EXECUTE ''SELECT * FROM __mj."T" WHERE x = ''''\${v}'''' AND y = ''''__mj.keep''''''; END'`,
+        undefined,
+        'nested single-quoted DO + EXECUTE preserves Flyway escape and data literal',
+        true,
+      );
+      await session.LogSqlStatement(
+        `DO $$ BEGIN EXECUTE format('GRANT SELECT ON __mj."T" TO %I', '__mj.role'); END $$`,
+        undefined,
+        'EXECUTE format inside DO body',
+        true,
+      );
+      await session.LogSqlStatement(
+        `EXECUTE my_prepared_stmt('__mj.arg')`,
+        undefined,
+        'top-level prepared statement argument stays untouched',
+        true,
+      );
+      await session.dispose();
+
+      const out = fs.readFileSync(file, 'utf8');
+      expect(out).toContain(`EXECUTE 'GRANT SELECT ON \${flyway:defaultSchema}."T" TO r';`);
+      expect(out).toContain(`DO $$ BEGIN EXECUTE 'GRANT SELECT ON \${flyway:defaultSchema}."T" TO r'; END $$;`);
+      expect(out).toContain(`DO $$ BEGIN EXECUTE E'GRANT SELECT ON "\${flyway:defaultSchema}"."T" TO r'; END $$;`);
+      expect(out).toContain(`DO $$ BEGIN EXECUTE $dyn$GRANT SELECT ON \${flyway:defaultSchema}."T" TO r$dyn$; END $$;`);
+      expect(out).toContain(`DO $$ BEGIN EXECUTE 'INSERT INTO \${flyway:defaultSchema}."T" ("Note") VALUES (''__mj.keep'')'; END $$;`);
+      expect(out).toContain(
+        `DO E'BEGIN EXECUTE ''SELECT * FROM \${flyway:defaultSchema}."T" WHERE x = ''''\\x24{v}'''' AND y = ''''__mj.keep''''''; END';`,
+      );
+      expect(out).not.toContain('${v}');
+      expect(out).toContain(`DO $$ BEGIN EXECUTE format('GRANT SELECT ON \${flyway:defaultSchema}."T" TO %I', '__mj.role'); END $$;`);
+      expect(out).toContain(`'__mj.arg'`);
+      expect(out).not.toContain(`'\${flyway:defaultSchema}.arg'`);
+    }
+  });
 });

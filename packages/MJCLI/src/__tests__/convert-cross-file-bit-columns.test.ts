@@ -314,4 +314,103 @@ describe('PG-BUG-09: cross-file BIT column discovery for OpenApp migrations with
       readdirSpy.mockRestore();
     }
   });
+
+  it('sorts R__ and unversioned files AFTER all B* and V* migrations and loads full BIT registry for them (Opus R5 Med #8)', async () => {
+    expect(CompareMigrationFileNames('B1__Base.sql', 'R__Seed.sql')).toBeLessThan(0);
+    expect(CompareMigrationFileNames('V1__Init.sql', 'R__Seed.sql')).toBeLessThan(0);
+    expect(CompareMigrationFileNames('V202612280100__Schema.sql', 'R__Seed.sql')).toBeLessThan(0);
+    expect(CompareMigrationFileNames('V1__Init.sql', 'CustomSeed.sql')).toBeLessThan(0);
+    expect(CompareMigrationFileNames('R__Seed.sql', 'V1__Init.sql')).toBeGreaterThan(0);
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-convert-r-files-'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'V1__Init.sql'),
+      'CREATE TABLE [app].[Item] ([ID] INT NOT NULL, [IsActive] BIT NOT NULL);',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'R__Seed.sql'),
+      'INSERT INTO [app].[Item] ([ID], [IsActive]) VALUES (1, 1), (2, 0);',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'CustomSeed.sql'),
+      'INSERT INTO [app].[Item] ([ID], [IsActive]) VALUES (3, 1);',
+    );
+
+    const probe = {
+      collectBitColumns: async (): Promise<BitColumnRef[]> => [],
+      CollectColumnDeltas: async (sql: string): Promise<SchemaColumnDelta[]> => {
+        if (sql.includes('[IsActive] BIT')) {
+          return [
+            ['create_table', 'item', '', 'app'],
+            ['numeric', 'item', 'ID', 'app'],
+            ['bit', 'item', 'IsActive', 'app'],
+          ];
+        }
+        return [];
+      },
+    };
+
+    const stateForRepeatable = await CollectPriorMigrationColumnState(tmpDir, probe, () => undefined, {
+      beforeFile: 'R__Seed.sql',
+      defaultSchema: 'app',
+    });
+    expect(stateForRepeatable.GetBitColumns()).toContainEqual(['item', 'isactive', 'app']);
+
+    const stateForUnversioned = await CollectPriorMigrationColumnState(tmpDir, probe, () => undefined, {
+      beforeFile: 'CustomSeed.sql',
+      defaultSchema: 'app',
+    });
+    expect(stateForUnversioned.GetBitColumns()).toContainEqual(['item', 'isactive', 'app']);
+  });
+
+  it('retains computed columns via unknown_col and invalidates table order on invalidate_table_order (Opus R5 High #2)', () => {
+    const state = new MigrationSchemaColumnState({ DefaultSchema: 'app' });
+    state.ApplyDeltas([
+      ['create_table', 'c1', '', 'app'],
+      ['numeric', 'c1', 'A', 'app'],
+      ['unknown_col', 'c1', 'B', 'app'],
+      ['bit', 'c1', 'F', 'app'],
+    ]);
+    expect(state.GetTableColumns()).toContainEqual(['c1', ['A', 'B', 'F'], 'app']);
+    expect(state.GetBitColumns()).toContainEqual(['c1', 'f', 'app']);
+    expect(state.GetNonBitColumns().some((c) => c[1] === 'b')).toBe(false);
+
+    // Unparseable ALTER TABLE ADD invalidates ordered column list while preserving known BIT columns
+    state.ApplyDeltas([['invalidate_table_order', 'c1', '', 'app']]);
+    expect(state.GetTableColumns()).toEqual([]);
+    expect(state.GetBitColumns()).toContainEqual(['c1', 'f', 'app']);
+  });
+
+  it.skipIf(!hasSqlGlotPython)(
+    'converts R__Seed.sql inserting 1/0 into a V1 BIT column to TRUE/FALSE end-to-end (Opus R5 Med #8)',
+    async () => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-convert-r-e2e-'));
+      fs.writeFileSync(
+        path.join(tmpDir, 'V1__Init.sql'),
+        'CREATE TABLE [app].[Item] ([ID] INT NOT NULL, [IsActive] BIT NOT NULL);',
+      );
+      const seedSql = 'INSERT INTO [app].[Item] ([ID], [IsActive]) VALUES (1, 1), (2, 0);';
+      fs.writeFileSync(path.join(tmpDir, 'R__Seed.sql'), seedSql);
+
+      const probe = new MJPostgresTranspiler({ pythonPath, defaultSchema: 'app' });
+      const priorState = await CollectPriorMigrationColumnState(tmpDir, probe, () => undefined, {
+        beforeFile: 'R__Seed.sql',
+        defaultSchema: 'app',
+      });
+      expect(priorState.GetBitColumns()).toContainEqual(['item', 'isactive', 'app']);
+
+      const transpiler = new MJPostgresTranspiler({
+        pythonPath,
+        defaultSchema: 'app',
+        extraBitColumns: priorState.GetBitColumns(),
+        extraNonBitColumns: priorState.GetNonBitColumns(),
+        extraNumericColumns: priorState.GetNumericColumns(),
+        ExtraTableColumns: priorState.GetTableColumns(),
+      });
+      const res = await transpiler.Transpile(seedSql);
+      expect(res.unhandled).toEqual([]);
+      expect(res.sql.join(' ')).toMatch(/VALUES\s*\(1,\s*TRUE\),\s*\(2,\s*FALSE\)/i);
+    },
+    30000,
+  );
 });

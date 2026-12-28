@@ -18,7 +18,7 @@ vi.mock('../Misc/sql_logging', () => ({ SQLLogging: { LogSQLAndExecute: vi.fn(as
 vi.mock('@memberjunction/aiengine', () => ({ AIEngine: class {} }));
 
 import { DEFAULT_CODEGEN_CONFIG, configInfo } from '../Config/config';
-import { IsTableExcludedByConfig } from '../Database/exclude-tables';
+import { IsSchemaExcludedByConfig, IsTableExcludedByConfig } from '../Database/exclude-tables';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 
 class TestableFilterMetadata extends ManageMetadataBase {
@@ -71,6 +71,32 @@ describe('PG-BUG-04: case-insensitive excludeTables filter and SystemEvent exclu
       const ssEscaped = new TestableFilterMetadata(new SQLServerDialect()).BuildFilter('t.');
       expect(ssEscaped).toContain("t.[TableName] LIKE 'tmp\\_%' ESCAPE '\\'");
       expect(ssEscaped).toContain("t.[TableName] LIKE 'log\\_\\[a]%' ESCAPE '\\'");
+
+      // Low #17: T-SQL bracket-escaped literal characters `[_]`, `[%]`, `[[]` must match literal `_`, `%`, `[`
+      configInfo.excludeTables = [
+        { schema: '%', table: '[_]%' },
+        { schema: '%', table: '%[%]%' },
+        { schema: '%', table: '[[]%' },
+      ];
+      const pgBracket = new TestableFilterMetadata(new PostgreSQLDialect()).BuildFilter('t.');
+      expect(pgBracket).toContain("t.\"TableName\" ILIKE '\\_%' ESCAPE '\\'");
+      expect(pgBracket).toContain("t.\"TableName\" ILIKE '%\\%%' ESCAPE '\\'");
+      expect(pgBracket).toContain("t.\"TableName\" ILIKE '[%' ESCAPE '\\'");
+
+      const ssBracket = new TestableFilterMetadata(new SQLServerDialect()).BuildFilter('t.');
+      expect(ssBracket).toContain("t.[TableName] LIKE '\\_%' ESCAPE '\\'");
+      expect(ssBracket).toContain("t.[TableName] LIKE '%\\%%' ESCAPE '\\'");
+      expect(ssBracket).toContain("t.[TableName] LIKE '\\[%' ESCAPE '\\'");
+
+      expect(IsTableExcludedByConfig('dbo', '_temp', [{ schema: '%', table: '[_]%' }])).toBe(true);
+      expect(IsTableExcludedByConfig('dbo', 'temp', [{ schema: '%', table: '[_]%' }])).toBe(false);
+      expect(IsTableExcludedByConfig('dbo', '[_]temp', [{ schema: '%', table: '[_]%' }])).toBe(false);
+      expect(IsTableExcludedByConfig('dbo', '100%off', [{ schema: '%', table: '%[%]%' }])).toBe(true);
+      expect(IsTableExcludedByConfig('dbo', '100off', [{ schema: '%', table: '%[%]%' }])).toBe(false);
+      expect(IsTableExcludedByConfig('dbo', '[draft]', [{ schema: '%', table: '[[]%' }])).toBe(true);
+      expect(IsTableExcludedByConfig('dbo', 'draft', [{ schema: '%', table: '[[]%' }])).toBe(false);
+      expect(IsSchemaExcludedByConfig('_internal', ['[_]%'])).toBe(true);
+      expect(IsSchemaExcludedByConfig('internal', ['[_]%'])).toBe(false);
     } finally {
       configInfo.excludeTables = origTables;
       configInfo.excludeSchemas = origSchemas;

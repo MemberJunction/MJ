@@ -18,7 +18,7 @@ import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinne
 import { SQLUtilityBase } from "./sql";
 import { ApplyIncludeSchemaScope, FindUnmatchedIncludeSchemas } from "./schema-scope";
 import { BuildExcludeSchemasSQLPredicate, EntityInCustomBaseViewRefreshScope } from "./schema-filters";
-import { BuildHealSchemaRoutineParams, GetAuthoredExcludeSchemas, SnapshotAuthoredExcludeSchemas } from "./heal-schema-params";
+import { BuildHealSchemaRoutineParams, ExpandWildcardExcludeSchemas, GetAuthoredExcludeSchemas, type HealSchemaRoutineParams, SnapshotAuthoredExcludeSchemas } from "./heal-schema-params";
 import { JSON_VALIDATOR_CATEGORY_NAME, JSONCheckStore, JSONCheckTranslator, JSONFieldRow, JSONValidatorResult, ResolveJSONCheckValidators } from "./json-check-validators";
 import { AdvancedGeneration, EntityDescriptionResult, EntityDisplayNameResult, EntityNameResult, SmartFieldIdentificationResult, FormLayoutResult, VirtualEntityDecorationResult, IsPlausibleEntityName } from "../Misc/advanced_generation";
 import { AssessDisplayNameOpacity } from "../Misc/display-name-heuristics";
@@ -3456,7 +3456,7 @@ export class ManageMetadataBase {
         : excludeSchemas;
       if (! await sqlUtility.recompileAllBaseViews(pool, schemasToExclude, true, ManageMetadataBase._newEntityList/*exclude the newly created entities from the above step the first time we run as those views don't exist yet*/)) {
          if (sqlUtility.LastRecompileHadHardFailure) {
-            logError('   Error: Base view catalog discovery or regeneration failed');
+            logError('   Error: Base view catalog drift probe failed');
             bSuccess = false;
          } else {
             LogMessage('   Warning: Non-Fatal error recompiling base views', SeverityType.Warning, false);
@@ -7822,12 +7822,83 @@ export class ManageMetadataBase {
     * @param excludeSchemas
     * @returns
     */
+   private _discoveredSQLServerSchemas: string[] | null = null;
+
+   /**
+    * Collects concrete schema names present in SQL Server so `%`-wildcard entries in
+    * `excludeSchemas` can be expanded before invoking SQL Server metadata-heal stored procedures
+    * (whose `STRING_SPLIT` join matches exact schema names). Only queried when SQL Server has at
+    * least one `%` pattern in `authoredExclude`.
+    */
+   protected async DiscoverKnownSchemasForWildcardExpansion(pool: CodeGenConnection): Promise<string[]> {
+      const schemas = new Set<string>();
+      if (this._discoveredSQLServerSchemas === null) {
+         try {
+            const res = await this.runQuery(pool, 'SELECT [name] AS [SchemaName] FROM sys.schemas');
+            const fromDb: string[] = [];
+            for (const row of (res?.recordset ?? []) as Array<Record<string, unknown>>) {
+               const name = String(row.SchemaName ?? row.name ?? '').trim();
+               if (name.length > 0) {
+                  fromDb.push(name);
+               }
+            }
+            this._discoveredSQLServerSchemas = fromDb;
+         }
+         catch {
+            // Fall back to SchemaInfo cache and loaded Metadata.Entities below.
+         }
+      }
+      for (const s of this._discoveredSQLServerSchemas ?? []) {
+         schemas.add(s);
+      }
+      for (const rec of ManageMetadataBase._schemaInfoRecords) {
+         if (rec.SchemaName) {
+            schemas.add(rec.SchemaName);
+         }
+      }
+      try {
+         const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+         for (const entity of md.Entities ?? []) {
+            if (entity.SchemaName) {
+               schemas.add(entity.SchemaName);
+            }
+         }
+      }
+      catch {
+         // Metadata provider may not be initialized in unit tests or early bootstrap.
+      }
+      return [...schemas];
+   }
+
+   /**
+    * Builds named routine parameters for CodeGen's metadata-heal stored procedures.
+    * On SQL Server, expands `%`-wildcard `excludeSchemas` entries against discovered database
+    * schemas so exact-match `STRING_SPLIT` SPs skip matching schemas too. On PostgreSQL,
+    * wildcards are matched natively inside the support routines.
+    */
+   protected async BuildHealRoutineParams(
+      pool: CodeGenConnection,
+      excludeSchemas: string[],
+      extra?: { entityIDs?: string[]; protectedFieldNames?: string[] },
+   ): Promise<HealSchemaRoutineParams> {
+      const platform = this.dialect?.PlatformKey ?? DbPlatform();
+      let authoredExclude = GetAuthoredExcludeSchemas(excludeSchemas);
+      if (platform === 'sqlserver' && authoredExclude.some((s) => s.includes('%'))) {
+         const knownSchemas = await this.DiscoverKnownSchemasForWildcardExpansion(pool);
+         authoredExclude = ExpandWildcardExcludeSchemas(authoredExclude, knownSchemas);
+      }
+      return BuildHealSchemaRoutineParams({
+         authoredExclude,
+         includeSchemas: configInfo.includeSchemas,
+         entityIDs: extra?.entityIDs,
+         protectedFieldNames: extra?.protectedFieldNames,
+         platform,
+      });
+   }
+
    protected async setDefaultColumnWidthWhereNeeded(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try   {
-         const heal = BuildHealSchemaRoutineParams({
-            authoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
-            includeSchemas: configInfo.includeSchemas,
-         });
+         const heal = await this.BuildHealRoutineParams(pool, excludeSchemas);
          const sSQL = this.dbProvider.callRoutineSQL(MjCoreSchema(), 'spSetDefaultColumnWidthWhereNeeded', heal.Values, heal.Names);
          await this.logSQLAndExecute(pool, sSQL, `SQL text to set default column width where needed`, true);
          return true;
@@ -8078,10 +8149,7 @@ export class ManageMetadataBase {
    }
    protected async updateExistingEntitiesFromSchema(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try   {
-         const heal = BuildHealSchemaRoutineParams({
-            authoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
-            includeSchemas: configInfo.includeSchemas,
-         });
+         const heal = await this.BuildHealRoutineParams(pool, excludeSchemas);
          const sSQL = this.dbProvider.callRoutineSQL(MjCoreSchema(), 'spUpdateExistingEntitiesFromSchema', heal.Values, heal.Names);
          const result = await this.logSQLAndExecute(pool, sSQL, `SQL text to update existing entities from schema`, true);
          // result contains the updated entities, and there is a property of each row called Name which has the entity name that was modified
@@ -8118,11 +8186,7 @@ export class ManageMetadataBase {
          // string (mirrors the @ExcludedSchemaNames pattern). The SP fans the list out into
          // a table variable via STRING_SPLIT and joins once. This avoids both per-entity
          // round-trips (slow) and parallel calls (page-level lock contention on EntityField).
-         const heal = BuildHealSchemaRoutineParams({
-            authoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
-            includeSchemas: configInfo.includeSchemas,
-            entityIDs,
-         });
+         const heal = await this.BuildHealRoutineParams(pool, excludeSchemas, { entityIDs });
          const sSQL = this.dbProvider.callRoutineSQL(MjCoreSchema(), 'spUpdateExistingEntityFieldsFromSchema', heal.Values, heal.Names);
          const isScoped = entityIDs !== undefined && entityIDs.length > 0;
          const label = isScoped
@@ -8461,10 +8525,7 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
     */
    protected async updateSchemaInfoFromDatabase(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try {
-         const heal = BuildHealSchemaRoutineParams({
-            authoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
-            includeSchemas: configInfo.includeSchemas,
-         });
+         const heal = await this.BuildHealRoutineParams(pool, excludeSchemas);
          const sSQL = this.dbProvider.callRoutineSQL(MjCoreSchema(), 'spUpdateSchemaInfoFromDatabase', heal.Values, heal.Names);
          const result = await this.logSQLAndExecute(pool, sSQL, `SQL text to sync schema info from database schemas`, true);
 
@@ -8791,9 +8852,7 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
          // string (mirrors the @ExcludedSchemaNames pattern). The SP fans the list out into
          // a table variable via STRING_SPLIT and filters once. Avoids both per-entity
          // round-trips and parallel calls (page-level lock contention on EntityField).
-         const heal = BuildHealSchemaRoutineParams({
-            authoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
-            includeSchemas: configInfo.includeSchemas,
+         const heal = await this.BuildHealRoutineParams(pool, excludeSchemas, {
             entityIDs,
             // Base-view column exclusions make their columns look orphaned to this prune (the
             // catalog view resolves columns view-first), so the excluded names are handed over as a

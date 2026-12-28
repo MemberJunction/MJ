@@ -1150,10 +1150,10 @@ function canCollapseBlockedToSinglePin(
 }
 
 /**
- * Chooses the lower floor for a split range selector `>=lowerFloor <splitAt` so prerelease
+ * Chooses the lower floor for a split range selector `>=lowerFloor <=lowerWinner` so prerelease
  * direct candidates (e.g. `1.0.0-beta.1` or `1.3.0-beta.1`) actually satisfy their own selector.
  */
-function chooseLowerSplitFloor(compatFloor: string, splitAt: string, candidates: ReadonlyArray<{ Version: string }>): string {
+function chooseLowerSplitFloor(compatFloor: string, lowerWinner: string, candidates: ReadonlyArray<{ Version: string }>): string {
   let minVer = candidates[0].Version;
   let maxVer = candidates[0].Version;
   for (const c of candidates.slice(1)) {
@@ -1161,8 +1161,227 @@ function chooseLowerSplitFloor(compatFloor: string, splitAt: string, candidates:
     if (CompareResolvedVersions(c.Version, maxVer) > 0) maxVer = c.Version;
   }
   if (CompareResolvedVersions(minVer, compatFloor) < 0) return minVer;
-  if (!SatisfiesSemverRange(maxVer, `>=${compatFloor} <${splitAt}`)) return minVer;
+  if (!SatisfiesSemverRange(maxVer, `>=${compatFloor} <=${lowerWinner}`)) return minVer;
   return compatFloor;
+}
+
+/** One distinct reachable concrete version within a `(name, compat)` group, tagged with voting authority. */
+interface CompatVersionEntry {
+  readonly Version: string;
+  readonly DirectCandidates: Array<{ Repo: string; Version: string }>;
+  /** Voting repos that also resolve this concrete version transitively (eligible to lift same-member pins). */
+  readonly SameMemberRepos: Set<string>;
+}
+
+/** One contiguous upper-bound-compatible version band inside a `(name, compat)` group. */
+interface CompatBand {
+  readonly Versions: string[];
+  /** All reachable versions in this band (including non-voting witnesses) whose satisfied ranges must be preserved. */
+  readonly WitnessVersions: string[];
+  readonly Candidates: Array<{ Repo: string; Version: string }>;
+  HasDirectVoter: boolean;
+}
+
+/** Appends `{ Repo, Version }` to `candidates` unless an identical entry already exists. */
+function pushUniqueCandidate(candidates: Array<{ Repo: string; Version: string }>, repo: string, version: string): void {
+  if (!candidates.some((c) => c.Repo === repo && c.Version === version)) {
+    candidates.push({ Repo: repo, Version: version });
+  }
+}
+
+/** Returns the highest concrete version in a non-empty candidate list. */
+function maxCandidateVersion(candidates: ReadonlyArray<{ Version: string }>): string {
+  let best = candidates[0].Version;
+  for (const c of candidates.slice(1)) {
+    if (CompareResolvedVersions(c.Version, best) > 0) best = c.Version;
+  }
+  return best;
+}
+
+/** Collects the union of direct, peer, and transitive dependency ranges active for `(name, compat)`. */
+function collectActiveCompatRanges(
+  name: string,
+  compat: string,
+  directSpecifiersByNameCompat: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>,
+  reachablePeerRangesByName: ReadonlyMap<string, ReadonlySet<string>>,
+  reachableDepRangesByName: ReadonlyMap<string, ReadonlySet<string>>
+): Set<string> {
+  const active = new Set<string>();
+  const directSpecs = directSpecifiersByNameCompat.get(name)?.get(compat);
+  if (directSpecs !== undefined) for (const r of directSpecs) active.add(r);
+  const peerRanges = reachablePeerRangesByName.get(name);
+  if (peerRanges !== undefined) for (const r of peerRanges) active.add(r);
+  const depRanges = reachableDepRangesByName.get(name);
+  if (depRanges !== undefined) for (const r of depRanges) active.add(r);
+  return active;
+}
+
+/**
+ * Gathers all distinct concrete versions in `(name, compat)` sorted ascending:
+ * - Pass-1 direct/`@types/*` voting candidates,
+ * - reachable resolutions from repos that voted in this `(name, compat)` (eligible to lift or split),
+ * - lower reachable resolutions from non-voting repos only as upper-bound witnesses (never voting/lifting).
+ */
+function collectCompatVersionEntries(
+  name: string,
+  compat: string,
+  directCandidates: ReadonlyArray<{ Repo: string; Version: string }>,
+  sortedMembers: readonly MemberLockfileCandidates[],
+  memberReachable: ReadonlyMap<string, Set<string> | null>,
+  familyNames: ReadonlySet<string>
+): CompatVersionEntry[] {
+  const votingRepos = new Set(directCandidates.map((c) => c.Repo));
+  const byVersion = new Map<string, CompatVersionEntry>();
+  const ensure = (version: string): CompatVersionEntry => {
+    let entry = byVersion.get(version);
+    if (entry === undefined) {
+      entry = { Version: version, DirectCandidates: [], SameMemberRepos: new Set<string>() };
+      byVersion.set(version, entry);
+    }
+    return entry;
+  };
+
+  for (const c of directCandidates) {
+    pushUniqueCandidate(ensure(c.Version).DirectCandidates, c.Repo, c.Version);
+  }
+
+  for (const member of sortedMembers) {
+    const included = member.IncludedImporters;
+    const reachable = memberReachable.get(member.Repo) ?? null;
+    const isVotingRepo = votingRepos.has(member.Repo);
+    for (const res of member.Lockfile.Resolutions) {
+      if (res.Name !== name || CompatKeyOf(res.Version) !== compat) continue;
+      const isReachable =
+        reachable !== null ? reachable.has(`${res.Name}@${res.Version}`) : isLegitimateTypesAuthority(res, familyNames, included);
+      if (!isReachable) continue;
+      const bucket = ensure(res.Version);
+      if (isVotingRepo) {
+        bucket.SameMemberRepos.add(member.Repo);
+      }
+      // Non-voting member resolutions stay with empty DirectCandidates & SameMemberRepos:
+      // they cannot vote, lift, or create higher splits, but witness upper-bound constraints.
+    }
+  }
+
+  return [...byVersion.values()].sort((a, b) => CompareResolvedVersions(a.Version, b.Version));
+}
+
+/**
+ * Partitions sorted versions of one `(name, compat)` group into contiguous upper-bound-compatible
+ * bands: whenever a higher version would violate a consumer range satisfied by a lower version in
+ * the current band (e.g. `~1.2.0`, `<1.5.0`, exact `1.28.0`), a new band begins instead of lifting
+ * the lower consumer past its upper bound (Low #19).
+ */
+function partitionCompatBands(entries: readonly CompatVersionEntry[], activeRanges: ReadonlySet<string>): CompatBand[] {
+  const bands: CompatBand[] = [];
+  let current: CompatBand | null = null;
+
+  for (const entry of entries) {
+    const hasDirect = entry.DirectCandidates.length > 0;
+    const isSameMemberTransitive = entry.SameMemberRepos.size > 0;
+    if (current === null) {
+      const ownVersions = hasDirect || isSameMemberTransitive ? [entry.Version] : [];
+      current = {
+        Versions: ownVersions,
+        WitnessVersions: [entry.Version],
+        Candidates: [...entry.DirectCandidates],
+        HasDirectVoter: hasDirect,
+      };
+      continue;
+    }
+
+    const compatible = current.WitnessVersions.every((v) => preservesSatisfiedRanges(v, entry.Version, activeRanges));
+    if (!current.HasDirectVoter) {
+      if (compatible) {
+        if (hasDirect || isSameMemberTransitive) current.Versions.push(entry.Version);
+        current.WitnessVersions.push(entry.Version);
+        for (const c of entry.DirectCandidates) pushUniqueCandidate(current.Candidates, c.Repo, c.Version);
+        if (hasDirect) current.HasDirectVoter = true;
+      } else {
+        bands.push(current);
+        const ownVersions = hasDirect || isSameMemberTransitive ? [entry.Version] : [];
+        current = {
+          Versions: ownVersions,
+          WitnessVersions: [entry.Version],
+          Candidates: [...entry.DirectCandidates],
+          HasDirectVoter: hasDirect,
+        };
+      }
+      continue;
+    }
+
+    if (compatible) {
+      current.WitnessVersions.push(entry.Version);
+      if (hasDirect) {
+        current.Versions.push(entry.Version);
+        for (const c of entry.DirectCandidates) pushUniqueCandidate(current.Candidates, c.Repo, c.Version);
+      } else if (isSameMemberTransitive) {
+        current.Versions.push(entry.Version);
+        for (const repo of entry.SameMemberRepos) pushUniqueCandidate(current.Candidates, repo, entry.Version);
+      }
+      continue;
+    }
+
+    if (!hasDirect && !isSameMemberTransitive) continue;
+    bands.push(current);
+    current = {
+      Versions: [entry.Version],
+      WitnessVersions: [entry.Version],
+      Candidates: [...entry.DirectCandidates],
+      HasDirectVoter: hasDirect,
+    };
+  }
+
+  if (current !== null) bands.push(current);
+  return bands;
+}
+
+/** Emits override pin selector(s) for one `(name, compat)` group's partitioned bands. */
+function emitCompatBandPins(
+  name: string,
+  compat: string,
+  bands: readonly CompatBand[],
+  singleGroupEverywhere: boolean,
+  consumerConstraintsByPkgKey: ReadonlyMap<string, ResolvedConsumerConstraints>,
+  peerRanges: ReadonlySet<string> | undefined,
+  depRanges: ReadonlySet<string> | undefined,
+  result: LockfilePinsResult
+): void {
+  if (bands.length === 1) {
+    decideMajorPin(singleGroupEverywhere ? name : SelectorForCompatKey(name, compat), bands[0].Candidates, result);
+    return;
+  }
+
+  const { Floor, Ceiling } = compatKeyBounds(compat);
+  let lastVotingIdx = -1;
+  for (let i = 0; i < bands.length; i++) {
+    if (bands[i].HasDirectVoter) lastVotingIdx = i;
+  }
+
+  for (let i = 0; i <= lastVotingIdx; i++) {
+    const band = bands[i];
+    if (!band.HasDirectVoter) continue;
+    const bandWinner = maxCandidateVersion(band.Candidates);
+    const hasHigherBands = i < bands.length - 1;
+    const rawFloor = i === 0 ? chooseLowerSplitFloor(Floor, bandWinner, band.Candidates) : band.Versions[0];
+    const upperBound = hasHigherBands ? `<=${bandWinner}` : `<${Ceiling}`;
+    const candidateRange = `>=${rawFloor} ${upperBound}`;
+    const bandFloor = SatisfiesSemverRange(bandWinner, candidateRange) ? rawFloor : bandWinner;
+    decideMajorPin(`${name}@>=${bandFloor} ${upperBound}`, band.Candidates, result);
+  }
+
+  if (lastVotingIdx >= 0 && lastVotingIdx < bands.length - 1) {
+    const trailingBlocked = bands.slice(lastVotingIdx + 1).flatMap((b) => b.Versions);
+    const splitAt = trailingBlocked[0];
+    const highWinner = trailingBlocked[trailingBlocked.length - 1];
+    const highSelectorRange = `>=${splitAt} <${Ceiling}`;
+    if (
+      SatisfiesSemverRange(highWinner, highSelectorRange) &&
+      canCollapseBlockedToSinglePin(name, trailingBlocked, highWinner, consumerConstraintsByPkgKey, peerRanges, depRanges)
+    ) {
+      result.Pins[`${name}@${highSelectorRange}`] = highWinner;
+    }
+  }
 }
 
 /** Collects reachable package-level declared ranges (`PeerRanges` or `DependencyRanges`) by target package name. */
@@ -1269,100 +1488,44 @@ export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[],
     collectReachablePackageRanges(member.Lockfile.DependencyRanges, familyNames, reachable, reachableDepRangesByName);
   }
 
-  // Track same-compat-line higher transitive versions that CANNOT be universally lifted because
-  // an active direct specifier (e.g. exact `1.9.0`), reachable peer range (e.g. `<1.10.0`), or
-  // transitive dependency constraint forbids them (M29/M33).
-  const blockedHigherByNameCompat = new Map<string, Map<string, string[]>>();
-
-  for (const member of sorted) {
-    const included = member.IncludedImporters;
-    const reachable = memberReachable.get(member.Repo) ?? null;
-    const isReachableAuthority = (entry: ResolvedLockEntry): boolean => {
-      if (reachable !== null) {
-        return reachable.has(`${entry.Name}@${entry.Version}`);
-      }
-      return isLegitimateTypesAuthority(entry, familyNames, included);
-    };
-
-    // Sort resolutions ascending per package so intermediate constrained versions (e.g. exact 1.1.0)
-    // are always evaluated before higher ones (e.g. 1.2.0), avoiding order-dependent lifts.
-    const orderedResolutions = [...member.Lockfile.Resolutions].sort((a, b) =>
-      a.Name !== b.Name ? (a.Name < b.Name ? -1 : 1) : CompareResolvedVersions(a.Version, b.Version)
-    );
-
-    // Same-member compatible-line lift (PG-BUG-05 + M29/M33): lift a reachable same-line transitive
-    // resolution ONLY when it satisfies every voting direct specifier, reachable peer range, and
-    // reachable dependency range currently satisfied by the group's winner.
-    for (const entry of orderedResolutions) {
-      if (familyNames.has(entry.Name)) continue;
-      const groups = byNameCompat.get(entry.Name);
-      if (!groups) continue;
-      const compat = CompatKeyOf(entry.Version);
-      const candidates = groups.get(compat);
-      if (!candidates || !candidates.some((c) => c.Repo === member.Repo)) continue;
-      if (!isReachableAuthority(entry)) continue;
-
-      let directMax = candidates[0].Version;
-      for (const c of candidates.slice(1)) {
-        if (CompareResolvedVersions(c.Version, directMax) > 0) directMax = c.Version;
-      }
-      if (CompareResolvedVersions(entry.Version, directMax) <= 0) {
-        addPinCandidate(byNameCompat, entry.Name, compat, member.Repo, entry.Version);
-        continue;
-      }
-
-      const directSpecs = directSpecifiersByNameCompat.get(entry.Name)?.get(compat);
-      const peerRanges = reachablePeerRangesByName.get(entry.Name);
-      const depRanges = reachableDepRangesByName.get(entry.Name);
-      const compatibleWithAll =
-        preservesSatisfiedRanges(directMax, entry.Version, directSpecs) &&
-        preservesSatisfiedRanges(directMax, entry.Version, peerRanges) &&
-        preservesSatisfiedRanges(directMax, entry.Version, depRanges);
-      if (compatibleWithAll) {
-        addPinCandidate(byNameCompat, entry.Name, compat, member.Repo, entry.Version);
-      } else {
-        const byCompat = blockedHigherByNameCompat.get(entry.Name) ?? new Map<string, string[]>();
-        const blocked = byCompat.get(compat) ?? [];
-        if (!blocked.includes(entry.Version)) blocked.push(entry.Version);
-        byCompat.set(compat, blocked);
-        blockedHigherByNameCompat.set(entry.Name, byCompat);
-      }
+  // Partition each `(name, compat)` group into contiguous upper-bound-compatible bands so
+  // same-member lifting (PG-BUG-05) never forces a lower consumer past its declared upper bound
+  // (Low #19) and split lower selectors end at `<=${winner}` (Med #13).
+  const bandsByNameCompat = new Map<string, Map<string, CompatBand[]>>();
+  for (const [name, groups] of byNameCompat) {
+    const byCompat = new Map<string, CompatBand[]>();
+    for (const [compat, directCandidates] of groups) {
+      const entries = collectCompatVersionEntries(name, compat, directCandidates, sorted, memberReachable, familyNames);
+      const activeRanges = collectActiveCompatRanges(
+        name,
+        compat,
+        directSpecifiersByNameCompat,
+        reachablePeerRangesByName,
+        reachableDepRangesByName
+      );
+      byCompat.set(compat, partitionCompatBands(entries, activeRanges));
     }
+    bandsByNameCompat.set(name, byCompat);
   }
 
   const compatAnywhere = collectCompatGroupsAnywhere(sorted, byNameCompat);
   const result: LockfilePinsResult = { Pins: {}, Conflicts: [], ExcludedFamilyNames: [...excludedFamily].sort() };
   for (const name of [...byNameCompat.keys()].sort()) {
     const groups = byNameCompat.get(name)!;
-    const blockedForName = blockedHigherByNameCompat.get(name);
-    const hasBlockedSplit = blockedForName !== undefined && blockedForName.size > 0;
-    const singleGroupEverywhere = !hasBlockedSplit && (compatAnywhere.get(name)?.size ?? groups.size) === 1;
+    const nameBands = bandsByNameCompat.get(name)!;
+    const hasBandSplit = [...nameBands.values()].some((bands) => bands.length > 1);
+    const singleGroupEverywhere = !hasBandSplit && (compatAnywhere.get(name)?.size ?? groups.size) === 1;
     for (const compat of [...groups.keys()].sort(compareCompatKeys)) {
-      const blocked = blockedForName?.get(compat);
-      if (blocked !== undefined && blocked.length > 0) {
-        const sortedBlocked = [...blocked].sort(CompareResolvedVersions);
-        const splitAt = sortedBlocked[0];
-        const highWinner = sortedBlocked[sortedBlocked.length - 1];
-        const { Floor, Ceiling } = compatKeyBounds(compat);
-        const lowerFloor = chooseLowerSplitFloor(Floor, splitAt, groups.get(compat)!);
-        decideMajorPin(`${name}@>=${lowerFloor} <${splitAt}`, groups.get(compat)!, result);
-        const highSelectorRange = `>=${splitAt} <${Ceiling}`;
-        if (
-          SatisfiesSemverRange(highWinner, highSelectorRange) &&
-          canCollapseBlockedToSinglePin(
-            name,
-            sortedBlocked,
-            highWinner,
-            consumerConstraintsByPkgKey,
-            reachablePeerRangesByName.get(name),
-            reachableDepRangesByName.get(name)
-          )
-        ) {
-          result.Pins[`${name}@${highSelectorRange}`] = highWinner;
-        }
-      } else {
-        decideMajorPin(singleGroupEverywhere ? name : SelectorForCompatKey(name, compat), groups.get(compat)!, result);
-      }
+      emitCompatBandPins(
+        name,
+        compat,
+        nameBands.get(compat)!,
+        singleGroupEverywhere,
+        consumerConstraintsByPkgKey,
+        reachablePeerRangesByName.get(name),
+        reachableDepRangesByName.get(name),
+        result
+      );
     }
   }
   return result;

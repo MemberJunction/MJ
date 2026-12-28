@@ -27,7 +27,7 @@
  * the `TSQLToPGTranspiler` interface so classification stays unit-testable without
  * a Python runtime.
  */
-import { SplitMigration, type MigrationSplitResult, type MigrationRegionKind } from './MigrationSplitter.js';
+import { ContainsDataDml, SplitMigration, type MigrationSplitResult, type MigrationRegionKind } from './MigrationSplitter.js';
 import { SplitByStatement, type StatementBatch, type StatementKind } from './MigrationStatementSplitter.js';
 import { CastBooleanInsertValues, ConvertBooleanLiteralComparisons, MakeDropDefaultConstraintIdempotent, StripComments } from './rules/ExpressionHelpers.js';
 import { GetCoreMetadataBooleanColumnRefs, SeedCoreMetadataBooleanColumns } from './rules/CoreMetadataBooleanColumns.js';
@@ -447,7 +447,7 @@ export async function ConvertMigration(
       ? 0
       : Math.max(
           0,
-          handStmts.filter((s) => s.kind === 'metadata-dml').length -
+          handStmts.filter((s) => s.kind === 'metadata-dml' || (s.kind === 'unknown' && ContainsDataDml(s.sql))).length -
             kept.classificationGaps.filter((g) => g.kind === 'METADATA-DML-DROPPED').length,
         );
     const suspiciousEmptyOutput = unreportedHand + droppedSchemaDdl + unreportedHandDml > 0;
@@ -684,8 +684,110 @@ function chooseCollisionFreeSentinel(base: string, ...texts: string[]): string {
   return sentinel;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function isWordIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  );
+}
+
+/**
+ * Linear-time O(N) scan replacing `tok` (and any surrounding unquoted word-character identifier
+ * prefix/suffix like `${mjSchema}_BizAppsCommon`) via `indexOf` jumps rather than backtracking regexes.
+ */
+function replaceTokenInCodeSegment(segment: string, tok: string, schema: string): string {
+  if (!tok) return segment;
+  let hit = segment.indexOf(tok);
+  if (hit < 0) return segment;
+
+  let out = '';
+  let cursor = 0;
+  while (hit >= 0) {
+    let identStart = hit;
+    while (identStart > cursor && isWordIdentChar(segment.charCodeAt(identStart - 1))) {
+      identStart--;
+    }
+    let identEnd = hit + tok.length;
+    while (identEnd < segment.length) {
+      if (isWordIdentChar(segment.charCodeAt(identEnd))) {
+        identEnd++;
+      } else if (segment.startsWith(tok, identEnd)) {
+        identEnd += tok.length;
+      } else {
+        break;
+      }
+    }
+    out += segment.slice(cursor, identStart);
+    const expanded = segment.slice(identStart, identEnd).replaceAll(tok, () => schema);
+    out += QuotePgSchemaIdent(expanded);
+    cursor = identEnd;
+    hit = segment.indexOf(tok, cursor);
+  }
+  out += segment.slice(cursor);
+  return out;
+}
+
+/**
+ * Linear-time O(N) scan replacing `tok` inside a single-quoted string literal via `indexOf` jumps.
+ * Preserves M26 composed-identifier quoting inside `to_regnamespace('...')` and `to_regclass('schema."Table"')`.
+ */
+function replaceTokenInQuotedString(
+  literal: string,
+  tok: string,
+  schema: string,
+  literalPlain: string,
+  precededByRegNamespace: boolean,
+): string {
+  if (!tok) return literal;
+  let hit = literal.indexOf(tok);
+  if (hit < 0) return literal;
+
+  let out = '';
+  let cursor = 0;
+  while (hit >= 0) {
+    let identStart = hit;
+    while (identStart > cursor && isWordIdentChar(literal.charCodeAt(identStart - 1))) {
+      identStart--;
+    }
+    let identEnd = hit + tok.length;
+    while (identEnd < literal.length) {
+      if (isWordIdentChar(literal.charCodeAt(identEnd))) {
+        identEnd++;
+      } else if (literal.startsWith(tok, identEnd)) {
+        identEnd += tok.length;
+      } else {
+        break;
+      }
+    }
+    const isDoubleQuoted =
+      identStart > cursor &&
+      literal[identStart - 1] === '"' &&
+      identEnd < literal.length &&
+      literal[identEnd] === '"';
+    const spanStart = isDoubleQuoted ? identStart - 1 : identStart;
+    const spanEnd = isDoubleQuoted ? identEnd + 1 : identEnd;
+
+    if (precededByRegNamespace) {
+      out += literal.slice(cursor, spanStart);
+      const expanded = literal.slice(identStart, identEnd).replaceAll(tok, () => schema);
+      out += QuotePgSchemaIdent(expanded).replace(/'/g, "''");
+      cursor = spanEnd;
+    } else if (literal.startsWith('."', spanEnd)) {
+      out += literal.slice(cursor, spanStart);
+      const expanded = literal.slice(identStart, identEnd).replaceAll(tok, () => schema);
+      out += `${QuotePgSchemaIdent(expanded).replace(/'/g, "''")}."`;
+      cursor = spanEnd + 2;
+    } else {
+      out += literal.slice(cursor, hit);
+      out += literalPlain;
+      cursor = hit + tok.length;
+    }
+    hit = literal.indexOf(tok, cursor);
+  }
+  out += literal.slice(cursor);
+  return out;
 }
 
 /**
@@ -705,26 +807,13 @@ export function ReplaceSchemaPlaceholderContextAware(
   schema: string,
 ): string {
   const quotedIdent = QuotePgSchemaIdent(schema);
-  const needsQuoting = quotedIdent !== schema;
   const innerDoubleQuoted = schema.replace(/"/g, '""');
   const literalPlain = schema.replace(/'/g, "''");
-  const literalQuotedIdent = quotedIdent.replace(/'/g, "''");
-
-  const tokenRegexes = tokens.map((tok) => ({
-    tok,
-    // Matches standalone token or an unquoted composed identifier containing the token
-    // (e.g. `${mjSchema}_BizAppsCommon`, `prefix_${tok}_suffix`).
-    composedRe: new RegExp(`[A-Za-z0-9_]*${escapeRegExp(tok)}[A-Za-z0-9_]*`, 'g'),
-  }));
 
   const replaceInCode = (segment: string): string => {
     let res = segment;
-    for (const { tok, composedRe } of tokenRegexes) {
-      if (!res.includes(tok)) continue;
-      res = res.replace(composedRe, (match) => {
-        const expanded = match.replaceAll(tok, () => schema);
-        return QuotePgSchemaIdent(expanded);
-      });
+    for (const tok of tokens) {
+      res = replaceTokenInCodeSegment(res, tok, schema);
     }
     return res;
   };
@@ -739,7 +828,7 @@ export function ReplaceSchemaPlaceholderContextAware(
     let expanded = inner;
     let changed = false;
     for (const tok of tokens) {
-      if (!expanded.includes(tok)) continue;
+      if (!tok || !expanded.includes(tok)) continue;
       expanded = expanded.replaceAll(tok, () => innerDoubleQuoted);
       changed = true;
     }
@@ -748,34 +837,8 @@ export function ReplaceSchemaPlaceholderContextAware(
 
   const replaceInQuotedString = (literal: string, precededByRegNamespace: boolean): string => {
     let res = literal;
-    for (const { tok } of tokenRegexes) {
-      if (!res.includes(tok)) continue;
-      const escapedTok = escapeRegExp(tok);
-      // M26: Always expand the complete composed identifier (e.g. `${flyway:defaultSchema}_Extra`
-      // → `Sales-West_Extra`) BEFORE quoting it once via `QuotePgSchemaIdent`, so `to_regnamespace`
-      // and `to_regclass` emit `"Sales-West_Extra"` (matching DML) instead of `"Sales-West"_Extra`.
-      if (precededByRegNamespace) {
-        const regNsRe = new RegExp(
-          `"(?:[A-Za-z0-9_]*${escapedTok}[A-Za-z0-9_]*)"|([A-Za-z0-9_]*${escapedTok}[A-Za-z0-9_]*)`,
-          'g',
-        );
-        res = res.replace(regNsRe, (match, bare: string | undefined) => {
-          const rawIdent = bare ?? match.slice(1, -1);
-          const expanded = rawIdent.replaceAll(tok, () => schema);
-          return QuotePgSchemaIdent(expanded).replace(/'/g, "''");
-        });
-      } else {
-        const regClassRe = new RegExp(
-          `(?:"([A-Za-z0-9_]*${escapedTok}[A-Za-z0-9_]*)"|([A-Za-z0-9_]*${escapedTok}[A-Za-z0-9_]*))\\."`,
-          'g',
-        );
-        res = res.replace(regClassRe, (_match, quoted: string | undefined, bare: string | undefined) => {
-          const rawIdent = quoted ?? bare ?? tok;
-          const expanded = rawIdent.replaceAll(tok, () => schema);
-          return `${QuotePgSchemaIdent(expanded).replace(/'/g, "''")}."`;
-        });
-        res = res.replaceAll(tok, () => literalPlain);
-      }
+    for (const tok of tokens) {
+      res = replaceTokenInQuotedString(res, tok, schema, literalPlain, precededByRegNamespace);
     }
     return res;
   };
@@ -907,9 +970,11 @@ function convertSyncLogInline(
     EnablePostProcess: true,
     SkipSeedCoreMetadataBooleans: true,
   });
+  const restoreSentinelInText = (text: string): string =>
+    text.replaceAll(schemaSentinel, () => '${flyway:defaultSchema}');
   const unhandled: UnhandledStatement[] = [
-    ...result.Stats.GapBatches.map((g) => ({ kind: 'SYNC-LOG-GAP', snippet: g })),
-    ...result.Stats.ErrorBatches.map((e) => ({ kind: 'SYNC-LOG-ERROR', snippet: e })),
+    ...result.Stats.GapBatches.map((g) => ({ kind: 'SYNC-LOG-GAP', snippet: restoreSentinelInText(g) })),
+    ...result.Stats.ErrorBatches.map((e) => ({ kind: 'SYNC-LOG-ERROR', snippet: restoreSentinelInText(e) })),
   ];
   // A sync log holds save blocks and nothing else. A batch the legacy pipeline skipped as
   // SQL Server-only, or routed to its catch-all section, is a save it did not convert.
@@ -928,6 +993,10 @@ function convertSyncLogInline(
     [schemaSentinel],
     preserveSchemaPlaceholder ? '${flyway:defaultSchema}' : schema,
   );
+  // Restore any sentinel surviving inside `--` / `/* */` comments (e.g. legacy `-- Could not parse:`
+  // gap markers or original `-- Save for ${flyway:defaultSchema}...` headers) so the internal
+  // sentinel never leaks into emitted `.pg.sql` files.
+  body = restoreSentinelInText(body);
   // M24: Normalize metadata schema registration literals consistently with the AST path
   // AFTER placeholder expansion (folding unquoted `AppData` -> `appdata` while preserving
   // quoted reserved/hyphenated schemas like `ORDER` or `Sales-West`).
@@ -1889,9 +1958,15 @@ function regenOnlyMarker(kept: KeptTSQL): string {
  * translate" marker over content that silently vanished.
  */
 function emptyDropGapMarker(kept: KeptTSQL, stmts: StatementBatch[]): string {
-  const dropped = stmts.filter((s) => s.kind === 'schema-ddl' || s.kind === 'hand-procedural');
+  const dropped = stmts.filter(
+    (s) =>
+      s.kind === 'schema-ddl' ||
+      s.kind === 'hand-procedural' ||
+      s.kind === 'metadata-dml' ||
+      (s.kind === 'unknown' && ContainsDataDml(s.sql)),
+  );
   return [
-    `-- ${kept.fileName} — CONVERSION GAP: hand-authored DDL dropped with no PG translation.`,
+    `-- ${kept.fileName} — CONVERSION GAP: hand-authored DDL/DML dropped with no PG translation.`,
     '-- `mj codegen` / `mj sync push` do NOT reproduce the following; author the PG form by hand:',
     ...dropped.map((s) => `--   • ${s.evidence}`),
     '',

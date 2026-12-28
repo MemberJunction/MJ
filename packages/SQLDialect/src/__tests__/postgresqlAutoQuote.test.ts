@@ -115,6 +115,11 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
         });
 
+        it('leaves SET LOCAL lock_timeout bare for transaction-scoped advisory locks', () => {
+            const sql = "SET LOCAL lock_timeout = '30000ms'";
+            expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
+        });
+
         it('leaves SAVEPOINT / RELEASE / DEFERRED bare (was codegen-only)', () => {
             expect(AutoQuotePostgreSQLIdentifiers('SAVEPOINT sp1')).toBe('SAVEPOINT sp1');
             expect(AutoQuotePostgreSQLIdentifiers('RELEASE SAVEPOINT sp1')).toBe('RELEASE SAVEPOINT sp1');

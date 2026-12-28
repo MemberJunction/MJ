@@ -1388,6 +1388,17 @@ def _ordered_columns_for_table(schema: str, table: str) -> list[str] | None:
     return None
 
 
+def _from_item_qualifier(fi: exp.Expression) -> str | None:
+    """Return the exposed table/alias qualifier for a FROM/JOIN source item, if any."""
+    if isinstance(fi, exp.Table):
+        return fi.alias or fi.name or None
+    if fi.alias:
+        return fi.alias
+    if isinstance(fi, exp.Lateral) and isinstance(fi.this, (exp.Subquery, exp.Values)) and fi.this.alias:
+        return fi.this.alias
+    return None
+
+
 def _compute_expanded_select_exprs(
     sel: exp.Select,
     ctx: "_StmtScopeContext",
@@ -1401,14 +1412,20 @@ def _compute_expanded_select_exprs(
     alias_to_src, local_sources = ctx._get_scope_bindings(sel)
     frm = sel.args.get("from_") or sel.args.get("from")
     from_items: list[exp.Expression] = []
-    if frm is not None and frm.this is not None:
-        from_items.append(frm.this)
-        for j in frm.this.args.get("joins") or []:
+
+    def collect_from_item(item: exp.Expression | None) -> None:
+        if item is None:
+            return
+        from_items.append(item)
+        for j in item.args.get("joins") or []:
             if isinstance(j, exp.Join) and j.this is not None:
-                from_items.append(j.this)
+                collect_from_item(j.this)
+
+    if frm is not None and frm.this is not None:
+        collect_from_item(frm.this)
     for j in sel.args.get("joins") or []:
         if isinstance(j, exp.Join) and j.this is not None:
-            from_items.append(j.this)
+            collect_from_item(j.this)
 
     def expand_source(src: tuple, qual_ident: str | None) -> list[exp.Expression] | None:
         if src[0] == "table":
@@ -1417,6 +1434,8 @@ def _compute_expanded_select_exprs(
                 return None
             return [exp.column(c, table=qual_ident) for c in cols]
         if src[0] == "virtual":
+            if len(src) > 5 and src[5]:
+                return None
             ordered = src[6] if len(src) > 6 else None
             if not ordered:
                 return None
@@ -1445,30 +1464,39 @@ def _compute_expanded_select_exprs(
                 new_exprs.extend(expanded)
                 expanded_any = True
         elif isinstance(proj, exp.Star):
-            if not local_sources:
+            if not local_sources or len(local_sources) != len(from_items):
                 if must_resolve(cur_pos):
                     return (None, False, cur_pos)
                 new_exprs.append(proj)
                 continue
-            star_cols: list[exp.Expression] = []
+            star_parts: list[tuple[str | None, list[exp.Expression]]] = []
             ok = True
             use_qual = len(local_sources) > 1
             for s_idx, src in enumerate(local_sources):
-                q_ident: str | None = None
-                if use_qual and s_idx < len(from_items):
-                    fi = from_items[s_idx]
-                    q_ident = (fi.alias or fi.name) if isinstance(fi, exp.Table) else (fi.alias if isinstance(fi, exp.Subquery) else None)
+                q_ident = _from_item_qualifier(from_items[s_idx]) if use_qual else None
                 part = expand_source(src, q_ident)
                 if part is None:
                     ok = False
                     break
-                star_cols.extend(part)
+                star_parts.append((q_ident, part))
+            if ok and use_qual:
+                # Fail closed if any unaliased source has a column colliding with another source
+                seen_cols: dict[str, int] = {}
+                for _q, part in star_parts:
+                    for col_expr in part:
+                        cn = (col_expr.name or "").lower()
+                        seen_cols[cn] = seen_cols.get(cn, 0) + 1
+                for q, part in star_parts:
+                    if q is None and any(seen_cols.get((c.name or "").lower(), 0) > 1 for c in part):
+                        ok = False
+                        break
             if not ok:
                 if must_resolve(cur_pos):
                     return (None, False, cur_pos)
                 new_exprs.append(proj)
             else:
-                new_exprs.extend(star_cols)
+                for _q, part in star_parts:
+                    new_exprs.extend(part)
                 expanded_any = True
         else:
             new_exprs.append(proj)
@@ -1925,13 +1953,30 @@ def _extract_dml_joins(stmt: exp.Expression, base: exp.Expression) -> list[exp.J
 
 
 def _is_supported_dml_source(node: exp.Expression | None) -> bool:
-    """True when `node` is a physical table or a derived SELECT/SetOperation subquery that
-    PostgreSQL can reference directly in `UPDATE ... FROM` / `DELETE ... USING`."""
+    """True when `node` is a physical table, a derived SELECT/SetOperation subquery, or an aliased
+    VALUES relation that PostgreSQL can reference directly in `UPDATE ... FROM` / `DELETE ... USING`."""
     if isinstance(node, exp.Table):
         return True
-    if isinstance(node, exp.Subquery) and isinstance(node.this, (exp.Select, exp.SetOperation)):
-        return True
+    if isinstance(node, exp.Values):
+        return bool(node.alias)
+    if isinstance(node, exp.Subquery):
+        if isinstance(node.this, (exp.Select, exp.SetOperation)):
+            return True
+        if isinstance(node.this, exp.Values):
+            return bool(node.alias or node.this.alias)
     return False
+
+
+def _as_joinable_dml_source(node: exp.Expression) -> exp.Expression:
+    """Wrap `exp.Values` in `exp.Subquery` before attaching `.args['joins']` so both sqlglot 27 and
+    30 emit `(VALUES ...) AS v(...) CROSS JOIN ...` rather than dropping or misplacing the alias."""
+    if isinstance(node, exp.Values):
+        alias = node.args.get("alias")
+        inner = node.copy()
+        inner.set("alias", None)
+        inner.set("joins", None)
+        return exp.Subquery(this=inner, alias=alias.copy() if alias is not None else None)
+    return node
 
 
 def _preserve_target_schema(new_target: exp.Table, orig_target: exp.Table) -> None:
@@ -2026,8 +2071,10 @@ def _exposed_names_in_scope(scope_node: exp.Expression) -> set[str]:
             for j in item.args.get("joins") or []:
                 if isinstance(j, exp.Join):
                     add_item(j.this)
-        elif isinstance(item, exp.Subquery):
+        elif isinstance(item, (exp.Subquery, exp.Values, exp.Lateral)):
             exposed = (item.alias or "").lower()
+            if not exposed and isinstance(item, exp.Lateral) and isinstance(item.this, (exp.Subquery, exp.Values)):
+                exposed = (item.this.alias or "").lower()
             if exposed:
                 names.add(exposed)
             for j in item.args.get("joins") or []:
@@ -2059,19 +2106,32 @@ def _rewrite_alias_respecting_shadowing(
     node: exp.Expression,
     old_alias_low: str,
     new_alias: str,
+    *,
+    old_schema_low: str | None = None,
 ) -> None:
     """Rewrite `exp.Column` table qualifiers matching `old_alias_low` to `new_alias` inside `node`,
-    stopping whenever a nested `Select`/`Update`/`Delete` redeclares `old_alias_low` locally so
-    shadowed inner aliases (e.g. `EXISTS (SELECT 1 FROM Bar b WHERE b.ID = f.ID)`) are preserved."""
+    clearing any schema/catalog qualifier (PG forbids schema-qualifying table aliases like
+    `"dbo"."Item_mj"`) and stopping whenever a nested `Select`/`Update`/`Delete` redeclares
+    `old_alias_low` locally so shadowed inner aliases are preserved."""
     if isinstance(node, exp.Column):
         if node.table and node.table.lower() == old_alias_low:
+            if old_schema_low is not None and node.db:
+                if not _schemas_equivalent_dml(_canonical_schema(node.db), old_schema_low):
+                    return
             node.set("table", exp.to_identifier(new_alias))
+            node.set("db", None)
+            node.set("catalog", None)
         return
     if isinstance(node, (exp.Select, exp.Update, exp.Delete)):
         if old_alias_low in _exposed_names_in_scope(node):
             return
     for child in node.iter_expressions():
-        _rewrite_alias_respecting_shadowing(child, old_alias_low, new_alias)
+        _rewrite_alias_respecting_shadowing(
+            child,
+            old_alias_low,
+            new_alias,
+            old_schema_low=old_schema_low,
+        )
 
 
 def _known_columns_for_table(schema: str, table: str) -> set[str]:
@@ -2288,9 +2348,15 @@ def _rewrite_update_outer_join(node: exp.Expression) -> exp.Expression:
     _preserve_target_schema(copy_src, tgt)
     copy_src.set("alias", exp.TableAlias(this=exp.to_identifier(self_alias)))
     new_joins = []
+    base_schema_for_rewrite = None if base.alias else _table_schema_lower(base)
     for j in joins:
         jc = j.copy()
-        _rewrite_alias_respecting_shadowing(jc, target_ref_low, self_alias)
+        _rewrite_alias_respecting_shadowing(
+            jc,
+            target_ref_low,
+            self_alias,
+            old_schema_low=base_schema_for_rewrite,
+        )
         new_joins.append(jc)
     copy_src.set("joins", new_joins)
     node.set(_UPDATE_FROM_KEY, exp.From(this=copy_src))
@@ -2357,6 +2423,7 @@ def _rewrite_update_from_alias(node: exp.Expression) -> exp.Expression:
         base_clean.set("joins", None)
         other_joins = [j for idx, j in enumerate(joins) if idx != matched_idx]
         if other_joins:
+            base_clean = _as_joinable_dml_source(base_clean)
             extra = []
             for j in other_joins:
                 jc = j.copy()
@@ -2399,6 +2466,7 @@ def _rewrite_update_from_alias(node: exp.Expression) -> exp.Expression:
     conds = [j.args["on"].copy() for j in joins if j.args.get("on")]
     first = joins[0].this.copy()
     if len(joins) > 1:
+        first = _as_joinable_dml_source(first)
         extra = []
         for j in joins[1:]:
             jc = j.copy()
@@ -2481,7 +2549,7 @@ def _rewrite_delete_from_join(node: exp.Expression) -> exp.Expression:
     node.set("joins", None)
     if using_items:
         for item in using_items:
-            if isinstance(item, (exp.Table, exp.Subquery)):
+            if isinstance(item, (exp.Table, exp.Subquery, exp.Values)):
                 item.set("joins", None)
         if _DELETE_USING_LIST:
             node.set("using", using_items)
@@ -2490,6 +2558,7 @@ def _rewrite_delete_from_join(node: exp.Expression) -> exp.Expression:
             # comma-separated USING sources live in `first.args["joins"]`.
             first_using = using_items[0]
             if len(using_items) > 1:
+                first_using = _as_joinable_dml_source(first_using)
                 first_using.set("joins", [exp.Join(this=u) for u in using_items[1:]])
             node.set("using", first_using)
     else:
@@ -2748,6 +2817,10 @@ def _parse_table_ref_parts(raw_tbl: str) -> tuple[str, str]:
 
 
 _DDL_TABLE_REF_RE = r"(?:\[[^\]]+\]|\"[^\"]+\"|[^\s.,;]+)(?:\s*\.\s*(?:\[[^\]]+\]|\"[^\"]+\"|[^\s.,;]+))*"
+_CREATE_TABLE_FALLBACK = _re.compile(
+    r"^\s*CREATE\s+TABLE\s+(?P<tbl>" + _DDL_TABLE_REF_RE + r")\b",
+    _re.IGNORECASE,
+)
 _ALTER_ADD_COL_FALLBACK = _re.compile(
     r"^\s*ALTER\s+TABLE\s+(?P<tbl>" + _DDL_TABLE_REF_RE + r")\s+ADD\s+(?P<rest>.+?)\s*(?:;\s*)?$",
     _re.IGNORECASE | _re.DOTALL,
@@ -2959,7 +3032,7 @@ def _extract_deltas_from_plain(
                 if m_add:
                     sname, tname = _parse_table_ref_parts(m_add.group("tbl"))
                     rest = m_add.group("rest").strip()
-                    if tname and not _re.match(r"^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b", rest, _re.IGNORECASE):
+                    if tname and not _re.match(r"^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|DEFAULT)\b", rest, _re.IGNORECASE):
                         m_col = _re.match(
                             r"^(?:\[([^\]]+)\]|\"([^\"]+)\"|(\w+))\s+(?:\[([^\]]+)\]|\"([^\"]+)\"|([A-Za-z_]\w*))",
                             rest,
@@ -2967,8 +3040,19 @@ def _extract_deltas_from_plain(
                         if m_col:
                             cname_orig = m_col.group(1) or m_col.group(2) or m_col.group(3)
                             dtype_tok = m_col.group(4) or m_col.group(5) or m_col.group(6)
-                            op = _classify_dtype_text(dtype_tok)
-                            emit_delta(op, tname, cname_orig, sname)
+                            if dtype_tok.upper() != "AS":
+                                op = _classify_dtype_text(dtype_tok)
+                                emit_delta(op, tname, cname_orig, sname)
+                        # Fallback ALTER TABLE ... ADD could not be fully parsed by sqlglot, so
+                        # additional or computed columns may be missing — drop ordered columns so
+                        # `SELECT *` never expands with missing columns.
+                        emit_delta("invalidate_table_order", tname, "", sname)
+                    continue
+                m_ct = _CREATE_TABLE_FALLBACK.match(raw_clean)
+                if m_ct:
+                    sname, tname = _parse_table_ref_parts(m_ct.group("tbl"))
+                    if tname:
+                        emit_delta("invalidate_table_order", tname, "", sname)
                 continue
 
             if isinstance(st, exp.Drop) and (st.args.get("kind") or "").upper() == "TABLE":
@@ -2986,7 +3070,12 @@ def _extract_deltas_from_plain(
                 if orig_out is not None:
                     orig_out.append(("create_table", tname, "", _canonical_schema(sname)))
                 for cd in st.find_all(exp.ColumnDef):
-                    if cd.kind is None or not cd.name:
+                    if not cd.name:
+                        continue
+                    if cd.kind is None:
+                        # Computed column (e.g. `B AS (A + 1)`): record in column order with
+                        # unknown type so `SELECT *` never skips it or shifts later ordinals.
+                        emit_delta("unknown_col", tname, cd.name, sname)
                         continue
                     op = _classify_dtype_ast(cd.kind)
                     emit_delta(op, tname, cd.name, sname)
@@ -2998,9 +3087,20 @@ def _extract_deltas_from_plain(
                     continue
                 sname, tname = ref
                 for act in st.args.get("actions") or []:
-                    if isinstance(act, exp.ColumnDef) and act.kind is not None and act.name:
-                        op = _classify_dtype_ast(act.kind)
-                        emit_delta(op, tname, act.name, sname)
+                    if isinstance(act, exp.ColumnDef) and act.name:
+                        # Skip misparsed table-level `CONSTRAINT name ...` inside multi-item ADD
+                        if (
+                            isinstance(act.this, exp.Identifier)
+                            and act.this.name.upper() == "CONSTRAINT"
+                            and act.kind is not None
+                            and act.kind.this == exp.DataType.Type.USERDEFINED
+                        ):
+                            continue
+                        if act.kind is None:
+                            emit_delta("unknown_col", tname, act.name, sname)
+                        else:
+                            op = _classify_dtype_ast(act.kind)
+                            emit_delta(op, tname, act.name, sname)
                     elif isinstance(act, exp.AlterColumn):
                         dtype = act.args.get("dtype")
                         cname_orig = act.name if act.name else ""
@@ -3029,15 +3129,20 @@ def _apply_table_col_order_deltas(
         key = (cs, tname)
         if op == "create_table":
             table_cols[key] = []
-        elif op == "drop_table":
+        elif op in ("drop_table", "invalidate_table_order"):
             if cs:
                 table_cols.pop(key, None)
             else:
                 matching = [k for k in list(table_cols.keys()) if k[1] == tname]
                 if ("", tname) in table_cols:
                     table_cols.pop(("", tname), None)
+                elif _DEFAULT_SCHEMA and (_DEFAULT_SCHEMA, tname) in table_cols:
+                    table_cols.pop((_DEFAULT_SCHEMA, tname), None)
                 elif len(matching) == 1:
                     table_cols.pop(matching[0], None)
+                elif op == "invalidate_table_order":
+                    for k in matching:
+                        table_cols.pop(k, None)
         elif op == "drop_col":
             c_low = cname_orig.lower()
             if key in table_cols:
@@ -3046,7 +3151,7 @@ def _apply_table_col_order_deltas(
                 matching = [k for k in table_cols.keys() if k[1] == tname]
                 if len(matching) == 1:
                     table_cols[matching[0]] = [c for c in table_cols[matching[0]] if c.lower() != c_low]
-        elif op in ("bit", "numeric", "non_bit") and cname_orig:
+        elif op in ("bit", "numeric", "non_bit", "unknown_col") and cname_orig:
             target_key: tuple[str, str] | None = None
             if key in table_cols:
                 target_key = key
@@ -3157,6 +3262,11 @@ def _apply_column_deltas(
             if numeric_cols is not None:
                 numeric_cols.discard((sname, tname, cname))
             non_bit_cols.add((sname, tname, cname))
+        elif op == "unknown_col":
+            bit_cols.discard((sname, tname, cname))
+            non_bit_cols.discard((sname, tname, cname))
+            if numeric_cols is not None:
+                numeric_cols.discard((sname, tname, cname))
 
 
 def _collect_bit_columns(sql: str) -> set[tuple[str, str, str]]:
@@ -3467,7 +3577,7 @@ class _StmtScopeContext:
                     elif kind == "numeric":
                         non_bool_cols.add(low_name)
                         num_cols.add(low_name)
-                    elif kind == "other":
+                    elif kind in ("other", "mixed"):
                         non_bool_cols.add(low_name)
                 return bool_cols - non_bool_cols, non_bool_cols - bool_cols, num_cols - bool_cols, exposed_cols, False, eff_raw
             # Unresolved inner star or positional alias arity mismatch: expose alias names as
@@ -3495,7 +3605,7 @@ class _StmtScopeContext:
                 elif kind == "numeric":
                     non_bool_cols.add(low_name)
                     num_cols.add(low_name)
-                elif kind == "other":
+                elif kind in ("other", "mixed"):
                     non_bool_cols.add(low_name)
             return (
                 bool_cols - non_bool_cols,
@@ -3515,23 +3625,85 @@ class _StmtScopeContext:
             None,
         )
 
+    def _project_values_types(
+        self,
+        values_node: exp.Values,
+        *,
+        scope_node: exp.Expression | None = None,
+        col_aliases: list[str] | None = None,
+        raw_col_aliases: list[str] | None = None,
+    ) -> tuple[set[str], set[str], set[str], set[str], bool, list[str] | None]:
+        """Project ordered column names and inferred types from an `exp.Values` table constructor
+        (`(VALUES (1, N'a', 1), ...) v(ID, N, F)`). Fails closed (`has_unresolved_star=True`,
+        `ordered_cols=None`) whenever tuples are empty/ragged or column aliases are absent/mismatched."""
+        eff_col_aliases = col_aliases if col_aliases else _table_alias_column_names(values_node.args.get("alias"))
+        eff_raw_aliases = raw_col_aliases
+        if not eff_raw_aliases and isinstance(values_node.args.get("alias"), exp.TableAlias):
+            eff_raw_aliases = [
+                c.name for c in (values_node.args["alias"].args.get("columns") or []) if getattr(c, "name", None)
+            ]
+        tuples = [t for t in (values_node.expressions or []) if isinstance(t, exp.Tuple)]
+        if not tuples or not tuples[0].expressions:
+            return set(), set(), set(), {c for c in (eff_col_aliases or []) if c}, True, None
+        width = len(tuples[0].expressions)
+        if any(len(t.expressions) != width for t in tuples):
+            return set(), set(), set(), {c for c in (eff_col_aliases or []) if c}, True, None
+        if not eff_col_aliases or len(eff_col_aliases) != width:
+            return set(), set(), set(), {c for c in (eff_col_aliases or []) if c}, True, None
+
+        eval_scope = scope_node if scope_node is not None else self._enclosing_query_scope(values_node)
+        slots: list[tuple[str, str | None]] = []
+        for pos in range(width):
+            kinds: list[str | None] = []
+            is_nulls: list[bool] = []
+            for tup in tuples:
+                elem = tup.expressions[pos]
+                is_null = isinstance(_unwrap_paren(elem), exp.Null)
+                is_nulls.append(is_null)
+                kinds.append(None if is_null else self._expr_type_kind_in_scope(elem, eval_scope))
+            combined = self._combine_setop_slot_kinds(kinds, is_nulls)
+            if combined is None and not all(is_nulls):
+                # Unresolvable non-null VALUES element: mark non-bool `"other"` so it cannot be
+                # silently passed uncoerced into a BIT column without surfacing BOOL-INT-RESIDUAL.
+                combined = "other"
+            slots.append((eff_raw_aliases[pos] if eff_raw_aliases and len(eff_raw_aliases) == width else eff_col_aliases[pos], combined))
+
+        return self._finalize_projected_slots(
+            slots,
+            set(),
+            set(),
+            set(),
+            set(),
+            False,
+            eff_col_aliases,
+            eff_raw_aliases,
+        )
+
     def _project_query_types(
         self,
         query_node: exp.Expression | None,
         *,
         col_aliases: list[str] | None = None,
         raw_col_aliases: list[str] | None = None,
+        scope_node: exp.Expression | None = None,
     ) -> tuple[set[str], set[str], set[str], set[str], bool, list[str] | None]:
         if query_node is None:
-            return set(), set(), set(), set(), False, None
+            return set(), set(), set(), set(), True, None
         nid = id(query_node)
         if nid in self._resolving_virtual:
-            return set(), set(), set(), set(), False, None
+            return set(), set(), set(), set(), True, None
         self._resolving_virtual.add(nid)
         try:
             cur = query_node
             while isinstance(cur, exp.Subquery):
                 cur = cur.this
+            if isinstance(cur, exp.Values):
+                return self._project_values_types(
+                    cur,
+                    scope_node=scope_node,
+                    col_aliases=col_aliases,
+                    raw_col_aliases=raw_col_aliases,
+                )
             if isinstance(cur, exp.SetOperation):
                 # M24: Inspect ALL leaf branches by ordinal rather than only the leftmost branch.
                 leaves = _collect_leaf_selects(cur)
@@ -3572,7 +3744,8 @@ class _StmtScopeContext:
                 exposed = {c for c in (col_aliases or []) if c} if col_aliases else set(branch_results[0][4])
                 return set(), set(), set(), exposed, True, None
             if not isinstance(cur, exp.Select):
-                return set(), set(), set(), set(), False, None
+                exposed = {c for c in (col_aliases or []) if c}
+                return set(), set(), set(), exposed, True, None
 
             slots, b, nb, nu, ex, unr = self._project_select_slots(cur)
             return self._finalize_projected_slots(slots, b, nb, nu, ex, unr, col_aliases, raw_col_aliases)
@@ -3696,15 +3869,25 @@ class _StmtScopeContext:
         alias_to_src: dict[str, tuple] = {}
         local_sources: list[tuple] = []
         bare_target_refs: list[tuple[str, str]] = []
+        # Populate cache before registering FROM/JOIN items so LATERAL / APPLY subqueries can
+        # resolve columns from preceding FROM/JOIN sources in the same SELECT without recursing.
+        result = (alias_to_src, local_sources)
+        self._scope_cache[key] = result
 
         def register_table(tbl: exp.Table, *, is_update_delete_target: bool = False) -> None:
             tname = (tbl.name or "").lower()
             tschema = _table_schema_lower(tbl)
-            if not tname:
-                return
             alias = (tbl.alias or "").lower()
-            if not tschema and tname in self._cte_sources:
-                src: tuple = self._cte_sources[tname]
+            if not tname or not isinstance(tbl.this, exp.Identifier):
+                # Table-valued function or unnamed table construct: register an opaque unresolved
+                # source so `SELECT *` never drops its columns.
+                col_aliases = _table_alias_column_names(tbl.args.get("alias"))
+                src: tuple = ("virtual", set(), set(), set(), {c for c in col_aliases if c}, True, None)
+                local_sources.append(src)
+                if alias:
+                    alias_to_src[alias] = src
+            elif not tschema and tname in self._cte_sources:
+                src = self._cte_sources[tname]
                 local_sources.append(src)
                 if alias:
                     alias_to_src[alias] = src
@@ -3727,7 +3910,10 @@ class _StmtScopeContext:
                 c.name for c in (subq.args.get("alias").args.get("columns") or []) if getattr(c, "name", None)
             ] if isinstance(subq.args.get("alias"), exp.TableAlias) else []
             bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols = self._project_query_types(
-                subq.this, col_aliases=col_aliases, raw_col_aliases=raw_col_aliases
+                subq.this,
+                col_aliases=col_aliases,
+                raw_col_aliases=raw_col_aliases,
+                scope_node=scope_node,
             )
             src: tuple = (
                 "virtual", bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols
@@ -3740,11 +3926,86 @@ class _StmtScopeContext:
                 if isinstance(j, exp.Join):
                     register_item(j.this)
 
+        def register_values(vals: exp.Values) -> None:
+            alias_node = vals.args.get("alias")
+            col_aliases = _table_alias_column_names(alias_node)
+            raw_col_aliases = [
+                c.name for c in (alias_node.args.get("columns") or []) if getattr(c, "name", None)
+            ] if isinstance(alias_node, exp.TableAlias) else []
+            bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols = self._project_values_types(
+                vals,
+                scope_node=scope_node,
+                col_aliases=col_aliases,
+                raw_col_aliases=raw_col_aliases,
+            )
+            src: tuple = (
+                "virtual", bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols
+            )
+            local_sources.append(src)
+            alias = (vals.alias or "").lower()
+            if alias:
+                alias_to_src[alias] = src
+            for j in vals.args.get("joins") or []:
+                if isinstance(j, exp.Join):
+                    register_item(j.this)
+
+        def register_lateral(lat: exp.Lateral) -> None:
+            inner = lat.this
+            alias_node = lat.args.get("alias")
+            if alias_node is None and isinstance(inner, (exp.Subquery, exp.Values)):
+                alias_node = inner.args.get("alias")
+            col_aliases = _table_alias_column_names(alias_node)
+            raw_col_aliases = [
+                c.name for c in (alias_node.args.get("columns") or []) if getattr(c, "name", None)
+            ] if isinstance(alias_node, exp.TableAlias) else []
+            unwrapped = inner
+            while isinstance(unwrapped, exp.Subquery):
+                unwrapped = unwrapped.this
+            if isinstance(unwrapped, (exp.Select, exp.SetOperation, exp.Values)):
+                bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols = self._project_query_types(
+                    inner,
+                    col_aliases=col_aliases,
+                    raw_col_aliases=raw_col_aliases,
+                    scope_node=scope_node,
+                )
+                src: tuple = (
+                    "virtual", bool_cols, non_bool_cols, num_cols, exposed_cols, has_unresolved_star, ordered_cols
+                )
+            else:
+                # TVF / OPENJSON / unprojectable APPLY: register opaque unresolved source so
+                # `SELECT *` never expands with missing columns.
+                src = ("virtual", set(), set(), set(), {c for c in col_aliases if c}, True, None)
+            local_sources.append(src)
+            alias = (lat.alias or "").lower()
+            if not alias and isinstance(inner, (exp.Subquery, exp.Values)):
+                alias = (inner.alias or "").lower()
+            if alias:
+                alias_to_src[alias] = src
+            for j in lat.args.get("joins") or []:
+                if isinstance(j, exp.Join):
+                    register_item(j.this)
+
         def register_item(item: exp.Expression | None) -> None:
+            if item is None:
+                return
             if isinstance(item, exp.Table):
                 register_table(item)
             elif isinstance(item, exp.Subquery):
                 register_subquery(item)
+            elif isinstance(item, exp.Values):
+                register_values(item)
+            elif isinstance(item, exp.Lateral):
+                register_lateral(item)
+            else:
+                col_aliases = _table_alias_column_names(item.args.get("alias"))
+                src: tuple = ("virtual", set(), set(), set(), {c for c in col_aliases if c}, True, None)
+                local_sources.append(src)
+                alias = (item.alias or "").lower()
+                if alias:
+                    alias_to_src[alias] = src
+                for j in item.args.get("joins") or []:
+                    if isinstance(j, exp.Join):
+                        register_item(j.this)
 
         if isinstance(scope_node, exp.Select):
             frm = scope_node.args.get("from_") or scope_node.args.get("from")
@@ -5969,7 +6230,7 @@ def _discard_core_bit_on_deltas(deltas: list[tuple[str, str, str, str]]) -> None
                 _CORE_BIT_COLS.difference_update({k for k in _CORE_BIT_COLS if k[0] == sname and k[1] == tname})
             elif not _DEFAULT_SCHEMA or _DEFAULT_SCHEMA == _CORE_SCHEMA:
                 _CORE_BIT_COLS.difference_update({k for k in _CORE_BIT_COLS if k[1] == tname})
-        elif op in ("drop_col", "numeric", "non_bit"):
+        elif op in ("drop_col", "numeric", "non_bit", "unknown_col"):
             if sname:
                 _CORE_BIT_COLS.discard((sname, tname, cname))
             elif not _DEFAULT_SCHEMA or _DEFAULT_SCHEMA == _CORE_SCHEMA:
@@ -6023,6 +6284,7 @@ def _transpile_plain(
                 out.append(di)
                 continue
             _record_unhandled_update(None, raw)
+            _apply_incremental_ddl_from_text(raw)
             cleaned_raw = _strip_leading_sql_comments(raw)
             if _re.match(r"^DECLARE\b", cleaned_raw, _re.IGNORECASE):
                 unhandled.append({"kind": "DECLARE", "snippet": _gap_snippet(cleaned_raw)})

@@ -220,10 +220,12 @@ export function FoldSchemaNameLiteral(raw: string): string {
   return NormalizePgPhysicalSchemaName(raw);
 }
 
-/** Target column holding a schema name, keyed by lowercased table name. */
-const SCHEMA_REGISTRATION_COLUMNS: ReadonlyMap<string, string> = new Map([
-  ['entity', 'schemaname'],
-  ['schemainfo', 'name'],
+/** Target column(s) holding a schema name, keyed by lowercased table name. */
+const SCHEMA_REGISTRATION_COLUMNS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['entity', new Set(['schemaname'])],
+  // `SchemaInfo` physically declares `[SchemaName]` (retaining `'name'` only as a fallback for
+  // legacy test fixtures; `SchemaInfo` has no real `Name` column).
+  ['schemainfo', new Set(['schemaname', 'name'])],
 ]);
 
 /** Index just past the statement-terminating `;` at or after `from`, string-, comment- and paren-aware. */
@@ -341,10 +343,223 @@ function foldSchemaInValuesTuples(text: string, targetPos: number): string {
   return out;
 }
 
+/** Advance past a single-quoted SQL string literal starting at `openQuote` (returns index past closing `'`). */
+function scanSingleQuotedString(sql: string, openQuote: number): number {
+  let i = openQuote + 1;
+  while (i < sql.length) {
+    if (sql[i] === "'") {
+      if (sql[i + 1] === "'") {
+        i += 2;
+      } else {
+        return i + 1;
+      }
+    } else {
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+/** O(1) check for whether `(` at `openParen` starts a nested `SELECT` subquery. */
+function isNestedSelectParen(sql: string, openParen: number): boolean {
+  let k = openParen + 1;
+  while (k < sql.length && (sql[k] === ' ' || sql[k] === '\t' || sql[k] === '\n' || sql[k] === '\r')) {
+    k++;
+  }
+  return /^SELECT\b/i.test(sql.slice(k, k + 7));
+}
+
 /**
- * Fold mixed-case Open App schema literals in `INSERT INTO ... Entity ("SchemaName")` and
- * `INSERT INTO ... SchemaInfo ("Name")` statements to lowercase so metadata aligns with
- * PostgreSQL's unquoted `CREATE SCHEMA IF NOT EXISTS` folding (issue #5567 item 6).
+ * Fold schema-name equality comparisons (`"SchemaName" = 'AppData'`, `alias."SchemaName" <> 'AppData'`)
+ * inside a `WHERE` / `IF [NOT] EXISTS` / `UPDATE` / `DELETE` clause targeting `SchemaInfo` or `Entity`.
+ * Linear O(N) scan skipping comments, nested `SELECT` subqueries, and unrelated string literals.
+ */
+function foldSchemaComparisonsInClause(clause: string, tableLow: string, tableAlias: string | undefined): string {
+  const colPattern = tableLow === 'schemainfo' ? '(?:SchemaName|Name)' : 'SchemaName';
+  const escAlias = tableAlias ? tableAlias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+  const lhsSuffixRe = tableAlias
+    ? new RegExp(`(?:(?:"${escAlias}"|\\b${escAlias})\\.)?"${colPattern}"\\s*(?:=|<>|!=)\\s*$`, 'i')
+    : new RegExp(`(?:(?:"(?:Entity|SchemaInfo)"|\\b(?:Entity|SchemaInfo))\\.)?"${colPattern}"\\s*(?:=|<>|!=)\\s*$`, 'i');
+
+  let out = '';
+  let i = 0;
+  let copyFrom = 0;
+
+  while (i < clause.length) {
+    const ch = clause[i];
+    const next = i + 1 < clause.length ? clause[i + 1] : '';
+    if (ch === '-' && next === '-') {
+      const e = clause.indexOf('\n', i + 2);
+      i = e === -1 ? clause.length : e + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const e = clause.indexOf('*/', i + 2);
+      i = e === -1 ? clause.length : e + 2;
+      continue;
+    }
+    if (ch === '(' && isNestedSelectParen(clause, i)) {
+      let depth = 0;
+      let j = i;
+      while (j < clause.length) {
+        const c = clause[j];
+        if (c === "'") {
+          j = scanSingleQuotedString(clause, j);
+          continue;
+        }
+        if (c === '-' && clause[j + 1] === '-') {
+          const e = clause.indexOf('\n', j + 2);
+          j = e === -1 ? clause.length : e + 1;
+          continue;
+        }
+        if (c === '/' && clause[j + 1] === '*') {
+          const e = clause.indexOf('*/', j + 2);
+          j = e === -1 ? clause.length : e + 2;
+          continue;
+        }
+        if (c === '(') depth++;
+        else if (c === ')') {
+          depth--;
+          if (depth === 0) {
+            j++;
+            break;
+          }
+        }
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    if (ch === "'") {
+      const strEnd = scanSingleQuotedString(clause, i);
+      const rawVal = clause.slice(i + 1, strEnd - 1);
+      // Bounded backward lookback (<= 128 chars) avoids O(N²) slicing on large clauses.
+      const lookback = clause.slice(Math.max(copyFrom, i - 128), i);
+      if (!rawVal.includes("''") && lhsSuffixRe.test(lookback)) {
+        const folded = FoldSchemaNameLiteral(rawVal);
+        if (folded !== rawVal) {
+          out += clause.slice(copyFrom, i);
+          out += `'${folded}'`;
+          copyFrom = strEnd;
+        }
+      }
+      i = strEnd;
+      continue;
+    }
+    i++;
+  }
+  return copyFrom === 0 ? clause : out + clause.slice(copyFrom);
+}
+
+/** Find end of the clause/statement scope after a `FROM/UPDATE [schema.]"(Entity|SchemaInfo)"` match. */
+function endOfSchemaGuardScope(sql: string, from: number): number {
+  let depth = 0;
+  let i = from;
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === "'") {
+      i = scanSingleQuotedString(sql, i);
+      continue;
+    }
+    if (c === '/' && sql[i + 1] === '*') {
+      const e = sql.indexOf('*/', i + 2);
+      i = e === -1 ? sql.length : e + 2;
+      continue;
+    }
+    if (c === '-' && sql[i + 1] === '-') {
+      const e = sql.indexOf('\n', i + 2);
+      i = e === -1 ? sql.length : e + 1;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')') {
+      if (depth === 0) return i;
+      depth--;
+    } else if (c === ';' && depth === 0) {
+      return i + 1;
+    }
+    i++;
+  }
+  return sql.length;
+}
+
+/**
+ * Fold `"SchemaName" = 'AppData'` predicates scoped to code-level statements/guards referencing
+ * `Entity` or `SchemaInfo`, skipping string literals and comments in a single linear O(N) pass.
+ */
+function foldSchemaRegistrationPredicates(sql: string): string {
+  if (!/\b(?:Entity|SchemaInfo)\b/i.test(sql) || !/"(?:SchemaName|Name)"/i.test(sql)) {
+    return sql;
+  }
+  const refRe =
+    /\b(?:FROM|JOIN|UPDATE)\s+(?:ONLY\s+)?(?:(?:"[^"]+"|\$\{[\w:.-]+\}|\w+)\.)?"?(Entity|SchemaInfo)"?(?:\s+(?:AS\s+)?(?!"?(?:WHERE|SET|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|ON|ORDER|GROUP|HAVING|LIMIT|UNION|EXCEPT|INTERSECT|VALUES|SELECT|THEN|END)\b)(?:"([^"]+)"|([A-Za-z_]\w*)))?\b/gi;
+
+  // Scan code-only spans (skipping single-quoted strings and comments) so prompt-template text
+  // containing `FROM Entity` never triggers false matches or multi-megabyte scans.
+  let out = '';
+  let copyFrom = 0;
+  let i = 0;
+  let codeStart = 0;
+
+  const processCodeSpan = (spanStart: number, spanEnd: number): void => {
+    if (spanEnd <= spanStart) return;
+    const span = sql.slice(spanStart, spanEnd);
+    if (!/\b(?:Entity|SchemaInfo)\b/i.test(span)) return;
+    refRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = refRe.exec(span)) !== null) {
+      const absMatchEnd = spanStart + m.index + m[0].length;
+      if (absMatchEnd < copyFrom) continue;
+      const scopeEnd = endOfSchemaGuardScope(sql, absMatchEnd);
+      const tableLow = m[1].toLowerCase();
+      const alias = m[2] ?? m[3];
+      const originalClause = sql.slice(absMatchEnd, scopeEnd);
+      const foldedClause = foldSchemaComparisonsInClause(originalClause, tableLow, alias);
+      if (foldedClause !== originalClause) {
+        out += sql.slice(copyFrom, absMatchEnd);
+        out += foldedClause;
+        copyFrom = scopeEnd;
+      }
+      if (scopeEnd > spanStart + refRe.lastIndex) {
+        refRe.lastIndex = Math.min(span.length, scopeEnd - spanStart);
+      }
+    }
+  };
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+    if (ch === "'") {
+      processCodeSpan(codeStart, i);
+      i = scanSingleQuotedString(sql, i);
+      codeStart = i;
+      continue;
+    }
+    if (ch === '-' && next === '-') {
+      processCodeSpan(codeStart, i);
+      const e = sql.indexOf('\n', i + 2);
+      i = e === -1 ? sql.length : e + 1;
+      codeStart = i;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      processCodeSpan(codeStart, i);
+      const e = sql.indexOf('*/', i + 2);
+      i = e === -1 ? sql.length : e + 2;
+      codeStart = i;
+      continue;
+    }
+    i++;
+  }
+  processCodeSpan(codeStart, sql.length);
+
+  return copyFrom === 0 ? sql : out + sql.slice(copyFrom);
+}
+
+/**
+ * Fold mixed-case Open App schema literals in `INSERT INTO ... Entity ("SchemaName")`,
+ * `INSERT INTO ... SchemaInfo ("SchemaName")`, and `WHERE` / `IF NOT EXISTS` guards probing
+ * `Entity` or `SchemaInfo` so metadata aligns with PostgreSQL's unquoted schema folding (issue #5567 item 6).
  */
 export function FoldSchemaRegistrationLiterals(sql: string): string {
   const re = /INSERT\s+INTO\s+(?:(?:"[^"]+"|\$\{[\w:.-]+\}|\w+)\.)?"?(Entity|SchemaInfo)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
@@ -357,9 +572,9 @@ export function FoldSchemaRegistrationLiterals(sql: string): string {
     const stmtEnd = endOfInsertStatement(sql, headEnd);
     out += sql.slice(cursor, headEnd);
 
-    const targetCol = SCHEMA_REGISTRATION_COLUMNS.get(m[1].toLowerCase());
-    const colIndex = targetCol
-      ? m[2].split(',').findIndex((c) => c.trim().replace(/^"|"$/g, '').toLowerCase() === targetCol)
+    const targetCols = SCHEMA_REGISTRATION_COLUMNS.get(m[1].toLowerCase());
+    const colIndex = targetCols
+      ? m[2].split(',').findIndex((c) => targetCols.has(c.trim().replace(/^"|"$/g, '').toLowerCase()))
       : -1;
 
     const body = sql.slice(headEnd, stmtEnd);
@@ -380,9 +595,12 @@ export function FoldSchemaRegistrationLiterals(sql: string): string {
   }
 
   let result = cursor === 0 ? sql : out + sql.slice(cursor);
+  // Fold `"SchemaName" = 'AppData'` equality comparisons in WHERE / IF NOT EXISTS guards
+  // targeting `SchemaInfo` or `Entity` so guard checks align with folded registration rows.
+  result = foldSchemaRegistrationPredicates(result);
   // Also normalize SchemaName assignments inside inline metadata-sync DO blocks targeting
-  // spCreateEntity/spUpdateEntity (e.g. `p_SchemaName := 'AppData';` or `p_SchemaName => 'AppData'`).
-  if (/\bsp(?:Create|Update)Entity\b/i.test(result)) {
+  // spCreateEntity/spUpdateEntity/spCreateSchemaInfo/spUpdateSchemaInfo.
+  if (/\bsp(?:Create|Update)(?:Entity|SchemaInfo)\b/i.test(result)) {
     result = result.replace(
       /(\bp_SchemaName(?:_[A-Za-z0-9_]+)?\s*(?::=|=>)\s*)'([^']*)'/gi,
       (_match, prefix: string, val: string) => `${prefix}'${NormalizePgPhysicalSchemaName(val)}'`,

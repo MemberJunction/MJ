@@ -104,11 +104,23 @@ const MJSYNC_HASHED_VAR = /@\w+_[0-9a-f]{8}\b/;
 const SCHEMA_DDL = /\b(CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX|DROP\s+(?:TABLE|INDEX|CONSTRAINT)|ADD\s+CONSTRAINT|sp_(?:add|update)extendedproperty)\b/i;
 /** Data DML — transpilable, but in an mj-sync file it is just the metadata seed.
  * No trailing \b on `UPDATE `: `UPDATE ${flyway:defaultSchema}.T` starts with `$` (non-word).
- * Recognizes `DELETE FROM`, `DELETE TOP (...)`, `DELETE <alias|schema.table> FROM`, and
- * statement-leading `DELETE <target>` (including multi-line `DELETE i\nFROM ...`), while
- * excluding FK `ON DELETE CASCADE/NO ACTION/SET NULL`, trigger `AFTER DELETE`, and `GRANT/REVOKE DELETE ON` (H8). */
+ * Recognizes `INSERT [INTO]`, `UPDATE`, `MERGE [INTO]`, `DELETE FROM`, `DELETE TOP (...)`,
+ * `DELETE <alias|schema.table> FROM`, and statement-leading or conditional/CTE-prefixed
+ * `DELETE <target>` (e.g. `IF EXISTS (...) DELETE schema.Foo WHERE ...`, `WITH cte AS (...) DELETE cte`),
+ * while excluding FK `ON DELETE CASCADE/NO ACTION/SET NULL`, trigger `AFTER/FOR INSERT, UPDATE, DELETE`,
+ * bracketed/quoted `[Delete]` identifiers, and `GRANT/REVOKE DELETE ON` (H8, R5 Med #12). */
 const DATA_DML =
-  /\b(?:INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM\b|DELETE\s+TOP\s*(?:\(|\d)|DELETE\s+(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*))?\s+FROM\b)|(?:^|;)\s*DELETE\s+(?!ON\b|CASCADE\b|NO\b|SET\b|RESTRICT\b|TO\b|PUBLIC\b)(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)/i;
+  /\b(?:INSERT\s+INTO|UPDATE\s+|MERGE\s+(?:INTO\s+)?|DELETE\s+FROM\b|DELETE\s+TOP\s*(?:\(|\d)|DELETE\s+(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*))?\s+FROM\b)|(?:^|;|\)|\b(?:BEGIN|ELSE|THEN)\b)\s*(?<![\[".])DELETE\s+(?!ON\b|CASCADE\b|NO\b|SET\b|RESTRICT\b|TO\b|PUBLIC\b|AS\b)(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)|(?:^|;|\)|\b(?:BEGIN|ELSE|THEN)\b)\s*INSERT\s+(?!ON\b|INTO\b|AS\b|,)(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)/i;
+
+/**
+ * True when comment- and string-stripped `sql` contains hand-authored data DML
+ * (`INSERT`, `UPDATE`, `DELETE`, or `MERGE`), including conditional (`IF [NOT] EXISTS (...) DELETE ...`)
+ * and CTE-prefixed (`WITH cte AS (...) DELETE ...`) forms. Pure — no I/O.
+ */
+export function ContainsDataDml(sql: string): boolean {
+  const codeLines = stripCommentsPreservingLines(sql.split('\n'));
+  return codeLines.some((line) => line.trim().length > 0 && DATA_DML.test(line));
+}
 
 /** Max lines to walk up from a banner to its `/*` opener (header blocks are ~6-8 lines). */
 const MAX_HEADER_WALKUP = 25;

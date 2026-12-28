@@ -1090,10 +1090,12 @@ BEGIN
   ANALYZE _del_ef;
 
   -- actual columns present in the database: view-first introspection columns PLUS a catalog-backed
-  -- base-table check so non-virtual (and stored computed) physical columns deliberately excluded from
-  -- a generated BaseView (baseViewExcludedFields) are NEVER deleted — even when called without
-  -- p_ProtectedFieldNames (e.g. from R__RefreshMetadata.pg-only.sql). View-only virtual fields
-  -- removed from BaseView and physical columns actually dropped from BaseTable are still pruned.
+  -- base-table check limited to CodeGen-generated views (COALESCE(e."BaseViewGenerated", FALSE) = TRUE)
+  -- so non-virtual (and stored computed) physical columns deliberately excluded from a CodeGen-generated
+  -- BaseView (baseViewExcludedFields) are NEVER deleted — even when called without p_ProtectedFieldNames
+  -- (e.g. from R__RefreshMetadata.pg-only.sql). App-owned custom views (BaseViewGenerated = FALSE) that
+  -- deliberately omit a physical column still cleanly prune that omitted column, and view-only virtual
+  -- fields removed from BaseView or physical columns dropped from BaseTable are still pruned.
   CREATE TEMP TABLE IF NOT EXISTS _del_actual (entity_id UUID, field_name TEXT, from_base_table_only BOOLEAN);
   TRUNCATE _del_actual;
   INSERT INTO _del_actual (entity_id, field_name, from_base_table_only)
@@ -1113,6 +1115,7 @@ BEGIN
    AND bt_a.attnum > 0
    AND NOT bt_a.attisdropped
   WHERE e."VirtualEntity" = FALSE
+    AND COALESCE(e."BaseViewGenerated", FALSE) = TRUE
     AND (NOT v_is_scoped OR e."ID" IN (SELECT s.entity_id FROM _del_scope s));
   -- [Large Schema Series] _del_actual is a single materialization of the heavy
   -- function-based introspection view; ANALYZE it before the orphan join so the

@@ -68,6 +68,15 @@ const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 /** Parameter batch ceiling per IN-clause during GDPR event anonymization (well below SQL Server's 2100-parameter limit). */
 const ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE = 200;
 
+/** Canonical lock resource prefix shared with `SplitTestEngine` to serialize visitor erasure and exposure transactions. */
+export const VISITOR_PRIVACY_LOCK_KEY_PREFIX = 'mj:visitor-privacy:';
+
+/** Bounded lock acquisition timeout (ms) for transaction-scoped visitor privacy locks on PostgreSQL and SQL Server. */
+export const VISITOR_PRIVACY_LOCK_TIMEOUT_MS = 30_000;
+
+/** `sp_getapplock` return codes indicating the lock was granted (0 = immediate, 1 = after waiting). */
+const APP_LOCK_GRANTED_CODES: ReadonlyArray<number> = [0, 1];
+
 /** Standard first-party visitor cookie name hashed into `Visitor.VisitorKeyHash`. */
 export const VISITOR_COOKIE_NAME = 'mj_vid';
 
@@ -529,6 +538,44 @@ interface DirectSqlUpdateProvider {
         options?: { isMutation?: boolean },
         contextUser?: UserInfo,
     ): Promise<T[]>;
+}
+
+interface VisitorPrivacyLockSqlProvider {
+    PlatformKey?: string;
+    BuildParameterPlaceholder(index: number): string;
+    ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        parameters?: unknown[],
+        options?: { isMutation?: boolean },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
+}
+
+function hasVisitorPrivacyLockSqlProvider(
+    provider: IMetadataProvider,
+): provider is IMetadataProvider & VisitorPrivacyLockSqlProvider {
+    return (
+        typeof provider === 'object' &&
+        provider !== null &&
+        'ExecuteSQL' in provider &&
+        typeof provider.ExecuteSQL === 'function' &&
+        'BuildParameterPlaceholder' in provider &&
+        typeof provider.BuildParameterPlaceholder === 'function'
+    );
+}
+
+function parseAppLockResult(raw: number | string | boolean | Date | null | undefined): number | null {
+    if (raw === null || raw === undefined || typeof raw === 'boolean' || raw instanceof Date) {
+        return null;
+    }
+    if (typeof raw === 'string' && raw.trim() === '') {
+        return null;
+    }
+    const code = Number(raw);
+    if (!Number.isInteger(code)) {
+        return null;
+    }
+    return APP_LOCK_GRANTED_CODES.includes(code) ? code : code < 0 ? code : -code;
 }
 
 function hasDirectSqlUpdateProvider(provider: IMetadataProvider): provider is IMetadataProvider & DirectSqlUpdateProvider {
@@ -4300,16 +4347,16 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         provider: IMetadataProvider,
     ): Promise<{ ErasedVisitorIDs: string[]; EventsAnonymized: number; NotesArchived: number; ConversationsCleared: number }> {
         if (!tombstoneHash) {
-            return this.runOptionalTransaction(provider, () =>
-                this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider),
+            return this.runOptionalTransaction(provider, (inTransaction) =>
+                this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider, inTransaction),
             );
         }
         let tombstonePersisted = false;
         try {
-            return await this.runOptionalTransaction(provider, async () => {
+            return await this.runOptionalTransaction(provider, async (inTransaction) => {
                 await this.saveErasureTombstone(tombstoneHash, contextUser, provider);
                 tombstonePersisted = true;
-                return this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider);
+                return this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider, inTransaction);
             });
         } catch (tombstoneErr) {
             if (tombstonePersisted) {
@@ -4319,9 +4366,101 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             if (reloadedCluster.length === 0) {
                 throw tombstoneErr;
             }
-            return this.runOptionalTransaction(provider, () =>
-                this.eraseVisitorCluster(reloadedCluster, effectiveInput, contextUser, provider),
+            return this.runOptionalTransaction(provider, (inTransaction) =>
+                this.eraseVisitorCluster(reloadedCluster, effectiveInput, contextUser, provider, inTransaction),
             );
+        }
+    }
+
+    /**
+     * Acquires canonical transaction-scoped exclusive visitor privacy locks (`mj:visitor-privacy:<id>`)
+     * for every visitor ID in deterministic ascending sorted order so erasure and concurrent exposure
+     * transactions (`SplitTestEngine`) are strictly serialized on both PostgreSQL and SQL Server.
+     */
+    private async acquireVisitorPrivacyLocks(
+        visitorIDs: ReadonlyArray<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (!hasVisitorPrivacyLockSqlProvider(provider)) {
+            return;
+        }
+        const sortedUniqueKeys = Array.from(
+            new Set(
+                visitorIDs
+                    .map((id) => id.trim().toLowerCase())
+                    .filter((id) => id.length > 0)
+                    .map((id) => `${VISITOR_PRIVACY_LOCK_KEY_PREFIX}${id}`),
+            ),
+        ).sort();
+        if (sortedUniqueKeys.length === 0) {
+            return;
+        }
+        const isPg =
+            provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+        if (isPg) {
+            await this.acquirePostgreSqlVisitorPrivacyLocks(provider, sortedUniqueKeys, contextUser);
+            return;
+        }
+        await this.acquireSqlServerVisitorPrivacyLocks(provider, sortedUniqueKeys, contextUser);
+    }
+
+    private async acquirePostgreSqlVisitorPrivacyLocks(
+        provider: IMetadataProvider & VisitorPrivacyLockSqlProvider,
+        sortedUniqueKeys: ReadonlyArray<string>,
+        contextUser: UserInfo,
+    ): Promise<void> {
+        const pKey = provider.BuildParameterPlaceholder(0);
+        // `SET LOCAL` bounds advisory lock waits for this transaction only without modifying pooled session state.
+        await provider.ExecuteSQL(
+            `SET LOCAL lock_timeout = '${VISITOR_PRIVACY_LOCK_TIMEOUT_MS}ms'`,
+            [],
+            { isMutation: false },
+            contextUser,
+        );
+        for (const resourceKey of sortedUniqueKeys) {
+            try {
+                await provider.ExecuteSQL(
+                    `SELECT pg_advisory_xact_lock(hashtextextended(${pKey}, 0))`,
+                    [resourceKey],
+                    { isMutation: false },
+                    contextUser,
+                );
+            } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                throw new Error(`Failed to acquire visitor privacy transaction lock ('${resourceKey}'): ${detail}`);
+            }
+        }
+    }
+
+    private async acquireSqlServerVisitorPrivacyLocks(
+        provider: IMetadataProvider & VisitorPrivacyLockSqlProvider,
+        sortedUniqueKeys: ReadonlyArray<string>,
+        contextUser: UserInfo,
+    ): Promise<void> {
+        const pKey = provider.BuildParameterPlaceholder(0);
+        const lockSql =
+            `DECLARE @rc INT; ` +
+            `EXEC @rc = sp_getapplock @Resource = ${pKey}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = ${VISITOR_PRIVACY_LOCK_TIMEOUT_MS}; ` +
+            `SELECT @rc AS LockResult;`;
+        for (const resourceKey of sortedUniqueKeys) {
+            const rows = await provider.ExecuteSQL<{ LockResult?: number | string | boolean | Date | null }>(
+                lockSql,
+                [resourceKey],
+                { isMutation: false },
+                contextUser,
+            );
+            const code = parseAppLockResult(rows?.[0]?.LockResult);
+            if (code === null) {
+                throw new Error(
+                    `Failed to acquire visitor privacy transaction lock ('${resourceKey}'): sp_getapplock returned no usable result (${String(rows?.[0]?.LockResult)})`,
+                );
+            }
+            if (code < 0) {
+                throw new Error(
+                    `Failed to acquire visitor privacy transaction lock ('${resourceKey}'): sp_getapplock returned ${code}`,
+                );
+            }
         }
     }
 
@@ -4331,7 +4470,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         input: ForgetVisitorInput,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        inTransaction: boolean = false,
     ): Promise<{ ErasedVisitorIDs: string[]; EventsAnonymized: number; NotesArchived: number; ConversationsCleared: number }> {
+        if (inTransaction && visitorsToErase.length > 0) {
+            await this.acquireVisitorPrivacyLocks(
+                visitorsToErase.map((v) => v.ID),
+                contextUser,
+                provider,
+            );
+        }
         const erasedIDs: string[] = [];
         for (const visitor of visitorsToErase) {
             this.notifyVisitorPrivacyInFlight(visitor.ID, { Erased: true });
@@ -4958,12 +5105,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
     private async runOptionalTransaction<T>(
         provider: IMetadataProvider,
-        work: () => Promise<T>,
+        work: (inTransaction: boolean) => Promise<T>,
     ): Promise<T> {
         if (typeof RunInEntityTransaction === 'function' && isEntityTransactionCapable(provider)) {
-            return RunInEntityTransaction(provider, work);
+            const opensTransaction = provider.SupportsEntityTransactions === true;
+            return RunInEntityTransaction(provider, () => work(opensTransaction));
         }
-        return work();
+        return work(false);
     }
 
     private assignEnrichmentProfile(visitor: MJVisitorEntity, profile: VisitorEnrichmentProfile): void {

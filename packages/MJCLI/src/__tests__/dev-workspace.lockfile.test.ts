@@ -761,7 +761,7 @@ describe('DeriveLockfilePins', () => {
     expect(Pins['@graphql-tools/utils']).toBe('11.2.2');
     // @opentelemetry/api MUST NOT blindly override Health(1.9.0) & core(<1.10.0) to 1.10.0
     expect(Pins['@opentelemetry/api']).toBeUndefined();
-    expect(Pins['@opentelemetry/api@>=1.0.0 <1.10.0']).toBe('1.9.0');
+    expect(Pins['@opentelemetry/api@>=1.0.0 <=1.9.0']).toBe('1.9.0');
     expect(Pins['@opentelemetry/api@>=1.10.0 <2.0.0']).toBe('1.10.0');
   });
 
@@ -836,7 +836,7 @@ describe('DeriveLockfilePins', () => {
     const parsed = ParsePnpmLockfile(preYaml) as MemberLockfile;
     const { Pins } = DeriveLockfilePins([{ Repo: 'MJ', Lockfile: parsed, IncludedImporters: new Set(['.']) }], new Set());
     expect(Pins['pre-caret']).toBeUndefined();
-    expect(Pins['pre-caret@>=1.0.0-beta.1 <1.0.1-beta.3']).toBe('1.0.0-beta.1');
+    expect(Pins['pre-caret@>=1.0.0-beta.1 <=1.0.0-beta.1']).toBe('1.0.0-beta.1');
     expect(Pins['pre-caret@>=1.0.1-beta.3 <2.0.0']).toBe('1.0.1-beta.3');
     expect(Pins['pre-range']).toBe('1.3.0-beta.3');
   });
@@ -859,7 +859,7 @@ describe('DeriveLockfilePins', () => {
     const parsedIncompat = ParseNpmLockfile(npmIncompatible) as MemberLockfile;
     const incompatPins = DeriveLockfilePins([{ Repo: 'app', Lockfile: parsedIncompat, IncludedImporters: new Set(['.']) }], new Set()).Pins;
     expect(incompatPins['foo']).toBeUndefined();
-    expect(incompatPins['foo@>=1.0.0 <1.1.0']).toBe('1.0.0');
+    expect(incompatPins['foo@>=1.0.0 <=1.0.0']).toBe('1.0.0');
     expect(incompatPins['foo@>=1.1.0 <2.0.0']).toBeUndefined();
 
     // 2) pnpm lockfile where transitive declared ranges are unavailable for 1.1.0 vs 1.2.0
@@ -902,7 +902,7 @@ describe('DeriveLockfilePins', () => {
     const parsedPnpm = ParsePnpmLockfile(pnpmMultiBlocked) as MemberLockfile;
     const pnpmPins = DeriveLockfilePins([{ Repo: 'app', Lockfile: parsedPnpm, IncludedImporters: new Set(['.']) }], new Set()).Pins;
     expect(pnpmPins['foo']).toBeUndefined();
-    expect(pnpmPins['foo@>=1.0.0 <1.1.0']).toBe('1.0.0');
+    expect(pnpmPins['foo@>=1.0.0 <=1.0.0']).toBe('1.0.0');
     expect(pnpmPins['foo@>=1.1.0 <2.0.0']).toBeUndefined();
 
     // 3) npm lockfile where ALL blocked consumers declare compatible ranges (^1.1.0 and ^1.2.0):
@@ -921,7 +921,7 @@ describe('DeriveLockfilePins', () => {
     const parsedCompat = ParseNpmLockfile(npmCompatible) as MemberLockfile;
     const compatPins = DeriveLockfilePins([{ Repo: 'app', Lockfile: parsedCompat, IncludedImporters: new Set(['.']) }], new Set()).Pins;
     expect(compatPins['foo']).toBeUndefined();
-    expect(compatPins['foo@>=1.0.0 <1.1.0']).toBe('1.0.0');
+    expect(compatPins['foo@>=1.0.0 <=1.0.0']).toBe('1.0.0');
     expect(compatPins['foo@>=1.1.0 <2.0.0']).toBe('1.2.0');
 
     // 4) npm lockfile with caret direct (^1.0.0 -> 1.0.0) and exact transitives 1.2.0 listed before 1.1.0:
@@ -940,7 +940,204 @@ describe('DeriveLockfilePins', () => {
     const parsedReverse = ParseNpmLockfile(npmReverseOrder) as MemberLockfile;
     const reversePins = DeriveLockfilePins([{ Repo: 'app', Lockfile: parsedReverse, IncludedImporters: new Set(['.']) }], new Set()).Pins;
     expect(reversePins['foo']).toBeUndefined();
-    expect(reversePins['foo@>=1.0.0 <1.2.0']).toBe('1.1.0');
+    expect(reversePins['foo@>=1.0.0 <=1.1.0']).toBe('1.1.0');
     expect(reversePins['foo@>=1.2.0 <2.0.0']).toBe('1.2.0');
+  });
+
+  // Round 5 Med #13: lower split selector must end at `<=${winner}` (not `<${splitAt}`) so a consumer
+  // requiring a minimum above the pinned version (e.g. `@opentelemetry/core` requiring `^1.29.0` when
+  // `packages/Health` pins `1.28.0` and higher transitives are `1.39.0`/`1.44.0`) never matches the
+  // lower override and gets pulled below its declared minimum.
+  it('caps lower split selector at <=winner so higher-minimum consumers are never pulled down (Round 5 Med #13)', () => {
+    const otelSemconvYaml = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/Health:',
+      '    dependencies:',
+      "      '@opentelemetry/semantic-conventions':",
+      '        specifier: 1.28.0',
+      '        version: 1.28.0',
+      "      '@opentelemetry/core':",
+      '        specifier: ^2.0.0',
+      '        version: 2.0.0',
+      "      '@google-cloud/pubsub':",
+      '        specifier: ^5.0.0',
+      '        version: 5.0.0',
+      'packages:',
+      "  '@opentelemetry/semantic-conventions@1.28.0':",
+      '    resolution: {}',
+      "  '@opentelemetry/semantic-conventions@1.39.0':",
+      '    resolution: {}',
+      "  '@opentelemetry/semantic-conventions@1.44.0':",
+      '    resolution: {}',
+      "  '@opentelemetry/core@2.0.0':",
+      '    resolution: {}',
+      "  '@google-cloud/pubsub@5.0.0':",
+      '    resolution: {}',
+      'snapshots:',
+      "  '@opentelemetry/semantic-conventions@1.28.0': {}",
+      "  '@opentelemetry/semantic-conventions@1.39.0': {}",
+      "  '@opentelemetry/semantic-conventions@1.44.0': {}",
+      "  '@opentelemetry/core@2.0.0':",
+      '    dependencies:',
+      "      '@opentelemetry/semantic-conventions': 1.44.0",
+      "  '@google-cloud/pubsub@5.0.0':",
+      '    dependencies:',
+      "      '@opentelemetry/semantic-conventions': 1.39.0",
+    ].join('\n');
+
+    const parsed = ParsePnpmLockfile(otelSemconvYaml) as MemberLockfile;
+    const { Pins } = DeriveLockfilePins(
+      [{ Repo: 'MJ', Lockfile: parsed, IncludedImporters: new Set(['packages/Health']) }],
+      new Set(),
+    );
+    expect(Pins['@opentelemetry/semantic-conventions']).toBeUndefined();
+    expect(Pins['@opentelemetry/semantic-conventions@>=1.0.0 <1.39.0']).toBeUndefined();
+    expect(Pins['@opentelemetry/semantic-conventions@>=1.0.0 <=1.28.0']).toBe('1.28.0');
+    // Verify a ^1.29.0 consumer never intersects the lower selector while 1.28.0 does
+    expect(SatisfiesSemverRange('1.28.0', '>=1.0.0 <=1.28.0')).toBe(true);
+    expect(SatisfiesSemverRange('1.29.0', '>=1.0.0 <=1.28.0')).toBe(false);
+
+    // Also verify npm lockfile mirroring `@opentelemetry/core` declaring `^1.29.0` with a single higher resolution `1.37.0`
+    const npmSemconv = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { '@opentelemetry/semantic-conventions': '1.28.0', '@opentelemetry/core': '^2.0.0' } },
+        'node_modules/@opentelemetry/semantic-conventions': { version: '1.28.0' },
+        'node_modules/@opentelemetry/core': {
+          version: '2.0.0',
+          dependencies: { '@opentelemetry/semantic-conventions': '^1.29.0' },
+        },
+        'node_modules/@opentelemetry/core/node_modules/@opentelemetry/semantic-conventions': { version: '1.37.0' },
+      },
+    });
+    const parsedNpm = ParseNpmLockfile(npmSemconv) as MemberLockfile;
+    const npmPins = DeriveLockfilePins([{ Repo: 'MJ', Lockfile: parsedNpm, IncludedImporters: new Set(['.']) }], new Set()).Pins;
+    expect(npmPins['@opentelemetry/semantic-conventions@>=1.0.0 <=1.28.0']).toBe('1.28.0');
+    expect(npmPins['@opentelemetry/semantic-conventions@>=1.37.0 <2.0.0']).toBe('1.37.0');
+    expect(npmPins['@opentelemetry/semantic-conventions@>=1.0.0 <1.37.0']).toBeUndefined();
+  });
+
+  // Round 5 Low #19: when a higher direct pin would exceed a lower consumer's declared upper bound
+  // (e.g. `~1.2.0`, `<1.5.0`, or exact `4.11.1`), emit scoped selector(s) instead of lifting that
+  // consumer past its upper bound.
+  it('emits scoped selectors instead of lifting a consumer past its declared upper bound (Round 5 Low #19)', () => {
+    // 1) Direct ^1.5.0 (1.5.0) alongside transitive consumer declaring ~1.2.0 (1.2.3):
+    //    must NOT emit unscoped `foo: 1.5.0` which would force the ~1.2.0 consumer past 1.3.0.
+    const npmLowerBounded = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { foo: '^1.5.0', 'old-consumer': '^1.0.0' } },
+        'node_modules/foo': { version: '1.5.0' },
+        'node_modules/old-consumer': { version: '1.0.0', dependencies: { foo: '~1.2.0' } },
+        'node_modules/old-consumer/node_modules/foo': { version: '1.2.3' },
+      },
+    });
+    const lowerBoundedPins = DeriveLockfilePins(
+      [{ Repo: 'app', Lockfile: ParseNpmLockfile(npmLowerBounded) as MemberLockfile, IncludedImporters: new Set(['.']) }],
+      new Set(),
+    ).Pins;
+    expect(lowerBoundedPins['foo']).toBeUndefined();
+    expect(lowerBoundedPins['foo@^1']).toBeUndefined();
+    expect(lowerBoundedPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
+
+    // 2) Two direct importers in the same compat line: one declares ~1.2.0 (1.2.3), another ^1.5.0 (1.5.0).
+    //    Must split into disjoint scoped pins so neither consumer violates its declared range.
+    const pnpmDirectUpperBound = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/legacy:',
+      '    dependencies:',
+      '      foo:',
+      '        specifier: ~1.2.0',
+      '        version: 1.2.3',
+      '  packages/modern:',
+      '    dependencies:',
+      '      foo:',
+      '        specifier: ^1.5.0',
+      '        version: 1.5.0',
+      'packages:',
+      '  foo@1.2.3:',
+      '    resolution: {}',
+      '  foo@1.5.0:',
+      '    resolution: {}',
+      'snapshots:',
+      '  foo@1.2.3: {}',
+      '  foo@1.5.0: {}',
+    ].join('\n');
+    const directSplitPins = DeriveLockfilePins(
+      [{ Repo: 'MJ', Lockfile: ParsePnpmLockfile(pnpmDirectUpperBound) as MemberLockfile, IncludedImporters: new Set(['packages/legacy', 'packages/modern']) }],
+      new Set(),
+    ).Pins;
+    expect(directSplitPins['foo']).toBeUndefined();
+    expect(directSplitPins['foo@>=1.0.0 <=1.2.3']).toBe('1.2.3');
+    expect(directSplitPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
+
+    // 3) Direct ^1.5.0 (1.5.0) alongside a reachable pnpm peer range `<1.5.0` resolved at 1.2.0:
+    //    must scope the 1.5.0 override so the `<1.5.0` peer consumer is not lifted past its upper bound.
+    const pnpmPeerUpperBound = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/app:',
+      '    dependencies:',
+      '      foo:',
+      '        specifier: ^1.5.0',
+      '        version: 1.5.0',
+      '      plugin:',
+      '        specifier: ^1.0.0',
+      '        version: 1.0.0(foo@1.2.0)',
+      'packages:',
+      '  foo@1.2.0:',
+      '    resolution: {}',
+      '  foo@1.5.0:',
+      '    resolution: {}',
+      '  plugin@1.0.0:',
+      '    resolution: {}',
+      '    peerDependencies:',
+      "      foo: '<1.5.0'",
+      'snapshots:',
+      '  foo@1.2.0: {}',
+      '  foo@1.5.0: {}',
+      '  plugin@1.0.0(foo@1.2.0):',
+      '    dependencies:',
+      '      foo: 1.2.0',
+    ].join('\n');
+    const peerUpperPins = DeriveLockfilePins(
+      [{ Repo: 'MJ', Lockfile: ParsePnpmLockfile(pnpmPeerUpperBound) as MemberLockfile, IncludedImporters: new Set(['packages/app']) }],
+      new Set(),
+    ).Pins;
+    expect(peerUpperPins['foo']).toBeUndefined();
+    expect(peerUpperPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
+
+    // 4) Cross-member intermediate upper bound: Member A directly declares ^1.0.0 (1.0.0) with a
+    //    higher same-member transitive 1.5.0, while Member B transitively depends on ~1.2.0 (1.2.0).
+    //    Must NOT lift Member A's pin to unscoped 1.5.0 past Member B's ~1.2.0 upper bound.
+    const memberALock = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { foo: '^1.0.0', newer: '^1.0.0' } },
+        'node_modules/foo': { version: '1.0.0' },
+        'node_modules/newer': { version: '1.0.0', dependencies: { foo: '^1.5.0' } },
+        'node_modules/newer/node_modules/foo': { version: '1.5.0' },
+      },
+    });
+    const memberBLock = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { legacy: '^1.0.0' } },
+        'node_modules/legacy': { version: '1.0.0', dependencies: { foo: '~1.2.0' } },
+        'node_modules/legacy/node_modules/foo': { version: '1.2.0' },
+      },
+    });
+    const crossMemberPins = DeriveLockfilePins(
+      [
+        { Repo: 'A', Lockfile: ParseNpmLockfile(memberALock) as MemberLockfile, IncludedImporters: new Set(['.']) },
+        { Repo: 'B', Lockfile: ParseNpmLockfile(memberBLock) as MemberLockfile, IncludedImporters: new Set(['.']) },
+      ],
+      new Set(),
+    ).Pins;
+    expect(crossMemberPins['foo']).toBeUndefined();
+    expect(crossMemberPins['foo@>=1.0.0 <=1.0.0']).toBe('1.0.0');
+    expect(crossMemberPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
   });
 });

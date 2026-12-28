@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DecideConvertWrite,
   EvaluateRegistryCompleteness,
+  RefreshLiveCatalogColumnRegistry,
   BuildFieldDefaultSyncQueries,
   BuildConversionFailureArtifact,
   DecideLegacyConvertExit,
@@ -105,6 +106,35 @@ describe('EvaluateRegistryCompleteness & BuildFieldDefaultSyncQueries (Astra R4 
     const replacedByLive = EvaluateRegistryCompleteness(errors, true);
     expect(replacedByLive.IsComplete).toBe(true);
     expect(replacedByLive.Gaps).toEqual([]);
+  });
+
+  it('reports REGISTRY-COVERAGE-INCOMPLETE and halts bake when live PG catalog read fails (Opus R5 Low #18)', async () => {
+    const warnings: string[] = [];
+    const refreshed = await RefreshLiveCatalogColumnRegistry({
+      QueryColumns: async () => {
+        throw new Error('connection terminated unexpectedly');
+      },
+      ReplaceSchemaColumnTypes: () => undefined,
+      Schema: 'app',
+      CoreSchema: '__mj',
+      Initial: true,
+      Warn: (msg) => warnings.push(msg),
+    });
+    expect(refreshed.HasAuthoritativeSnapshot).toBe(false);
+    expect(refreshed.Error).toEqual({
+      File: '<live PG catalog>',
+      Error: 'connection terminated unexpectedly',
+    });
+    expect(warnings).toHaveLength(1);
+
+    const check = EvaluateRegistryCompleteness([], refreshed.HasAuthoritativeSnapshot, refreshed.Error);
+    expect(check.IsComplete).toBe(false);
+    expect(check.Gaps).toHaveLength(1);
+    expect(check.Gaps[0].kind).toBe(REGISTRY_COVERAGE_INCOMPLETE_KIND);
+    expect(check.Reason).toContain('<live PG catalog>');
+
+    const decision = DecideConvertWrite(res({ status: 'needs-hand-authoring', mode: 'gap-no-bake', unhandled: check.Gaps }), true);
+    expect(decision).toEqual({ isGap: true, writeAsNeedsHand: true, haltBake: true });
   });
 
   it('quotes hyphenated and reserved --core-schema names in live-default sync queries (M27)', () => {

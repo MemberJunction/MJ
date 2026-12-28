@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { UserInfo, type IMetadataProvider, type TenantContext } from '@memberjunction/core';
 import { ShutdownRegistry } from '@memberjunction/global';
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
-import { TaskClaimStore } from '../TaskClaimStore.js';
+import { TaskClaimStore, type HeartbeatOutcome } from '../TaskClaimStore.js';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher.js';
 import { EnvelopeWithCallerTenantContext } from '../task-security.js';
 import {
@@ -180,10 +180,10 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
       { InstanceID: 'test-single-slot' },
     );
 
-    // Stub internal claim store Heartbeat + CompleteClaimed so we verify provider ordering & heartbeat quiescence directly.
+    // Stub internal claim store HeartbeatWithOutcome + CompleteClaimed so we verify provider ordering & heartbeat quiescence directly.
     const internal = dispatcher as unknown as {
       claims: {
-        Heartbeat: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        HeartbeatWithOutcome: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<HeartbeatOutcome>;
         CompleteClaimed: (
           provider: IMetadataProvider,
           taskID: string,
@@ -193,9 +193,9 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
       };
       executeClaimed: (taskID: string) => Promise<void>;
     };
-    internal.claims.Heartbeat = async () => {
+    internal.claims.HeartbeatWithOutcome = async () => {
       heartbeatCalls.push(Date.now());
-      return true;
+      return 'extended';
     };
     const completeClaimedSpy = vi.spyOn(internal.claims, 'CompleteClaimed').mockResolvedValue(true);
 
@@ -305,7 +305,7 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     const internal = dispatcher as unknown as {
       running: boolean;
       claims: {
-        Heartbeat: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        HeartbeatWithOutcome: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<HeartbeatOutcome>;
         CompleteClaimed: (provider: IMetadataProvider, taskID: string, outcome: object, user: UserInfo) => Promise<boolean>;
       };
       governance: {
@@ -343,14 +343,14 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
       PriorPromptRunIDs: [],
       PriorAgentRunIDs: [],
     });
-    internal.claims.Heartbeat = async () => {
+    internal.claims.HeartbeatWithOutcome = async () => {
       events.push('hb-start');
       heartbeatStarted();
       await new Promise<void>((resolve) => {
         releaseHeartbeat = resolve;
       });
       events.push('hb-end');
-      return false; // even if claim returned false, heartbeatStopped suppresses false heartbeat-lost
+      return 'lost'; // even if claim returned lost, heartbeatStopped suppresses false heartbeat-lost
     };
     internal.claims.CompleteClaimed = async () => {
       events.push('complete-claimed');
@@ -406,7 +406,7 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
       purgedBeforeGeneration: number;
       inFlight: Set<string>;
       claims: {
-        Heartbeat: (p: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        HeartbeatWithOutcome: (p: IMetadataProvider, taskID: string, user: UserInfo) => Promise<HeartbeatOutcome>;
         CompleteClaimed: () => Promise<boolean>;
       };
       governance: { RecordNodeSettlementAndEvaluate: () => Promise<void> };
@@ -433,9 +433,9 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     });
     internal.claims.CompleteClaimed = async () => true;
     internal.governance.RecordNodeSettlementAndEvaluate = async () => undefined;
-    internal.claims.Heartbeat = async (_p, taskID) => {
+    internal.claims.HeartbeatWithOutcome = async (_p, taskID) => {
       hbTicksByTask[taskID] = (hbTicksByTask[taskID] ?? 0) + 1;
-      return true;
+      return 'extended';
     };
     internal.runTaskBody = async (task) => {
       if (task.ID === 't1') {
@@ -536,7 +536,7 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     });
     const m6Internal = m6Dispatcher as unknown as {
       claims: {
-        Heartbeat: () => Promise<boolean>;
+        HeartbeatWithOutcome: () => Promise<HeartbeatOutcome>;
         CompleteClaimed: () => Promise<boolean>;
       };
       resolveOwner: () => Promise<string | null>;
@@ -549,12 +549,12 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     };
     m6Internal.resolveOwner = async () => null;
     m6Internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
-    m6Internal.claims.Heartbeat = async () => {
+    m6Internal.claims.HeartbeatWithOutcome = async () => {
       m6Events.push('hb-blocked');
       heartbeatEntered();
       await new Promise<void>((r) => { releaseBlockedHeartbeat = r; });
       m6Events.push('hb-unblocked');
-      return true;
+      return 'extended';
     };
     m6Internal.claims.CompleteClaimed = async () => {
       m6Events.push('failure-persisted');
@@ -1293,5 +1293,533 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     await (sqlDispatcher as unknown as { probeClaimPermission: () => Promise<void> }).probeClaimPermission();
     expect(executeSQL).toHaveBeenCalledTimes(1);
     expect(releaseCount).toBe(2);
+  });
+
+  // ── Opus Round 5 High #4 regressions (heartbeat transient error vs genuine claim loss) ────
+
+  it('keeps claim alive and persists loop cursor on pause after a transient spTaskGraphHeartbeat SQL error followed by a successful renewal (Opus Round 5 High #4)', async () => {
+    let hbCallCount = 0;
+    let firstHbFailed!: () => void;
+    let secondHbSucceeded!: () => void;
+    const firstHbFailedP = new Promise<void>((r) => { firstHbFailed = r; });
+    const secondHbSucceededP = new Promise<void>((r) => { secondHbSucceeded = r; });
+    const txEvents: string[] = [];
+
+    const pauseRow = {
+      ID: 't-r5-loop-pause',
+      Name: 'Long Loop Step',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-pause' as string | null,
+      ClaimExpiresAt: new Date(Date.now() + 60_000) as Date | null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const saveSpy = vi.fn(async () => {
+      txEvents.push('save');
+      return true;
+    });
+    const sqlProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        txEvents.push('tx-begin');
+        return {
+          Commit: async () => { txEvents.push('tx-commit'); },
+          Rollback: async () => { txEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          hbCallCount += 1;
+          if (hbCallCount === 1) {
+            firstHbFailed();
+            throw new Error('deadlock detected (40P01)');
+          }
+          if (hbCallCount === 2) {
+            secondHbSucceeded();
+          }
+          return [{ AffectedRows: 1 }];
+        }
+        return [];
+      }),
+      GetEntityObject: async () => pauseRow,
+    } as unknown as IMetadataProvider;
+
+    const emittedFrames: Array<{ Kind: string; ClaimEvent?: string }> = [];
+    const dispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => sqlProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-pause', HeartbeatIntervalSeconds: 0.01 },
+      undefined,
+      {
+        OnFrame: (frame: TaskGraphFrame) => {
+          emittedFrames.push(frame as { Kind: string; ClaimEvent?: string });
+        },
+      },
+    );
+
+    const internal = dispatcher as unknown as {
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{
+        Success: boolean;
+        Paused: boolean;
+        LoopCursorState: {
+          Cursor: { CompletedIterations: number };
+          LivePayload: Record<string, unknown>;
+          IterationTrace: unknown[];
+          AccumulatedCostUsd: number;
+          AccumulatedTokensUsed: number;
+          IsOutputTainted: boolean;
+          UpdatedAtMs: number;
+        };
+      }>;
+      saveWithRuntimeAuthority: typeof saveSpy;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    internal.resolveOwner = async () => null;
+    internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    internal.saveWithRuntimeAuthority = saveSpy;
+    Object.assign(internal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+    internal.runTaskBody = async () => {
+      await firstHbFailedP;
+      await secondHbSucceededP;
+      return {
+        Success: false,
+        Paused: true,
+        LoopCursorState: {
+          Cursor: { CompletedIterations: 4 },
+          LivePayload: { cursorIndex: 4 },
+          IterationTrace: [],
+          AccumulatedCostUsd: 0.02,
+          AccumulatedTokensUsed: 150,
+          IsOutputTainted: false,
+          UpdatedAtMs: 1_700_000_000_000,
+        },
+      };
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await internal.executeClaimed('t-r5-loop-pause', undefined, 1);
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+
+    expect(hbCallCount).toBeGreaterThanOrEqual(3); // 1 transient error + 1 extended tick + 1 in-tx ownership check
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(pauseRow.Status).toBe('Pending');
+    expect(pauseRow.ClaimedBy).toBeNull();
+    expect(pauseRow.Configuration).not.toBeNull();
+    const savedConfig = JSON.parse(pauseRow.Configuration ?? '{}') as {
+      runtime?: { loopCursor?: { Cursor?: { CompletedIterations?: number } } };
+    };
+    expect(savedConfig.runtime?.loopCursor?.Cursor?.CompletedIterations).toBe(4);
+    expect(txEvents).toEqual(['tx-begin', 'save', 'tx-commit']);
+    expect(emittedFrames.some((f) => f.ClaimEvent === 'heartbeat-lost')).toBe(false);
+  });
+
+  it('schedules retry after a transient spTaskGraphHeartbeat SQL error during a failed step (Opus Round 5 High #4)', async () => {
+    let hbCallCount = 0;
+    let firstHbFailed!: () => void;
+    const firstHbFailedP = new Promise<void>((r) => { firstHbFailed = r; });
+    let retryScheduledCalls = 0;
+    let completeClaimedCalls = 0;
+
+    const retryRow = {
+      ID: 't-r5-retry-step',
+      Name: 'Retryable Prompt Step',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: JSON.stringify({ policy: { retryCount: 2 } }),
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-retry',
+      AttemptCount: 0,
+      PromptID: 'prompt-r5-1',
+      ActionID: null,
+      AgentID: null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const sqlProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => ({
+        Commit: async () => undefined,
+        Rollback: async () => undefined,
+      }),
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          hbCallCount += 1;
+          if (hbCallCount === 1) {
+            firstHbFailed();
+            throw new Error('canceling statement due to statement timeout');
+          }
+          return [{ AffectedRows: 1 }];
+        }
+        if (sql.includes('spTaskGraphScheduleRetry')) {
+          retryScheduledCalls += 1;
+          return [{ AffectedRows: 1 }];
+        }
+        if (sql.includes('spTaskGraphCompleteClaimed')) {
+          completeClaimedCalls += 1;
+          return [{ AffectedRows: 1 }];
+        }
+        return [];
+      }),
+      GetEntityObject: async () => retryRow,
+    } as unknown as IMetadataProvider;
+
+    const emittedFrames: Array<{ Kind: string; ClaimEvent?: string }> = [];
+    const dispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => sqlProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-retry', HeartbeatIntervalSeconds: 0.01 },
+      undefined,
+      {
+        OnFrame: (frame: TaskGraphFrame) => {
+          emittedFrames.push(frame as { Kind: string; ClaimEvent?: string });
+        },
+      },
+    );
+
+    const internal = dispatcher as unknown as {
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; ErrorMessage: string }>;
+      saveWithRuntimeAuthority: () => Promise<boolean>;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    internal.resolveOwner = async () => null;
+    internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    internal.saveWithRuntimeAuthority = async () => true;
+    Object.assign(internal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+      RecordAttemptAndEvaluate: async () => undefined,
+    });
+    internal.runTaskBody = async () => {
+      await firstHbFailedP;
+      // Allow the failed heartbeat promise's .then('error') handler to settle while the step is still running
+      await new Promise((r) => setTimeout(r, 5));
+      return { Success: false, ErrorMessage: 'upstream 503' };
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await internal.executeClaimed('t-r5-retry-step', undefined, 1);
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+
+    expect(retryScheduledCalls).toBe(1);
+    expect(completeClaimedCalls).toBe(0);
+    expect(emittedFrames.some((f) => f.ClaimEvent === 'retry-scheduled')).toBe(true);
+    expect(emittedFrames.some((f) => f.ClaimEvent === 'heartbeat-lost')).toBe(false);
+  });
+
+  it('latches claimLost, stops further heartbeat ticks, and refuses stale pause and retry saves on genuine 0-row spTaskGraphHeartbeat loss (Opus Round 5 High #4)', async () => {
+    // Subcase A: Pause path
+    let pauseHbCalls = 0;
+    let pauseFirstLost!: () => void;
+    const pauseFirstLostP = new Promise<void>((r) => { pauseFirstLost = r; });
+    const pauseSaveSpy = vi.fn().mockResolvedValue(true);
+    const pauseFrames: Array<{ Kind: string; ClaimEvent?: string }> = [];
+
+    const pauseRow = {
+      ID: 't-r5-genuine-lost-pause',
+      Name: 'Lost Pause Step',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-lost' as string | null,
+      ClaimExpiresAt: new Date(Date.now() + 60_000) as Date | null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const pauseProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          pauseHbCalls += 1;
+          pauseFirstLost();
+          return [{ AffectedRows: 0 }]; // Genuine lost claim!
+        }
+        return [];
+      }),
+      GetEntityObject: async () => pauseRow,
+    } as unknown as IMetadataProvider;
+
+    const pauseDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => pauseProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-lost', HeartbeatIntervalSeconds: 0.01 },
+      undefined,
+      {
+        OnFrame: (frame: TaskGraphFrame) => {
+          pauseFrames.push(frame as { Kind: string; ClaimEvent?: string });
+        },
+      },
+    );
+    const pauseInternal = pauseDispatcher as unknown as {
+      heartbeats: Map<string, { handle: ReturnType<typeof setInterval>; generation: number }>;
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; Paused: boolean }>;
+      saveWithRuntimeAuthority: typeof pauseSaveSpy;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    pauseInternal.resolveOwner = async () => null;
+    pauseInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    pauseInternal.saveWithRuntimeAuthority = pauseSaveSpy;
+    Object.assign(pauseInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+    let heartbeatsActiveAfterLost = true;
+    pauseInternal.runTaskBody = async () => {
+      await pauseFirstLostP;
+      // Wait across multiple heartbeat intervals to verify renewing stopped immediately on 'lost'
+      await new Promise((r) => setTimeout(r, 45));
+      heartbeatsActiveAfterLost = pauseInternal.heartbeats.size > 0;
+      return { Success: false, Paused: true };
+    };
+
+    // Subcase B: Retry path
+    let retryHbCalls = 0;
+    let retryFirstLost!: () => void;
+    const retryFirstLostP = new Promise<void>((r) => { retryFirstLost = r; });
+    let retryScheduleCalls = 0;
+    let retryCompleteCalls = 0;
+    const retrySaveSpy = vi.fn().mockResolvedValue(true);
+
+    const retryRow = {
+      ID: 't-r5-genuine-lost-retry',
+      Name: 'Lost Retry Step',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: JSON.stringify({ policy: { retryCount: 2 } }),
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-lost',
+      AttemptCount: 0,
+      PromptID: 'prompt-r5-lost',
+      ActionID: null,
+      AgentID: null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const retryProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          retryHbCalls += 1;
+          retryFirstLost();
+          return [{ AffectedRows: 0 }]; // Genuine lost claim!
+        }
+        if (sql.includes('spTaskGraphScheduleRetry')) {
+          retryScheduleCalls += 1;
+          return [{ AffectedRows: 1 }];
+        }
+        if (sql.includes('spTaskGraphCompleteClaimed')) {
+          retryCompleteCalls += 1;
+          return [{ AffectedRows: 1 }];
+        }
+        return [];
+      }),
+      GetEntityObject: async () => retryRow,
+    } as unknown as IMetadataProvider;
+
+    const retryDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => retryProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-lost', HeartbeatIntervalSeconds: 0.01 },
+    );
+    const retryInternal = retryDispatcher as unknown as {
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; ErrorMessage: string }>;
+      saveWithRuntimeAuthority: typeof retrySaveSpy;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    retryInternal.resolveOwner = async () => null;
+    retryInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    retryInternal.saveWithRuntimeAuthority = retrySaveSpy;
+    Object.assign(retryInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+      RecordAttemptAndEvaluate: async () => undefined,
+    });
+    retryInternal.runTaskBody = async () => {
+      await retryFirstLostP;
+      await new Promise((r) => setTimeout(r, 45));
+      return { Success: false, ErrorMessage: 'transient 503' };
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await pauseInternal.executeClaimed('t-r5-genuine-lost-pause', undefined, 1);
+      await retryInternal.executeClaimed('t-r5-genuine-lost-retry', undefined, 1);
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    expect(pauseHbCalls).toBe(1);
+    expect(heartbeatsActiveAfterLost).toBe(false);
+    expect(pauseSaveSpy).not.toHaveBeenCalled();
+    expect(pauseFrames.filter((f) => f.ClaimEvent === 'heartbeat-lost')).toHaveLength(1);
+
+    expect(retryHbCalls).toBe(1);
+    expect(retrySaveSpy).not.toHaveBeenCalled();
+    expect(retryScheduleCalls).toBe(0);
+    expect(retryCompleteCalls).toBe(0);
+  });
+
+  it('rolls back transaction and throws on transient spTaskGraphHeartbeat SQL error inside pause and retry transactions instead of misclassifying as lost claim (Opus Round 5 High #4)', async () => {
+    const pauseTxEvents: string[] = [];
+    const pauseRow = {
+      ID: 't-r5-tx-pause-err',
+      Name: 'Paused TX Error',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-tx',
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const pauseSaveSpy = vi.fn().mockResolvedValue(true);
+    const pauseProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        pauseTxEvents.push('tx-begin');
+        return {
+          Commit: async () => { pauseTxEvents.push('tx-commit'); },
+          Rollback: async () => { pauseTxEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          pauseTxEvents.push('atomic-heartbeat-guard');
+          throw new Error('could not serialize access due to concurrent update (40001)');
+        }
+        return [];
+      }),
+      GetEntityObject: async () => pauseRow,
+    } as unknown as IMetadataProvider;
+
+    const pauseDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => pauseProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-tx' },
+    );
+    const pauseInternal = pauseDispatcher as unknown as {
+      governance: Record<string, unknown>;
+      saveWithRuntimeAuthority: typeof pauseSaveSpy;
+      persistPausedLoopTask: (
+        provider: IMetadataProvider,
+        taskID: string,
+        result: { Success: boolean; Paused: boolean },
+      ) => Promise<void>;
+    };
+    pauseInternal.saveWithRuntimeAuthority = pauseSaveSpy;
+    Object.assign(pauseInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+
+    const retryTxEvents: string[] = [];
+    const retryRow = {
+      ID: 't-r5-tx-retry-err',
+      Name: 'Retry TX Error',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r5-tx',
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const retrySaveSpy = vi.fn().mockResolvedValue(true);
+    const retryProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        retryTxEvents.push('tx-begin');
+        return {
+          Commit: async () => { retryTxEvents.push('tx-commit'); },
+          Rollback: async () => { retryTxEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          retryTxEvents.push('atomic-heartbeat-guard');
+          throw new Error('deadlock detected (40P01)');
+        }
+        return [];
+      }),
+      GetEntityObject: async () => retryRow,
+    } as unknown as IMetadataProvider;
+
+    const retryDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => retryProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r5-tx' },
+    );
+    const retryInternal = retryDispatcher as unknown as {
+      saveWithRuntimeAuthority: typeof retrySaveSpy;
+      persistAttemptRuntimeWhileClaimed: (
+        provider: IMetadataProvider,
+        task: typeof retryRow,
+        updatedConfig: string,
+      ) => Promise<boolean>;
+    };
+    retryInternal.saveWithRuntimeAuthority = retrySaveSpy;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        pauseInternal.persistPausedLoopTask(pauseProvider, 't-r5-tx-pause-err', { Success: false, Paused: true }),
+      ).rejects.toThrow(/40001|Transient SQL error/i);
+
+      await expect(
+        retryInternal.persistAttemptRuntimeWhileClaimed(retryProvider, retryRow, '{"runtime":{}}'),
+      ).rejects.toThrow(/40P01|Transient SQL error/i);
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    expect(pauseSaveSpy).not.toHaveBeenCalled();
+    expect(pauseTxEvents).toEqual(['tx-begin', 'atomic-heartbeat-guard', 'tx-rollback']);
+    expect(retrySaveSpy).not.toHaveBeenCalled();
+    expect(retryTxEvents).toEqual(['tx-begin', 'atomic-heartbeat-guard', 'tx-rollback']);
   });
 });

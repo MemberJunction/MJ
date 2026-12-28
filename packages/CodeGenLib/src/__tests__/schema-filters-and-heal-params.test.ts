@@ -5,6 +5,7 @@ import {
 } from '../Database/schema-filters';
 import {
     BuildHealSchemaRoutineParams,
+    ExpandWildcardExcludeSchemas,
     SnapshotAuthoredExcludeSchemas,
     GetAuthoredExcludeSchemas,
     ResetAuthoredExcludeSnapshot,
@@ -113,13 +114,60 @@ describe('buildHealSchemaRoutineParams', () => {
         expect(p.Values).toEqual([`'O''Brien,staging'`, `'D''Angelo'`]);
     });
 
-    it('M10: encodes schema lists containing commas or leading brackets as lossless JSON arrays', () => {
-        const p = BuildHealSchemaRoutineParams({
+    it('Low #16: uses plain escaped CSV on SQL Server even with commas/brackets so STRING_SPLIT preserves sibling exclusions, and lossless JSON arrays on PostgreSQL', () => {
+        // Default configInfo.dbPlatform is 'sqlserver' — commas/brackets MUST NOT switch to JSON on SQL Server
+        const ssDefault = BuildHealSchemaRoutineParams({
             authoredExclude: ["O'Brien,LLC", 'staging'],
             includeSchemas: ['Sales,West', '[Custom]'],
         });
-        expect(p.Values[0]).toBe(`'["O''Brien,LLC","staging"]'`);
-        expect(p.Values[1]).toBe(`'["Sales,West","[Custom]"]'`);
+        expect(ssDefault.Values[0]).toBe(`'O''Brien,LLC,staging'`);
+        expect(ssDefault.Values[1]).toBe(`'Sales,West,[Custom]'`);
+
+        const ssExplicit = BuildHealSchemaRoutineParams({
+            authoredExclude: ["O'Brien,LLC", 'staging'],
+            includeSchemas: ['Sales,West', '[Custom]'],
+            protectedFieldNames: ['Hidden,Comma', 'Plain'],
+            platform: 'sqlserver',
+        });
+        expect(ssExplicit.Values[0]).toBe(`'O''Brien,LLC,staging'`);
+        expect(ssExplicit.Values[1]).toBe(`'Sales,West,[Custom]'`);
+        expect(ssExplicit.Values[2]).toBe(`'Hidden,Comma,Plain'`);
+
+        const ssSql = new SQLServerCodeGenProvider().callRoutineSQL(
+            '__mj',
+            'spUpdateExistingEntitiesFromSchema',
+            ssDefault.Values,
+            ssDefault.Names,
+        );
+        expect(ssSql).toContain(`@ExcludedSchemaNames='O''Brien,LLC,staging'`);
+        expect(ssSql).not.toContain('["');
+
+        // PostgreSQL uses lossless JSON array serialization for commas / leading brackets
+        const pgExplicit = BuildHealSchemaRoutineParams({
+            authoredExclude: ["O'Brien,LLC", 'staging'],
+            includeSchemas: ['Sales,West', '[Custom]'],
+            protectedFieldNames: ['Hidden,Comma', 'Plain'],
+            platform: 'postgresql',
+        });
+        expect(pgExplicit.Values[0]).toBe(`'["O''Brien,LLC","staging"]'`);
+        expect(pgExplicit.Values[1]).toBe(`'["Sales,West","[Custom]"]'`);
+        expect(pgExplicit.Values[2]).toBe(`'["Hidden,Comma","Plain"]'`);
+
+        const pgPlain = BuildHealSchemaRoutineParams({
+            authoredExclude: ['sys', 'staging'],
+            includeSchemas: ['app'],
+            platform: 'postgresql',
+        });
+        expect(pgPlain.Values).toEqual([`'sys,staging'`, `'app'`]);
+    });
+
+    it('Med #7: ExpandWildcardExcludeSchemas expands % patterns case-insensitively with deduplication and preserves unmatched patterns', () => {
+        expect(
+            ExpandWildcardExcludeSchemas(
+                ['sys', 'app_legacy', 'APP_%', 'missing_%', '[_]%'],
+                ['__mj', 'dbo', 'sys', 'app_legacy', 'app_temp', 'appXlegacy', '_internal', 'sales'],
+            ),
+        ).toEqual(['sys', 'app_legacy', 'app_temp', 'missing_%', '__mj', '_internal']);
     });
 });
 
