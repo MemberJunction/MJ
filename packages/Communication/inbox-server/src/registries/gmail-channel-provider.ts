@@ -483,8 +483,21 @@ function getGmailHeaderValue(headers: ReadonlyArray<GmailMessageHeader> | undefi
   return null;
 }
 
+function normalizeGmailContentId(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.toLowerCase();
+}
+
 /**
- * Recursively extract `text/plain`, `text/html`, and downloadable attachment metadata from a Gmail MIME tree.
+ * Recursively extract `text/plain`, `text/html`, downloadable attachments, and inline `cid:`
+ * image metadata from a Gmail MIME tree.
  */
 export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): {
   PlainText: string;
@@ -501,16 +514,21 @@ export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): 
     const filename = (part.filename ?? '').trim();
     const disposition = (getGmailHeaderValue(part.headers, 'Content-Disposition') ?? '').toLowerCase();
     const contentId = getGmailHeaderValue(part.headers, 'Content-ID');
+    const normalizedCid = normalizeGmailContentId(contentId);
     const isAttachmentDisposition = disposition.startsWith('attachment');
-    const isPureInline = disposition.startsWith('inline') && Boolean(contentId) && !isAttachmentDisposition;
+    const isPureInline =
+      !isAttachmentDisposition &&
+      Boolean(normalizedCid) &&
+      (disposition.startsWith('inline') || mimeType.startsWith('image/'));
 
-    if (filename && part.body?.attachmentId && !isPureInline) {
+    if (part.body?.attachmentId && (filename || isPureInline)) {
       attachments.push({
         ID: part.body.attachmentId,
-        FileName: DecodeRfc2047EncodedWords(filename),
+        FileName: filename ? DecodeRfc2047EncodedWords(filename) : normalizedCid || 'inline-image',
         ContentType: mimeType || 'application/octet-stream',
         SizeBytes: typeof part.body.size === 'number' && part.body.size >= 0 ? part.body.size : 0,
-        IsInline: false,
+        IsInline: isPureInline,
+        ...(normalizedCid ? { ContentID: normalizedCid } : {}),
       });
     } else if (!filename && !isAttachmentDisposition && part.body?.data) {
       if (mimeType === 'text/plain') {
@@ -1563,6 +1581,89 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         Base64Content: base64Content,
         SizeBytes: byteLength,
       };
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public override async ResolveInlineAttachmentByContentID(
+    ctx: InboxChannelProviderContext,
+    input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    const targetCid = normalizeGmailContentId(input.ContentID);
+    if (!targetCid) {
+      return { Success: false, ErrorMessage: 'ContentID is required.' };
+    }
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    try {
+      const msg = await gmailFetchJson<GmailMessageResource>(
+        auth.AccessToken,
+        `/messages/${encodeURIComponent(input.ProviderMessageID)}?format=full`,
+        'messages.get',
+      );
+      const findMatchingPart = (part: GmailMessagePart | undefined): GmailMessagePart | null => {
+        if (!part) return null;
+        const cid = normalizeGmailContentId(getGmailHeaderValue(part.headers, 'Content-ID'));
+        if (cid && cid === targetCid) {
+          return part;
+        }
+        if (Array.isArray(part.parts)) {
+          for (const child of part.parts) {
+            const hit = findMatchingPart(child);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+      const matchedPart = findMatchingPart(msg?.payload);
+      if (!matchedPart) {
+        return { Success: false, ErrorMessage: `Inline attachment '${targetCid}' not found on message.` };
+      }
+      const mimeType = (matchedPart.mimeType ?? '').toLowerCase().trim() || 'application/octet-stream';
+      const fileName = matchedPart.filename?.trim()
+        ? DecodeRfc2047EncodedWords(matchedPart.filename.trim())
+        : targetCid;
+      if (matchedPart.body?.data) {
+        const base64Content = ConvertGmailBase64UrlToBase64(matchedPart.body.data);
+        return {
+          Success: true,
+          Name: fileName,
+          ContentType: mimeType,
+          Base64Content: base64Content,
+          SizeBytes:
+            typeof matchedPart.body.size === 'number' && matchedPart.body.size >= 0
+              ? matchedPart.body.size
+              : Buffer.from(base64Content, 'base64').byteLength,
+        };
+      }
+      if (matchedPart.body?.attachmentId) {
+        const fetched = await this.GetAttachmentContent(ctx, {
+          ProviderMessageID: input.ProviderMessageID,
+          AttachmentID: matchedPart.body.attachmentId,
+        });
+        return fetched.Success
+          ? {
+              ...fetched,
+              Name: fetched.Name && fetched.Name !== 'attachment' ? fetched.Name : fileName,
+              ContentType:
+                fetched.ContentType && fetched.ContentType !== 'application/octet-stream'
+                  ? fetched.ContentType
+                  : mimeType,
+            }
+          : fetched;
+      }
+      return { Success: false, ErrorMessage: 'Inline attachment part contains no bytes.' };
     } catch (err) {
       return {
         Success: false,

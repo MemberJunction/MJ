@@ -131,6 +131,7 @@ import {
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxThreadStatus,
   type InboxToggleReactionResult,
@@ -2378,6 +2379,7 @@ export class InboxRemoteDataAdapter {
   public async ApplyThreadAction(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): Promise<boolean> {
     if (action === 'MarkRead' || action === 'MarkUnread') {
       const res = await new InboxMarkReadOperation().Execute(
@@ -2387,9 +2389,10 @@ export class InboxRemoteDataAdapter {
       return Boolean(res.Success && res.Output?.Success);
     }
     if (action === 'Archive' || action === 'Reopen' || action === 'Snooze') {
+      const customSnooze = options?.SnoozedUntil?.trim();
       const snoozedUntil =
         action === 'Snooze'
-          ? new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
+          ? customSnooze || new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
           : undefined;
       const res = await new InboxArchiveOrSnoozeOperation().Execute(
         { ThreadID: threadID, Operation: action, SnoozedUntil: snoozedUntil },
@@ -4069,6 +4072,8 @@ export class InboxRemoteDataAdapter {
       size?: number;
       IsInline?: boolean;
       isInline?: boolean;
+      ContentID?: string | null;
+      contentId?: string | null;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
     }>(row.AttachmentsJSON);
     const recipients: InboxParticipantModel[] = safeParseArray<unknown>(
@@ -4140,21 +4145,27 @@ export class InboxRemoteDataAdapter {
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
-        .filter((a) => Boolean(a.FileName || a.Name || a.name) && a.IsInline !== true && a.isInline !== true)
-        .map((a, idx) => ({
-          ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
-          FileName: (a.FileName ?? a.Name ?? a.name)!,
-          ContentType: a.ContentType ?? a.contentType ?? 'application/octet-stream',
-          SizeBytes:
-            typeof a.SizeBytes === 'number'
-              ? a.SizeBytes
-              : typeof a.size === 'number'
-                ? a.size
-                : 0,
-          IsInline: false,
-          ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
-          ScanStatus: a.ScanStatus,
-        })),
+        .filter((a) => Boolean(a.FileName || a.Name || a.name || a.ContentID || a.contentId))
+        .map((a, idx) => {
+          const isInline = a.IsInline === true || a.isInline === true;
+          const rawCid = typeof a.ContentID === 'string' ? a.ContentID : typeof a.contentId === 'string' ? a.contentId : null;
+          const normalizedCid = rawCid ? rawCid.trim().replace(/^<|>$/g, '').trim() : null;
+          return {
+            ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
+            FileName: (a.FileName ?? a.Name ?? a.name ?? normalizedCid ?? 'inline-image'),
+            ContentType: a.ContentType ?? a.contentType ?? 'application/octet-stream',
+            SizeBytes:
+              typeof a.SizeBytes === 'number'
+                ? a.SizeBytes
+                : typeof a.size === 'number'
+                  ? a.size
+                  : 0,
+            IsInline: isInline,
+            ...(normalizedCid ? { ContentID: normalizedCid } : {}),
+            ...(hasServerStoredDraftAttachments && !isInline ? { StoredOnDraftMessageID: row.ID } : {}),
+            ScanStatus: a.ScanStatus,
+          };
+        }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
     };
   }

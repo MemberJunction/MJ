@@ -1222,15 +1222,43 @@ export class InboxService {
       return { Success: false, ErrorMessage: 'Channel type not found or inactive.' };
     }
 
-    // Verify the requested attachment belongs to this persisted message.
+    // Verify the requested attachment belongs to this persisted message (exact AttachmentID or inline cid:<contentId>).
     const storedAttachments = this.parsePersistedAttachments(msg.AttachmentsJSON);
     const requestedKey = attachmentId.trim();
-    const matched = storedAttachments.find((att) => att.AttachmentKey === requestedKey);
-    if (!matched) {
-      return { Success: false, ErrorMessage: 'Attachment not found on this message.' };
-    }
+    const isCidLookup = /^cid:/i.test(requestedKey);
+    const normalizedRequestedCid = isCidLookup ? normalizeMessageContentId(requestedKey) : '';
+    const matched =
+      storedAttachments.find((att) => att.AttachmentKey === requestedKey) ??
+      (normalizedRequestedCid
+        ? storedAttachments.find((att) => att.ContentID && att.ContentID === normalizedRequestedCid)
+        : undefined);
+
     if (!msg.ProviderMessageID?.trim()) {
       return { Success: false, ErrorMessage: 'Message does not have a provider message ID.' };
+    }
+
+    if (!matched) {
+      // Lazy fallback for already-synced HTML emails whose AttachmentsJSON predates inline ContentID capture:
+      // strictly verify msg.BodyHTML actually references this cid: before resolving from the provider.
+      if (!isCidLookup || !normalizedRequestedCid) {
+        return { Success: false, ErrorMessage: 'Attachment not found on this message.' };
+      }
+      if (!messageBodyReferencesCid(msg.BodyHTML, normalizedRequestedCid)) {
+        return { Success: false, ErrorMessage: 'Inline attachment not referenced by this message.' };
+      }
+      try {
+        const driver = this.ChannelRegistry.ResolveDriver(channelType);
+        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        return await driver.ResolveInlineAttachmentByContentID(
+          this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+          { ProviderMessageID: msg.ProviderMessageID, ContentID: normalizedRequestedCid },
+        );
+      } catch (err) {
+        return {
+          Success: false,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
 
     try {
@@ -1250,16 +1278,37 @@ export class InboxService {
 
   private parsePersistedAttachments(
     rawJson: string | null | undefined,
-  ): Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> {
+  ): Array<{
+    AttachmentKey: string;
+    FileName: string;
+    ContentType: string;
+    SizeBytes: number;
+    IsInline: boolean;
+    ContentID: string | null;
+  }> {
     if (!rawJson || !rawJson.trim()) return [];
     try {
       const parsed: unknown = JSON.parse(rawJson);
       if (!Array.isArray(parsed)) return [];
-      const out: Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> = [];
+      const out: Array<{
+        AttachmentKey: string;
+        FileName: string;
+        ContentType: string;
+        SizeBytes: number;
+        IsInline: boolean;
+        ContentID: string | null;
+      }> = [];
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
         const key = typeof rec['ID'] === 'string' ? rec['ID'] : typeof rec['id'] === 'string' ? rec['id'] : '';
+        const rawCid =
+          typeof rec['ContentID'] === 'string'
+            ? rec['ContentID']
+            : typeof rec['contentId'] === 'string'
+              ? rec['contentId']
+              : '';
+        const normalizedCid = normalizeMessageContentId(rawCid) || null;
         const name =
           typeof rec['FileName'] === 'string'
             ? rec['FileName']
@@ -1267,7 +1316,7 @@ export class InboxService {
               ? rec['Name']
               : typeof rec['name'] === 'string'
                 ? rec['name']
-                : '';
+                : normalizedCid ?? '';
         if (!key || !name) continue;
         out.push({
           AttachmentKey: key,
@@ -1284,6 +1333,8 @@ export class InboxService {
               : typeof rec['size'] === 'number'
                 ? rec['size']
                 : 0,
+          IsInline: rec['IsInline'] === true || rec['isInline'] === true,
+          ContentID: normalizedCid,
         });
       }
       return out;
@@ -17914,6 +17965,42 @@ export function EnsureInboxRevocationListenersRegistered(): void {
       // Never throw inside global event subscriber.
     }
   });
+}
+
+function normalizeMessageContentId(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.toLowerCase();
+}
+
+function messageBodyReferencesCid(bodyHtml: string | null | undefined, normalizedCid: string): boolean {
+  if (!bodyHtml || !normalizedCid || !/cid:/i.test(bodyHtml)) {
+    return false;
+  }
+  const attrRe = /\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)'|cid:([^\s>"']+))/gi;
+  let match: RegExpExecArray | null = attrRe.exec(bodyHtml);
+  while (match !== null) {
+    const found = normalizeMessageContentId(match[1] ?? match[2] ?? match[3] ?? '');
+    if (found === normalizedCid) {
+      return true;
+    }
+    match = attrRe.exec(bodyHtml);
+  }
+  const cssUrlRe = /url\(\s*["']?cid:([^"')]+)["']?\s*\)/gi;
+  match = cssUrlRe.exec(bodyHtml);
+  while (match !== null) {
+    if (normalizeMessageContentId(match[1] ?? '') === normalizedCid) {
+      return true;
+    }
+    match = cssUrlRe.exec(bodyHtml);
+  }
+  return false;
 }
 
 EnsureInboxRevocationListenersRegistered();

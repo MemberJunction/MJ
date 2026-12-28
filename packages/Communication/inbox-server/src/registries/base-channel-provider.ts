@@ -267,6 +267,8 @@ export interface PersistedInboxAttachmentMetadata {
   ContentType: string;
   SizeBytes: number;
   IsInline?: boolean;
+  /** Normalized MIME `Content-ID` (without surrounding `< >`) for inline `cid:` image resolution. */
+  ContentID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
 }
 
@@ -1194,6 +1196,20 @@ export abstract class BaseInboxChannelProvider {
     return {
       Success: false,
       ErrorMessage: `Channel driver '${this.DriverClass}' does not support on-demand attachment downloads.`,
+    };
+  }
+
+  /**
+   * Optional lazy inline `cid:` attachment resolver for already-synced HTML emails whose
+   * persisted `AttachmentsJSON` predates inline `ContentID` storage.
+   */
+  public async ResolveInlineAttachmentByContentID(
+    _ctx: InboxChannelProviderContext,
+    _input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    return {
+      Success: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support inline Content-ID attachment lookup.`,
     };
   }
 
@@ -2854,6 +2870,33 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     };
   }
 
+  public override async ResolveInlineAttachmentByContentID(
+    ctx: InboxChannelProviderContext,
+    input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    const targetCid = normalizeProviderContentId(input.ContentID);
+    if (!targetCid) {
+      return { Success: false, ErrorMessage: 'ContentID is required.' };
+    }
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+    const listed = await fetchOutlookAttachmentMetadataForMessage(
+      driver,
+      credentials,
+      mailbox,
+      input.ProviderMessageID,
+    );
+    const matched = listed.find(
+      (att) => normalizeProviderContentId(att.ContentID) === targetCid,
+    );
+    if (!matched) {
+      return { Success: false, ErrorMessage: `Inline attachment '${targetCid}' not found on message.` };
+    }
+    return this.GetAttachmentContent(ctx, {
+      ProviderMessageID: input.ProviderMessageID,
+      AttachmentID: matched.ID,
+    });
+  }
+
   public override async ListAccountFolders(
     ctx: InboxChannelProviderContext,
   ): Promise<InboxAccountFolderInfo[]> {
@@ -3634,6 +3677,18 @@ function extractDelegatedAccessToken(credentials: ProviderCredentialsBase): stri
   return rec['useDelegatedMeEndpoint'] === true ? token : null;
 }
 
+function normalizeProviderContentId(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.toLowerCase();
+}
+
 async function fetchOutlookAttachmentMetadataForMessage(
   driver: BaseCommunicationProvider,
   credentials: ProviderCredentialsBase,
@@ -3642,7 +3697,7 @@ async function fetchOutlookAttachmentMetadataForMessage(
 ): Promise<PersistedInboxAttachmentMetadata[]> {
   const delegatedToken = extractDelegatedAccessToken(credentials);
   if (delegatedToken) {
-    const url = `${GRAPH_V1_BASE_URL}/me/messages/${encodeURIComponent(providerMessageId)}/attachments?$select=id,name,contentType,size,isInline`;
+    const url = `${GRAPH_V1_BASE_URL}/me/messages/${encodeURIComponent(providerMessageId)}/attachments?$select=id,name,contentType,size,isInline,contentId`;
     const res = await fetch(url, {
       method: 'GET',
       headers: {
@@ -3661,17 +3716,23 @@ async function fetchOutlookAttachmentMetadataForMessage(
         contentType?: string;
         size?: number;
         isInline?: boolean;
+        contentId?: string;
       }>;
     };
     return (payload.value ?? [])
-      .filter((att) => Boolean(att.id && att.name) && att.isInline !== true)
-      .map((att) => ({
-        ID: att.id!,
-        FileName: att.name!,
-        ContentType: att.contentType || 'application/octet-stream',
-        SizeBytes: typeof att.size === 'number' ? att.size : 0,
-        IsInline: false,
-      }));
+      .filter((att) => Boolean(att.id && (att.name || att.contentId)))
+      .map((att) => {
+        const normCid = normalizeProviderContentId(att.contentId);
+        const isInline = att.isInline === true || Boolean(normCid);
+        return {
+          ID: att.id!,
+          FileName: att.name || normCid || 'inline-image',
+          ContentType: att.contentType || 'application/octet-stream',
+          SizeBytes: typeof att.size === 'number' ? att.size : 0,
+          IsInline: isInline,
+          ...(normCid ? { ContentID: normCid } : {}),
+        };
+      });
   }
 
   const listed = await driver.ListAttachments(
@@ -3682,14 +3743,19 @@ async function fetchOutlookAttachmentMetadataForMessage(
     return [];
   }
   return listed.Attachments
-    .filter((att) => Boolean(att.ID && att.Filename) && att.IsInline !== true)
-    .map((att) => ({
-      ID: att.ID,
-      FileName: att.Filename,
-      ContentType: att.ContentType || 'application/octet-stream',
-      SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
-      IsInline: false,
-    }));
+    .filter((att) => Boolean(att.ID && (att.Filename || att.ContentID)))
+    .map((att) => {
+      const normCid = normalizeProviderContentId(att.ContentID);
+      const isInline = att.IsInline === true || Boolean(normCid);
+      return {
+        ID: att.ID,
+        FileName: att.Filename || normCid || 'inline-image',
+        ContentType: att.ContentType || 'application/octet-stream',
+        SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
+        IsInline: isInline,
+        ...(normCid ? { ContentID: normCid } : {}),
+      };
+    });
 }
 
 async function fetchOutlookMessageAttachmentsBatch(
@@ -3703,7 +3769,13 @@ async function fetchOutlookMessageAttachmentsBatch(
   for (const raw of messages) {
     const id = raw.ExternalSystemRecordID?.trim();
     if (!id) continue;
-    if (!sourceMetadataByMessageId.get(id)?.HasAttachments) continue;
+    const sourceMeta = sourceMetadataByMessageId.get(id);
+    // Graph sets hasAttachments=false for emails containing ONLY inline cid: images,
+    // so also inspect declared HTML bodies for cid: references.
+    const hasInlineCid = Boolean(
+      sourceMeta?.DeclaredBody?.Content && /cid:/i.test(sourceMeta.DeclaredBody.Content),
+    );
+    if (!sourceMeta?.HasAttachments && !hasInlineCid) continue;
     try {
       const attachments = await fetchOutlookAttachmentMetadataForMessage(driver, credentials, mailbox, id);
       if (attachments.length > 0) {

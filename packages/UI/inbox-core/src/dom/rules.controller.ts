@@ -467,6 +467,37 @@ export class MJInboxRulesController {
       ),
     );
 
+    const autoMarkReadMode = prefs.AutoMarkReadMode ?? 'on-open';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Mark messages as read',
+        'Choose when opening or navigating past unread conversations marks them read.',
+        [
+          {
+            Label: 'Automatically when opened',
+            Active: autoMarkReadMode === 'on-open',
+            TestId: 'inbox-pref-auto-mark-read-on-open',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'on-open' }),
+          },
+          {
+            Label: 'When moving to another message',
+            Active: autoMarkReadMode === 'on-selection-change',
+            TestId: 'inbox-pref-auto-mark-read-on-selection-change',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'on-selection-change' }),
+          },
+          {
+            Label: 'Manually only',
+            Active: autoMarkReadMode === 'manual',
+            TestId: 'inbox-pref-auto-mark-read-manual',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'manual' }),
+          },
+        ],
+      ),
+    );
+
+    list.appendChild(this.buildTrustedImageSendersRow(doc, prefs.TrustedImageSenders ?? []));
+
     body.appendChild(list);
 
     const resetWrap = CreateEl(doc, 'div', 'mj-inbox-settings-reset-row');
@@ -630,6 +661,88 @@ export class MJInboxRulesController {
 
     controls.append(group, customWrap);
     row.append(info, controls);
+    return row;
+  }
+
+  private buildTrustedImageSendersRow(
+    doc: Document,
+    trustedSenders: ReadonlyArray<string>,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row mj-inbox-trusted-senders-row');
+    row.dataset['testid'] = 'inbox-trusted-senders-section';
+
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    info.append(
+      CreateEl(doc, 'strong', undefined, 'Trusted Image Senders'),
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'External images auto-load for your organization domain and senders listed here (never auto-loaded on forwarded messages).',
+      ),
+    );
+    row.appendChild(info);
+
+    const listWrap = CreateEl(doc, 'div', 'mj-inbox-trusted-senders-list');
+    listWrap.dataset['testid'] = 'inbox-trusted-senders-list';
+    if (trustedSenders.length === 0) {
+      listWrap.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'No external senders trusted yet.'),
+      );
+    } else {
+      for (const entry of trustedSenders) {
+        const chip = CreateEl(doc, 'span', 'mj-inbox-trusted-sender-chip');
+        chip.dataset['testid'] = `inbox-trusted-sender-chip-${entry}`;
+        chip.appendChild(CreateEl(doc, 'span', undefined, entry));
+        const removeBtn = CreateBtn(
+          doc,
+          'mj-inbox-recipient-chip-remove',
+          '×',
+          `inbox-trusted-sender-remove-${entry}`,
+        );
+        removeBtn.setAttribute('aria-label', `Remove trusted sender ${entry}`);
+        this.listeners.Add(removeBtn, 'click', () => {
+          const next = trustedSenders.filter((s) => s.toLowerCase() !== entry.toLowerCase());
+          this.options.OnLayoutChange?.({ TrustedImageSenders: next });
+        });
+        chip.appendChild(removeBtn);
+        listWrap.appendChild(chip);
+      }
+    }
+    row.appendChild(listWrap);
+
+    const addForm = CreateEl(doc, 'form', 'mj-inbox-trusted-sender-add-form');
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'mj-inbox-input mj-inbox-trusted-sender-input';
+    input.placeholder = 'sender@partner.org or partner.org';
+    input.dataset['testid'] = 'inbox-trusted-sender-add-input';
+    input.setAttribute('aria-label', 'Add trusted image sender or domain');
+
+    const addBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-secondary',
+      'Add',
+      'inbox-trusted-sender-add-btn',
+    );
+    const submitAdd = (): void => {
+      const cleaned = input.value.trim().toLowerCase();
+      if (!cleaned || /\s/.test(cleaned)) return;
+      if (trustedSenders.some((s) => s.toLowerCase() === cleaned)) {
+        input.value = '';
+        return;
+      }
+      input.value = '';
+      this.options.OnLayoutChange?.({ TrustedImageSenders: [...trustedSenders, cleaned] });
+    };
+    this.listeners.Add(addForm, 'submit', (evt) => {
+      evt.preventDefault();
+      submitAdd();
+    });
+    this.listeners.Add(addBtn, 'click', () => submitAdd());
+    addForm.append(input, addBtn);
+    row.appendChild(addForm);
+
     return row;
   }
 

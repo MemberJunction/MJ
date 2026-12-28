@@ -2082,4 +2082,169 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
 
     fixture.destroy();
   });
+
+  it('forwards custom SnoozedUntil timestamp on ApplyThreadAction and preserves inline ContentID attachments', async () => {
+    const routeSpy = vi.fn(async (key: string, params?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+      if (key === 'Inbox.ArchiveOrSnooze') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true, Received: params } };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: '11111111-0000-4000-8000-000000000099',
+              AccountID: '22222222-0000-4000-8000-000000000099',
+              Subject: 'ICF Inline Logo',
+              Status: 'Open',
+              IsRead: false,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '44444444-0000-4000-8000-000000000099',
+                ThreadID: '11111111-0000-4000-8000-000000000099',
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Elena Rossi',
+                SenderAddress: 'elena@partner-dairy.test',
+                Subject: 'ICF Inline Logo',
+                BodyPlainText: 'Logo attached inline.',
+                BodyHTML: '<p>Hello</p><img src="cid:logo@partner-dairy.test">',
+                AttachmentsJSON: JSON.stringify([
+                  {
+                    ID: 'att-inline-1',
+                    FileName: 'logo.png',
+                    ContentType: 'image/png',
+                    SizeBytes: 120,
+                    IsInline: true,
+                    ContentID: '<logo@partner-dairy.test>',
+                  },
+                  {
+                    ID: 'att-pdf-1',
+                    FileName: 'Agenda.pdf',
+                    ContentType: 'application/pdf',
+                    SizeBytes: 1024,
+                    IsInline: false,
+                  },
+                ]),
+              },
+            ]),
+            EntityLinksJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: 'u-1', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: routeSpy,
+    } as unknown as IMetadataProvider;
+
+    const { InboxRemoteDataAdapter } = await import('./inbox-remote-adapter');
+    const adapter = new InboxRemoteDataAdapter(provider);
+
+    const customSnooze = '2026-12-29T15:00:00.000Z';
+    const snoozeOk = await adapter.ApplyThreadAction(
+      '11111111-0000-4000-8000-000000000099',
+      'Snooze',
+      { SnoozedUntil: customSnooze },
+    );
+    expect(snoozeOk).toBe(true);
+    expect(routeSpy).toHaveBeenCalledWith(
+      'Inbox.ArchiveOrSnooze',
+      expect.objectContaining({
+        ThreadID: '11111111-0000-4000-8000-000000000099',
+        Operation: 'Snooze',
+        SnoozedUntil: customSnooze,
+      }),
+      expect.anything(),
+    );
+
+    const hydrated = await adapter.HydrateThread(
+      {
+        ID: '11111111-0000-4000-8000-000000000099',
+        AccountID: '22222222-0000-4000-8000-000000000099',
+        ChannelTypeID: '33333333-0000-4000-8000-000000000099',
+        ChannelDisplayName: 'Outlook',
+        ChannelDriverClass: 'OutlookGraph',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Mail',
+        SourceChannelKind: 'Email',
+        Subject: 'ICF Inline Logo',
+        Snippet: '',
+        SenderName: 'Elena Rossi',
+        SenderAddress: 'elena@partner-dairy.test',
+        Participants: [],
+        LastActivityAt: '2026-12-28T10:00:00.000Z',
+        Status: 'Open',
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: false,
+        IsExternalAudience: true,
+        HasSentMessage: false,
+        MessageCount: 1,
+        MessagesPerHour: 1,
+        MentionsCurrentUser: false,
+        Tags: [],
+        EntityLinks: [],
+        Messages: [],
+      },
+      [],
+      ['cheese-federation.org'],
+    );
+    expect(hydrated.Messages[0]?.Attachments).toHaveLength(2);
+    expect(hydrated.Messages[0]?.Attachments?.[0]).toMatchObject({
+      ID: 'att-inline-1',
+      IsInline: true,
+      ContentID: 'logo@partner-dairy.test',
+    });
+    expect(hydrated.Messages[0]?.Attachments?.[1]).toMatchObject({
+      ID: 'att-pdf-1',
+      IsInline: false,
+    });
+  });
+
+  it('persists AutoMarkReadMode and TrustedImageSenders via UserInfoEngine (never localStorage)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+
+    const savedSettings = new Map<string, string>();
+    const fakeEngine = {
+      Loaded: true,
+      GetSetting: (key: string) => savedSettings.get(key),
+      SetSettingDebounced: (key: string, value: string) => {
+        savedSettings.set(key, value);
+      },
+    };
+    vi.spyOn(comp as unknown as { resolveUserInfoEngine: () => unknown }, 'resolveUserInfoEngine').mockReturnValue(
+      fakeEngine,
+    );
+
+    const saveFn = (comp as unknown as { saveLayoutPrefsToUserSettings: (p: unknown) => void })
+      .saveLayoutPrefsToUserSettings.bind(comp);
+    saveFn({
+      ...comp.LayoutPrefs,
+      AutoMarkReadMode: 'on-selection-change',
+      TrustedImageSenders: ['elena@partner-dairy.test'],
+    });
+
+    const storedRaw = savedSettings.get('Inbox/UserSettings');
+    expect(storedRaw).toBeTruthy();
+    const parsed = JSON.parse(storedRaw!) as {
+      Reading?: { AutoMarkReadMode?: string };
+      Privacy?: { TrustedImageSenders?: string[] };
+    };
+    expect(parsed.Reading?.AutoMarkReadMode).toBe('on-selection-change');
+    expect(parsed.Privacy?.TrustedImageSenders).toEqual(['elena@partner-dairy.test']);
+    fixture.destroy();
+  });
 });

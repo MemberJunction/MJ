@@ -36,6 +36,7 @@ import {
   type InboxLinkFeedbackKind,
   type InboxRuleModel,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxUserSettings,
   type InboxUserViewModel,
@@ -1335,6 +1336,7 @@ export class MJInboxConnectedWorkspaceComponent
   private applyLocalThreadActionToWorkspaceData(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): void {
     this.WorkspaceData = {
       ...this.WorkspaceData,
@@ -1350,7 +1352,11 @@ export class MJInboxConnectedWorkspaceComponent
           case 'Reopen':
             return { ...t, Status: 'Open', SnoozedUntil: null };
           case 'Snooze':
-            return { ...t, Status: 'Snoozed' };
+            return {
+              ...t,
+              Status: 'Snoozed',
+              SnoozedUntil: options?.SnoozedUntil ?? t.SnoozedUntil ?? null,
+            };
           case 'Star':
             return { ...t, IsStarred: true };
           case 'Unstar':
@@ -1550,10 +1556,10 @@ export class MJInboxConnectedWorkspaceComponent
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
-      OnThreadAction: async (threadID, action) => {
-        const ok = await getAdapter().ApplyThreadAction(threadID, action);
+      OnThreadAction: async (threadID, action, options) => {
+        const ok = await getAdapter().ApplyThreadAction(threadID, action, options);
         if (ok) {
-          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, options);
         }
         return ok;
       },
