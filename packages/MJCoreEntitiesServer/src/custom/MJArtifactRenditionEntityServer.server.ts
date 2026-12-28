@@ -7,17 +7,18 @@ import {
     RunViewParams,
     UserInfo
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine, MJArtifactRenditionEntity } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import {
+    ArtifactPermissionEngine,
     CheckRestrictedFileIdReuseForVersions,
     CheckRestrictedRenditionAgainstExistingArtifactReaders,
     EvaluateRestrictedRenditionWideningForAudience,
+    MJArtifactRenditionEntity,
     RecordRestrictedEntitlementDenial,
     type ResolvedAudienceSnapshot
-} from './RestrictedRenditionEntitlementGuard';
+} from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 
 const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';
 

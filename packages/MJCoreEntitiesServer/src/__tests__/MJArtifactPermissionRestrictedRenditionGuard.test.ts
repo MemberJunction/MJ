@@ -8,13 +8,15 @@ import {
     RunViewResult,
     UserInfo
 } from '@memberjunction/core';
-import { MJArtifactPermissionEntityExtended } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     EvaluateRestrictedRenditionEntitlement,
-    IsArtifactPermissionWidening,
-    MJArtifactPermissionEntityServer,
+    MJArtifactPermissionEntityExtended,
     ParseRenditionDataPolicy
+} from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    IsArtifactPermissionWidening,
+    MJArtifactPermissionEntityServer
 } from '../custom/MJArtifactPermissionEntityServer.server';
 
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';

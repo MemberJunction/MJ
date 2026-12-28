@@ -21,6 +21,8 @@ import {
     ArtifactDelegateContext,
     ArtifactPermissionEngine,
     BaseArtifactPermissionDelegate,
+    CheckRestrictedRenditionsWideningForBroadAudience,
+    CheckRestrictedRenditionsWideningForSingleGrantee,
     DelegatePermissionDecision,
     IArtifactPermissionDelegate,
     MJArtifactEntity,
@@ -42,10 +44,6 @@ import {
     ShouldBypassPostRunViewAsync,
     StripSyntheticFieldsFromRow
 } from './ArtifactSecurityHookHelpers';
-import {
-    CheckRestrictedRenditionsWideningForBroadAudience,
-    CheckRestrictedRenditionsWideningForSingleGrantee
-} from './RestrictedRenditionEntitlementGuard';
 
 const ARTIFACT_ENTITY_NAME = 'MJ: Artifacts';
 const GLOBAL_KEY_INTERNAL_ARTIFACT_PARAMS = '__MJ_INTERNAL_ARTIFACT_SECURITY_QUERY_PARAMS__';

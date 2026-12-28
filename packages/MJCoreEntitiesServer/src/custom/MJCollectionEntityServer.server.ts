@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForCollection,
     MJCollectionEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -44,7 +45,6 @@ import {
     StripSyntheticFieldsFromRow,
     UuidsOrNullEqual
 } from './ArtifactSecurityHookHelpers';
-import { CheckRestrictedRenditionsWideningForCollection } from './RestrictedRenditionEntitlementGuard';
 
 const ENTITY_NAME = 'MJ: Collections';
 const GLOBAL_KEY_SQL_SCOPED_PARAMS = '__MJ_SQL_SCOPED_COLLECTION_PARAMS__';

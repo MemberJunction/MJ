@@ -16,6 +16,7 @@ import {
     ArtifactPermissionEngine,
     BuildBlockIdentityBinding,
     BuildLiveTableIdentityBinding,
+    CheckRestrictedRenditionsWideningForBroadAudience,
     type CreateGuestShareLinkInput,
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkOutput,
@@ -31,6 +32,7 @@ import {
     type MJArtifactVersionEntity,
     type MJMagicLinkInviteEntity,
     type ParsedDocumentSegment,
+    RegisterRestrictedRenditionUserResolver,
     type RevokeGuestShareLinkInput,
     RevokeGuestShareLinkOperation,
     type RevokeGuestShareLinkOutput,
@@ -38,7 +40,6 @@ import {
     type SpreadsheetLiveTableSpec,
     ValidateFrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
-import { CheckRestrictedRenditionsWideningForBroadAudience } from '@memberjunction/core-entities-server';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IsMagicLinkRedirectUrlAllowed, MagicLinkService, RegisterMagicLinkAuthProvider } from '../auth/magicLink/index.js';
@@ -48,6 +49,11 @@ import type { UserPayload } from '../types.js';
 import { WriteArtifactComplianceAudit } from './ArtifactComplianceAuditHelper.js';
 
 const MIN_GUEST_SHARE_HOURS = 1;
+
+RegisterRestrictedRenditionUserResolver({
+    GetSystemUser: () => UserCache.Instance.GetSystemUser() ?? null,
+    UserByID: (userId: string) => UserCache.Instance.UserByID(userId) ?? null,
+});
 const MAX_GUEST_SHARE_HOURS = 720;
 const MAX_LABEL_LENGTH = 200;
 const RATE_LIMIT_WINDOW_MS = 60_000;

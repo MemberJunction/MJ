@@ -31,14 +31,12 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedFileIdReuseForEntityRecordLink,
     MJArtifactRenditionEntity,
     MJFileEntity,
     MJFileEntityRecordLinkEntity,
-} from '@memberjunction/core-entities';
-import {
-    CheckRestrictedFileIdReuseForEntityRecordLink,
     SetFileEntityRecordLinkActingUser,
-} from '@memberjunction/core-entities-server/restricted-rendition-guard';
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     FileStorageEngine,

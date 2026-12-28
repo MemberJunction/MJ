@@ -8,18 +8,19 @@ import {
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine, MJFileEntityRecordLinkEntity } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import {
+    ArtifactPermissionEngine,
     CheckRestrictedFileIdReuseForEntityRecordLink,
     ConsumeFileEntityRecordLinkActingUser,
     EvaluateRestrictedRenditionWideningForAudience,
     ExtractUuidFromFileRecordLinkKey,
+    MJFileEntityRecordLinkEntity,
     RecordRestrictedEntitlementDenial,
     type ResolvedAudienceSnapshot
-} from './RestrictedRenditionEntitlementGuard';
+} from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 
 const FILE_ENTITY_RECORD_LINKS_ENTITY_NAME = 'MJ: File Entity Record Links';
 const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';

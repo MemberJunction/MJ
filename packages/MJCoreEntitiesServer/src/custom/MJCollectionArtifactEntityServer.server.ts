@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForCollection,
     MJCollectionArtifactEntity,
     type MJUserViewEntity
 } from '@memberjunction/core-entities';
@@ -38,7 +39,6 @@ import {
     ShouldBypassForNonDatabaseClientProvider,
     ShouldBypassPostRunViewAsync
 } from './ArtifactSecurityHookHelpers';
-import { CheckRestrictedRenditionsWideningForCollection } from './RestrictedRenditionEntitlementGuard';
 
 const COLLECTION_ARTIFACT_ENTITY_NAME = 'MJ: Collection Artifacts';
 const GLOBAL_KEY_INTERNAL_COLLECTION_ARTIFACT_PARAMS = '__MJ_INTERNAL_COLLECTION_ARTIFACT_SECURITY_PARAMS__';

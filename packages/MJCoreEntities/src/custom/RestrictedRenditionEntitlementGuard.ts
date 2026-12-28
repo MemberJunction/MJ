@@ -6,11 +6,9 @@ import {
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
 import {
-    CollectDescendantCollectionArtifactIds,
     ExtractUuidFromFileRecordLinkKey,
     LoadArtifactIdsForVersionIds,
     LoadRestrictedRenditionsForArtifactIds,
@@ -20,46 +18,16 @@ import {
     ResolveCollectionAncestryAudience
 } from './RestrictedRenditionAudienceLoader';
 import {
-    EvaluateDirectRestrictedRenditionEntitlement,
     EvaluateRestrictedFileIdReuse,
     EvaluateRestrictedRenditionCreationAgainstExistingAudience,
     EvaluateRestrictedRenditionEntitlement,
     EvaluateRestrictedRenditionWideningForAudience,
-    IsSharePermissionWidening,
-    ParseRenditionDataPolicy,
-    RecordRestrictedEntitlementDenial,
-    type RenditionDataPolicy,
-    type RenditionPublisherPolicy,
+    ResolveRestrictedRenditionCachedSystemUser,
+    ResolveRestrictedRenditionUserByID,
     type ResolvedAudienceSnapshot,
     type RestrictedDataEntitlementResult,
-    type RestrictedFieldRequirement,
     type RestrictedRenditionRow
 } from './RestrictedRenditionPolicyEvaluator';
-
-export {
-    CollectDescendantCollectionArtifactIds,
-    EvaluateDirectRestrictedRenditionEntitlement,
-    EvaluateRestrictedFileIdReuse,
-    EvaluateRestrictedRenditionCreationAgainstExistingAudience,
-    EvaluateRestrictedRenditionEntitlement,
-    EvaluateRestrictedRenditionWideningForAudience,
-    ExtractUuidFromFileRecordLinkKey,
-    IsSharePermissionWidening,
-    LoadArtifactIdsForVersionIds,
-    LoadRestrictedRenditionsForArtifactIds,
-    LoadRestrictedRenditionsForFileIds,
-    MergeAudienceSnapshots,
-    ParseRenditionDataPolicy,
-    RecordRestrictedEntitlementDenial,
-    ResolveArtifactCurrentAudience,
-    ResolveCollectionAncestryAudience,
-    type RenditionDataPolicy,
-    type RenditionPublisherPolicy,
-    type ResolvedAudienceSnapshot,
-    type RestrictedDataEntitlementResult,
-    type RestrictedFieldRequirement,
-    type RestrictedRenditionRow
-};
 
 /**
  * Options for verifying reuse of a `FileID` that may belong to an existing restricted rendition.
@@ -86,7 +54,7 @@ export async function CheckRestrictedRenditionsWideningForSingleGrantee(
     if (artifactIds.length === 0) {
         return { Allowed: true };
     }
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -106,7 +74,7 @@ export async function CheckRestrictedRenditionsWideningForSingleGrantee(
     }
 
     const grantee =
-        granteeUserId && IsValidUUID(granteeUserId) ? UserCache.Instance.UserByID(granteeUserId) ?? null : null;
+        granteeUserId && IsValidUUID(granteeUserId) ? ResolveRestrictedRenditionUserByID(granteeUserId) : null;
     for (const rendition of restrictedRenditions) {
         const decision = EvaluateRestrictedRenditionEntitlement(
             rendition.DataPolicyJSON,
@@ -135,7 +103,7 @@ export async function CheckRestrictedRenditionsWideningForCollection(
     if (artifactIds.length === 0) {
         return { Allowed: true };
     }
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -190,7 +158,7 @@ export async function CheckRestrictedRenditionsWideningForBroadAudience(
     if (artifactIds.length === 0) {
         return { Allowed: true };
     }
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -244,7 +212,7 @@ export async function CheckRestrictedRenditionAgainstExistingArtifactReaders(
     effectiveActor: UserInfo | null,
     additionalReaderUserIds?: readonly string[]
 ): Promise<RestrictedDataEntitlementResult> {
-    const systemUser = UserCache.Instance.GetSystemUser();
+    const systemUser = await resolveSystemUser(provider);
     if (!systemUser) {
         return {
             Allowed: false,
@@ -445,7 +413,7 @@ export function ConsumeFileEntityRecordLinkActingUser(entity: object): UserInfo 
 }
 
 async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
-    const cached = UserCache.Instance.GetSystemUser();
+    const cached = ResolveRestrictedRenditionCachedSystemUser();
     if (cached) {
         return cached;
     }

@@ -13,7 +13,11 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
-    MJCollectionPermissionEntityExtended
+    CheckRestrictedRenditionsWideningForSingleGrantee,
+    CollectDescendantCollectionArtifactIds,
+    IsSharePermissionWidening,
+    MJCollectionPermissionEntityExtended,
+    RecordRestrictedEntitlementDenial
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -38,12 +42,6 @@ import {
     ShouldBypassPostRunViewAsync,
     StripSyntheticFieldsFromRow
 } from './ArtifactSecurityHookHelpers';
-import {
-    CheckRestrictedRenditionsWideningForSingleGrantee,
-    CollectDescendantCollectionArtifactIds,
-    IsSharePermissionWidening,
-    RecordRestrictedEntitlementDenial
-} from './RestrictedRenditionEntitlementGuard';
 
 const ENTITY_NAME = 'MJ: Collection Permissions';
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_COLLECTION_PERMISSION_PARAMS__';

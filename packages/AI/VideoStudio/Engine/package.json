@@ -27,7 +27,6 @@
     "@memberjunction/aiengine": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/core-entities-server": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/rubrics-base": "6.3.0-edge.7",
     "@memberjunction/storage": "6.3.0-edge.7",

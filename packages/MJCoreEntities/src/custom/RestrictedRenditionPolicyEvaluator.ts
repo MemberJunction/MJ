@@ -6,16 +6,67 @@ import {
     LogError,
     UserInfo
 } from '@memberjunction/core';
-import type {
-    MJArtifactPermissionEntityExtended,
-    MJCollectionPermissionEntityExtended
-} from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
 import {
+    GetGlobalObjectStore,
     IsValidUUID,
     UUIDSet,
     UUIDsEqual
 } from '@memberjunction/global';
+import type { MJArtifactPermissionEntityExtended } from './Permissions/MJArtifactPermissionEntityExtended';
+import type { MJCollectionPermissionEntityExtended } from './Permissions/MJCollectionPermissionEntityExtended';
+
+/**
+ * Server-supplied user lookup bridge registered by `@memberjunction/core-entities-server`
+ * (backed by `UserCache`) so restricted-rendition policy evaluation can resolve concrete
+ * reader/grantee `UserInfo` objects without coupling `@memberjunction/core-entities` to
+ * server-only packages.
+ */
+export interface RestrictedRenditionUserResolver {
+    /** Returns the cached MJ system user when warm, or `null`/`undefined` when cold or unavailable. */
+    GetSystemUser?: () => UserInfo | null | undefined;
+    /** Looks up a concrete `UserInfo` (including `UserRoles`) by user UUID. */
+    UserByID: (userId: string) => UserInfo | null | undefined;
+}
+
+const GLOBAL_KEY_RESTRICTED_RENDITION_USER_RESOLVER = '__MJ_RESTRICTED_RENDITION_USER_RESOLVER__';
+
+/**
+ * Registers the process-wide {@link RestrictedRenditionUserResolver} used by the
+ * Restricted-Data Entitlement Guard.
+ */
+export function RegisterRestrictedRenditionUserResolver(resolver: RestrictedRenditionUserResolver): void {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        store[GLOBAL_KEY_RESTRICTED_RENDITION_USER_RESOLVER] = resolver;
+    }
+}
+
+/**
+ * Resolves a concrete user by UUID through the registered {@link RestrictedRenditionUserResolver},
+ * returning `null` (fail closed) when no resolver is registered or the user cannot be found.
+ */
+export function ResolveRestrictedRenditionUserByID(userId: string): UserInfo | null {
+    if (!IsValidUUID(userId)) {
+        return null;
+    }
+    const store = GetGlobalObjectStore();
+    const resolver = store?.[GLOBAL_KEY_RESTRICTED_RENDITION_USER_RESOLVER] as
+        | RestrictedRenditionUserResolver
+        | undefined;
+    return resolver?.UserByID(userId) ?? null;
+}
+
+/**
+ * Resolves the cached MJ system user through the registered {@link RestrictedRenditionUserResolver},
+ * returning `null` when unavailable so callers can fall back to `WellKnownUserSource`.
+ */
+export function ResolveRestrictedRenditionCachedSystemUser(): UserInfo | null {
+    const store = GetGlobalObjectStore();
+    const resolver = store?.[GLOBAL_KEY_RESTRICTED_RENDITION_USER_RESOLVER] as
+        | RestrictedRenditionUserResolver
+        | undefined;
+    return resolver?.GetSystemUser?.() ?? null;
+}
 
 /**
  * Restricted entity/field source baked into an `MJ: Artifact Renditions` output.
@@ -490,7 +541,7 @@ function evaluateAudienceReadersDirectEntitlement(
         };
     }
     for (const readerId of audience.ReaderUserIDs) {
-        const reader = IsValidUUID(readerId) ? UserCache.Instance.UserByID(readerId) ?? null : null;
+        const reader = IsValidUUID(readerId) ? ResolveRestrictedRenditionUserByID(readerId) : null;
         if (!reader) {
             return {
                 Allowed: false,

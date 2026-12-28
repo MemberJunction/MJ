@@ -7,7 +7,6 @@ import {
     RunViewParams,
     UserInfo
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
     IsValidUUID,
@@ -15,11 +14,19 @@ import {
     UUIDSet,
     UUIDsEqual
 } from '@memberjunction/global';
-import { ChunkUuidList } from './ArtifactSecurityHookHelpers';
+import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
 import type {
     ResolvedAudienceSnapshot,
     RestrictedRenditionRow
 } from './RestrictedRenditionPolicyEvaluator';
+
+function chunkUuidList(values: readonly string[], size: number): string[][] {
+    const out: string[][] = [];
+    for (let i = 0; i < values.length; i += size) {
+        out.push(values.slice(i, i + size));
+    }
+    return out;
+}
 
 const ARTIFACTS_ENTITY_NAME = 'MJ: Artifacts';
 const ARTIFACT_VERSIONS_ENTITY_NAME = 'MJ: Artifact Versions';
@@ -230,7 +237,7 @@ export async function LoadArtifactIdsForVersionIds(
     const artifactIds: string[] = [];
     const seenArtifacts = new UUIDSet();
 
-    for (const chunk of ChunkUuidList(uniqueVersionIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(uniqueVersionIds, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const params: RunViewParams = {
             EntityName: ARTIFACT_VERSIONS_ENTITY_NAME,
@@ -302,7 +309,7 @@ async function loadVersionsForArtifactIds(
     const fileIds: string[] = [];
     const seenFiles = new UUIDSet();
 
-    for (const chunk of ChunkUuidList(validArtifactIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(validArtifactIds, IN_CLAUSE_CHUNK)) {
         const filter =
             chunk.length === 1
                 ? `ArtifactID = '${EscapeSQLString(chunk[0])}'`
@@ -361,7 +368,7 @@ async function collectLinkedFileIdsForRecords(
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    for (const chunk of ChunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const params: RunViewParams = {
             EntityName: FILE_ENTITY_RECORD_LINKS_ENTITY_NAME,
@@ -405,7 +412,7 @@ async function loadLinkedRenditionIdsForFileIds(
     const seenIds = new UUIDSet();
     const hasExclude = Boolean(excludeRenditionId && IsValidUUID(excludeRenditionId));
 
-    for (const chunk of ChunkUuidList(uniqueFileIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(uniqueFileIds, IN_CLAUSE_CHUNK)) {
         const fileFilter =
             chunk.length === 1
                 ? `FileID = '${EscapeSQLString(chunk[0])}'`
@@ -461,7 +468,7 @@ async function appendRestrictedRenditionsByIds(
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    for (const chunk of ChunkUuidList(renditionIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(renditionIds, IN_CLAUSE_CHUNK)) {
         const idFilter =
             chunk.length === 1
                 ? `ID = '${EscapeSQLString(chunk[0])}'`
@@ -531,7 +538,7 @@ export async function LoadRestrictedRenditionsForFileIds(
             ? ` AND ID <> '${EscapeSQLString(excludeRenditionId.trim())}'`
             : '';
 
-    for (const chunk of ChunkUuidList(uniqueFileIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(uniqueFileIds, IN_CLAUSE_CHUNK)) {
         const fileFilter =
             chunk.length === 1
                 ? `FileID = '${EscapeSQLString(chunk[0])}'`
@@ -635,7 +642,7 @@ export async function LoadRestrictedRenditionsForArtifactIds(
         addUniqueUuid(referencedFileIds, seenFileIds, fid);
     }
 
-    for (const chunk of ChunkUuidList(loadedVersions.VersionIDs, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(loadedVersions.VersionIDs, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const params: RunViewParams = {
             EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
@@ -741,7 +748,7 @@ export async function CollectDescendantCollectionArtifactIds(
 
     for (let depth = 0; depth < MAX_COLLECTION_TRAVERSAL_DEPTH && frontier.length > 0; depth++) {
         const nextFrontier: string[] = [];
-        for (const chunk of ChunkUuidList(frontier, IN_CLAUSE_CHUNK)) {
+        for (const chunk of chunkUuidList(frontier, IN_CLAUSE_CHUNK)) {
             const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const childParams: RunViewParams = {
                 EntityName: COLLECTIONS_ENTITY_NAME,
@@ -774,7 +781,7 @@ export async function CollectDescendantCollectionArtifactIds(
 
     const versionIds: string[] = [];
     const seenVersions = new UUIDSet();
-    for (const chunk of ChunkUuidList(collectionIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(collectionIds, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const linkParams: RunViewParams = {
             EntityName: COLLECTION_ARTIFACTS_ENTITY_NAME,
@@ -829,7 +836,7 @@ async function queryRecordAccessGrantsAudience(
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    for (const chunk of ChunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const params: RunViewParams = {
             EntityName: RECORD_ACCESS_GRANTS_ENTITY_NAME,
@@ -920,7 +927,7 @@ export async function ResolveCollectionAncestryAudience(
         currentId = colRow.ParentID && colRow.ParentID.trim().length > 0 ? colRow.ParentID.trim() : null;
     }
 
-    for (const chunk of ChunkUuidList(chainIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(chainIds, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const permParams: RunViewParams = {
             EntityName: COLLECTION_PERMISSIONS_ENTITY_NAME,
@@ -1009,7 +1016,7 @@ async function resolveActiveGuestShareLinksForArtifact(
         return { Ok: true, HasActiveGuestLink: true };
     }
 
-    for (const chunk of ChunkUuidList(inviteIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(inviteIds, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const inviteParams: RunViewParams = {
             EntityName: MAGIC_LINK_INVITES_ENTITY_NAME,
@@ -1115,7 +1122,7 @@ export async function ResolveArtifactCurrentAudience(
     }
     const collectionIds: string[] = [];
     const seenCollections = new UUIDSet();
-    for (const chunk of ChunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
+    for (const chunk of chunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
         const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const colArtParams: RunViewParams = {
             EntityName: COLLECTION_ARTIFACTS_ENTITY_NAME,

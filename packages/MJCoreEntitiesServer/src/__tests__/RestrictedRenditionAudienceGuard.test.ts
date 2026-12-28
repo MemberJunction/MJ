@@ -11,6 +11,8 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForBroadAudience,
+    LoadRestrictedRenditionsForFileIds,
     MJArtifactEntity,
     MJArtifactPermissionEntityExtended,
     MJArtifactRenditionEntity,
@@ -18,7 +20,8 @@ import {
     MJCollectionArtifactEntity,
     MJCollectionEntity,
     MJCollectionPermissionEntityExtended,
-    MJFileEntityRecordLinkEntity
+    MJFileEntityRecordLinkEntity,
+    SetFileEntityRecordLinkActingUser
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -30,11 +33,6 @@ import { MJCollectionArtifactEntityServer } from '../custom/MJCollectionArtifact
 import { MJCollectionEntityServer } from '../custom/MJCollectionEntityServer.server';
 import { MJCollectionPermissionEntityServer } from '../custom/MJCollectionPermissionEntityServer.server';
 import { MJFileEntityRecordLinkEntityServer } from '../custom/MJFileEntityRecordLinkEntityServer.server';
-import {
-    CheckRestrictedRenditionsWideningForBroadAudience,
-    LoadRestrictedRenditionsForFileIds,
-    SetFileEntityRecordLinkActingUser
-} from '../custom/RestrictedRenditionEntitlementGuard';
 
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const CLAIRE_HR_ID = '11111111-1111-4111-8111-111111111111';

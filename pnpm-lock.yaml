@@ -3906,9 +3906,6 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
-      '@memberjunction/core-entities-server':
-        specifier: 6.3.0-edge.7
-        version: link:../../../MJCoreEntitiesServer
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal

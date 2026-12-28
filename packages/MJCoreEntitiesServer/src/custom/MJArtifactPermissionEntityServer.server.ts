@@ -13,7 +13,10 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
-    MJArtifactPermissionEntityExtended
+    CheckRestrictedRenditionsWideningForSingleGrantee,
+    IsSharePermissionWidening,
+    MJArtifactPermissionEntityExtended,
+    RecordRestrictedEntitlementDenial
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -39,26 +42,6 @@ import {
     ShouldBypassPostRunViewAsync,
     StripSyntheticFieldsFromRow
 } from './ArtifactSecurityHookHelpers';
-import {
-    CheckRestrictedRenditionsWideningForSingleGrantee,
-    EvaluateRestrictedRenditionEntitlement,
-    IsSharePermissionWidening,
-    ParseRenditionDataPolicy,
-    RecordRestrictedEntitlementDenial,
-    type RenditionDataPolicy,
-    type RenditionPublisherPolicy,
-    type RestrictedDataEntitlementResult,
-    type RestrictedFieldRequirement
-} from './RestrictedRenditionEntitlementGuard';
-
-export {
-    EvaluateRestrictedRenditionEntitlement,
-    ParseRenditionDataPolicy,
-    type RenditionDataPolicy,
-    type RenditionPublisherPolicy,
-    type RestrictedDataEntitlementResult,
-    type RestrictedFieldRequirement
-};
 
 const ENTITY_NAME = 'MJ: Artifact Permissions';
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_ARTIFACT_PERMISSION_PARAMS__';

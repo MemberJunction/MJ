@@ -24,6 +24,7 @@ import {
 import {
     ArtifactExtractor,
     ArtifactPermissionEngine,
+    CheckRestrictedFileIdReuseForArtifacts,
     MakePreParsedWorkbookCacheKey,
     MJArtifactEntity,
     MJArtifactTypeEntity,
@@ -60,7 +61,6 @@ import {
     ShouldBypassPostRunViewAsync,
     StripSyntheticFieldsFromRow
 } from './ArtifactSecurityHookHelpers';
-import { CheckRestrictedFileIdReuseForArtifacts } from './RestrictedRenditionEntitlementGuard';
 
 export const ARTIFACT_VERSION_SAVED_EVENT_CODE = 'MJ_ARTIFACT_VERSION_SAVED';
 
