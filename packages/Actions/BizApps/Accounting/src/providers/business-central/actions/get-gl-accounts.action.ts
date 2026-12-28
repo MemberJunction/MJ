@@ -4,6 +4,44 @@ import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunctio
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
 import { ChartOfAccount } from '../../../types';
+import { EscapeODataString } from './get-general-ledger-entries.action';
+
+/**
+ * Raw account record returned by Microsoft Dynamics 365 Business Central API v2.0 `accounts`.
+ */
+interface BCAccountApiRecord {
+    id: string;
+    number: string;
+    displayName: string;
+    category?: string;
+    subCategory?: string;
+    accountType?: string;
+    directPosting?: boolean;
+    blocked?: boolean;
+    netChange?: number;
+    /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
+    balance?: number;
+    debitAmount?: number;
+    creditAmount?: number;
+    indentation?: number;
+    lastModifiedDateTime?: string;
+}
+
+/**
+ * Aggregated summary statistics for retrieved Business Central GL accounts.
+ */
+interface BCGLAccountSummary {
+    totalAccounts: number;
+    activeAccounts: number;
+    blockedAccounts: number;
+    postingAccounts: number;
+    headerAccounts: number;
+    accountsByCategory: Record<string, number>;
+    accountsByType: Record<string, number>;
+    totalDebit: number;
+    totalCredit: number;
+    netBalance: number;
+}
 
 /**
  * Interface for a GL Account (Chart of Accounts) entry from Business Central
@@ -56,43 +94,13 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
             // Store params for base class methods
             this.params = params.Params;
 
-            // Build filters based on parameters
-            const filters: string[] = [];
-            
-            const includeBlocked = this.getParamValue(params.Params, 'IncludeBlocked');
-            if (!includeBlocked) {
-                filters.push("blocked eq false");
-            }
+            const filters = this.buildAccountFilters(params.Params);
+            // Business Central API v2.0 `accounts` exposes `netChange` and has no `balance` property,
+            // so MinBalance / MaxBalance are applied after the read against the mapped balance.
+            const minBalance = this.getOptionalNumberParam(params.Params, 'MinBalance');
+            const maxBalance = this.getOptionalNumberParam(params.Params, 'MaxBalance');
 
-            const accountTypes = this.getParamValue(params.Params, 'AccountTypes');
-            if (accountTypes) {
-                const types = accountTypes.split(',').map((t: string) => t.trim());
-                const typeFilters = types.map((type: string) => `accountType eq '${type}'`);
-                if (typeFilters.length > 0) {
-                    filters.push(`(${typeFilters.join(' or ')})`);
-                }
-            }
-
-            const categories = this.getParamValue(params.Params, 'Categories');
-            if (categories) {
-                const cats = categories.split(',').map((c: string) => c.trim());
-                const catFilters = cats.map((cat: string) => `category eq '${cat}'`);
-                if (catFilters.length > 0) {
-                    filters.push(`(${catFilters.join(' or ')})`);
-                }
-            }
-
-            const minBalance = this.getParamValue(params.Params, 'MinBalance');
-            if (minBalance !== undefined) {
-                filters.push(`balance ge ${minBalance}`);
-            }
-
-            const maxBalance = this.getParamValue(params.Params, 'MaxBalance');
-            if (maxBalance !== undefined) {
-                filters.push(`balance le ${maxBalance}`);
-            }
-
-            // Select fields to retrieve
+            // Select only fields exposed by Business Central API v2.0 `accounts` (Microsoft.NAV.account).
             const select = [
                 'id',
                 'number',
@@ -101,24 +109,16 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
                 'subCategory',
                 'accountType',
                 'directPosting',
-                'balance',
                 'blocked',
-                'lastModifiedDateTime',
                 'netChange',
-                'debitAmount',
-                'creditAmount',
-                'indentation'
+                'lastModifiedDateTime'
             ];
 
-            // Order by
             const orderBy = 'number';
+            const maxResults = this.getOptionalNumberParam(params.Params, 'MaxResults') || 1000;
 
-            // Max results
-            const maxResults = this.getParamValue(params.Params, 'MaxResults') || 1000;
-
-            // Execute the query
-            const response = await this.queryBC<{ value: any[] }>(
-                'generalLedgerAccounts',
+            const response = await this.queryBC<{ value?: BCAccountApiRecord[] }>(
+                'accounts',
                 filters,
                 select,
                 undefined,
@@ -128,7 +128,9 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
             );
 
             const bcAccounts = response.value || [];
-            const glAccounts: BCGLAccount[] = bcAccounts.map(account => this.mapBCAccountToGLAccount(account));
+            const glAccounts: BCGLAccount[] = bcAccounts
+                .map(account => this.mapBCAccountToGLAccount(account))
+                .filter(account => this.isBalanceInRange(account.balance, minBalance, maxBalance));
             const chart: ChartOfAccount[] = glAccounts.map(a => ({
                 id: a.id,
                 code: a.number,
@@ -137,49 +139,12 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
                 isActive: !a.blocked
             }));
 
-            // Calculate summary
             const summary = this.calculateAccountSummary(glAccounts);
 
-            // Create output parameters
-            if (!params.Params.find(p => p.Name === 'GLAccounts')) {
-                params.Params.push({
-                    Name: 'GLAccounts',
-                    Type: 'Output',
-                    Value: glAccounts
-                });
-            } else {
-                params.Params.find(p => p.Name === 'GLAccounts')!.Value = glAccounts;
-            }
-
-            if (!params.Params.find(p => p.Name === 'TotalCount')) {
-                params.Params.push({
-                    Name: 'TotalCount',
-                    Type: 'Output',
-                    Value: glAccounts.length
-                });
-            } else {
-                params.Params.find(p => p.Name === 'TotalCount')!.Value = glAccounts.length;
-            }
-
-            if (!params.Params.find(p => p.Name === 'Summary')) {
-                params.Params.push({
-                    Name: 'Summary',
-                    Type: 'Output',
-                    Value: summary
-                });
-            } else {
-                params.Params.find(p => p.Name === 'Summary')!.Value = summary;
-            }
-
-            if (!params.Params.find(p => p.Name === 'Accounts')) {
-                params.Params.push({
-                    Name: 'Accounts',
-                    Type: 'Output',
-                    Value: chart
-                });
-            } else {
-                params.Params.find(p => p.Name === 'Accounts')!.Value = chart;
-            }
+            this.setOutputParam(params.Params, 'GLAccounts', glAccounts);
+            this.setOutputParam(params.Params, 'TotalCount', glAccounts.length);
+            this.setOutputParam(params.Params, 'Summary', summary);
+            this.setOutputParam(params.Params, 'Accounts', chart);
 
             return {
                 Success: true,
@@ -198,39 +163,118 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
     }
 
     /**
+     * Builds OData $filter expressions using valid Business Central API v2.0 `accounts` fields.
+     */
+    private buildAccountFilters(params: ActionParam[]): string[] {
+        const filters: string[] = [];
+
+        const includeBlocked = this.getParamValue(params, 'IncludeBlocked');
+        if (!includeBlocked) {
+            filters.push('blocked eq false');
+        }
+
+        const accountTypes = this.getOptionalStringParam(params, 'AccountTypes');
+        if (accountTypes) {
+            const types = accountTypes.split(',').map(t => t.trim()).filter(t => t.length > 0);
+            const typeFilters = types.map(type => `accountType eq '${EscapeODataString(type)}'`);
+            if (typeFilters.length > 0) {
+                filters.push(`(${typeFilters.join(' or ')})`);
+            }
+        }
+
+        const categories = this.getOptionalStringParam(params, 'Categories');
+        if (categories) {
+            const cats = categories.split(',').map(c => c.trim()).filter(c => c.length > 0);
+            const catFilters = cats.map(cat => `category eq '${EscapeODataString(cat)}'`);
+            if (catFilters.length > 0) {
+                filters.push(`(${catFilters.join(' or ')})`);
+            }
+        }
+
+        return filters;
+    }
+
+    /**
+     * Sets or appends an Output ActionParam in place.
+     */
+    private setOutputParam(params: ActionParam[], name: string, value: ActionParam['Value']): void {
+        const existing = params.find(p => p.Name === name);
+        if (existing) {
+            existing.Value = value;
+        } else {
+            params.push({
+                Name: name,
+                Type: 'Output',
+                Value: value
+            });
+        }
+    }
+
+    /**
+     * Returns true when `balance` lies within the optional inclusive bounds.
+     */
+    private isBalanceInRange(balance: number, minBalance: number | undefined, maxBalance: number | undefined): boolean {
+        if (minBalance !== undefined && balance < minBalance) {
+            return false;
+        }
+        if (maxBalance !== undefined && balance > maxBalance) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * A param's value as a finite number, or `undefined` when it is absent, blank, or not numeric.
+     */
+    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
+        const text = this.getOptionalStringParam(params, name);
+        if (text === undefined) {
+            return undefined;
+        }
+        const value = Number(text);
+        return Number.isFinite(value) ? value : undefined;
+    }
+
+    /**
      * Maps a Business Central account to our standard GL Account interface
      */
-    private mapBCAccountToGLAccount(bcAccount: any): BCGLAccount {
+    private mapBCAccountToGLAccount(bcAccount: BCAccountApiRecord): BCGLAccount {
+        const netChange = bcAccount.netChange ?? 0;
+        // BC API v2.0 `accounts` exposes `netChange` (the G/L Account Net Change FlowField,
+        // which equals cumulative balance without a date filter) and has no `balance` field.
+        const balance = bcAccount.balance ?? netChange;
         return {
             id: bcAccount.id,
             number: bcAccount.number,
             displayName: bcAccount.displayName,
-            category: bcAccount.category,
+            category: bcAccount.category || '',
             subCategory: bcAccount.subCategory || '',
-            accountType: bcAccount.accountType,
+            accountType: bcAccount.accountType || '',
             directPosting: bcAccount.directPosting || false,
-            balance: bcAccount.balance || 0,
+            balance,
             blocked: bcAccount.blocked || false,
-            lastModifiedDateTime: this.parseBCDate(bcAccount.lastModifiedDateTime),
-            netChange: bcAccount.netChange || 0,
-            debitAmount: bcAccount.debitAmount || 0,
-            creditAmount: bcAccount.creditAmount || 0,
-            indentation: bcAccount.indentation || 0
+            lastModifiedDateTime: bcAccount.lastModifiedDateTime
+                ? this.parseBCDate(bcAccount.lastModifiedDateTime)
+                : new Date(0),
+            netChange,
+            debitAmount: bcAccount.debitAmount ?? 0,
+            creditAmount: bcAccount.creditAmount ?? 0,
+            indentation: bcAccount.indentation ?? 0
         };
     }
 
     /**
      * Calculate account summary statistics
      */
-    private calculateAccountSummary(accounts: BCGLAccount[]): any {
-        const summary = {
+    private calculateAccountSummary(accounts: BCGLAccount[]): BCGLAccountSummary {
+        const summary: BCGLAccountSummary = {
             totalAccounts: accounts.length,
             activeAccounts: accounts.filter(a => !a.blocked).length,
             blockedAccounts: accounts.filter(a => a.blocked).length,
             postingAccounts: accounts.filter(a => a.directPosting).length,
             headerAccounts: accounts.filter(a => !a.directPosting).length,
-            accountsByCategory: {} as Record<string, number>,
-            accountsByType: {} as Record<string, number>,
+            accountsByCategory: {},
+            accountsByType: {},
             totalDebit: 0,
             totalCredit: 0,
             netBalance: 0

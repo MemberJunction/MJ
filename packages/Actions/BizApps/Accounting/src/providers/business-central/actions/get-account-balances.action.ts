@@ -4,9 +4,25 @@ import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunctio
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
 import { AccountBalance } from '../../../types';
+import { EscapeODataString } from './get-general-ledger-entries.action';
 
 /**
- * Account balances from Business Central generalLedgerAccounts.
+ * Raw account record returned by Microsoft Dynamics 365 Business Central API v2.0 `accounts`.
+ */
+interface BCAccountBalanceRecord {
+    id: string;
+    number: string;
+    displayName: string;
+    netChange?: number;
+    /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
+    balance?: number;
+    category?: string;
+    accountType?: string;
+    blocked?: boolean;
+}
+
+/**
+ * Account balances from Business Central `accounts`.
  * accountCode is the ERP account number (AM-4).
  */
 @RegisterClass(BaseAction, ErpPluginKey(ACCOUNTING_VERBS.GetAccountBalances, ERP_INTEGRATION.BusinessCentral))
@@ -30,29 +46,16 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
 
             this.params = params.Params;
 
-            const asOfDate = this.getParamValue(params.Params, 'AsOfDate')
-                ? new Date(this.getParamValue(params.Params, 'AsOfDate'))
-                : new Date();
+            const asOfDateRaw = this.getOptionalStringParam(params.Params, 'AsOfDate');
+            const asOfDate = asOfDateRaw ? new Date(asOfDateRaw) : new Date();
+            const filters = this.buildAccountFilters(params.Params);
+            const maxResults = Number(this.getParamValue(params.Params, 'MaxResults')) || 1000;
 
-            const filters: string[] = [];
-            if (!this.getParamValue(params.Params, 'IncludeBlocked')) {
-                filters.push('blocked eq false');
-            }
-
-            const categories = this.getParamValue(params.Params, 'AccountTypes');
-            if (categories) {
-                const cats = String(categories).split(',').map((c: string) => c.trim());
-                const catFilters = cats.map((cat: string) => `category eq '${cat}'`);
-                if (catFilters.length > 0) {
-                    filters.push(`(${catFilters.join(' or ')})`);
-                }
-            }
-
-            const maxResults = this.getParamValue(params.Params, 'MaxResults') || 1000;
-            const response = await this.queryBC<{ value: any[] }>(
-                'generalLedgerAccounts',
+            // BC API v2.0 `accounts` exposes `netChange` (not `balance`).
+            const response = await this.queryBC<{ value?: BCAccountBalanceRecord[] }>(
+                'accounts',
                 filters,
-                ['id', 'number', 'displayName', 'balance', 'category', 'accountType', 'blocked'],
+                ['id', 'number', 'displayName', 'netChange', 'category', 'accountType', 'blocked'],
                 undefined,
                 'number',
                 maxResults,
@@ -61,8 +64,8 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
 
             const includeZero = this.getParamValue(params.Params, 'IncludeZeroBalances') !== false;
             const accountBalances: AccountBalance[] = (response.value || [])
-                .map((account: any) => this.mapAccount(account, asOfDate))
-                .filter((b: AccountBalance) => includeZero || b.currentBalance !== 0);
+                .map(account => this.mapAccount(account, asOfDate))
+                .filter(b => includeZero || b.currentBalance !== 0);
 
             const outputParams: ActionParam[] = [
                 { Name: 'AccountBalances', Value: accountBalances, Type: 'Output' },
@@ -86,13 +89,32 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
         }
     }
 
-    private mapAccount(account: any, asOfDate: Date): AccountBalance {
+    private buildAccountFilters(params: ActionParam[]): string[] {
+        const filters: string[] = [];
+        if (!this.getParamValue(params, 'IncludeBlocked')) {
+            filters.push('blocked eq false');
+        }
+
+        const categories = this.getOptionalStringParam(params, 'AccountTypes');
+        if (categories) {
+            const cats = categories.split(',').map(c => c.trim()).filter(c => c.length > 0);
+            const catFilters = cats.map(cat => `category eq '${EscapeODataString(cat)}'`);
+            if (catFilters.length > 0) {
+                filters.push(`(${catFilters.join(' or ')})`);
+            }
+        }
+
+        return filters;
+    }
+
+    private mapAccount(account: BCAccountBalanceRecord, asOfDate: Date): AccountBalance {
+        const category = account.category || '';
         return {
             accountId: account.id,
             accountCode: account.number,
             accountName: account.displayName,
-            accountType: this.mapAccountCategory(account.category) || account.category,
-            currentBalance: account.balance || 0,
+            accountType: this.mapAccountCategory(category) || category,
+            currentBalance: account.netChange ?? account.balance ?? 0,
             asOfDate,
             isActive: !account.blocked
         };

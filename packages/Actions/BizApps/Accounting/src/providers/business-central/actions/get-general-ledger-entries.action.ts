@@ -1,8 +1,50 @@
 import { RegisterClass } from '@memberjunction/global';
+import { UserInfo } from '@memberjunction/core';
 import { BusinessCentralBaseAction } from '../business-central-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
+
+interface BCDimensionSetLineApiRecord {
+    id: string;
+    code: string;
+    displayName?: string;
+    valueId: string;
+    valueCode: string;
+    valueDisplayName?: string;
+}
+
+interface BCGeneralLedgerEntryApiRecord {
+    id: string;
+    entryNumber: number;
+    postingDate: string;
+    documentNumber?: string;
+    documentType?: string;
+    accountId: string;
+    accountNumber: string;
+    accountName?: string;
+    description?: string;
+    debitAmount?: number;
+    creditAmount?: number;
+    lastModifiedDateTime: string;
+    dimensionSetLines?: BCDimensionSetLineApiRecord[];
+}
+
+interface BCAccountDisplayNameResponse {
+    displayName?: string;
+}
+
+interface BCGeneralLedgerEntrySummary {
+    totalEntries: number;
+    totalDebits: number;
+    totalCredits: number;
+    netAmount: number;
+    earliestDate: Date | null;
+    latestDate: Date | null;
+    entriesByType: Record<string, number>;
+    entriesByAccount: Record<string, { count: number; debit: number; credit: number }>;
+    isBalanced: boolean;
+}
 
 /**
  * Interface for a General Ledger Entry from Business Central
@@ -131,7 +173,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             const maxResults = this.getParamValue(params.Params, 'MaxResults') || 500;
 
             // Execute the query
-            const response = await this.queryBC<{ value: any[] }>(
+            const response = await this.queryBC<{ value?: BCGeneralLedgerEntryApiRecord[] }>(
                 'generalLedgerEntries',
                 filters,
                 select,
@@ -206,19 +248,22 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Maps a Business Central GL entry to our standard interface
      */
-    private async mapBCEntryToGLEntry(bcEntry: any, contextUser: any): Promise<BCGeneralLedgerEntry> {
+    private async mapBCEntryToGLEntry(
+        bcEntry: BCGeneralLedgerEntryApiRecord,
+        contextUser: UserInfo
+    ): Promise<BCGeneralLedgerEntry> {
         // Get account name if not included
         let accountName = bcEntry.accountName || '';
         if (!accountName && bcEntry.accountId) {
             try {
-                const accountResponse = await this.makeBCRequest<any>(
-                    `generalLedgerAccounts(${bcEntry.accountId})`,
+                const accountResponse = await this.makeBCRequest<BCAccountDisplayNameResponse | undefined>(
+                    `accounts(${encodeURIComponent(bcEntry.accountId)})`,
                     'GET',
                     undefined,
                     contextUser
                 );
-                accountName = accountResponse.displayName || '';
-            } catch (error) {
+                accountName = accountResponse?.displayName || '';
+            } catch {
                 // If we can't get the account name, just use the number
                 accountName = bcEntry.accountNumber;
             }
@@ -276,7 +321,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Map dimension set lines
      */
-    private mapDimensionSetLines(dimensions: any[]): BCDimensionSetLine[] {
+    private mapDimensionSetLines(dimensions: BCDimensionSetLineApiRecord[]): BCDimensionSetLine[] {
         return dimensions.map(dim => ({
             id: dim.id,
             code: dim.code,
@@ -290,16 +335,16 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Calculate entry summary statistics
      */
-    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): any {
-        const summary = {
+    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): BCGeneralLedgerEntrySummary {
+        const summary: BCGeneralLedgerEntrySummary = {
             totalEntries: entries.length,
             totalDebits: 0,
             totalCredits: 0,
             netAmount: 0,
-            earliestDate: null as Date | null,
-            latestDate: null as Date | null,
-            entriesByType: {} as Record<string, number>,
-            entriesByAccount: {} as Record<string, { count: number; debit: number; credit: number }>,
+            earliestDate: null,
+            latestDate: null,
+            entriesByType: {},
+            entriesByAccount: {},
             isBalanced: true
         };
 
