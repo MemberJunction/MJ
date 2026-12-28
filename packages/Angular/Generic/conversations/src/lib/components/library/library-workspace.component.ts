@@ -3105,6 +3105,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   private getPosterScopeKey(): string {
     let providerScope = 'default';
+    let providerUserTag = 'anon';
     if (this.ProviderToUse && typeof this.ProviderToUse === 'object') {
       let id = LibraryWorkspaceComponent.providerScopeIds.get(this.ProviderToUse);
       if (id === undefined) {
@@ -3112,9 +3113,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         LibraryWorkspaceComponent.providerScopeIds.set(this.ProviderToUse, id);
       }
       providerScope = `p${id}`;
+      if (
+        'CurrentUser' in this.ProviderToUse &&
+        this.ProviderToUse.CurrentUser &&
+        typeof this.ProviderToUse.CurrentUser === 'object' &&
+        'ID' in this.ProviderToUse.CurrentUser &&
+        typeof (this.ProviderToUse.CurrentUser as { ID?: unknown }).ID === 'string'
+      ) {
+        providerUserTag = NormalizeUUID((this.ProviderToUse.CurrentUser as { ID: string }).ID);
+      }
     }
-    const userTag = this.EffectiveUser?.ID ? NormalizeUUID(this.EffectiveUser.ID) : 'anon';
-    return `${providerScope}:${userTag}`;
+    const effectiveUserTag = this.EffectiveUser?.ID ? NormalizeUUID(this.EffectiveUser.ID) : 'anon';
+    return `${providerScope}:${effectiveUserTag}:${providerUserTag}`;
   }
 
   private getPosterCacheKey(fileId: string): string {

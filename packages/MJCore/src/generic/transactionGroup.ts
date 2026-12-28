@@ -332,6 +332,27 @@ export abstract class TransactionGroupBase {
     }
 
     /**
+     * Removes any pending queued transaction(s) for `entity` while the group is still `'Pending'`.
+     * Used when a later operation in the same group supersedes an earlier queued `Create` for an
+     * unsaved entity (which cannot be passed to `DatabaseProviderBase.Delete()` because it has not
+     * been persisted yet).
+     * @returns `true` if at least one pending transaction for `entity` was removed.
+     */
+    public CancelPendingTransaction(entity: BaseEntity): boolean {
+        if (this._status !== 'Pending') {
+            return false;
+        }
+        const before = this._pendingTransactions.length;
+        this._pendingTransactions = this._pendingTransactions.filter((t) => t.BaseEntity !== entity);
+        this._inTransactionAfterSaveHooks.delete(entity);
+        if (this._pendingTransactions.length < before) {
+            entity.TransactionGroup = null;
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Subclasses of the TransactionGroupBase class must implement this method to handle the actual transaction submission which is provider-specific.
      */
     protected abstract HandleSubmit(): Promise<TransactionResult[]>;

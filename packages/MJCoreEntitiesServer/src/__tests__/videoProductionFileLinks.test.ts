@@ -4,6 +4,7 @@ import {
     CompositeKey,
     EntityInfo,
     TransactionGroupBase,
+    TransactionItem,
     UserInfo,
     type IMetadataProvider,
     type TransactionResult,
@@ -148,6 +149,9 @@ interface CreatedLinkRow {
 }
 
 class StubTransactionGroup extends TransactionGroupBase {
+    public get PendingCount(): number {
+        return this.PendingTransactions.length;
+    }
     protected async HandleSubmit(): Promise<TransactionResult[]> {
         return [];
     }
@@ -696,7 +700,8 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(failSaveMock.createdLinks.every((l) => l.Deleted)).toBe(true);
     });
 
-    it('removes the last pending reference when a file is added and then removed within the same TransactionGroup (Round 4 H2)', async () => {
+    it('removes the last pending reference when a file is added and then removed within the same TransactionGroup, including unchanged persisted PreviousContent and unsaved Delete() refusal (Round 4 H2 + Round 5 H2)', async () => {
+        const txGroup = new StubTransactionGroup();
         const { provider, createdLinks } = createProviderMock();
         const args = {
             Provider: provider,
@@ -704,7 +709,7 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
             IsSystemActor: false,
             ArtifactID: ARTIFACT_ID,
             CurrentVersionID: VERSION_1_ID,
-            TransactionGroup: new StubTransactionGroup(),
+            TransactionGroup: txGroup,
             PreVerifiedAuthorizedFileIDs: [POSTER_ID],
         };
         mockRunView.mockResolvedValue({ Success: true, Results: [] });
@@ -723,6 +728,89 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(removed.Success).toBe(true);
         expect(removed.RemovedFileIDs).toEqual([POSTER_ID]);
         expect(createdLinks.filter((link) => !link.Deleted)).toHaveLength(0);
+
+        // Round 5 H2: Real TransactionGroup queuing where unsaved entity.Delete() returns false (like DatabaseProviderBase)
+        // AND the second queued update passes unchanged persisted PreviousContent: '{}' (stale BaseEntity.OldValue)!
+        const realGroup = new StubTransactionGroup();
+        const artifactsEntity = new EntityInfo({ ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' });
+        async function queuedGetEntityObject<T extends BaseEntity>(
+            entityName: string,
+            contextUser?: UserInfo,
+        ): Promise<T>;
+        async function queuedGetEntityObject<T extends BaseEntity>(
+            entityName: string,
+            loadKey: CompositeKey,
+            contextUser?: UserInfo,
+        ): Promise<T>;
+        async function queuedGetEntityObject<T extends BaseEntity>(): Promise<T> {
+            let groupRef: TransactionGroupBase | null = null;
+            let fileId = '';
+            const entity = createMockEntity<T>({
+                get FileID() {
+                    return fileId;
+                },
+                set FileID(v: string) {
+                    fileId = v;
+                },
+                EntityID: '',
+                RecordID: '',
+                get TransactionGroup() {
+                    return groupRef;
+                },
+                set TransactionGroup(g: TransactionGroupBase | null) {
+                    groupRef = g;
+                },
+                NewRecord: vi.fn(),
+                LatestResult: { CompleteMessage: 'Unsaved entity cannot be deleted' },
+                Save: vi.fn(async () => {
+                    if (groupRef) {
+                        groupRef.AddTransaction(
+                            new TransactionItem(entity, 'Create', '', {}, {}, () => undefined),
+                        );
+                    }
+                    return true;
+                }),
+                // Simulates DatabaseProviderBase.Delete() refusing unsaved entities (IsSaved === false)
+                Delete: vi.fn().mockResolvedValue(false),
+            });
+            return entity;
+        }
+        const realQueueProvider: Pick<IMetadataProvider, 'EntityByName' | 'GetEntityObject'> = {
+            EntityByName: vi.fn((name: string) =>
+                name.toLowerCase() === 'mj: artifacts' ? artifactsEntity : undefined,
+            ),
+            GetEntityObject: queuedGetEntityObject,
+        };
+
+        const r1 = await ReconcileVideoProductionArtifactFileLinks({
+            Provider: realQueueProvider as IMetadataProvider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            ArtifactID: ARTIFACT_ID,
+            CurrentVersionID: VERSION_1_ID,
+            TransactionGroup: realGroup,
+            PreVerifiedAuthorizedFileIDs: [POSTER_ID],
+            PreviousContent: '{}',
+            CurrentContent: spec,
+        });
+        expect(r1.Success).toBe(true);
+        expect(realGroup.PendingCount).toBe(1);
+
+        // Second update passes unchanged persisted PreviousContent: '{}' -> MUST still detect removal & cancel queued Create!
+        const r2 = await ReconcileVideoProductionArtifactFileLinks({
+            Provider: realQueueProvider as IMetadataProvider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            ArtifactID: ARTIFACT_ID,
+            CurrentVersionID: VERSION_1_ID,
+            TransactionGroup: realGroup,
+            PreVerifiedAuthorizedFileIDs: [],
+            PreviousContent: '{}',
+            CurrentContent: '{}',
+        });
+        expect(r2.Success).toBe(true);
+        expect(r2.RemovedFileIDs).toEqual([POSTER_ID]);
+        expect(realGroup.PendingCount).toBe(0);
     });
 
     it('reports failed compensating configuration restoration when repair fails on a second version and restore Save() returns false (Round 4 M1)', async () => {

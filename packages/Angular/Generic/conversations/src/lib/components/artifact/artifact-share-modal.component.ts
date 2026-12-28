@@ -619,6 +619,10 @@ export class ArtifactShareModalComponent implements OnInit {
     private _currentUser!: UserInfo;
     private isInitialized = false;
     private modalLoadToken = 0;
+    private activeMutationToken = 0;
+    private lastModalContextScope: string | null = null;
+    private _newlyCreatedGuestLinkUrl: string | null = null;
+    private newlyCreatedGuestLinkScope: string | null = null;
     private readonly sessionCreatedUrls = new Map<string, string>();
     private readonly providerIds = new WeakMap<object, number>();
     private nextProviderId = 1;
@@ -648,8 +652,14 @@ export class ArtifactShareModalComponent implements OnInit {
         const wasOpen = this._isOpen;
         this._isOpen = Boolean(value);
         if (wasOpen && !this._isOpen) {
-            // Invalidate any in-flight modal loads or pending mutations when closed (H4).
+            // Invalidate any in-flight modal loads or pending mutations when closed and release
+            // mutation locks so reopening the same artifact is never stuck disabled (H4, R5-M1).
             this.modalLoadToken++;
+            this.activeMutationToken++;
+            this.IsMutatingPermissions = false;
+            this.IsLoadingPermissions = false;
+            this.IsCreatingGuestLink = false;
+            this.RevokingGuestLinkId = null;
         }
         if (this.isInitialized && this._isOpen && !wasOpen && this._artifact) {
             void this.reloadModalData();
@@ -797,7 +807,22 @@ export class ArtifactShareModalComponent implements OnInit {
     IsMutatingPermissions = false;
     IsLoadingGuestLinks = false;
     GuestLinks: GuestShareLinkRow[] = [];
-    NewlyCreatedGuestLinkUrl: string | null = null;
+    public get NewlyCreatedGuestLinkUrl(): string | null {
+        if (!this._newlyCreatedGuestLinkUrl) {
+            return null;
+        }
+        if (this.newlyCreatedGuestLinkScope !== this.getContextScope()) {
+            // Principal changed in-place: never surface another principal's one-time guest URL (R5-H3).
+            this._newlyCreatedGuestLinkUrl = null;
+            this.newlyCreatedGuestLinkScope = null;
+            return null;
+        }
+        return this._newlyCreatedGuestLinkUrl;
+    }
+    public set NewlyCreatedGuestLinkUrl(value: string | null) {
+        this._newlyCreatedGuestLinkUrl = value;
+        this.newlyCreatedGuestLinkScope = value ? this.getContextScope() : null;
+    }
     GuestLinksError: string | null = null;
     RevokingGuestLinkId: string | null = null;
     CapturedDataWarning: VideoProductionCapturedDataSummary | null = null;
@@ -830,6 +855,7 @@ export class ArtifactShareModalComponent implements OnInit {
 
     private resetArtifactScopedState(hasTargetArtifact: boolean): void {
         this.modalLoadToken++;
+        this.activeMutationToken++;
         this.Permissions = [];
         this.CanModifyPermissions = false;
         this.AvailablePermissions = [];
@@ -840,9 +866,11 @@ export class ArtifactShareModalComponent implements OnInit {
             canEdit: false,
         };
         this.GuestLinks = [];
-        this.NewlyCreatedGuestLinkUrl = null;
+        this._newlyCreatedGuestLinkUrl = null;
+        this.newlyCreatedGuestLinkScope = null;
         this.GuestLinksError = null;
         this.IsLoadingGuestLinks = false;
+        this.IsCreatingGuestLink = false;
         this.RevokingGuestLinkId = null;
         this.CapturedDataWarning = null;
         this.CapturedDataCheckState = 'idle';
@@ -905,6 +933,13 @@ export class ArtifactShareModalComponent implements OnInit {
         const provider = this.ProviderToUse;
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
+        if (this.lastModalContextScope !== null && this.lastModalContextScope !== contextScope) {
+            // Effective principal/provider changed in-place: purge cached one-time guest URLs & banner (R5-H3).
+            this.sessionCreatedUrls.clear();
+            this._newlyCreatedGuestLinkUrl = null;
+            this.newlyCreatedGuestLinkScope = null;
+        }
+        this.lastModalContextScope = contextScope;
         this.IsLoadingPermissions = true;
         this.cdr.markForCheck();
 
@@ -1206,6 +1241,7 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
 
+        const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
         this.cdr.markForCheck();
 
@@ -1263,7 +1299,7 @@ export class ArtifactShareModalComponent implements OnInit {
             console.error('Error adding user:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to add user. Please try again.', 'error', 5000);
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1312,6 +1348,7 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
 
+        const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
         this.cdr.markForCheck();
 
@@ -1370,7 +1407,7 @@ export class ArtifactShareModalComponent implements OnInit {
             console.error('Error updating permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1393,6 +1430,7 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
 
+        const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
         this.cdr.markForCheck();
         try {
@@ -1415,7 +1453,7 @@ export class ArtifactShareModalComponent implements OnInit {
             console.error('Error revoking permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1522,7 +1560,8 @@ export class ArtifactShareModalComponent implements OnInit {
 
             const fullUrl = this.buildFullGuestShareUrl(opResult.Output.ShareUrlPath, opResult.Output.Token);
             this.sessionCreatedUrls.set(this.getSessionGuestUrlKey(contextScope, opResult.Output.LinkID), fullUrl);
-            this.NewlyCreatedGuestLinkUrl = fullUrl;
+            this._newlyCreatedGuestLinkUrl = fullUrl;
+            this.newlyCreatedGuestLinkScope = contextScope;
             this.GuestLinkLabel = '';
             MJNotificationService.Instance.CreateSimpleNotification('External guest link created', 'success', 3000);
             await this.LoadGuestShareLinks(token, contextScope, provider);

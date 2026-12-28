@@ -2714,5 +2714,28 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         expect(attrDeleteSpy).not.toHaveBeenCalled();
         expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
         expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 6 (R5-H1): Mutating this.ArtifactID during async permission resolution MUST NOT bypass
+        // persisted-vs-authorized ArtifactID validation!
+        const mutatedTarget = buildDeleteTarget();
+        const otherArtifactId = '99999999-9999-4999-8999-999999999999';
+        parentRows = [{ ID: otherArtifactId, Type: 'Video Production' }];
+        versionRows = [{ ID: versionId, ArtifactID: otherArtifactId, Content: '{}', Configuration: null, MimeType: null }];
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementationOnce(async () => {
+            mutatedTarget.ArtifactID = otherArtifactId;
+            return {
+                ArtifactID: artifactId,
+                CanRead: true,
+                CanEdit: true,
+                CanShare: true,
+                CanDelete: true,
+                Source: 'Owner',
+                Reason: 'Artifact owner',
+            };
+        });
+        expect(await mutatedTarget.Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
     });
 });

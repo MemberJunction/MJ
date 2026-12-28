@@ -1182,27 +1182,39 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     fixture.detectChanges();
     await flushAsync();
 
-    // Both posterA and posterB are now in flight. Trigger a disjoint batch for card B (simulating a viewer save for card B).
+    // Trigger two actual overlapping OnViewerVersionSaved calls (for Card A and Card B) and resolve out of order (R5-M2).
+    const posterA2 = 'aaaaaaaa-4444-4444-8444-444444444444';
     const posterB2 = 'cccccccc-3333-4333-8333-333333333333';
-    comp.AllItems = comp.AllItems.map((row) =>
-      row.Id === artB ? { ...row, PosterFileId: posterB2, PosterUrl: null } : row,
-    );
-    comp.OnPosterThumbError(comp.AllItems.find((row) => row.Id === artB)!);
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterA2 }),
+      UpdatedAt: new Date(),
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterB2 }),
+      UpdatedAt: new Date(),
+    });
     await flushAsync();
 
-    // Resolve posterA from the first batch AFTER the second batch ran -> Card A MUST still receive its poster!
-    resolvers.get(posterA)!({
+    // Resolve Card B's save first, then Card A's save -> BOTH cards MUST receive their posters!
+    resolvers.get(posterB2)!({
       CreateMediaAccessToken: {
         Success: true,
-        Url: `http://localhost:4000/media/${posterA}/poster.png?token=a`,
+        Url: `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
         MimeType: 'image/png',
         ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       },
     });
-    resolvers.get(posterB)!({
+    await flushAsync();
+    resolvers.get(posterA2)!({
       CreateMediaAccessToken: {
         Success: true,
-        Url: `http://localhost:4000/media/${posterB}/poster.png?token=b`,
+        Url: `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
         MimeType: 'image/png',
         ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       },
@@ -1211,7 +1223,42 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     fixture.detectChanges();
 
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBe(
-      `http://localhost:4000/media/${posterA}/poster.png?token=a`,
+      `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
     );
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
+    );
+
+    // R5-M2: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL!
+    const posterA3 = 'aaaaaaaa-5555-4555-8555-555555555555';
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-1', Name: 'P1', Email: 'p1@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterA3 }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-2', Name: 'P2', Email: 'p2@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    resolvers.get(posterA3)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA3}/poster.png?token=for-p1`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
   });
 });

@@ -1329,17 +1329,23 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             await IsWorkflowReceipt(this.safeReadId(), provider, actor)) {
             return this.recordPermissionFailure('delete', 'Published workflow receipts cannot be deleted.');
         }
+        const artifactIdFieldBeforeDelete = this.safeGetField('ArtifactID');
+        const oldArtifactIdBeforeDelete =
+            typeof artifactIdFieldBeforeDelete?.OldValue === 'string' &&
+            artifactIdFieldBeforeDelete.OldValue.trim().length > 0
+                ? artifactIdFieldBeforeDelete.OldValue.trim()
+                : null;
+        const currentArtifactIdBeforeDelete = this.ArtifactID ? this.ArtifactID.trim() : '';
+        // Immutable authorized ArtifactID snapshot retained across all async delete steps (R5-H1).
+        let authorizedArtifactId =
+            (this.IsSaved ? oldArtifactIdBeforeDelete : null) ?? currentArtifactIdBeforeDelete;
+
         if (!isServerSystemUser(actor)) {
             if (provider?.ProviderType === 'Network') {
                 return super.Delete(options);
             }
-            const artifactIdField = this.safeGetField('ArtifactID');
-            const oldArtifactId =
-                typeof artifactIdField?.OldValue === 'string' &&
-                artifactIdField.OldValue.trim().length > 0
-                    ? artifactIdField.OldValue.trim()
-                    : null;
-            const currentArtifactId = this.ArtifactID ? this.ArtifactID.trim() : '';
+            const oldArtifactId = oldArtifactIdBeforeDelete;
+            const currentArtifactId = currentArtifactIdBeforeDelete;
 
             if (
                 this.IsSaved &&
@@ -1359,6 +1365,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     'Permission denied: authenticated user context and target ArtifactID are required to delete an artifact version.'
                 );
             }
+            authorizedArtifactId = authArtifactId;
             const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
                 provider,
                 authArtifactId,
@@ -1473,7 +1480,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const versionIdForCascade = this.safeReadId();
         let deletedContentForCleanup = this.safeReadStringProp('Content');
         let deletedConfigForCleanup = this.safeReadStringProp('Configuration');
-        let artifactIdForCleanup = this.ArtifactID ? this.ArtifactID.trim() : '';
+        let artifactIdForCleanup = authorizedArtifactId;
         let mimeForCleanup = this.hasInitializedFields() ? this.MimeType : null;
         const canQueryDbForCleanup = Boolean(
             provider && typeof (provider as { RunView?: unknown }).RunView === 'function',
@@ -1535,7 +1542,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                                 'Persisted artifact version is missing a valid ArtifactID prior to delete.',
                             );
                         }
-                        if (artifactIdForCleanup && !UUIDsEqual(persistedArtifactId, artifactIdForCleanup)) {
+                        if (authorizedArtifactId && !UUIDsEqual(persistedArtifactId, authorizedArtifactId)) {
                             return this.recordPermissionFailure(
                                 'delete',
                                 'Persisted artifact version ArtifactID does not match the authorized artifact prior to delete.',

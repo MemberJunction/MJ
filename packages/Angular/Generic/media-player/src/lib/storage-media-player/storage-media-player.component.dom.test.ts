@@ -377,6 +377,32 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
 
     expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-B');
     expect(fixture2.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe('https://stub/CAP-2-for-B');
+
+    // Part 3 (R5-H4): Switching principal DURING an auxiliary captions mint clears User B's primary video URL and resolves for User C!
+    let resolveDelayedCap: ((val: unknown) => void) | null = null;
+    ExecuteGQL.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelayedCap = resolve;
+        }),
+    );
+    fixture2.componentInstance.CaptionsFileID = 'CAP-3';
+    activeUserTag = 'C';
+    userAwareProvider.CurrentUser = new UserInfo(undefined, { ID: 'C', Name: 'User C', Email: 'c@example.com' });
+    resolveDelayedCap!({
+      CreateMediaAccessToken: { Success: true, Url: 'https://stub/CAP-3-for-B', MimeType: 'text/vtt' },
+    });
+    await flush();
+    await flush();
+    expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-C');
+
+    // Part 4 (R5-H4): Switching principal and updating ONLY CaptionsLang clears stale tracks and resolves for User D (never empty)!
+    activeUserTag = 'D';
+    userAwareProvider.CurrentUser = new UserInfo(undefined, { ID: 'D', Name: 'User D', Email: 'd@example.com' });
+    fixture2.componentInstance.CaptionsLang = 'es';
+    await flush();
+    expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-D');
+    expect(fixture2.componentInstance.ResolvedTracks[0].CaptionsLang).toBe('es');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {

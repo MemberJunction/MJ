@@ -177,6 +177,8 @@ interface GroupArtifactTxState {
     PendingCreatedFileIDs: UUIDSet;
     PendingCreatedEntities: Map<string, MJFileEntityRecordLinkEntity>;
     PendingDeletedFileIDs: UUIDSet;
+    /** Persisted links that already have a queued Delete in this TransactionGroup (never double-delete). */
+    PersistedDeletedFileIDs: UUIDSet;
     PendingManagedFileIDs: UUIDSet;
     PendingVersions: Map<string, PendingVersionTxRecord>;
     CreateSeq: number;
@@ -204,6 +206,7 @@ function getGroupArtifactTxState(
             PendingCreatedFileIDs: new UUIDSet(),
             PendingCreatedEntities: new Map<string, MJFileEntityRecordLinkEntity>(),
             PendingDeletedFileIDs: new UUIDSet(),
+            PersistedDeletedFileIDs: new UUIDSet(),
             PendingManagedFileIDs: new UUIDSet(),
             PendingVersions: new Map<string, PendingVersionTxRecord>(),
             CreateSeq: 0,
@@ -783,16 +786,23 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         ? getGroupArtifactTxState(params.TransactionGroup, ArtifactID)
         : null;
 
-    // Record this version mutation in the TransactionGroup overlay BEFORE scanning retained versions (H2).
+    // Capture any prior pending version content BEFORE overwriting so a second queued update
+    // whose BaseEntity.OldValue still reflects the persisted DB row still reconciles removals
+    // against the previous in-group pending version state (R5-H2).
+    let priorPendingContent: string | null = null;
     if (groupState) {
         if (params.DeletedVersionID && IsValidUUID(params.DeletedVersionID)) {
-            groupState.PendingVersions.set(NormalizeUUID(params.DeletedVersionID), {
+            const verKey = NormalizeUUID(params.DeletedVersionID);
+            priorPendingContent = groupState.PendingVersions.get(verKey)?.Content ?? null;
+            groupState.PendingVersions.set(verKey, {
                 Content: null,
                 FileID: null,
                 Deleted: true,
             });
         } else if (params.CurrentVersionID && IsValidUUID(params.CurrentVersionID)) {
-            groupState.PendingVersions.set(NormalizeUUID(params.CurrentVersionID), {
+            const verKey = NormalizeUUID(params.CurrentVersionID);
+            priorPendingContent = groupState.PendingVersions.get(verKey)?.Content ?? null;
+            groupState.PendingVersions.set(verKey, {
                 Content: CurrentContent,
                 FileID: params.CurrentVersionFileID ?? null,
                 Deleted: false,
@@ -807,7 +817,17 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
     }
 
     const desiredFileIds = ExtractVideoProductionFileIDsFromJson(CurrentContent);
-    const previousFileIds = ExtractVideoProductionFileIDsFromJson(PreviousContent);
+    const prevSeen = new UUIDSet();
+    const previousFileIds: string[] = [];
+    for (const id of [
+        ...ExtractVideoProductionFileIDsFromJson(PreviousContent),
+        ...ExtractVideoProductionFileIDsFromJson(priorPendingContent),
+    ]) {
+        if (!prevSeen.Has(id)) {
+            prevSeen.Add(id);
+            previousFileIds.push(id);
+        }
+    }
     if (desiredFileIds.length === 0 && previousFileIds.length === 0) {
         return result;
     }
@@ -1480,8 +1500,38 @@ async function cleanupRemovedSpecLinks(
         const normStaleId = NormalizeUUID(staleFileId);
         const pendingCreatedEntity = groupState?.PendingCreatedEntities.get(normStaleId);
         const persistedEntity = existingByFileId.Get(staleFileId);
-        const linkEntity = pendingCreatedEntity ?? persistedEntity;
+
+        if (pendingCreatedEntity && params.TransactionGroup) {
+            // Cancel the queued Create directly in TransactionGroupBase (DatabaseProviderBase.Delete()
+            // rejects unsaved entities because IsSaved === false — R5-H2). Fall back to entity.Delete()
+            // only if the group did not register the Create (e.g. lightweight unit test stubs).
+            const cancelledInGroup = params.TransactionGroup.CancelPendingTransaction(pendingCreatedEntity);
+            if (!cancelledInGroup) {
+                const deletedPending = await pendingCreatedEntity.Delete();
+                if (!deletedPending) {
+                    const msg = `videoProductionFileLinks: failed cancelling pending created link for file "${staleFileId}" on artifact "${params.ArtifactID}": ${
+                        pendingCreatedEntity.LatestResult?.CompleteMessage ?? 'Cancel/Delete returned false'
+                    }`;
+                    LogError(msg);
+                    return { Success: false, ErrorMessage: msg };
+                }
+            }
+            groupState?.PendingCreatedFileIDs.Delete(staleFileId);
+            groupState?.PendingCreatedEntities.delete(normStaleId);
+            if (persistedEntity && groupState?.PersistedDeletedFileIDs.Has(staleFileId)) {
+                // Persisted row already has a queued Delete; mark effective state deleted again.
+                groupState.PendingDeletedFileIDs.Add(staleFileId);
+            }
+            result.RemovedFileIDs.push(staleFileId);
+            continue;
+        }
+
+        const linkEntity = persistedEntity;
         if (!linkEntity) {
+            continue;
+        }
+        if (groupState?.PersistedDeletedFileIDs.Has(staleFileId)) {
+            groupState.PendingDeletedFileIDs.Add(staleFileId);
             continue;
         }
         if (params.TransactionGroup) {
@@ -1497,9 +1547,8 @@ async function cleanupRemovedSpecLinks(
         }
         groupState?.PendingCreatedFileIDs.Delete(staleFileId);
         groupState?.PendingCreatedEntities.delete(normStaleId);
-        if (persistedEntity) {
-            groupState?.PendingDeletedFileIDs.Add(staleFileId);
-        }
+        groupState?.PersistedDeletedFileIDs.Add(staleFileId);
+        groupState?.PendingDeletedFileIDs.Add(staleFileId);
         result.RemovedFileIDs.push(staleFileId);
     }
     return { Success: true };

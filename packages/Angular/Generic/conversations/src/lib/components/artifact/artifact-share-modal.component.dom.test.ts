@@ -645,11 +645,72 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       'secret-token-for-alice',
     );
 
-    // Switching CurrentUser to a different principal MUST clear cached one-time URLs!
+    // Switching CurrentUser to a different principal MUST clear cached one-time URLs AND banner!
     f.componentRef.setInput('CurrentUser', new UserInfo(undefined, { ID: 'new-user', Name: 'Bob', Email: 'bob@example.com' }));
     await flushMicrotasks();
     const row = f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2');
     expect(row?.CreatedShareUrl).toBeNull();
+    expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
+
+    // Round 5 H3: Mutating principal in-place (without triggering @Input setter) and reopening MUST hide banner!
+    await f.componentInstance.CreateGuestShareLink();
+    await flushMicrotasks();
+    expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toContain('secret-token-for-alice');
+    f.componentRef.setInput('IsOpen', false);
+    Object.defineProperty(mockProvider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'in-place-user', Name: 'Carol', Email: 'carol@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    f.componentRef.setInput('IsOpen', true);
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
+    expect(query(f, '[data-testid="guest-link-created-banner"]')).toBeNull();
+  });
+
+  it('releases IsMutatingPermissions when modal closes during a pending confirmation or reload so reopening works cleanly (Round 5 M1)', async () => {
+    const perm = {
+      id: 'perm-close-1',
+      artifactId: TEST_ARTIFACT.ID,
+      userId: 'user-2',
+      userName: 'Bob',
+      canRead: true,
+      canEdit: false,
+      canShare: false,
+      sharedByUserId: TEST_USER.ID,
+      sharedByUserName: 'Alice',
+      sharedAt: new Date(),
+      isEditing: false,
+      editingPermissions: { canRead: true, canEdit: false, canShare: false },
+    };
+    permissionServiceMock.loadPermissions.mockResolvedValue([perm]);
+
+    let resolveConfirm: ((val: boolean) => void) | null = null;
+    confirmDeleteMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      resolveConfirm = resolve;
+    }));
+
+    const f = renderModal(true);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    // Start revoke, close modal while confirmation is still pending, reopen same artifact
+    const pendingRevoke = f.componentInstance.OnRevokePermission(perm);
+    expect(f.componentInstance.IsMutatingPermissions).toBe(true);
+    f.componentRef.setInput('IsOpen', false);
+    f.componentRef.setInput('IsOpen', true);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    expect(f.componentInstance.IsMutatingPermissions).toBe(false);
+    expect(f.componentInstance.IsShareMutationDisabled).toBe(false);
+
+    // Resolving the stale confirmation must NOT lock or mutate anything
+    resolveConfirm!(true);
+    await pendingRevoke;
+    expect(permissionServiceMock.revokePermission).not.toHaveBeenCalled();
+    expect(f.componentInstance.IsMutatingPermissions).toBe(false);
   });
 
   it('classifies malformed nested DataSnapshot.Inline arrays as unavailable and discards stale clear results when Provider changes mid-flight (Round 3 M6 + M7)', async () => {
