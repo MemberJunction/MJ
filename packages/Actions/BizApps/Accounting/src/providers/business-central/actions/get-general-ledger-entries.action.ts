@@ -1,4 +1,4 @@
-import { IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { LogError, UserInfo } from '@memberjunction/core';
 import { BusinessCentralBaseAction } from '../business-central-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
@@ -139,7 +139,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             );
             const accountNamesById = resolveAccountNames
                 ? await this.resolveAccountNames(filteredEntries, contextUser)
-                : new Map<string, string>();
+                : new UUIDMap<string>();
             const glEntries = filteredEntries.map(entry =>
                 this.mapBCEntryToGLEntry(entry, accountNamesById, resolveAccountNames)
             );
@@ -228,8 +228,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     private async resolveAccountNames(
         entries: BCRawGeneralLedgerEntry[],
         contextUser: UserInfo
-    ): Promise<Map<string, string>> {
-        const accountNames = new Map<string, string>();
+    ): Promise<UUIDMap<string>> {
+        const accountNames = new UUIDMap<string>();
         const distinctIds = this.collectAccountIdsToResolve(entries);
         if (distinctIds.length === 0) {
             return accountNames;
@@ -248,7 +248,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
      * Collects case-insensitively deduplicated accountIds from entries that do not already carry an accountName.
      */
     private collectAccountIdsToResolve(entries: BCRawGeneralLedgerEntry[]): string[] {
-        const seen = new Set<string>();
+        const seen = new UUIDSet();
         const distinctIds: string[] = [];
 
         for (const entry of entries) {
@@ -259,9 +259,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             if (!trimmedId) {
                 continue;
             }
-            const normalizedKey = this.normalizeAccountId(trimmedId);
-            if (!seen.has(normalizedKey)) {
-                seen.add(normalizedKey);
+            if (!seen.Has(trimmedId)) {
+                seen.Add(trimmedId);
                 distinctIds.push(trimmedId);
             }
         }
@@ -275,7 +274,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
      */
     private async fetchAccountNameBatch(
         accountIds: string[],
-        accountNames: Map<string, string>,
+        accountNames: UUIDMap<string>,
         contextUser: UserInfo
     ): Promise<void> {
         const filter = accountIds.map(id => this.buildAccountIdFilterClause(id)).join(' or ');
@@ -291,7 +290,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             );
             for (const account of response?.value ?? []) {
                 if (account.id && account.displayName?.trim()) {
-                    accountNames.set(this.normalizeAccountId(account.id), account.displayName);
+                    accountNames.Set(account.id, account.displayName);
                 }
             }
         } catch (error) {
@@ -312,18 +311,11 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     }
 
     /**
-     * Normalizes an account ID for case-insensitive map lookups across UUID casings.
-     */
-    private normalizeAccountId(accountId: string): string {
-        return accountId.trim().toLowerCase();
-    }
-
-    /**
      * Maps a Business Central GL entry to our standard interface using pre-resolved account names.
      */
     private mapBCEntryToGLEntry(
         bcEntry: BCRawGeneralLedgerEntry,
-        accountNames: Map<string, string>,
+        accountNames: UUIDMap<string>,
         resolveAccountNames: boolean = true
     ): BCGeneralLedgerEntry {
         const accountName = this.resolveEntryAccountName(bcEntry, accountNames, resolveAccountNames);
@@ -352,7 +344,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
      */
     private resolveEntryAccountName(
         bcEntry: BCRawGeneralLedgerEntry,
-        accountNames: Map<string, string>,
+        accountNames: UUIDMap<string>,
         resolveAccountNames: boolean
     ): string {
         if (bcEntry.accountName?.trim()) {
@@ -365,7 +357,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
         if (!trimmedId) {
             return '';
         }
-        const resolved = accountNames.get(trimmedId) ?? accountNames.get(this.normalizeAccountId(trimmedId));
+        const resolved = accountNames.Get(trimmedId);
         return resolved || bcEntry.accountNumber || '';
     }
 
@@ -424,6 +416,9 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
         }
         if (param.Value instanceof Date) {
             return param.Value;
+        }
+        if (typeof param.Value === 'number') {
+            return Number.isFinite(param.Value) ? new Date(param.Value) : undefined;
         }
         const text = String(param.Value).trim();
         return text.length > 0 ? new Date(text) : undefined;
