@@ -92,8 +92,13 @@ export class RealtimeWhiteboardToolbarComponent {
   @Input()
   set ActiveTool(value: WhiteboardTool) {
     if (value !== this._activeTool) {
+      const previousTool = this._activeTool;
+      const focusWasInFlyout = this.isFocusInsideOpenFlyout();
       this._activeTool = value;
       this.flyoutDismissed = false;
+      if (focusWasInFlyout) {
+        this.focusSurvivingControl(value, previousTool);
+      }
     }
   }
   get ActiveTool(): WhiteboardTool {
@@ -111,7 +116,9 @@ export class RealtimeWhiteboardToolbarComponent {
   @Input()
   set ToolRoster(value: WhiteboardToolRoster) {
     this._toolRoster = value ?? null;
-    this.VisibleTools = VisibleToolbarEntries(this.Tools, this._toolRoster);
+    const nextVisible = VisibleToolbarEntries(this.Tools, this._toolRoster);
+    this.preserveFocusBeforeRosterChange(nextVisible);
+    this.VisibleTools = nextVisible;
   }
   get ToolRoster(): WhiteboardToolRoster {
     return this._toolRoster;
@@ -233,7 +240,11 @@ export class RealtimeWhiteboardToolbarComponent {
 
   public SelectTool(tool: WhiteboardTool): void {
     if (tool === this._activeTool && this.HasFlyout(tool)) {
-      this.flyoutDismissed = !this.flyoutDismissed;
+      const closing = !this.flyoutDismissed;
+      this.flyoutDismissed = closing;
+      if (closing && this.isFocusInsideOpenFlyout()) {
+        this.focusToolTrigger(tool);
+      }
     } else {
       this.flyoutDismissed = false;
     }
@@ -254,21 +265,74 @@ export class RealtimeWhiteboardToolbarComponent {
       return;
     }
 
-    if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
-      event.preventDefault();
-      target.click();
-      return;
-    }
-
     const group = target.closest('[role="toolbar"]');
     if (group) {
       this.handleGroupArrowKey(event, group, target);
     }
   }
 
-  private focusToolTrigger(tool: WhiteboardTool): void {
-    const trigger = this.hostRef.nativeElement.querySelector<HTMLButtonElement>(`button.tool[data-tool="${tool}"]`);
-    trigger?.focus();
+  private isFocusInsideOpenFlyout(): boolean {
+    if (typeof document === 'undefined') {
+      return false;
+    }
+    const active = document.activeElement;
+    if (!(active instanceof Element)) {
+      return false;
+    }
+    const flyout = active.closest('.pen-flyout');
+    return flyout !== null && this.hostRef.nativeElement.contains(flyout);
+  }
+
+  private findToolTrigger(tool: WhiteboardTool): HTMLButtonElement | null {
+    return this.hostRef.nativeElement.querySelector<HTMLButtonElement>(`button.tool[data-tool="${tool}"]`);
+  }
+
+  private focusToolTrigger(tool: WhiteboardTool): boolean {
+    const trigger = this.findToolTrigger(tool);
+    if (!trigger) {
+      return false;
+    }
+    trigger.focus();
+    return true;
+  }
+
+  private focusHostFallback(): void {
+    const focusableHost = this.hostRef.nativeElement.closest<HTMLElement>('[tabindex]');
+    focusableHost?.focus({ preventScroll: true });
+  }
+
+  private focusSurvivingControl(nextTool: WhiteboardTool, previousTool: WhiteboardTool): void {
+    if (this.focusToolTrigger(nextTool)) {
+      return;
+    }
+    if (this.focusToolTrigger(previousTool)) {
+      return;
+    }
+    this.focusHostFallback();
+  }
+
+  private preserveFocusBeforeRosterChange(nextVisible: readonly ToolbarEntry[]): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const active = document.activeElement;
+    if (!(active instanceof Element) || !this.hostRef.nativeElement.contains(active)) {
+      return;
+    }
+    const toolItem = active.closest('.tool-item');
+    const focusedTool = toolItem?.querySelector<HTMLButtonElement>('button.tool[data-tool]')?.getAttribute('data-tool') ?? null;
+    if (!focusedTool || nextVisible.some((entry) => entry.Tool === focusedTool)) {
+      return;
+    }
+    if (nextVisible.some((entry) => entry.Tool === this._activeTool) && this.focusToolTrigger(this._activeTool)) {
+      return;
+    }
+    for (const entry of nextVisible) {
+      if (this.focusToolTrigger(entry.Tool)) {
+        return;
+      }
+    }
+    this.focusHostFallback();
   }
 
   private handleGroupArrowKey(event: KeyboardEvent, group: Element, current: HTMLButtonElement): void {

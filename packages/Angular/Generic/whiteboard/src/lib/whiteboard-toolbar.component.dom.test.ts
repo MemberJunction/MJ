@@ -214,8 +214,8 @@ describe('RealtimeWhiteboardToolbarComponent (DOM)', () => {
       return f;
     };
 
-    const dispatchKey = (f: Fix, target: HTMLElement, key: string): KeyboardEvent => {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    const dispatchKey = (f: Fix, target: HTMLElement, key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
       target.dispatchEvent(event);
       f.detectChanges();
       return event;
@@ -343,7 +343,7 @@ describe('RealtimeWhiteboardToolbarComponent (DOM)', () => {
       expect(document.activeElement).toBe(widths[0]);
     });
 
-    it('selects a color or width swatch with Enter and Space', () => {
+    it('leaves Enter and Space to native <button> activation (including held Space repeats) and selects on click', () => {
       const colorSpy = vi.fn();
       const widthSpy = vi.fn();
       const f = mount(
@@ -357,24 +357,119 @@ describe('RealtimeWhiteboardToolbarComponent (DOM)', () => {
       const widths = Array.from(f.nativeElement.querySelectorAll('.pen-flyout .pen-w button')) as HTMLButtonElement[];
 
       colors[2].focus();
-      dispatchKey(f, colors[2], 'Enter');
+      const colorEnter = dispatchKey(f, colors[2], 'Enter');
+      expect(colorEnter.defaultPrevented).toBe(false);
+      expect(colorSpy).not.toHaveBeenCalled();
+      colors[2].click();
       expect(colorSpy).toHaveBeenCalledTimes(1);
       expect(colorSpy).toHaveBeenCalledWith(f.componentInstance.PenColors[2]);
 
       colors[3].focus();
-      dispatchKey(f, colors[3], ' ');
+      const colorSpace = dispatchKey(f, colors[3], ' ');
+      const colorSpaceRepeat = dispatchKey(f, colors[3], ' ', { repeat: true });
+      expect(colorSpace.defaultPrevented).toBe(false);
+      expect(colorSpaceRepeat.defaultPrevented).toBe(false);
+      expect(colorSpy).toHaveBeenCalledTimes(1);
+      colors[3].click();
       expect(colorSpy).toHaveBeenCalledTimes(2);
       expect(colorSpy).toHaveBeenCalledWith(f.componentInstance.PenColors[3]);
 
       widths[0].focus();
-      dispatchKey(f, widths[0], 'Enter');
+      const widthEnter = dispatchKey(f, widths[0], 'Enter');
+      expect(widthEnter.defaultPrevented).toBe(false);
+      expect(widthSpy).not.toHaveBeenCalled();
+      widths[0].click();
       expect(widthSpy).toHaveBeenCalledTimes(1);
       expect(widthSpy).toHaveBeenCalledWith(2);
 
       widths[2].focus();
-      dispatchKey(f, widths[2], ' ');
+      const widthSpace = dispatchKey(f, widths[2], ' ');
+      const widthSpaceRepeat = dispatchKey(f, widths[2], ' ', { repeat: true });
+      expect(widthSpace.defaultPrevented).toBe(false);
+      expect(widthSpaceRepeat.defaultPrevented).toBe(false);
+      expect(widthSpy).toHaveBeenCalledTimes(1);
+      widths[2].click();
       expect(widthSpy).toHaveBeenCalledTimes(2);
       expect(widthSpy).toHaveBeenCalledWith(7);
+
+      // Bold toggle in text flyout: repeated Space keydowns must not trigger a synthetic click
+      // before the native button fires its single click on release.
+      const boldSpy = vi.fn();
+      const textFixture = mount(
+        { ActiveTool: 'text', TextBold: true },
+        (c) => {
+          c.TextBoldChange.subscribe(boldSpy);
+        },
+      );
+      const boldBtn = textFixture.nativeElement.querySelector('.text-flyout .txt-b') as HTMLButtonElement;
+      boldBtn.focus();
+      const boldSpace = dispatchKey(textFixture, boldBtn, ' ');
+      const boldSpaceRepeat = dispatchKey(textFixture, boldBtn, ' ', { repeat: true });
+      expect(boldSpace.defaultPrevented).toBe(false);
+      expect(boldSpaceRepeat.defaultPrevented).toBe(false);
+      expect(boldSpy).not.toHaveBeenCalled();
+      boldBtn.click();
+      expect(boldSpy).toHaveBeenCalledTimes(1);
+      expect(boldSpy).toHaveBeenCalledWith(false);
+    });
+
+    it('moves focus to the new tool trigger when ActiveTool changes while focus is inside an open flyout', () => {
+      const f = mount({ ActiveTool: 'pen' });
+      const penSwatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      penSwatch.focus();
+      expect(document.activeElement).toBe(penSwatch);
+
+      f.componentRef.setInput('ActiveTool', 'text');
+      f.detectChanges();
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(textBtn);
+
+      const textSizeBtn = f.nativeElement.querySelector('.text-flyout .txt-s') as HTMLButtonElement;
+      textSizeBtn.focus();
+      expect(document.activeElement).toBe(textSizeBtn);
+
+      f.componentRef.setInput('ActiveTool', 'select');
+      f.detectChanges();
+      const selectBtn = f.nativeElement.querySelector('button.tool[data-tool="select"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(selectBtn);
+    });
+
+    it('falls back to the previous tool trigger when the new tool trigger is absent from the roster', () => {
+      const f = mount({ ActiveTool: 'pen', ToolRoster: ['pen'] });
+      const penBtn = f.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      const penSwatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      penSwatch.focus();
+      expect(document.activeElement).toBe(penSwatch);
+
+      f.componentRef.setInput('ActiveTool', 'select');
+      f.detectChanges();
+      expect(document.activeElement).toBe(penBtn);
+    });
+
+    it('does not move focus when ActiveTool changes while focus is outside the open flyout', () => {
+      const f = mount({ ActiveTool: 'pen' });
+      const penBtn = f.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      penBtn.focus();
+      expect(document.activeElement).toBe(penBtn);
+
+      f.componentRef.setInput('ActiveTool', 'text');
+      f.detectChanges();
+      expect(document.activeElement).toBe(penBtn);
+
+      const externalBtn = document.createElement('button');
+      externalBtn.type = 'button';
+      externalBtn.textContent = 'External';
+      document.body.appendChild(externalBtn);
+      try {
+        externalBtn.focus();
+        expect(document.activeElement).toBe(externalBtn);
+
+        f.componentRef.setInput('ActiveTool', 'pen');
+        f.detectChanges();
+        expect(document.activeElement).toBe(externalBtn);
+      } finally {
+        externalBtn.remove();
+      }
     });
 
     it('closes the pen flyout on Escape, stops propagation, restores focus to the Pen trigger button, and reopens on click or tool re-selection', () => {

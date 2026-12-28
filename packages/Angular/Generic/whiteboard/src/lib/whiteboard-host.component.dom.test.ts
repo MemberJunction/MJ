@@ -592,5 +592,70 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
       f.detectChanges();
       expect(f.componentInstance.Tool).toBe('select');
     });
+
+    it('keeps focus inside the host when switching tools via shortcut from a focused pen swatch so subsequent shortcuts still work', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatches = Array.from(f.nativeElement.querySelectorAll('.pen-flyout .pen-c')) as HTMLButtonElement[];
+      expect(swatches.length).toBeGreaterThanOrEqual(3);
+
+      swatches[2].focus();
+      expect(document.activeElement).toBe(swatches[2]);
+
+      swatches[2].dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('text');
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(textBtn);
+      expect(f.nativeElement.contains(document.activeElement)).toBe(true);
+
+      (document.activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+
+    it('falls back to focusing the whiteboard host when ToolRoster empties while focus is inside an open flyout', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      swatch.focus();
+      expect(document.activeElement).toBe(swatch);
+
+      f.componentRef.setInput('ToolRoster', []);
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('select');
+      expect(document.activeElement).toBe(f.nativeElement);
+    });
+
+    it('does not steal focus from outside the flyout when Tool changes programmatically', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const externalBtn = document.createElement('button');
+      externalBtn.type = 'button';
+      externalBtn.textContent = 'Outside';
+      document.body.appendChild(externalBtn);
+      try {
+        externalBtn.focus();
+        expect(document.activeElement).toBe(externalBtn);
+
+        f.componentRef.setInput('ToolRoster', ['text']);
+        f.detectChanges();
+
+        expect(f.componentInstance.Tool).toBe('text');
+        expect(document.activeElement).toBe(externalBtn);
+      } finally {
+        externalBtn.remove();
+      }
+    });
   });
 });
