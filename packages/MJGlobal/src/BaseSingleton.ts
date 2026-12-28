@@ -1,27 +1,18 @@
 import { GetGlobalObjectStore } from "./util";
-import { GetClassName, HasStampedClassName } from "./ClassUtils";
+import { AreClassNamesMangled, ClassNameIdentifiesClass, GetClassName } from "./ClassUtils";
+import { RegisterMangleProbe } from "./classIdentityInternal";
 
 const SINGLETON_KEY_PREFIX = '___SINGLETON__';
 const BY_CTOR_STORE_KEY = '___SINGLETON__BY_CTOR__';
 
 /**
  * True when a production minifier renamed classes (e.g. Angular/esbuild with identifier mangling).
- * `BaseSingleton` has no self-reference inside its class body, so unminified esbuild bundles keep
- * `BaseSingleton.name === 'BaseSingleton'` while minified builds mangle it.
+ * Delegates to {@link AreClassNamesMangled} so callers importing `ClassNamesAreMangled` from
+ * `BaseSingleton` stay aligned with the shared minification probes and bundler-lowering handling.
  */
 export function ClassNamesAreMangled(): boolean {
-    return BaseSingleton.name !== 'BaseSingleton';
+    return AreClassNamesMangled();
 }
-
-/**
- * Whether the class's name can identify its singleton. Names are trusted unless the build mangled
- * them; a stamped name survives mangling. Trusted names let duplicate copies of a class (two installs
- * of a package, even at different versions) share one instance, which is why the store is global.
- */
-function nameIdentifiesClass(ctor: object): boolean {
-    return !ClassNamesAreMangled() || HasStampedClassName(ctor);
-}
-
 /** Singletons of classes with mangled, unstamped names, keyed by the constructor itself. */
 function getCtorMap(g: Record<string, unknown>): WeakMap<object, unknown> {
     const existing = g[BY_CTOR_STORE_KEY];
@@ -55,7 +46,7 @@ export abstract class BaseSingleton<T> {
             return;
         }
 
-        if (!nameIdentifiesClass(ctor)) {
+        if (!ClassNameIdentifiesClass(ctor)) {
             const ctorMap = getCtorMap(g);
             const existing = ctorMap.get(ctor);
             if (existing) {
@@ -86,7 +77,7 @@ export abstract class BaseSingleton<T> {
         if (!g) {
             return new this();
         }
-        if (!className && !nameIdentifiesClass(this)) {
+        if (!className && !ClassNameIdentifiesClass(this)) {
             // The constructor registers the new instance in the by-constructor map.
             return (getCtorMap(g).get(this) as T | undefined) ?? new this();
         }
@@ -107,3 +98,5 @@ export abstract class BaseSingleton<T> {
         return GetGlobalObjectStore();
     }
 }
+
+RegisterMangleProbe(BaseSingleton, 'BaseSingleton');

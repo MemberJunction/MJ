@@ -2,6 +2,14 @@
  * Utility functions for working with class hierarchies and reflection
  */
 
+import {
+    AreMangleProbesMangled,
+    BumpClassNameStampVersion,
+    GetConstructorIdentityToken,
+    IsConstructorIndexed,
+    RegisterStaticMangleProbe,
+} from './classIdentityInternal';
+
 export interface ClassInfo {
     /**
      * The name of the class
@@ -19,15 +27,119 @@ export interface ClassInfo {
 export const MJ_CLASS_NAME_SYMBOL: unique symbol = Symbol.for('__mjClassName') as never;
 
 /**
- * True when the class carries an explicit own-property unminified class name stamp
- * (`StampClassName` / `RegisterClassEx({ className })`).
+ * Internal probe class whose `.name` is mangled by production minifiers (esbuild, terser, swc,
+ * webpack) whenever identifier mangling is enabled, while remaining `MJClassNameMangleProbe` in
+ * unminified builds.
+ */
+class MJClassNameMangleProbe {}
+
+RegisterStaticMangleProbe(MJClassNameMangleProbe, 'MJClassNameMangleProbe');
+
+/**
+ * Reads an own-property unminified class name stamp written by {@link StampClassName},
+ * or returns `null` when the constructor is unstamped.
+ */
+function getOwnStampedClassName(ClassRef: unknown): string | null {
+    if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
+        return null;
+    }
+    const symVal = (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL];
+    if (typeof symVal === 'string' && Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)) {
+        const trimmed = symVal.trim();
+        if (trimmed.length > 0) return trimmed;
+    }
+    const strVal = (ClassRef as { __mjClassName?: unknown }).__mjClassName;
+    if (typeof strVal === 'string' && Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName')) {
+        const trimmed = strVal.trim();
+        if (trimmed.length > 0) return trimmed;
+    }
+    return null;
+}
+
+/**
+ * Extracts a class name from `Function.prototype.toString()` when `.name` is empty,
+ * ignoring anonymous `class extends Base {}` where the first token after `class` is `extends`.
+ */
+function getFallbackClassName(ClassRef: unknown): string {
+    if (typeof ClassRef === 'function') {
+        const fnString = ClassRef.toString();
+        const match = fnString.match(/^class\s+(\w+)/);
+        if (match && match[1] && match[1] !== 'extends') {
+            return match[1];
+        }
+    }
+    return 'Anonymous';
+}
+
+/**
+ * Returns `true` when a production minifier has renamed class identifiers in this bundle
+ * (for example, Angular/esbuild with `optimization.scripts: true` and `keepNames: false`).
+ *
+ * When `true`, an unstamped class's `.name` (such as `'i'`, `'r'`, or `'n'`) is an arbitrary
+ * bundler-assigned identifier that collides across unrelated classes and chunks.
+ */
+export function AreClassNamesMangled(): boolean {
+    return AreMangleProbesMangled();
+}
+
+/**
+ * Returns `true` when `ClassRef` carries an explicit own-property unminified name stamp
+ * written by {@link StampClassName} or `RegisterClassEx({ className, baseClassName })`.
  */
 export function HasStampedClassName(ClassRef: unknown): boolean {
-    if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
+    return getOwnStampedClassName(ClassRef) !== null;
+}
+
+/**
+ * Returns `true` when `ClassRef`'s class name reliably identifies the class across copies —
+ * either because `ClassRef` carries an explicit own stamp from {@link StampClassName}, or
+ * because the build did not mangle class names and `ClassRef` has a real (non-anonymous) name.
+ */
+export function ClassNameIdentifiesClass(ClassRef: unknown): boolean {
+    if (getOwnStampedClassName(ClassRef) !== null) {
+        return true;
+    }
+    if (AreMangleProbesMangled()) {
         return false;
     }
-    return Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)
-        || Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName');
+    const name = GetClassName(ClassRef);
+    return name !== 'Anonymous' && name !== 'Unknown';
+}
+
+/**
+ * Returns a collision-free identity key for `ClassRef` suitable for lookup maps and equality
+ * checks (`ClassFactory` indexes, `AreClassesRelated`).
+ *
+ * - If `ClassRef` has an explicit stamp (`StampClassName`), returns that stamped name so
+ *   duplicate copies across bundles still resolve together.
+ * - If class names are NOT mangled (Node, dev builds) and `ClassRef` is not anonymous, returns
+ *   `GetClassName(ClassRef)` so dual-loaded physical copies of a package continue to match.
+ * - If class names ARE mangled and `ClassRef` is unstamped — or `ClassRef` is anonymous —
+ *   returns a unique per-constructor identity token from a shared `WeakMap` so unrelated classes
+ *   that a minifier renamed to `'i'`, `'r'`, or `'n'` never collide.
+ */
+export function GetClassIdentityKey(ClassRef: unknown): string {
+    if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
+        return 'Unknown';
+    }
+    const stamped = getOwnStampedClassName(ClassRef);
+    if (stamped !== null) {
+        return stamped;
+    }
+    if (!AreMangleProbesMangled()) {
+        const named = ClassRef as { name?: unknown };
+        if (typeof named.name === 'string' && named.name.length > 0) {
+            if (named.name !== 'Anonymous' && named.name !== 'Unknown') {
+                return named.name;
+            }
+            return GetConstructorIdentityToken(ClassRef);
+        }
+        const fallbackName = getFallbackClassName(ClassRef);
+        if (fallbackName !== 'Anonymous' && fallbackName !== 'Unknown') {
+            return fallbackName;
+        }
+    }
+    return GetConstructorIdentityToken(ClassRef);
 }
 
 /**
@@ -39,8 +151,20 @@ export function HasStampedClassName(ClassRef: unknown): boolean {
  * @param className The unminified class name to assign
  */
 export function StampClassName(ClassRef: unknown, className: string): void {
-    if (typeof ClassRef === 'function' && className && className.trim().length > 0) {
+    if (typeof ClassRef === 'function' && typeof className === 'string' && className.trim().length > 0) {
         const trimmed = className.trim();
+        const hasSym = Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL);
+        const existingSym = hasSym
+            ? (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL]
+            : undefined;
+        const hasStr = Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName');
+        const existingStr = hasStr
+            ? (ClassRef as { __mjClassName?: unknown }).__mjClassName
+            : undefined;
+        if (existingSym === trimmed && existingStr === trimmed) {
+            return;
+        }
+        const hadPriorStamp = hasSym || hasStr;
         Object.defineProperty(ClassRef, MJ_CLASS_NAME_SYMBOL, {
             value: trimmed,
             writable: false,
@@ -53,6 +177,13 @@ export function StampClassName(ClassRef: unknown, className: string): void {
             enumerable: false,
             configurable: true
         });
+        // Only invalidate ClassFactory indexes when this constructor was already indexed
+        // as a base or root class, or when replacing an existing stamp. Stamping a fresh
+        // subclass before registration cannot change any existing bucket key and avoids
+        // O(N^2) index rebuilds during bulk RegisterClassEx({ className }) startup.
+        if (hadPriorStamp || IsConstructorIndexed(ClassRef)) {
+            BumpClassNameStampVersion();
+        }
     }
 }
 
@@ -243,21 +374,25 @@ export function GetFullClassHierarchy(ClassRef: any): ClassInfo[] {
  * @param ClassB Second class constructor
  * @returns True when the two are the same class, or one inherits from the other at any level
  */
-export function AreClassesRelated(ClassA: any, ClassB: any): boolean {
+export function AreClassesRelated(ClassA: unknown, ClassB: unknown): boolean {
     if (!ClassA || !ClassB || typeof ClassA !== 'function' || typeof ClassB !== 'function') {
         return false;
     }
 
-    const nameA = GetClassName(ClassA);
-    const nameB = GetClassName(ClassB);
-    if (nameA === nameB) {
+    if (ClassA === ClassB || IsSubclassOf(ClassA, ClassB) || IsSubclassOf(ClassB, ClassA)) {
         return true;
     }
 
-    const inheritsByName = (descendant: any, ancestorName: string): boolean =>
-        GetClassInheritance(descendant).some((c) => c.name === ancestorName);
+    const keyA = GetClassIdentityKey(ClassA);
+    const keyB = GetClassIdentityKey(ClassB);
+    if (keyA === keyB) {
+        return true;
+    }
 
-    return inheritsByName(ClassA, nameB) || inheritsByName(ClassB, nameA);
+    const inheritsByIdentity = (descendant: unknown, ancestorKey: string): boolean =>
+        GetClassInheritance(descendant).some((c) => GetClassIdentityKey(c.reference) === ancestorKey);
+
+    return inheritsByIdentity(ClassA, keyB) || inheritsByIdentity(ClassB, keyA);
 }
 
 /**
@@ -301,14 +436,9 @@ export function GetClassName(ClassRef: unknown): string {
         return 'Unknown';
     }
 
-    if (Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)) {
-        const s = (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL];
-        if (typeof s === 'string' && s.length > 0) return s;
-    }
-
-    if (Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName')) {
-        const n = (ClassRef as { __mjClassName?: unknown }).__mjClassName;
-        if (typeof n === 'string' && n.length > 0) return n;
+    const stamped = getOwnStampedClassName(ClassRef);
+    if (stamped) {
+        return stamped;
     }
 
     // Try to get the name property
@@ -317,24 +447,16 @@ export function GetClassName(ClassRef: unknown): string {
         return named.name;
     }
 
-    // Try to extract from toString() as fallback
-    if (typeof ClassRef === 'function') {
-        const fnString = ClassRef.toString();
-        const match = fnString.match(/^class\s+(\w+)/);
-        if (match && match[1]) {
-            return match[1];
-        }
-    }
-
-    return 'Anonymous';
+    return getFallbackClassName(ClassRef);
 }
 
 /**
- * Cache for {@link IsMemberOverridden}. Keyed by the subclass constructor, then by the member name
- * plus the base class, because the answer is a property of that class pair and a hot path should
- * not walk a prototype chain on every call.
+ * Cache for {@link IsMemberOverridden}. Keyed by the subclass constructor, then by the base
+ * class constructor, then by the member name, because the answer is a property of that exact
+ * constructor pair and keying by `BaseClassRef` identity (rather than `GetClassName`) prevents
+ * two minified base classes with the same mangled `.name` from sharing a cache entry.
  */
-const __memberOverrideCache = new WeakMap<Function, Map<string, boolean>>();
+const __memberOverrideCache = new WeakMap<object, WeakMap<object, Map<string, boolean>>>();
 
 /**
  * Determines whether a subclass has replaced `member` somewhere between `instance` and `BaseClassRef`.
@@ -371,16 +493,20 @@ export function IsMemberOverridden(instance: any, member: string, BaseClassRef: 
         return false;
     }
 
-    // The base class is part of the answer's identity, so two different bases asked about the same
-    // member on the same class cannot collide in the cache.
-    const key = member + ' ' + GetClassName(BaseClassRef);
-    let perClass = __memberOverrideCache.get(ctor);
-    if (perClass && perClass.has(key)) {
-        return perClass.get(key)!;
+    // The base class constructor itself is part of the cache key, so two different bases in the
+    // same chain asked about the same member cannot collide even when their `.name`s are mangled.
+    let byBase = __memberOverrideCache.get(ctor);
+    let perBase = byBase?.get(BaseClassRef);
+    if (perBase && perBase.has(member)) {
+        return perBase.get(member)!;
     }
-    if (!perClass) {
-        perClass = new Map<string, boolean>();
-        __memberOverrideCache.set(ctor, perClass);
+    if (!byBase) {
+        byBase = new WeakMap<object, Map<string, boolean>>();
+        __memberOverrideCache.set(ctor, byBase);
+    }
+    if (!perBase) {
+        perBase = new Map<string, boolean>();
+        byBase.set(BaseClassRef, perBase);
     }
 
     const basePrototype = BaseClassRef.prototype;
@@ -397,6 +523,6 @@ export function IsMemberOverridden(instance: any, member: string, BaseClassRef: 
             proto = Object.getPrototypeOf(proto);
         }
     }
-    perClass.set(key, answer);
+    perBase.set(member, answer);
     return answer;
 }
