@@ -881,3 +881,81 @@ describe('ConversationDetailWindowStore — failed reads', () => {
         expect(store.LoadFailed).toBe(false);
     });
 });
+
+describe('ConversationDetailWindowStore — concurrent load and empty-floor refresh races', () => {
+    const user = {} as UserInfo;
+
+    it('does not leave a silent gap or clear HasMoreAbove when LoadOlder overlaps an unbridged RefreshLatest', async () => {
+        const load: Mock<LoadDetailWindowFn> = vi.fn();
+        const store = new ConversationDetailWindowStore({ LoadDetailWindow: load });
+
+        load.mockResolvedValueOnce(pageOf([2], true));
+        await store.LoadLatest('conv-a', user);
+
+        const olderPage = deferred<DetailWindowLoadResult>();
+        let callIndex = 0;
+        load.mockImplementation((params) => {
+            callIndex++;
+            if (callIndex === 1 && params.BeforeSequence === 2) {
+                return olderPage.promise;
+            }
+            // Server burst far ahead so every backfill page stays above Sequence 2 (unbridged).
+            return Promise.resolve(pageOf([40], true));
+        });
+
+        const olderPromise = store.LoadOlder(user);
+        const refreshPromise = store.RefreshLatest(user);
+
+        // Allow any unguarded RefreshLatest microtasks to run before LoadOlder finishes.
+        for (let i = 0; i < 10; i++) {
+            await Promise.resolve();
+        }
+
+        olderPage.resolve(pageOf([1], false));
+        await Promise.all([olderPromise, refreshPromise]);
+
+        const snapshot = store.GetSnapshot();
+        expect(sequencesOf(snapshot.Details)).toEqual([40]);
+        expect(snapshot.Cursor.OldestSequence).toBe(40);
+        expect(snapshot.Cursor.NewestSequence).toBe(40);
+        expect(snapshot.Cursor.HasMoreAbove).toBe(true);
+    });
+
+    it('preserves server HasMoreAbove when RefreshLatest runs after ApplyLocalDetail on an empty window', async () => {
+        const load: Mock<LoadDetailWindowFn> = vi.fn();
+        const store = new ConversationDetailWindowStore({ LoadDetailWindow: load });
+
+        store.Reset('conv-a');
+        store.ApplyLocalDetail(detail(2));
+
+        // Window has NewestSequence=2, OldestSequence=null, HasMoreAbove=false.
+        // Server returns Sequence 2 with HasMoreAbove=true (row 1 exists below).
+        load.mockResolvedValueOnce(pageOf([2], true));
+        await store.RefreshLatest(user);
+
+        const snapshot = store.GetSnapshot();
+        expect(sequencesOf(snapshot.Details)).toEqual([2]);
+        expect(snapshot.Cursor.OldestSequence).toBe(2);
+        expect(snapshot.Cursor.NewestSequence).toBe(2);
+        expect(snapshot.Cursor.HasMoreAbove).toBe(true);
+    });
+
+    it('loads the older page asked for during a refresh once the refresh ends', async () => {
+        const load: Mock<LoadDetailWindowFn> = vi.fn();
+        const store = new ConversationDetailWindowStore({ LoadDetailWindow: load });
+        load.mockResolvedValueOnce(pageOf([20, 21], true));
+        await store.LoadLatest('conv-a', user);
+
+        const tail = deferred<DetailWindowLoadResult>();
+        load.mockReturnValueOnce(tail.promise).mockResolvedValueOnce(pageOf([18, 19], false));
+        const refresh = store.RefreshLatest(user);
+        const older = Promise.all([store.LoadOlder(user), store.LoadOlder(user)]);
+
+        tail.resolve(pageOf([20, 21, 22], true));
+        await Promise.all([refresh, older]);
+
+        expect(sequencesOf(store.GetSnapshot().Details)).toEqual([18, 19, 20, 21, 22]);
+        expect(store.HasMoreAbove).toBe(false);
+        expect(load).toHaveBeenCalledTimes(3);
+    });
+});

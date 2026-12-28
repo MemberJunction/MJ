@@ -161,6 +161,8 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
      * leaves `'speaking'` (no emission) until the result reply's first output re-asserts it.
      */
     private currentState: RealtimeClientState = 'closed';
+    /** Rejects an in-flight Connect (open or metadata phase); null outside Connect. */
+    private failPendingConnect: ((error: Error) => void) | null = null;
 
     protected override get DefaultCallDurationSeconds(): number | undefined {
         return ELEVENLABS_DEFAULT_CALL_DURATION_SECONDS;
@@ -204,50 +206,66 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
             failOpen?.(error);
             failMetadata?.(error);
         };
+        this.failPendingConnect = failConnect;
 
-        const socket = this.createSocket(config.EphemeralToken);
-        this.socket = socket;
-        socket.onopen = () => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = true;
-            openSocket?.();
-        };
-        socket.onmessage = (data) => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.handleSocketMessage(data);
-        };
-        socket.onerror = (message) => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = false;
-            failConnect(new Error(message));
-            if (!this.IsReconnecting) {
-                this.handleSocketError(message);
-            }
-        };
-        socket.onclose = () => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = false;
-            failConnect(new Error('ElevenLabs conversation socket closed during connect'));
-            if (!this.IsReconnecting) {
-                this.handleSocketClose();
-            }
-        };
+        let socket: IElevenLabsClientSocket;
+        let metadataEvent: ElevenLabsServerEvent;
+        try {
+            socket = this.createSocket(config.EphemeralToken);
+            this.socket = socket;
+            socket.onopen = () => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = true;
+                openSocket?.();
+            };
+            socket.onmessage = (data) => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.handleSocketMessage(data);
+            };
+            socket.onerror = (message) => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = false;
+                failConnect(new Error(message));
+                if (!this.IsReconnecting) {
+                    this.handleSocketError(message);
+                }
+            };
+            socket.onclose = () => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = false;
+                failConnect(new Error('ElevenLabs conversation socket closed during connect'));
+                if (!this.IsReconnecting) {
+                    this.handleSocketClose();
+                }
+            };
 
-        await opened;
-        this.setState('connected');
-        // The server-authored prompt override (the SessionConfig pact) is applied via the
-        // initiation frame — the managed agent's platform settings enable exactly this field.
-        this.sendFrame({ type: 'conversation_initiation_client_data', conversation_config_override: overrides });
+            await opened;
+            if (this.closedByConsumer || this.socket !== socket) {
+                throw new Error('ElevenLabs disconnected during connect');
+            }
+            this.setState('connected');
+            this.sendFrame({ type: 'conversation_initiation_client_data', conversation_config_override: overrides });
 
-        const metadataEvent = await metadata;
+            metadataEvent = await metadata;
+        } finally {
+            if (this.failPendingConnect === failConnect) {
+                this.failPendingConnect = null;
+            }
+            if (this.onInitiationMetadata === confirmMetadata) {
+                this.onInitiationMetadata = null;
+            }
+        }
+        if (this.closedByConsumer || this.socket !== socket) {
+            return;
+        }
         const formats = metadataEvent.conversation_initiation_metadata_event;
         if (formats?.conversation_id) {
             this.RecordResumptionHandle(formats.conversation_id);
@@ -255,15 +273,15 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
         const outputRate = ElevenLabsRealtimeClient.ParsePcmRate(formats?.agent_output_audio_format, 'output');
         const inputRate = ElevenLabsRealtimeClient.ParsePcmRate(formats?.user_input_audio_format, 'input');
         this.playback = this.createPlayback(outputRate);
-        // The agent voice plays through Web Audio only; publish it so a host recorder can mix
-        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio).
         this.publishRemoteMediaStream(this.playback.GetOutputStream?.() ?? null);
-        this.micCapture = await this.createMicCapture(micStream, inputRate, (base64Pcm16) =>
+        const capture = await this.createMicCapture(micStream, inputRate, (base64Pcm16) =>
             this.sendMicChunk(base64Pcm16)
         );
-        // Audio-activity capability (base obligation #9): agent side taps the playout
-        // engine's master gain; user side meters the mic stream. Null-safe — test fakes /
-        // no-WebAudio environments simply leave the session un-metered.
+        if (this.closedByConsumer || this.socket !== socket) {
+            capture.Stop();
+            return;
+        }
+        this.micCapture = capture;
         this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
         this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
         this.ArmConnectionDurationTimer();
@@ -278,6 +296,9 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
     public async Disconnect(): Promise<void> {
         this.closedByConsumer = true;
         this.socketOpen = false;
+        this.failPendingConnect?.(new Error('ElevenLabs disconnected during connect'));
+        this.failPendingConnect = null;
+        this.onInitiationMetadata = null;
         this.DisposeReconnectTimers();
         this.cancelToolResultNudge();
         this.closeAudioMeters();
@@ -413,6 +434,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
             context.Signal.removeEventListener('abort', onAbort);
         }
 
+        this.cancelToolResultNudge();
         if (prevSocket) {
             prevSocket.onopen = null;
             prevSocket.onmessage = null;
@@ -473,6 +495,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
         if (!this.socket || !this.socketOpen) {
             return;
         }
+        this.cancelToolResultNudge();
         this.CancelActiveResponse();
         this.enqueueOrRun(() => this.sendUserMessage(text, 'normal', true));
     }
@@ -494,6 +517,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
         if (!this.responseActive && !this.IsAudioPlaying) {
             return; // nothing active — no-op by contract
         }
+        this.cancelToolResultNudge();
         this.playback?.Flush();
         this.responseActive = false;
         this.activeResponseKind = 'normal';
@@ -701,6 +725,8 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
 
     /** Surfaces a fatal socket error and marks the session unusable (obligation #6). */
     private handleSocketError(message: string): void {
+        this.cancelToolResultNudge();
+        this.responseActive = false;
         if (this.IsReconnecting || this.currentState === 'error' || this.currentState === 'closed') {
             return;
         }
@@ -714,6 +740,8 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
      * credential / conversation death reaches the host (obligation #6).
      */
     private handleSocketClose(): void {
+        this.cancelToolResultNudge();
+        this.responseActive = false;
         if (this.closedByConsumer || this.IsReconnecting || this.currentState === 'error' || this.currentState === 'closed') {
             return;
         }
@@ -846,6 +874,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
         if (!call) {
             return;
         }
+        this.cancelToolResultNudge();
         if (this.currentState === 'speaking') {
             this.currentState = 'connected';
         }
@@ -920,7 +949,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
      * model output.
      */
     private sendUserMessage(text: string, kind: 'normal' | 'narration', emitSpeaking: boolean): void {
-        if (!this.socket) {
+        if (!this.socket || !this.socketOpen || this.currentState === 'closed' || this.currentState === 'error') {
             return;
         }
         this.sendFrame({ type: 'user_message', text });
@@ -937,7 +966,7 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
      * the agent busy so a queued narration can't slip in before the spoken result.
      */
     private sendToolResultFrame(callID: string, outputJson: string): void {
-        if (!this.socket) {
+        if (!this.socket || !this.socketOpen || this.currentState === 'closed' || this.currentState === 'error') {
             return;
         }
         this.sendFrame({
@@ -962,9 +991,9 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
         this.cancelToolResultNudge();
         this.toolResultNudgeTimer = setTimeout(() => {
             this.toolResultNudgeTimer = null;
-            // No audio / response text arrived — the platform closed the turn before the
-            // result landed and won't speak it on its own. Clear the optimistic busy mark
-            // and explicitly ask for the outcome.
+            if (!this.socket || !this.socketOpen || this.IsReconnecting || this.currentState === 'closed' || this.currentState === 'error') {
+                return;
+            }
             this.responseActive = false;
             this.sendUserMessage(
                 'The delegated work you were waiting on has just finished and its result has been ' +

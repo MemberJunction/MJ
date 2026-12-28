@@ -1563,6 +1563,11 @@ jobs:
           MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
         run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
 
+      - name: Run live PostgreSQL CodeGen UUID-literal CAST tests
+        env:
+          MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
+        run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-uuid-lit-cast.integration.test.ts
+
       - name: Sync push — seed the optional integration metadata + RLS fixtures
         run: |
           node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci

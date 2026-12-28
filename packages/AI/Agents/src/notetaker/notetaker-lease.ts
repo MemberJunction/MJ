@@ -6,10 +6,13 @@ import { NotetakerPolicyError } from './notetaker-types';
 /** Per-invocation lease stored inside `ConfigurationJSON._lease` so MJCore three-way concurrency checks reject racing writers (`ADV-5`). */
 export interface NotetakerExecutionLease {
     token: string;
-    phase: 'Transcribing' | 'Enhancing';
+    phase: 'Transcribing' | 'Enhancing' | 'Purging';
     claimedAt: string;
     heartbeatAt: string;
 }
+
+/** A purge deletes rows of one session and takes seconds; 15 minutes, as for `Enhancing`, means its process stopped. */
+const STALE_PURGING_RECLAIM_MS = 15 * 60 * 1000;
 
 /** Reads the active `_lease` object from `ConfigurationJSON`, or `null` if absent/invalid. */
 export function ReadNotetakerLease(configJson: string | null | undefined): NotetakerExecutionLease | null {
@@ -22,7 +25,8 @@ export function ReadNotetakerLease(configJson: string | null | undefined): Notet
             typeof lease === 'object' &&
             typeof (lease as Record<string, unknown>)['token'] === 'string' &&
             ((lease as Record<string, unknown>)['phase'] === 'Transcribing' ||
-                (lease as Record<string, unknown>)['phase'] === 'Enhancing') &&
+                (lease as Record<string, unknown>)['phase'] === 'Enhancing' ||
+                (lease as Record<string, unknown>)['phase'] === 'Purging') &&
             typeof (lease as Record<string, unknown>)['heartbeatAt'] === 'string'
         ) {
             return lease as NotetakerExecutionLease;
@@ -82,6 +86,25 @@ export function IsNotetakerLeaseStale(
     return now.getTime() - refMs >= staleMs;
 }
 
+/** Returns true while another process holds a purge lease that is not stale. */
+export function IsNotetakerPurgeActive(configJson: string | null | undefined, now: Date): boolean {
+    const lease = ReadNotetakerLease(configJson);
+    return lease?.phase === 'Purging' && !IsNotetakerLeaseStale(lease, null, now, STALE_PURGING_RECLAIM_MS);
+}
+
+/** Takes a purge lease on an expired `Failed` session without changing its status. Returns false when the save is refused. */
+export async function ClaimNotetakerPurgeLease(session: MJNotetakerSessionEntity, now: Date): Promise<boolean> {
+    const observedConfigJson = session.ConfigurationJSON ?? null;
+    const nowIso = now.toISOString();
+    session.ConfigurationJSON = WriteNotetakerLease(observedConfigJson, {
+        token: randomUUID(),
+        phase: 'Purging',
+        claimedAt: nowIso,
+        heartbeatAt: nowIso,
+    });
+    return session.Save(BuildLeaseReleaseSaveOptions(session.Status, observedConfigJson));
+}
+
 /**
  * Atomically claims a `NotetakerSession` under a unique per-caller GUID token in `ConfigurationJSON._lease`
  * using `ConcurrencyCheck: 'enforce'`. Because each caller writes a distinct GUID, MJCore's three-way
@@ -97,6 +120,9 @@ export async function ClaimNotetakerSessionLease(params: {
 }): Promise<{ ClaimToken: string; ClaimedAtIso: string; ClaimedConfigJson: string }> {
     const { Session, ObservedStatus, TargetStatus, Now, SetEndedAt } = params;
     const baselineConfigJson = Session.ConfigurationJSON ?? null;
+    if (IsNotetakerPurgeActive(baselineConfigJson, Now)) {
+        throw new NotetakerPolicyError('INVALID_STATE', `The recording of NotetakerSession '${Session.ID}' is being purged.`);
+    }
     const claimToken = randomUUID();
     const claimedAtIso = Now.toISOString();
     const claimedConfigJson = WriteNotetakerLease(baselineConfigJson, {

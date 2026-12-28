@@ -342,11 +342,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         // so it triggers the same run-half `defer` verdict through an unreadable run instead. Every
         // move of this count has been deliberate, which is what the guard is for.
         ['task-graph-execution', TaskGraphExecutionChecks, 30],
-        ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 7], // WS1-WS7 External / Wait / provider-Human steps on the live dispatcher (IT180)
+        ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 8], // WS1-WS8 External / Enqueue / Wait / provider-Human steps on the live dispatcher (IT180)
         ['task-graph-durable-retry', TaskGraphDurableRetryChecks, 3], // DR1-DR3 durable step retry across dispatcher instances (IT181)
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
         ['fls-enforcement', FlsEnforcementChecks, 27], // FLS1-FLS27 field-level security against a live DB (IT90); FLS22/FLS23 cover the Record Changes payload projection, FLS24 record names, FLS25-FLS27 related rows, constraint errors and re-enable, FLS21 measures metadata-refresh cost
-        ['fls-lifecycle', FlsLifecycleChecks, 9], // LC1-LC9 FLS lifecycle + system-user guards, mutation tier (IT91)
+        ['fls-lifecycle', FlsLifecycleChecks, 10], // LC1-LC10 FLS lifecycle + system-user guards, mutation tier (IT91)
         ['fls-enforcement-client', FlsClientChecks, 6], // FC1-FC6 FLS over the wire via per-user API keys (IT92)
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
@@ -444,7 +444,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
-        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -623,7 +623,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
-        'fls-lifecycle': 9,
+        'fls-lifecycle': 10,
         'form-contributions': 17,
         'fp-gate-c2-1': 6,
         'fp-gate-c2-2': 3,
@@ -632,7 +632,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 9,
         'graph-runtime': 9,
-        'graphql-fls-sqli-xss-pen-it': 4,
+        'graphql-fls-sqli-xss-pen-it': 5,
         'graphql-resolver-pen-it': 4,
         'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,
@@ -841,7 +841,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'task-graph-execution': 30,
         'task-graph-orchestration': 18,
         'task-graph-security': 10,
-        'task-graph-waiting-steps': 7,
+        'task-graph-waiting-steps': 8,
         'task-graph-durable-retry': 3,
         'templates': 8,
         'trailing-runtime-state': 6,
@@ -1128,6 +1128,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'fls-closeout.CO15',
         'fls-closeout.CO16',
         'fls-lifecycle.LC1',
+        'fls-lifecycle.LC10',
         'fls-lifecycle.LC2',
         'fls-lifecycle.LC3',
         'fls-lifecycle.LC4',
@@ -1513,6 +1514,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'task-graph-waiting-steps.WS5',
         'task-graph-waiting-steps.WS6',
         'task-graph-waiting-steps.WS7',
+        'task-graph-waiting-steps.WS8',
         'transaction-group-concurrency-client.TGC1',
         'transaction-group-concurrency-client.TGC2',
         'transaction-group-concurrency-client.TGC3',

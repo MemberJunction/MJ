@@ -192,6 +192,12 @@ function firstSelectExpression(ast: AST | AST[] | null): Column['expr'] {
 const AST_SIZES = [500, 1000, 2000] as const;
 const LEXER_SIZES = [2000, 4000, 8000] as const;
 const TEMPLATE_SIZES = [4000, 8000, 16000] as const;
+/**
+ * Sizes for Substitute, large enough that every one outgrows V8's young generation. Its results stop fitting
+ * there between 8000 and 32000 tags, and garbage collection then adds a one-time step to the time per tag.
+ * TEMPLATE_SIZES straddles that step, so on CI this linear method measured 3.2x to 3.5x per doubling.
+ */
+const SUBSTITUTE_SIZES = [32_000, 64_000, 128_000] as const;
 
 /** Methods that parse with node-sql-parser. */
 const AST_CASES: LinearCase[] = [
@@ -251,7 +257,7 @@ const LEXER_CASES: LinearCase[] = [
 const TEMPLATE_CASES: LinearCase[] = [
     { Method: 'Tokenize', Shape: 'manyTags', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.Tokenize(sql) },
     { Method: 'Analyze', Shape: 'manyComposition', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.Analyze(sql) },
-    { Method: 'Substitute', Shape: 'manyTags', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.Substitute(sql) },
+    { Method: 'Substitute', Shape: 'manyTags', Sizes: SUBSTITUTE_SIZES, makeRun: (sql) => () => SQLParser.Substitute(sql) },
     { Method: 'SubstituteTemplateVariable', Shape: 'manyTags', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.SubstituteTemplateVariable(sql, 'p1', "'x'") },
     { Method: 'ExtractTemplateExpressions', Shape: 'manyTags', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.ExtractTemplateExpressions(sql) },
     { Method: 'ExtractCompositionRefs', Shape: 'manyComposition', Sizes: TEMPLATE_SIZES, makeRun: (sql) => () => SQLParser.ExtractCompositionRefs(sql) },

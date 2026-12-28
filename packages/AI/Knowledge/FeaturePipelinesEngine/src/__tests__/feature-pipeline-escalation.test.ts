@@ -25,6 +25,7 @@ import {
     type RecordFeatureValuesParams,
 } from '@memberjunction/feature-pipelines';
 import { InferProcessor } from '../processors/InferProcessor';
+import { FeaturePipelineGoldenSetDriver } from '../testing/FeaturePipelineGoldenSetDriver';
 import { WriteBackProcessor } from '@memberjunction/record-set-processor';
 import type { WriteBackRunPayload } from '@memberjunction/record-set-processor-base';
 import {
@@ -1147,6 +1148,25 @@ describe('Decision pipeline escalation', () => {
     // ================================================================
     // Without Escalation
     // ================================================================
+
+    it('a golden set accepts an escalated case, which carries the escalation target\'s pin', async () => {
+        class Probe extends FeaturePipelineGoldenSetDriver {
+            public Answer(p: InferProcessor, ctx: RecordProcessorContext, pin: Awaited<ReturnType<InferProcessor['ResolveRunPin']>>) {
+                const cases = ['g1', 'g2'].map((ID) => ({ ID, Input: { Title: ID }, Expected: { Seniority: ['Executive'] }, LabelSource: 'human' as const }));
+                return this.AnswerCases(p, ENTITY_ID, cases, ctx, { RecordProcessID: DECISION_PIPELINE_ID }, pin);
+            }
+        }
+        vi.spyOn(FeaturePipelineGoldenSetDriver, 'PromptRunCost').mockResolvedValue(0);
+        decisionAnswers.set('golden-g2', BELOW_FLOOR);
+        const ctx: RecordProcessorContext = { ...context, DryRun: true, BypassCache: true };
+        const processor = new InferProcessor(DECISION_PROMPT.ID, undefined, decisionSpec(), null);
+        const pin = await processor.ResolveRunPin(ctx);
+        const answered = await new Probe().Answer(processor, ctx, pin);
+        expect(processor.EscalatedRecordCount).toBe(1);
+        expect(answered.Answers).toHaveLength(2);
+        // the other case is still compared with the pipeline's own pin
+        await expect(new Probe().Answer(processor, ctx, { ...pin, PromptVersionHash: 'another-version' })).rejects.toThrow('Golden case g1 ran under a different pipeline pin');
+    });
 
     describe('a pipeline without Escalation', () => {
         it('keeps a low-confidence decision, as before', async () => {

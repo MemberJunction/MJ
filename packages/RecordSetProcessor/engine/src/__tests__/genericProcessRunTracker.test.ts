@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJProcessRunDetailEntity, MJProcessRunEntity } from '@memberjunction/core-entities';
 import type { RecordRef, RunHandle } from '@memberjunction/record-set-processor-base';
+import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 import { GenericProcessRunTracker } from '../trackers/GenericProcessRunTracker';
 
 /** The detail fields the tracker writes, on a plain object standing in for the entity. */
@@ -117,21 +118,24 @@ describe('GenericProcessRunTracker — the detail row waits for its Action log r
 describe('GenericProcessRunTracker.Checkpoint — honours a pause another writer set', () => {
     type RunRow = { ID: string; CancellationRequested: boolean; Status: string; ProcessedItems: number };
     /**
-     * A run entity double over one stored row, with BaseEntity's real save shape: Save() writes every field
-     * of the in-memory entity (not only the changed ones), and Load() replaces the in-memory fields.
+     * A run entity double over one stored row. Save() writes the fields changed since the last Load() or Save(),
+     * as an entity update does by default; Load() replaces the in-memory fields.
      */
     function runOverRow(row: RunRow) {
+        let stored: RunRow = { ...row };
         const run = {
             ID: row.ID, CancellationRequested: row.CancellationRequested, Status: row.Status, ProcessedItems: row.ProcessedItems,
             SuccessCount: 0, ErrorCount: 0, SkippedCount: 0, LastProcessedOffset: null as number | null, LastProcessedKey: null as string | null,
             EndTime: null as Date | null, LatestResult: { CompleteMessage: '' },
             Save: vi.fn(async () => {
-                row.CancellationRequested = run.CancellationRequested;
-                row.Status = run.Status;
-                row.ProcessedItems = run.ProcessedItems;
+                if (run.CancellationRequested !== stored.CancellationRequested) row.CancellationRequested = run.CancellationRequested;
+                if (run.Status !== stored.Status) row.Status = run.Status;
+                if (run.ProcessedItems !== stored.ProcessedItems) row.ProcessedItems = run.ProcessedItems;
+                stored = { ID: run.ID, CancellationRequested: run.CancellationRequested, Status: run.Status, ProcessedItems: run.ProcessedItems };
                 return true;
             }),
             Load: vi.fn(async () => {
+                stored = { ...row };
                 run.CancellationRequested = row.CancellationRequested;
                 run.Status = row.Status;
                 run.ProcessedItems = row.ProcessedItems;
@@ -142,17 +146,48 @@ describe('GenericProcessRunTracker.Checkpoint — honours a pause another writer
     }
     const counts = (n: number) => ({ Processed: n, Success: n, Error: 0, Skipped: 0 });
 
-    it('pauses at the next checkpoint when CancellationRequested was set on the row since the last one', async () => {
+    it('signals pause at the next checkpoint without prematurely setting Status=Paused before CompleteRun flushes details', async () => {
+        const order: string[] = [];
+        let releaseDetail!: () => void;
+        const detailGate = new Promise<void>((r) => { releaseDetail = r; });
+        const detail: DetailDouble = {
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+                await detailGate;
+                order.push('detail-flushed');
+                return true;
+            }),
+        };
+
         const row: RunRow = { ID: 'run-1', CancellationRequested: false, Status: 'Running', ProcessedItems: 0 };
         const run = runOverRow(row);
+        const origSave = run.Save;
+        run.Save = vi.fn(async () => {
+            const ok = await origSave();
+            order.push(`run-save:${row.Status}`);
+            return ok;
+        });
         const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
         const tracker = new GenericProcessRunTracker();
 
+        await tracker.RecordResult(runHandle, record, { Status: 'Succeeded' }, user, providerFor(detail));
         expect(await tracker.Checkpoint(runHandle, { Offset: 10 }, counts(10), user)).toBe(true);
         row.CancellationRequested = true; // RecordProcess.PauseRun, through its own entity instance
 
         expect(await tracker.Checkpoint(runHandle, { Offset: 20 }, counts(20), user)).toBe(false);
-        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Paused', ProcessedItems: 20 });
+        // Status stays Running and EndTime stays unset until CompleteRun flushes detailQueue
+        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Running', ProcessedItems: 20 });
+        expect(run.EndTime).toBeNull();
+
+        const completing = tracker.CompleteRun(runHandle, { ...counts(20), Status: 'Paused', Total: 20 }, user);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(row.Status).toBe('Running');
+
+        releaseDetail();
+        await completing;
+        expect(row.Status).toBe('Paused');
+        expect(run.EndTime).toBeInstanceOf(Date);
+        expect(order.indexOf('detail-flushed')).toBeLessThan(order.indexOf('run-save:Paused'));
     });
 
     it('keeps running and saves the counts when no pause was requested', async () => {
@@ -161,5 +196,26 @@ describe('GenericProcessRunTracker.Checkpoint — honours a pause another writer
         const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
         expect(await new GenericProcessRunTracker().Checkpoint(runHandle, { Offset: 10 }, counts(10), user)).toBe(true);
         expect(row).toMatchObject({ CancellationRequested: false, Status: 'Running', ProcessedItems: 10 });
+    });
+
+    it('saves progress through the entity on a database provider, and keeps a pause that lands during the checkpoint', async () => {
+        const row: RunRow = { ID: 'run-1', CancellationRequested: false, Status: 'Running', ProcessedItems: 0 };
+        const run = runOverRow(row);
+        const load = run.Load;
+        run.Load = vi.fn(async () => {
+            const ok = await load();
+            row.CancellationRequested = true; // the pause is stored right after the tracker reads the row
+            return ok;
+        });
+        const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
+        const tracker = new GenericProcessRunTracker();
+        const provider = new DatabaseProviderStub(); // any raw SQL on it throws
+
+        expect(await tracker.Checkpoint(runHandle, { Offset: 10 }, counts(10), user, provider)).toBe(true);
+        expect(run.Save).toHaveBeenCalledTimes(1);
+        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Running', ProcessedItems: 10 });
+
+        expect(await tracker.Checkpoint(runHandle, { Offset: 20 }, counts(20), user, provider)).toBe(false);
+        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Running', ProcessedItems: 20 });
     });
 });

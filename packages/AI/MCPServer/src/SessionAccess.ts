@@ -2,13 +2,15 @@
  * @fileoverview Access rules applied to every request on an MCP session.
  *
  * A session ID is not a credential. Each request on a session is authenticated again and must
- * come from the user the session was opened for; what the session knows about that user is then
- * replaced with what the request just proved. A deactivated user, a changed role, a revoked API
- * key or an expired token therefore takes effect on the next request, not when the session ends.
+ * come from the user the session was opened for. The caller's authenticated context is bound
+ * for the duration of that request via AsyncLocalStorage rather than mutating shared session state,
+ * so concurrent requests on the same session remain isolated while role, scope, or credential
+ * changes take effect immediately on the next request.
  *
  * @module @memberjunction/ai-mcp-server/SessionAccess
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { MCPSessionContext } from './auth/types.js';
@@ -16,32 +18,78 @@ import type { MCPSessionContext } from './auth/types.js';
 /** JSON-RPC error code the MCP SDK uses for a session the server does not have. */
 const SESSION_NOT_FOUND_CODE = -32001;
 
+/** Per-request session context bound for the lifetime of an individual authenticated MCP request. */
+const requestSessionContextStorage = new AsyncLocalStorage<MCPSessionContext>();
+
+/** Creates an immutable shallow snapshot of a session context without adding extra own keys. */
+function snapshotSessionContext(context: MCPSessionContext): MCPSessionContext {
+    const snapshot: MCPSessionContext = { ...context };
+    if (context.scopes !== undefined) {
+        snapshot.scopes = [...context.scopes];
+    }
+    return Object.freeze(snapshot);
+}
+
 /**
- * Lets an authenticated caller use a session, when the session was opened for the same user.
+ * Checks whether an authenticated caller matches the user who opened the session.
+ * Does not mutate `sessionContext`; per-request credentials are propagated via
+ * {@link RunWithSessionContext}.
  *
- * On success the session's context is overwritten with the caller's: tools read the session's
- * user and scopes when they run, so they then act as the user's current record (its current
- * roles) and within the scopes of the credential presented on this request.
- *
- * @param sessionContext - The context the session's tools were registered with; updated in place
+ * @param sessionContext - The context recorded when the session opened
  * @param caller - The context the current request's credentials authenticate as
  * @returns false when the caller is a different user, and the session must be reported as not found
  */
 export function AdmitToSession(sessionContext: MCPSessionContext, caller: MCPSessionContext): boolean {
-    if (!UUIDsEqual(sessionContext.user.ID, caller.user.ID)) {
-        return false;
-    }
-    // Every field is named so that one the caller's credential lacks is cleared, not kept.
-    Object.assign(sessionContext, {
-        user: caller.user,
-        authMethod: caller.authMethod,
-        scopes: caller.scopes,
-        apiKey: caller.apiKey,
-        apiKeyId: caller.apiKeyId,
-        apiKeyHash: caller.apiKeyHash,
-        oauth: caller.oauth,
+    return UUIDsEqual(sessionContext.user.ID, caller.user.ID);
+}
+
+/**
+ * Runs `fn` with an immutable snapshot of `caller` bound as the active session context
+ * for the current async execution chain.
+ */
+export function RunWithSessionContext<T>(caller: MCPSessionContext, fn: () => T): T {
+    return requestSessionContextStorage.run(snapshotSessionContext(caller), fn);
+}
+
+/**
+ * Returns the active per-request session context, or `fallback` when called outside
+ * a {@link RunWithSessionContext} scope.
+ */
+export function GetActiveSessionContext(fallback: MCPSessionContext): MCPSessionContext {
+    return requestSessionContextStorage.getStore() ?? fallback;
+}
+
+/**
+ * Creates a read-only session context view that reads from the active per-request context
+ * when inside {@link RunWithSessionContext}, falling back to `initialContext` outside a request scope.
+ */
+export function CreateRequestScopedSessionContext(initialContext: MCPSessionContext): MCPSessionContext {
+    const fallbackSnapshot = snapshotSessionContext(initialContext);
+    const target = {} as MCPSessionContext;
+    return new Proxy(target, {
+        get(_target, prop) {
+            return Reflect.get(GetActiveSessionContext(fallbackSnapshot), prop);
+        },
+        has(_target, prop) {
+            return Reflect.has(GetActiveSessionContext(fallbackSnapshot), prop);
+        },
+        ownKeys() {
+            return Reflect.ownKeys(GetActiveSessionContext(fallbackSnapshot));
+        },
+        getOwnPropertyDescriptor(_target, prop) {
+            const descriptor = Reflect.getOwnPropertyDescriptor(GetActiveSessionContext(fallbackSnapshot), prop);
+            if (!descriptor) {
+                return undefined;
+            }
+            return { ...descriptor, configurable: true };
+        },
+        set() {
+            return false;
+        },
+        deleteProperty() {
+            return false;
+        },
     });
-    return true;
 }
 
 /**
