@@ -740,7 +740,20 @@ function appendNodeToPlainSummary(node: Node, lines: PlainSummaryLine[], inPre: 
   for (let child = el.firstChild; child; child = child.nextSibling) {
     appendNodeToPlainSummary(child, lines, childInPre);
   }
-  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.trim().length > 0) {
+  if (tag === 'PRE') {
+    // Strip trailing whitespace-only indented lines inside <pre> and start a fresh non-pre line
+    // so a following paragraph is never appended onto the code block's last indented line.
+    while (
+      lines.length > 0 &&
+      lines[lines.length - 1]!.PreserveIndent &&
+      lines[lines.length - 1]!.Text.trim().length === 0
+    ) {
+      lines.pop();
+    }
+    if (lines.length > 0) {
+      lines.push({ Text: '', PreserveIndent: false });
+    }
+  } else if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.trim().length > 0) {
     pushSummaryNewline(lines, inPre);
   }
 }

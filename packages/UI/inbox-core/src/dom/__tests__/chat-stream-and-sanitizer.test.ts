@@ -1093,6 +1093,13 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     });
     expect(prettyListRes.PlainTextSummary).toBe('Checklist:\nPower drop\nSignage');
 
+    // R5-L1: <pre> ending in a whitespace-only indented line does NOT bleed indentation into the following <p>
+    const preTrailingWsRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<pre>    if x:\n        return 1\n    </pre><p>After</p>',
+      BodyPlainText: '',
+    });
+    expect(preTrailingWsRes.PlainTextSummary).toBe('    if x:\n        return 1\nAfter');
+
     // R4-L3: Copying <pre> message preserves first-line leading spaces verbatim in clipboard.writeText
     const writtenTexts: string[] = [];
     const origClip = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -1183,6 +1190,92 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     expect(merged.BodyHTML).not.toContain('confirmedCan');
     expect(merged.IsDraftingAI).toBe(false);
     expect(host.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+
+    ctrl.Destroy();
+  });
+
+  it('surfaces stale-recipients banner and external confirmation checkbox when an external vendor joins mid-send and NO follow-up was typed (R5 M1)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    let resolveAttempt!: (res: { Success: boolean; OutboxState: 'None'; ErrorCode?: string; ErrorMessage?: string; AudienceHash?: string }) => void;
+    const mockSend = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; OutboxState: 'None'; ErrorCode?: string; ErrorMessage?: string; AudienceHash?: string }>((r) => {
+          resolveAttempt = r;
+        }),
+    );
+
+    const internalThread = makeTeamsThread({ ID: 'thr-vendor-join', IsExternalAudience: false });
+    const ctrl = new MJInboxComposerController({
+      Thread: internalThread,
+      Governance: {
+        ...makeGovernance(),
+        EffectivePolicy: {
+          ...makeGovernance().EffectivePolicy,
+          RequireExternalSendConfirm: true,
+        },
+      },
+      RequireExternalConfirmation: true,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: mockSend,
+    });
+    ctrl.Mount(host);
+
+    // Type message and send — do NOT type any follow-up while in flight!
+    ctrl.SetDraftBody('Internal budget numbers', 'Internal budget numbers');
+    const surf = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    surf.focus();
+    surf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(mockSend).toHaveBeenCalledTimes(1);
+
+    // While send is in flight (composer is blank), an external vendor joins the chat!
+    const threadWithExternalVendor = makeTeamsThread({
+      ID: 'thr-vendor-join',
+      IsExternalAudience: true,
+      Participants: [
+        ...internalThread.Participants,
+        { Name: 'External Vendor', Address: 'vendor@outside-partner.example', IsExternal: true },
+      ],
+      Messages: [
+        ...internalThread.Messages,
+        makeTeamsMessage({
+          ID: 'msg-vendor-joined',
+          ThreadID: 'thr-vendor-join',
+          SenderName: 'External Vendor',
+          SenderAddress: 'vendor@outside-partner.example',
+          IsExternalAudience: true,
+          BodyPlainText: 'Hello everyone!',
+        }),
+      ],
+    });
+    ctrl.Update({ Thread: threadWithExternalVendor });
+
+    // Case 1: Send fails -> stale-recipients banner MUST appear even though no follow-up was typed!
+    resolveAttempt({ Success: false, OutboxState: 'None', ErrorMessage: 'Temporary network error' });
+    await flushMicrotasks();
+    expect(ctrl.GetDraftSnapshot()?.BodyPlainText).toBe('Internal budget numbers');
+    expect(host.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+
+    // Case 2: Retry returns server ExternalSendConfirmationRequired -> MUST refresh recipients,
+    // show external confirmation checkbox unchecked, and disable Send until explicitly confirmed!
+    const retrySurf = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    retrySurf.focus();
+    retrySurf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    resolveAttempt({
+      Success: false,
+      OutboxState: 'None',
+      ErrorCode: 'EXTERNAL_SEND_CONFIRMATION_REQUIRED',
+      ErrorMessage: 'Audience changed to include external participants',
+      AudienceHash: 'hmac-new-vendor-hash',
+    });
+    await flushMicrotasks();
+
+    const ackCheckbox = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]');
+    expect(ackCheckbox).not.toBeNull();
+    expect(ackCheckbox!.checked).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled).toBe(true);
 
     ctrl.Destroy();
   });

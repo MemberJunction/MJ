@@ -1858,6 +1858,7 @@ export class MJInboxComposerController {
     }
     const targetKey = targetThreadId.toLowerCase();
     if (this.sendingThreadKeys.has(targetKey)) return;
+    const capturedSourceKey = this.draftSourceKeyByThread.get(targetKey) ?? null;
 
     let capturedDraft: InboxComposerDraftState = {
       ...this.draft,
@@ -1945,7 +1946,7 @@ export class MJInboxComposerController {
       if (!validation.CanSend) {
         this.sendingThreadKeys.delete(targetKey);
         this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
-        this.reconcileRestoredChatDraftIfActive(targetThreadId);
+        this.reconcileRestoredChatDraftIfActive(targetThreadId, capturedSourceKey);
         if (this.isThreadActive(targetThreadId)) {
           this.statusNotice = validation.BlockingReason;
           this.Render();
@@ -1964,7 +1965,7 @@ export class MJInboxComposerController {
     if (before.Cancel) {
       this.sendingThreadKeys.delete(targetKey);
       this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
-      this.reconcileRestoredChatDraftIfActive(targetThreadId);
+      this.reconcileRestoredChatDraftIfActive(targetThreadId, capturedSourceKey);
       if (this.isThreadActive(targetThreadId)) {
         this.Render();
         this.restoreComposerFocusIfAppropriate(
@@ -2018,6 +2019,7 @@ export class MJInboxComposerController {
       targetThreadId,
       targetKey,
       capturedDraft,
+      capturedSourceKey,
       result,
       canUseSendDraft,
       sourceDraftMessageId,
@@ -2068,12 +2070,23 @@ export class MJInboxComposerController {
   }
 
   /**
-   * Re-reconcile a restored active draft against the latest thread state so that if new
-   * participants joined while the failed/cancelled send was in flight, the stale-recipients banner appears.
+   * Re-reconcile a restored active draft against the latest thread state by restoring the
+   * pre-send `draftSourceKey` first — so even if `Update()` advanced the source key on the
+   * blank optimistically cleared chat draft while a send was in flight, any participant/recipient
+   * change is detected and surfaces the stale-recipients warning banner.
    */
-  private reconcileRestoredChatDraftIfActive(targetThreadId: string): void {
+  private reconcileRestoredChatDraftIfActive(
+    targetThreadId: string,
+    capturedSourceKey: string | null,
+  ): void {
     if (!this.isThreadActive(targetThreadId) || !this.options.Thread || !this.draft) {
       return;
+    }
+    const targetKey = targetThreadId.toLowerCase();
+    if (capturedSourceKey !== null) {
+      this.draftSourceKeyByThread.set(targetKey, capturedSourceKey);
+    } else {
+      this.draftSourceKeyByThread.delete(targetKey);
     }
     const reconciled = this.reconcileDraftWithThread(this.options.Thread, this.draft);
     if (reconciled.Changed) {
@@ -2160,6 +2173,7 @@ export class MJInboxComposerController {
     targetThreadId: string,
     targetKey: string,
     capturedDraft: InboxComposerDraftState,
+    capturedSourceKey: string | null,
     result: InboxSendResultModel,
     usedSendDraft: boolean,
     sourceDraftMessageId: string | null,
@@ -2271,24 +2285,61 @@ export class MJInboxComposerController {
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
+      // Refresh recipients from the latest active thread when the server demands external confirmation
+      // so the external guardrail checkbox always appears for any newly joined external participant.
+      let refreshedRecipients: Pick<InboxComposerDraftState, 'To' | 'CC' | 'BCC'> = {
+        To: baseDraft.To,
+        CC: baseDraft.CC,
+        BCC: baseDraft.BCC,
+      };
+      if (
+        stillActive &&
+        this.options.Thread &&
+        (baseDraft.Mode === 'reply' || baseDraft.Mode === 'replyAll')
+      ) {
+        const fresh = CreateThreadReplyDraft(
+          this.options.Thread,
+          baseDraft.Mode,
+          this.options.CurrentUserAddress,
+          this.options.AccountAddress,
+        );
+        refreshedRecipients = { To: fresh.To, CC: fresh.CC, BCC: fresh.BCC };
+      }
       const updatedDraft: InboxComposerDraftState = {
         ...baseDraft,
+        ...refreshedRecipients,
         ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
       };
       this.draftsByThread.set(targetKey, updatedDraft);
       if (stillActive) {
         this.draft = updatedDraft;
-        this.reconcileRestoredChatDraftIfActive(targetThreadId);
+        this.staleRecipientsByThread.delete(targetKey);
+        if (this.options.Thread) {
+          this.draftSourceKeyByThread.set(
+            targetKey,
+            computeThreadReplySourceKey(
+              this.options.Thread,
+              this.options.CurrentUserAddress,
+              this.options.AccountAddress,
+            ),
+          );
+        }
         this.statusNotice = `${result.ErrorMessage ?? 'Please confirm the verified audience'} — check Confirm external send and click Send again.`;
         this.Render();
         this.restoreComposerFocusIfAppropriate(targetThreadId, true);
+        if (
+          this.options.OnPreviewAudience &&
+          ![...updatedDraft.To, ...updatedDraft.CC, ...updatedDraft.BCC].some((r) => r.IsExternal)
+        ) {
+          void this.refreshAudiencePreview();
+        }
       }
       return;
     }
 
     this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
-    this.reconcileRestoredChatDraftIfActive(targetThreadId);
+    this.reconcileRestoredChatDraftIfActive(targetThreadId, capturedSourceKey);
     if (stillActive) {
       this.statusNotice = result.ErrorMessage ?? 'Send failed.';
       this.Render();
