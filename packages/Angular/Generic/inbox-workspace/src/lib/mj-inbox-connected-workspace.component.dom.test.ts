@@ -10,7 +10,9 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createWorkspaceProvider(): IMetadataProvider {
+function createWorkspaceProvider(
+  routeOperation?: (key: string) => Promise<RemoteOpResult<unknown>>,
+): IMetadataProvider {
   return {
     Entities: [],
     EntityByName: () => undefined,
@@ -18,6 +20,9 @@ function createWorkspaceProvider(): IMetadataProvider {
     RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
     RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
     RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+      if (routeOperation) {
+        return routeOperation(key);
+      }
       if (key === 'Inbox.ListThreads') {
         return {
           Success: true,
@@ -1805,5 +1810,198 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await flushMicrotasks();
     expect(lateLoadedCount).toBe(1);
     fixture2.destroy();
+  });
+
+  it('renders Connected Records first with collapsed field-notes disclosure in right rail, compact center pill, and expands/focuses on click without duplicating cards', async () => {
+    const conflicts = [
+      {
+        FieldKey: 'title_role',
+        Label: 'Title / Role conflict',
+        Summary: 'Title / Role conflict: Users says "Events Director" vs People says "Director of Congress Operations"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-users', EntityName: 'Users', RecordID: 'u-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Events Director' },
+          { EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Director of Congress Operations' },
+        ],
+      },
+      {
+        FieldKey: 'membership',
+        Label: 'Membership conflict',
+        Summary: 'Membership conflict: AMS says "Active" vs Billing says "Grace Period"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-ams', EntityName: 'AMS', RecordID: 'a-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Active' },
+          { EntityID: 'e-billing', EntityName: 'Billing', RecordID: 'b-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Grace Period' },
+        ],
+      },
+    ];
+
+    const prov = createWorkspaceProvider(async (key: string): Promise<RemoteOpResult<unknown>> => {
+      if (key === 'Inbox.ListChannelTypes') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ChannelTypesJSON: '[]' } };
+      }
+      if (key === 'Inbox.ListAccounts') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            AccountsJSON: JSON.stringify([
+              { ID: 'acct-c1', DisplayName: 'Alice', AddressOrHandle: 'alice@meridian.example', IsActive: true },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: 'thr-c1',
+                AccountID: 'acct-c1',
+                Subject: 'Congress Operations',
+                Snippet: 'Checking schedule',
+                Status: 'Open',
+                LastMessageAt: '2026-12-28T12:00:00.000Z',
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: '[]',
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: 'thr-c1',
+              AccountID: 'acct-c1',
+              Subject: 'Congress Operations',
+              Status: 'Open',
+              LastMessageAt: '2026-12-28T12:00:00.000Z',
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: 'msg-c1',
+                ThreadID: 'thr-c1',
+                Direction: 'Inbound',
+                MessageKind: 'Original',
+                SenderName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                BodyPlainText: 'Please confirm congress keynote times.',
+                OutboxState: 'None',
+              },
+            ]),
+            LinksJSON: JSON.stringify([
+              {
+                ID: 'lnk-claire',
+                ThreadID: 'thr-c1',
+                MessageID: 'msg-c1',
+                TargetEntityID: 'e-people',
+                TargetEntity: 'People',
+                TargetRecordID: 'p-1',
+                TargetDisplayName: 'Claire Moreau',
+                TextQuoteAnchorJSON: null,
+                Confidence: 0.99,
+                State: 'Confirmed',
+              },
+            ]),
+            ReanchoredLinksJSON: '[]',
+            FrontDoorContextJSON: JSON.stringify({
+              ThreadID: 'thr-c1',
+              SenderFactStrip: {
+                EntityID: 'e-people',
+                EntityName: 'People',
+                RecordID: 'p-1',
+                DisplayName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                VerificationState: 'Matched',
+                Facts: [],
+                SummaryLine: 'Claire Moreau · People',
+              },
+              SenderDisambiguation: null,
+              Discrepancies: conflicts,
+              VerifiedRecords: [],
+              EvaluatedAt: '2026-12-28T12:00:00.000Z',
+            }),
+          },
+        };
+      }
+      if (key === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: prov, InitialThreadID: 'thr-c1' },
+    });
+    for (let i = 0; i < 6; i++) {
+      await flushMicrotasks();
+    }
+    fixture.detectChanges();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const centerPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    const inspectorPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-inspector"]');
+    expect(centerPane).not.toBeNull();
+    expect(inspectorPane).not.toBeNull();
+
+    // Center header shows compact single-line warning pill and ZERO duplicate multi-line cards
+    expect(centerPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    expect(centerPane?.querySelector('[data-testid="inbox-discrepancy-badges"]')).toBeNull();
+    const pill = centerPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(pill?.textContent).toBe('2 cross-system conflicts');
+
+    // Right rail renders Connected Records cards FIRST, followed by collapsed "2 field notes" disclosure!
+    const recordList = inspectorPane?.querySelector<HTMLElement>('.mj-inbox-record-list');
+    const disclosure = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies-disclosure"]');
+    expect(recordList).not.toBeNull();
+    expect(disclosure).not.toBeNull();
+    expect(Boolean(recordList!.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const railToggle = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    const initialRailPanel = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(railToggle?.textContent).toBe('2 field notes');
+    expect(initialRailPanel).not.toBeNull();
+    expect(initialRailPanel?.hidden).toBe(true);
+    expect(initialRailPanel?.id).toBe(railToggle?.getAttribute('aria-controls'));
+
+    // Expanding the disclosure directly shows both full amber discrepancy cards in-place
+    railToggle!.click();
+    expect(initialRailPanel?.hidden).toBe(false);
+    expect(initialRailPanel?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(initialRailPanel?.textContent).toContain('Director of Congress Operations');
+
+    // Collapse the disclosure and the right rail, then click the compact center pill -> re-opens rail, expands & focuses discrepancies!
+    railToggle!.click();
+    expect(initialRailPanel?.hidden).toBe(true);
+    const collapseBtn = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-inspector"]');
+    expect(collapseBtn).not.toBeNull();
+    collapseBtn!.click();
+    expect(inspectorPane?.hidden).toBe(true);
+    expect(inspectorPane?.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+
+    const livePill = hostEl.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(livePill).not.toBeNull();
+    expect(livePill?.textContent).toBe('2 cross-system conflicts');
+    livePill!.click();
+    expect(inspectorPane?.hidden).toBe(false);
+    const reopenedRailDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(reopenedRailDiscrepancies).not.toBeNull();
+    expect(reopenedRailDiscrepancies?.hidden).toBe(false);
+    expect(reopenedRailDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(document.activeElement).toBe(reopenedRailDiscrepancies);
+    const liveCenterPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    expect(liveCenterPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+
+    fixture.destroy();
   });
 });
