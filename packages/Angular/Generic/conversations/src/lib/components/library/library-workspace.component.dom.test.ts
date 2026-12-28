@@ -274,6 +274,7 @@ class StubArtifactShareModalComponent {
   @Input() public isOpen = false;
   @Input() public artifact: object | null = null;
   @Input() public currentUser: object | null = null;
+  @Input() public Provider: IMetadataProvider | null = null;
   @Output() public saved = new EventEmitter<void>();
   @Output() public cancelled = new EventEmitter<void>();
 }
@@ -797,5 +798,752 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(capturedFilters.some((f) => f.includes("col-leaf-''quoted''"))).toBe(true);
     // Leaf collection displays the readable artifact and excludes the unreadable one
     expect(fullView.Artifacts.map((a) => a.ID)).toEqual([readableArtId]);
+  });
+
+  it('displays Video Production poster thumbnails in Library cards when posterFileId is present in version Configuration and ShowCardThumbnails is enabled', async () => {
+    const posterFileId = '44444444-4444-4444-8444-444444444444';
+    const videoArtifactId = '55555555-5555-4555-8555-555555555555';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    let mintCount = 0;
+    const executeGqlMock = vi.fn(async (_q: string, vars: { fileId: string }) => {
+      mintCount++;
+      // First mint returns an already-near-expiry token to test expiry refresh (M7); second mint is fresh
+      const expiresAt =
+        mintCount === 1
+          ? new Date(Date.now() + 10_000).toISOString()
+          : new Date(Date.now() + 3_600_000).toISOString();
+      return {
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${vars.fileId}/poster.png?token=p${mintCount}`,
+          MimeType: 'image/png',
+          ExpiresAt: expiresAt,
+        },
+      };
+    });
+
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
+        return paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-vid-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  ContentMode: 'Text',
+                  MimeType: 'application/vnd.mj.video-production+json',
+                  FileName: null,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        });
+      },
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(executeGqlMock).toHaveBeenCalledWith(expect.any(String), { fileId: posterFileId });
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    expect(card).not.toBeNull();
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p1`);
+
+    // Toggling ShowCardThumbnails off and back on re-mints because the first token was within the 60s expiry margin (M7)
+    fixture.componentInstance.ToggleCardThumbnails();
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+
+    fixture.componentInstance.ToggleCardThumbnails();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(executeGqlMock).toHaveBeenCalledTimes(2);
+    const refreshedImg = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(refreshedImg?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p2`);
+
+    // Image load error falls back gracefully to icon glyph (M8)
+    fixture.componentInstance.OnPosterThumbError(fixture.componentInstance.AllItems[0]);
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+  });
+
+  it('shares in-flight poster mint promises across overlapping batches so rapid reloads do not leave posters null (Round 3 M8)', async () => {
+    const posterFileId = '77777777-7777-4777-8777-777777777777';
+    const videoArtifactId = '88888888-8888-4888-8888-888888888888';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    let resolveMint: ((value: unknown) => void) | null = null;
+    const executeGqlMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveMint = resolve;
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Overlap Video',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-overlap-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // First batch started minting posterFileId; trigger an overlapping refresh before it resolves
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+
+    // Must reuse the single in-flight promise (no duplicate GraphQL call)
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    resolveMint!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterFileId}/poster.png?token=shared`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=shared`);
+  });
+
+  it('keeps overlapping disjoint poster batches independent so a second card save never cancels the first card poster (Round 4 M4)', async () => {
+    const posterA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const posterB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const artA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const artB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    const resolvers = new Map<string, (val: unknown) => void>();
+    const executeGqlMock = vi.fn(
+      (_q: string, vars: { fileId: string }) =>
+        new Promise((resolve) => {
+          resolvers.set(vars.fileId, resolve);
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: artA,
+                  Name: 'Video A',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+                {
+                  ID: artB,
+                  Name: 'Video B',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-a-1',
+                  ArtifactID: artA,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterA }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+                {
+                  ID: 'ver-b-1',
+                  ArtifactID: artB,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterB }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Trigger two actual overlapping OnViewerVersionSaved calls (for Card A and Card B) and resolve out of order (R5-M2).
+    const posterA2 = 'aaaaaaaa-4444-4444-8444-444444444444';
+    const posterB2 = 'cccccccc-3333-4333-8333-333333333333';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterA2 }),
+      UpdatedAt: new Date(),
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterB2 }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+
+    // Resolve Card B's save first, then Card A's save -> BOTH cards MUST receive their posters!
+    resolvers.get(posterB2)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    resolvers.get(posterA2)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
+    );
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
+    );
+
+    // R5-M2: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL!
+    const posterA3 = 'aaaaaaaa-5555-4555-8555-555555555555';
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-1', Name: 'P1', Email: 'p1@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterA3 }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-2', Name: 'P2', Email: 'p2@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    resolvers.get(posterA3)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA3}/poster.png?token=for-p1`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+    // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+
+    // Round 7 M3: Near-expiry cached poster (10s away) triggers replacement mint; if denied, cache is evicted
+    // and previous URL is NOT reapplied!
+    const posterNearExpiry = 'aaaaaaaa-6666-4666-8666-666666666666';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterNearExpiry }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterNearExpiry}/poster.png?token=expiring`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toContain('token=expiring');
+
+    // Trigger refresh (near-expiry triggers mint), deny the replacement mint -> PosterUrl MUST become null!
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: false,
+        ErrorMessage: 'Access denied',
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+
+    // Round 7 M2: Once settled with a poster, changing Provider.CurrentUser in-place + CD clears settled PosterUrl!
+    const posterSettled = 'aaaaaaaa-7777-4777-8777-777777777777';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterSettled }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterSettled)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=settled-p2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=settled-p2');
+
+    // Drain earlier unresolved mock promises from previous sub-checks so the strict component-wide
+    // 6-slot semaphore (R11-M14) has capacity for principal-3's fresh poster mint.
+    for (const staleResolve of resolvers.values()) {
+      staleResolve({ CreateMediaAccessToken: { Success: false, ErrorMessage: 'stale' } });
+    }
+    resolvers.clear();
+    await flushAsync();
+
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-3', Name: 'P3', Email: 'p3@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+    const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
+    expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
+
+    // Round 8 M4: When a stale response settles after an in-place principal switch (before ngDoCheck),
+    // replacement resolution for the new principal MUST still run and populate the new principal's poster!
+    await flushAsync();
+    const resolverForP3 = resolvers.get(posterSettled);
+    expect(resolverForP3).toBeDefined();
+    resolverForP3!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=for-p3`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=for-p3');
+
+    // Round 8 M7: Destroying the fixture while poster mints are in flight MUST stop further worker
+    // dispatches and avoid applying or triggering CD against the destroyed view!
+    const callsBeforeDestroy = executeGqlMock.mock.calls.length;
+    const posterDestroyed = 'aaaaaaaa-8888-4888-8888-888888888888';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterDestroyed }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBeGreaterThan(callsBeforeDestroy);
+    const callsAtDestroy = executeGqlMock.mock.calls.length;
+    fixture.destroy();
+    resolvers.get(posterDestroyed)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterDestroyed}/poster.png?token=after-destroy`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBe(callsAtDestroy);
+  });
+
+  it('enforces the 6-request poster concurrency cap across simultaneous releases and prevents late scope-A workers from wiping scope-B posters (Round 10 M14 + M15)', async () => {
+    const posterIds = Array.from({ length: 10 }, (_, idx) =>
+      `bbbbbbbb-0000-4000-8000-0000000000${String(idx + 1).padStart(2, '0')}`,
+    );
+    const items = posterIds.map((posterId, idx) => ({
+      ArtifactID: `art-cap-${idx}`,
+      Name: `Video ${idx}`,
+      Type: 'Video Production',
+      LatestVersionID: `ver-cap-${idx}`,
+      LatestVersionNumber: 1,
+      Configuration: JSON.stringify({ posterFileId: posterId }),
+    }));
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((params) => {
+          if (params.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.LatestVersionID,
+                ArtifactID: item.ArtifactID,
+                VersionNumber: 1,
+                Configuration: item.Configuration,
+                ContentMode: 'Inline',
+                Content: '{}',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (params.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.ArtifactID,
+                Name: item.Name,
+                Type: item.Type,
+                TypeID: 'type-vp',
+                UserID: TEST_USER.ID,
+                EnvironmentID: 'env-1',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+
+    let inFlightCount = 0;
+    let maxInFlightCount = 0;
+    const pendingByCall: Array<{ fileId: string; userId: string; resolve: (val: unknown) => void }> = [];
+    const executeGqlMock = vi.fn((_q: string, vars: { fileId: string }) => {
+      const userId = (provider as { CurrentUser?: { ID?: string } }).CurrentUser?.ID ?? 'anon';
+      inFlightCount++;
+      maxInFlightCount = Math.max(maxInFlightCount, inFlightCount);
+      return new Promise((resolve) => {
+        pendingByCall.push({
+          fileId: vars.fileId,
+          userId,
+          resolve: (val) => {
+            inFlightCount--;
+            resolve(val);
+          },
+        });
+      });
+    });
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: new UserInfo(undefined, { ID: 'scope-a-user', Name: 'Scope A', Email: 'a@example.com' }),
+      ExecuteGQL: executeGqlMock,
+    } as Partial<IMetadataProvider> & { ExecuteGQL: typeof executeGqlMock; CurrentUser: UserInfo } as IMetadataProvider & {
+      ExecuteGQL: typeof executeGqlMock;
+      CurrentUser: UserInfo;
+    };
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // R10-M14: Only 6 requests in flight simultaneously; resolving all 6 simultaneously must never exceed 6!
+    expect(maxInFlightCount).toBe(6);
+    const firstBatch = pendingByCall.splice(0, 6);
+    for (const entry of firstBatch) {
+      entry.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${entry.fileId}?u=${entry.userId}`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(maxInFlightCount).toBe(6);
+    expect(pendingByCall.length).toBe(4);
+
+    // R10-M15: Switch to scope B while scope-A's remaining 4 requests are still pending!
+    provider.CurrentUser = new UserInfo(undefined, { ID: 'scope-b-user', Name: 'Scope B', Email: 'b@example.com' });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Resolve scope B's posters first so scope B cards have their valid URLs:
+    const scopeBCalls = pendingByCall.filter((c) => c.userId === 'scope-b-user');
+    expect(scopeBCalls.length).toBeGreaterThan(0);
+    for (const bCall of scopeBCalls) {
+      bCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${bCall.fileId}?u=scope-b`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    const resolvedScopeBCountBeforeLateA = comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length;
+    expect(resolvedScopeBCountBeforeLateA).toBeGreaterThan(0);
+
+    // Now let the late scope-A requests settle — they MUST NOT wipe scope B's already-resolved
+    // posters, MUST NOT exceed the strict component-wide cap of 6 (R11-M14), and MUST NOT
+    // re-mint scope-B posters that already succeeded (R10-M15)!
+    const lateScopeACalls = pendingByCall.filter((c) => c.userId === 'scope-a-user');
+    for (const aCall of lateScopeACalls) {
+      aCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${aCall.fileId}?u=scope-a-late`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(maxInFlightCount).toBe(6);
+    expect(comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length).toBe(
+      resolvedScopeBCountBeforeLateA,
+    );
+    // Scope B must have minted each unique poster at most once (no duplicate batch triggered by late scope-A workers)
+    const scopeBCallFileIds = pendingByCall.filter((c) => c.userId === 'scope-b-user').map((c) => c.fileId);
+    expect(new Set(scopeBCallFileIds).size).toBe(scopeBCallFileIds.length);
+    fixture.destroy();
   });
 });

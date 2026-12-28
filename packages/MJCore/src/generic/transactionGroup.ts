@@ -26,6 +26,54 @@ export class TransactionItem {
     public PrepareBeforeSubmit?: () => Promise<void>;
     public RevertAfterRollback?: () => void;
     /**
+     * Optional cleanup callback invoked exactly once if this item is cancelled or pruned
+     * before execution (for example via {@link TransactionGroupBase.CancelPendingTransaction},
+     * {@link TransactionGroupBase.CancelPendingItems}, or {@link ShouldExecuteBeforeSubmit}).
+     * Providers use this to release any per-item state acquired at queue time (such as
+     * refresh suspension).
+     */
+    public OnCancel?: () => void;
+    private _extraCancelHooks: Array<() => void> = [];
+    /**
+     * Item-scoped in-transaction after-save hooks registered for this specific queued operation
+     * so cancelling/replacing an earlier item never retains stale callbacks (R9-M2).
+     */
+    public InTransactionAfterSaveHooks?: Array<(result: unknown) => Promise<void>>;
+    /**
+     * Registers an additional cleanup hook invoked exactly once when this item is cancelled,
+     * pruned, or aborted prior to execution (for example unsubscribing transaction-group listeners).
+     */
+    public AddCancelHook(cb: () => void): void {
+        this._extraCancelHooks.push(cb);
+    }
+    /**
+     * Invokes {@link OnCancel} and any hooks registered via {@link AddCancelHook} exactly once.
+     */
+    public InvokeCancelHooks(): void {
+        const primary = this.OnCancel;
+        this.OnCancel = undefined;
+        const extras = this._extraCancelHooks.splice(0, this._extraCancelHooks.length);
+        try {
+            primary?.();
+        } catch (err) {
+            LogError(err);
+        }
+        for (const hook of extras) {
+            try {
+                hook();
+            } catch (err) {
+                LogError(err);
+            }
+        }
+    }
+    /**
+     * Optional predicate evaluated inside the group's database transaction after
+     * {@link PrepareBeforeSubmit} and before {@link CheckBeforeSubmit} / `HandleSubmit`.
+     * Returning `false` prunes this item from execution (invoking {@link OnCancel} once)
+     * without rolling back the rest of the transaction group.
+     */
+    public ShouldExecuteBeforeSubmit?: () => Promise<boolean>;
+    /**
      * Optional post-commit hook invoked after `CommitGroupTransaction()` succeeds.
      */
     public OnAfterCommit?: () => void;
@@ -212,7 +260,119 @@ export abstract class TransactionGroupBase {
     private _pendingTransactions: TransactionItem[] = [];
     private _variables: TransactionVariable[] = [];
     private _status: 'Pending' | 'In Progress' | 'Complete' | 'Failed' = 'Pending';
+    private _aborted: boolean = false;
     private _batchedSubmit: boolean = false;
+    private _lifecycleCleanupHooks: Array<() => void> = [];
+    private _beforeSubmitHooks: Array<() => Promise<void>> = [];
+    private _preTransactionLockRunners: Map<string, <T>(fn: () => Promise<T>) => Promise<T>> = new Map();
+
+    /**
+     * `true` once {@link Abort} has terminally cancelled this transaction group so late
+     * registrations and `Submit(true)` retries are rejected (R12-M4).
+     */
+    public get IsAborted(): boolean {
+        return this._aborted;
+    }
+
+    /**
+     * Registers a named lock wrapper invoked in deterministic lexicographical key order BEFORE
+     * `BeginGroupTransaction()` on every `Submit()` attempt. Wrapping the entire submission body
+     * preserves async-context lock ownership (e.g. Node `AsyncLocalStorage`) across hooks so
+     * reentrant work inside the submitting group never deadlocks (R10-H1, R11-H1).
+     */
+    public RegisterPreTransactionLock(lockKey: string, withLock: <T>(fn: () => Promise<T>) => Promise<T>): void {
+        if (this._aborted) {
+            return;
+        }
+        if (!this._preTransactionLockRunners.has(lockKey)) {
+            this._preTransactionLockRunners.set(lockKey, withLock);
+        }
+    }
+
+    /**
+     * Registers a cleanup callback invoked in `Submit()`'s `finally` block once this group
+     * settles (commits, fails, or throws) or immediately upon {@link Abort}. Used by
+     * cross-operation coordinators to release per-group tracking state and unblock waiting writers.
+     */
+    public RegisterLifecycleCleanup(cb: () => void): void {
+        if (this._aborted) {
+            try {
+                cb();
+            } catch (err) {
+                LogError(err);
+            }
+            return;
+        }
+        this._lifecycleCleanupHooks.push(cb);
+    }
+
+    /**
+     * Registers an asynchronous pre-submit hook executed inside `Submit()` after
+     * `BeginGroupTransaction()` and before `preparePendingTransactions()`,
+     * `pruneSkippedPendingTransactions()`, `checkPendingTransactions()`, and `HandleSubmit()`.
+     * Runs even when the group initially has zero pending statements (e.g. a reuse group whose
+     * required link was deleted by an earlier committing group — R9-H2).
+     */
+    public RegisterBeforeSubmitHook(cb: () => Promise<void>): void {
+        if (this._aborted) {
+            return;
+        }
+        this._beforeSubmitHooks.push(cb);
+    }
+
+    /**
+     * Returns a snapshot of pending {@link TransactionItem}s currently queued for `entity`.
+     */
+    public GetPendingItemsForEntity(entity: BaseEntity): ReadonlyArray<TransactionItem> {
+        return this._pendingTransactions.filter((t) => t.BaseEntity === entity);
+    }
+
+    /**
+     * Returns a snapshot of all pending {@link TransactionItem}s currently queued in this group.
+     */
+    public GetAllPendingItemsSnapshot(): ReadonlyArray<TransactionItem> {
+        return [...this._pendingTransactions];
+    }
+
+    /**
+     * Aborts an unsubmitted `'Pending'` or previously `'Failed'` transaction group, cancelling
+     * every queued item (invoking its cancel hooks exactly once), clearing registered hooks,
+     * detaching entities, transitioning the group to `'Failed'`, and running lifecycle cleanup
+     * hooks (R9-M4, R11-M4).
+     */
+    public Abort(): void {
+        if (this._status !== 'Pending' && this._status !== 'Failed') {
+            return;
+        }
+        this._aborted = true;
+        const items = this._pendingTransactions.splice(0, this._pendingTransactions.length);
+        this._inTransactionAfterSaveHooks.clear();
+        this._beforeSubmitHooks.length = 0;
+        this._preTransactionLockRunners.clear();
+        for (const item of items) {
+            item.InvokeCancelHooks();
+            if (item.BaseEntity.TransactionGroup === this) {
+                item.BaseEntity.TransactionGroup = null;
+            }
+        }
+        this._status = 'Failed';
+        this.runLifecycleCleanupHooks();
+    }
+
+    private runLifecycleCleanupHooks(): void {
+        const hooks = this._lifecycleCleanupHooks.splice(0, this._lifecycleCleanupHooks.length);
+        for (const hook of hooks) {
+            try {
+                hook();
+            } catch (err) {
+                LogError(err);
+            }
+        }
+    }
+
+    private invokeCancelOnce(item: TransactionItem): void {
+        item.InvokeCancelHooks();
+    }
 
     /**
      * Opt-in: when true, a provider implementation MAY execute the group's items as a single
@@ -279,6 +439,7 @@ export abstract class TransactionGroupBase {
 
     private _preprocessingItems: TransactionPreprocessingItem[] = [];
     private _waitingForPreprocessing: boolean = false;
+    private _runningBeforeSubmitHooks: boolean = false;
     private _afterSaveHooksStarted: boolean = false;
     private _inTransactionAfterSaveHooks = new Map<BaseEntity, Array<(result: unknown) => Promise<void>>>();
     private _variableMutationSnapshots: Array<{ entity: BaseEntity; fieldName: string; state: EntityFieldState }> = [];
@@ -299,10 +460,16 @@ export abstract class TransactionGroupBase {
      * before submission phases start) or after completion.
      */
     private assertAcceptingEnrollment(operation: string, allowRegisteredPreprocessingEntity?: BaseEntity): void {
+        if (this._aborted) {
+            throw new Error(`TransactionGroup has been aborted and cannot accept ${operation}`);
+        }
         if (this._status === 'Complete') {
             throw new Error(`Cannot call ${operation} on a TransactionGroup that is already Complete`);
         }
         if (this._status === 'In Progress') {
+            if (this._runningBeforeSubmitHooks) {
+                return;
+            }
             if (
                 allowRegisteredPreprocessingEntity &&
                 this._waitingForPreprocessing &&
@@ -329,8 +496,23 @@ export abstract class TransactionGroupBase {
      * hook, and only until the hooks start running.
      */
     public RegisterInTransactionAfterSave(entity: BaseEntity, hook: (result: unknown) => Promise<void>): void {
+        if (this._aborted) {
+            return;
+        }
         if (!this.isAwaitingAfterSaveHooks(entity)) {
             this.assertAcceptingEnrollment('RegisterInTransactionAfterSave', entity);
+        }
+        // Bind to the entity's latest queued Save TransactionItem when present so coalescing or
+        // cancelling a superseded Save drops its after-save hook cleanly (R9-M2).
+        for (let i = this._pendingTransactions.length - 1; i >= 0; i--) {
+            const candidate = this._pendingTransactions[i];
+            if (candidate.BaseEntity === entity && candidate.OperationType !== 'Delete') {
+                if (!candidate.InTransactionAfterSaveHooks) {
+                    candidate.InTransactionAfterSaveHooks = [];
+                }
+                candidate.InTransactionAfterSaveHooks.push(hook);
+                return;
+            }
         }
         let list = this._inTransactionAfterSaveHooks.get(entity);
         if (!list) {
@@ -462,8 +644,83 @@ export abstract class TransactionGroupBase {
      * @param transaction 
      */
     public AddTransaction(transaction: TransactionItem): void {
+        if (this._aborted) {
+            // R12-M4: Reject late registrations from an async Save()/Delete() that raced with Abort()
+            // so aborted groups never accept new work or commit on Submit(true).
+            transaction.InvokeCancelHooks();
+            if (transaction.BaseEntity.TransactionGroup === this) {
+                transaction.BaseEntity.TransactionGroup = null;
+            }
+            throw new Error('TransactionGroup has been aborted and cannot accept new transactions');
+        }
         this.assertAcceptingEnrollment('AddTransaction', transaction.BaseEntity);
         this._pendingTransactions.push(transaction);
+    }
+
+    /**
+     * Removes any pending queued transaction(s) for `entity` while the group is still `'Pending'`.
+     * Used when a later operation in the same group supersedes an earlier queued `Create` for an
+     * unsaved entity (which cannot be passed to `DatabaseProviderBase.Delete()` because it has not
+     * been persisted yet).
+     * @returns `true` if at least one pending transaction for `entity` was removed.
+     */
+    public CancelPendingTransaction(entity: BaseEntity): boolean {
+        if (this._status !== 'Pending') {
+            return false;
+        }
+        const removed: TransactionItem[] = [];
+        this._pendingTransactions = this._pendingTransactions.filter((t) => {
+            if (t.BaseEntity === entity) {
+                removed.push(t);
+                return false;
+            }
+            return true;
+        });
+        this._inTransactionAfterSaveHooks.delete(entity);
+        if (removed.length > 0) {
+            for (const item of removed) {
+                this.invokeCancelOnce(item);
+            }
+            entity.TransactionGroup = null;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Removes specific pending {@link TransactionItem} instance(s) while the group is still
+     * `'Pending'`, invoking each removed item's {@link TransactionItem.OnCancel} hook exactly
+     * once. An entity's `TransactionGroup` reference is cleared only if it has no remaining
+     * pending items in this group.
+     * @returns `true` if at least one pending item was removed.
+     */
+    public CancelPendingItems(items: ReadonlyArray<TransactionItem>, detachEntityIfEmpty: boolean = true): boolean {
+        if (this._status !== 'Pending' || items.length === 0) {
+            return false;
+        }
+        const toRemove = new Set<TransactionItem>(items);
+        const removed: TransactionItem[] = [];
+        this._pendingTransactions = this._pendingTransactions.filter((t) => {
+            if (toRemove.has(t)) {
+                removed.push(t);
+                return false;
+            }
+            return true;
+        });
+        if (removed.length === 0) {
+            return false;
+        }
+        const remainingEntities = new Set<BaseEntity>(this._pendingTransactions.map((t) => t.BaseEntity));
+        for (const item of removed) {
+            this.invokeCancelOnce(item);
+            if (!remainingEntities.has(item.BaseEntity)) {
+                this._inTransactionAfterSaveHooks.delete(item.BaseEntity);
+                if (detachEntityIfEmpty && item.BaseEntity.TransactionGroup === this) {
+                    item.BaseEntity.TransactionGroup = null;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -490,6 +747,9 @@ export abstract class TransactionGroupBase {
      * @param allowRetryOfFailedTransaction If true, the transaction group will be resubmitted even if it has failed. If false, the transaction group will not be resubmitted if it has failed.
      */
     public async Submit(allowRetryOfFailedTransaction: boolean = false): Promise<boolean> {
+        if (this._aborted) {
+            throw new Error('TransactionGroup has been aborted and cannot be submitted');
+        }
         if (this.Status === 'Complete') {
             throw new Error('TransactionGroup has already been completed');
         }
@@ -511,6 +771,8 @@ export abstract class TransactionGroupBase {
         this._afterSaveHooksStarted = false;
         let committed = false;
         let rolledBack = false;
+        let pendingBeforeSkip: TransactionItem[] | null = null;
+        let skippedThisAttempt: TransactionItem[] = [];
         const rollbackGroupOnce = async (): Promise<void> => {
             if (committed || rolledBack) {
                 return;
@@ -521,7 +783,8 @@ export abstract class TransactionGroupBase {
             } catch (rollbackErr) {
                 LogError(rollbackErr);
             }
-            this.revertPendingTransactions();
+            // R12-M3: Revert BOTH active and attempt-skipped items that ran PrepareBeforeSubmit().
+            this.revertPendingTransactions(skippedThisAttempt);
             this.revertVariablesAndMutations();
         };
 
@@ -535,75 +798,110 @@ export abstract class TransactionGroupBase {
                 this._waitingForPreprocessing = false;
             }
 
-            submittedItems = [...this._pendingTransactions];
-            if (submittedItems.length > 0) {
-                await this.preEvaluateCrossEntityPolicies();
-                await this.BeginGroupTransaction();
-                await this.preparePendingTransactions();
-
-                if (!(await this.checkPendingTransactions())) {
-                    await rollbackGroupOnce();
-                    await this.failRejectedGroup();
-                    return false;
-                }
-
-                this.captureVariableStates();
-
-                // subclass handles the actual submit implementation whatever that does
-                const results: TransactionResult[] = await this.HandleSubmit();
-
-                // now, see if there are any false values for results[x].Success, if so, roll back and return false
-                const overallSuccess = results.every(r => r.Success);
-
-                const cache = LocalCacheManager.Instance;
-                const owners = cache.IsInitialized ? this.entityProviders(results) : [];
-                for (const owner of owners) {
-                    cache.BeginEntityEventBatch(owner);
-                }
-                let batchCommitted = false;
-                try {
-                    if (overallSuccess) {
-                        // 1. Run per-item in-transaction callbacks (PK hydration, ValidateDeleteResult,
-                        //    OnDurableAfterSaveExecute, OnSaveCompleted, OnAfterSaveExecute) and
-                        //    in-transaction subtype AfterSave hooks while the group transaction is still
-                        //    open so durable SQL writes enlist atomically and any failure rolls back.
-                        await this.runInTransactionResults(results, true);
-
-                        // 2. Commit the database transaction BEFORE non-durable post-commit hooks,
-                        //    entity finalization notifications (PostSave hooks), and EndEntityEventBatch.
-                        await this.CommitGroupTransaction();
-                        committed = true;
-
-                        // 3. Run per-item post-commit hooks now that COMMIT has succeeded.
-                        this.runPostCommitHooks(results);
-
-                        // 4. Finalize entities and notify subscribers now that COMMIT has succeeded.
-                        this._variableMutationSnapshots = [];
-                        this.notifyTransactionStatus(true, results);
-                        batchCommitted = true;
-                        this._status = 'Complete';
-                        return true;
-                    } else {
-                        // Release DB locks immediately via ROLLBACK before invoking failure callbacks
-                        // and waiting on cache invalidation.
-                        await rollbackGroupOnce();
+            if (this._pendingTransactions.length > 0 || this._beforeSubmitHooks.length > 0) {
+                return await this.runWithPreTransactionLocks(async (): Promise<boolean> => {
+                    try {
+                        await this.preEvaluateCrossEntityPolicies();
+                        await this.BeginGroupTransaction();
+                        this._runningBeforeSubmitHooks = true;
                         try {
-                            await this.runInTransactionResults(results, false);
-                            this.notifyTransactionStatus(false, results);
+                            await this.runBeforeSubmitHooks();
                         } finally {
-                            this._status = 'Failed';
+                            this._runningBeforeSubmitHooks = false;
                         }
-                        return false;
+                        await this.preparePendingTransactions();
+
+                        // R11-H3: Evaluate conditional skips for THIS attempt without permanently
+                        // discarding skipped items until CommitGroupTransaction succeeds, so a failed
+                        // attempt retried via Submit(true) re-evaluates skipped items against fresh DB state.
+                        pendingBeforeSkip = [...this._pendingTransactions];
+                        const { activeItems, skippedItems } = await this.evaluateSkippedPendingTransactions();
+                        skippedThisAttempt = skippedItems;
+                        if (skippedItems.length > 0) {
+                            this._pendingTransactions = activeItems;
+                        }
+                        submittedItems = [...this._pendingTransactions];
+
+                        if (this._pendingTransactions.length === 0) {
+                            await this.CommitGroupTransaction();
+                            committed = true;
+                            this.finalizeSkippedPendingTransactions(skippedThisAttempt);
+                            this._status = 'Complete';
+                            return true;
+                        }
+
+                        if (!(await this.checkPendingTransactions())) {
+                            await rollbackGroupOnce();
+                            await this.failRejectedGroup();
+                            this._status = 'Failed';
+                            return false;
+                        }
+
+                        this.captureVariableStates();
+
+                        // subclass handles the actual submit implementation whatever that does
+                        const results: TransactionResult[] = await this.HandleSubmit();
+
+                        // now, see if there are any false values for results[x].Success, if so, roll back and return false
+                        const overallSuccess = results.every(r => r.Success);
+
+                        const cache = LocalCacheManager.Instance;
+                        const owners = cache.IsInitialized ? this.entityProviders(results) : [];
+                        for (const owner of owners) {
+                            cache.BeginEntityEventBatch(owner);
+                        }
+                        let batchCommitted = false;
+                        try {
+                            if (overallSuccess) {
+                                // 1. Run per-item in-transaction callbacks (PK hydration, ValidateDeleteResult,
+                                //    OnDurableAfterSaveExecute, OnSaveCompleted, OnAfterSaveExecute) and
+                                //    in-transaction subtype AfterSave hooks while the group transaction is still
+                                //    open so durable SQL writes enlist atomically and any failure rolls back.
+                                await this.runInTransactionResults(results, true);
+
+                                // 2. Commit the database transaction BEFORE non-durable post-commit hooks,
+                                //    entity finalization notifications (PostSave hooks), and EndEntityEventBatch.
+                                await this.CommitGroupTransaction();
+                                committed = true;
+                                this.finalizeSkippedPendingTransactions(skippedThisAttempt);
+
+                                // 3. Run per-item post-commit hooks now that COMMIT has succeeded.
+                                this.runPostCommitHooks(results);
+
+                                // 4. Finalize entities and notify subscribers now that COMMIT has succeeded.
+                                this._variableMutationSnapshots = [];
+                                this.notifyTransactionStatus(true, results);
+                                batchCommitted = true;
+                                this._status = 'Complete';
+                                return true;
+                            } else {
+                                // Release DB locks immediately via ROLLBACK before invoking failure callbacks
+                                // and waiting on cache invalidation.
+                                await rollbackGroupOnce();
+                                try {
+                                    await this.runInTransactionResults(results, false);
+                                    this.notifyTransactionStatus(false, results);
+                                } finally {
+                                    this._status = 'Failed';
+                                }
+                                return false;
+                            }
+                        } catch (innerErr) {
+                            // Ensure DB locks are released BEFORE EndEntityEventBatch runs in finally.
+                            await rollbackGroupOnce();
+                            throw innerErr;
+                        } finally {
+                            for (const owner of owners) {
+                                await cache.EndEntityEventBatch(owner, batchCommitted);
+                            }
+                        }
+                    } catch (lockBodyErr) {
+                        // R12-M2: Always roll back the open DB transaction BEFORE unwinding and
+                        // releasing pre-transaction locks so waiting writers never observe an open TX.
+                        await rollbackGroupOnce();
+                        throw lockBodyErr;
                     }
-                } catch (innerErr) {
-                    // Ensure DB locks are released BEFORE EndEntityEventBatch runs in finally.
-                    await rollbackGroupOnce();
-                    throw innerErr;
-                } finally {
-                    for (const owner of owners) {
-                        await cache.EndEntityEventBatch(owner, batchCommitted);
-                    }
-                }
+                });
             }
             else {
                 // there are no transactions to submit, so we just return true and go back to pending since there were no transactions
@@ -630,10 +928,20 @@ export abstract class TransactionGroupBase {
             return false;
         }
         finally {
-            if (this._status === 'Complete') {
-                this._inTransactionAfterSaveHooks.clear();
+            // R11-H3: If this attempt did not commit, restore any items skipped during this attempt
+            // so Submit(true) retries re-evaluate them against fresh state (and Abort() can cancel them).
+            if (!committed && pendingBeforeSkip !== null && skippedThisAttempt.length > 0) {
+                this._pendingTransactions = pendingBeforeSkip;
             }
             CrossEntityPolicyEngine.Instance.ClearTransactionGroupScope(this);
+            // Retain hooks/subscriptions on failed attempts so Submit(true) retries preserve full
+            // validation, before-submit reconciliation, and entity finalization (R10-H5).
+            if (committed) {
+                this._inTransactionAfterSaveHooks.clear();
+                this._beforeSubmitHooks.length = 0;
+                this._preTransactionLockRunners.clear();
+                this.runLifecycleCleanupHooks();
+            }
         }
     }
 
@@ -694,6 +1002,12 @@ export abstract class TransactionGroupBase {
             for (const result of results) {
                 if (!result.Success || result.Transaction.OperationType === 'Delete') {
                     continue;
+                }
+                const itemHooks = result.Transaction.InTransactionAfterSaveHooks;
+                if (itemHooks) {
+                    for (const hook of itemHooks) {
+                        await hook(result.Result);
+                    }
                 }
                 const hooks = this._inTransactionAfterSaveHooks.get(result.Transaction.BaseEntity);
                 if (hooks) {
@@ -784,6 +1098,29 @@ export abstract class TransactionGroupBase {
         return [...providers];
     }
 
+    private async runWithPreTransactionLocks<T>(body: () => Promise<T>): Promise<T> {
+        if (this._preTransactionLockRunners.size === 0) {
+            return await body();
+        }
+        const sortedRunners = Array.from(this._preTransactionLockRunners.entries())
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([, runner]) => runner);
+        const invokeNested = (index: number): Promise<T> => {
+            if (index >= sortedRunners.length) {
+                return body();
+            }
+            return sortedRunners[index](() => invokeNested(index + 1));
+        };
+        return await invokeNested(0);
+    }
+
+    private async runBeforeSubmitHooks(): Promise<void> {
+        // Iterate a snapshot without draining so Submit(true) retries re-run validation hooks (R10-H5).
+        for (const hook of [...this._beforeSubmitHooks]) {
+            await hook();
+        }
+    }
+
     /**
      * Runs any deferred per-item preparation hooks (such as transactional auto-number allocation
      * and SQL regeneration) after {@link BeginGroupTransaction} has opened the group transaction.
@@ -806,6 +1143,44 @@ export abstract class TransactionGroupBase {
      *
      * @returns `true` when every check passed (or no item has one)
      */
+    private async evaluateSkippedPendingTransactions(): Promise<{
+        activeItems: TransactionItem[];
+        skippedItems: TransactionItem[];
+    }> {
+        const snapshot = [...this._pendingTransactions];
+        const skippedSet = new Set<TransactionItem>();
+        const skippedItems: TransactionItem[] = [];
+        for (const pending of snapshot) {
+            if (pending.ShouldExecuteBeforeSubmit && !(await pending.ShouldExecuteBeforeSubmit())) {
+                skippedSet.add(pending);
+                skippedItems.push(pending);
+            }
+        }
+        if (skippedItems.length === 0) {
+            return { activeItems: snapshot, skippedItems: [] };
+        }
+        return {
+            activeItems: snapshot.filter((t) => !skippedSet.has(t)),
+            skippedItems,
+        };
+    }
+
+    private finalizeSkippedPendingTransactions(skippedItems: ReadonlyArray<TransactionItem>): void {
+        if (skippedItems.length === 0) {
+            return;
+        }
+        const remainingEntities = new Set<BaseEntity>(this._pendingTransactions.map((t) => t.BaseEntity));
+        for (const item of skippedItems) {
+            this.invokeCancelOnce(item);
+            if (!remainingEntities.has(item.BaseEntity)) {
+                this._inTransactionAfterSaveHooks.delete(item.BaseEntity);
+                if (item.BaseEntity.TransactionGroup === this) {
+                    item.BaseEntity.TransactionGroup = null;
+                }
+            }
+        }
+    }
+
     private async checkPendingTransactions(): Promise<boolean> {
         for (const kind of ['EntityCheckBeforeSubmit', 'CheckBeforeSubmit'] as const) {
             let allPassed = true;
@@ -851,8 +1226,14 @@ export abstract class TransactionGroupBase {
      * Runs per-item rollback cleanup hooks (such as reverting auto-assigned numbers on entities)
      * when the group transaction rolls back.
      */
-    private revertPendingTransactions(): void {
-        for (const pending of this._pendingTransactions) {
+    private revertPendingTransactions(extraItems?: ReadonlyArray<TransactionItem>): void {
+        const items = new Set<TransactionItem>(this._pendingTransactions);
+        if (extraItems) {
+            for (const item of extraItems) {
+                items.add(item);
+            }
+        }
+        for (const pending of items) {
             try {
                 pending.RevertAfterRollback?.();
             } catch (err) {

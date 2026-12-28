@@ -58,7 +58,9 @@ import {
   type RecordPreviewData,
 } from '@memberjunction/record-preview-core';
 import {
+  BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
+  IsEligibleReplyAnchorMessage,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
@@ -805,10 +807,77 @@ function safeParseArray<T>(json: string | undefined | null): T[] {
   if (!json || !json.trim()) return [];
   try {
     const parsed: unknown = JSON.parse(json);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item !== null && item !== undefined) as T[];
   } catch {
     return [];
   }
+}
+
+function safeParseParticipantArrayStrict(
+  json: string | undefined | null,
+): { Valid: boolean; Participants: InboxParticipantModel[] } {
+  if (!json || !json.trim()) {
+    return { Valid: false, Participants: [] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return { Valid: false, Participants: [] };
+  }
+  if (!Array.isArray(parsed)) {
+    return { Valid: false, Participants: [] };
+  }
+  const participants: InboxParticipantModel[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { Valid: false, Participants: [] };
+    }
+    const rec = item as Record<string, unknown>;
+    // R5-M5: Enforce strict field types and delivery-only roles ('To' | 'CC' | 'BCC') so
+    // malformed addresses, string booleans ("false"), or 'From'/unknown roles fail closed!
+    if (rec['Address'] !== undefined && typeof rec['Address'] !== 'string') {
+      return { Valid: false, Participants: [] };
+    }
+    if (rec['Name'] !== undefined && typeof rec['Name'] !== 'string') {
+      return { Valid: false, Participants: [] };
+    }
+    if (
+      rec['ExternalUserID'] !== undefined &&
+      rec['ExternalUserID'] !== null &&
+      typeof rec['ExternalUserID'] !== 'string'
+    ) {
+      return { Valid: false, Participants: [] };
+    }
+    if (rec['IsExternal'] !== undefined && typeof rec['IsExternal'] !== 'boolean') {
+      return { Valid: false, Participants: [] };
+    }
+    if (rec['IsSelf'] !== undefined && typeof rec['IsSelf'] !== 'boolean') {
+      return { Valid: false, Participants: [] };
+    }
+    const roleRaw = rec['Role'];
+    if (roleRaw !== undefined && roleRaw !== 'To' && roleRaw !== 'CC' && roleRaw !== 'BCC') {
+      return { Valid: false, Participants: [] };
+    }
+    const addr = typeof rec['Address'] === 'string' ? rec['Address'].trim() : '';
+    const extId = typeof rec['ExternalUserID'] === 'string' ? rec['ExternalUserID'].trim() : '';
+    const name = typeof rec['Name'] === 'string' ? rec['Name'].trim() : '';
+    if (!addr && !extId && !name) {
+      return { Valid: false, Participants: [] };
+    }
+    const role: InboxParticipantModel['Role'] =
+      roleRaw === 'To' || roleRaw === 'CC' || roleRaw === 'BCC' ? roleRaw : undefined;
+    participants.push({
+      Name: name || addr || extId,
+      Address: addr,
+      ...(role ? { Role: role } : {}),
+      ...(extId ? { ExternalUserID: extId } : {}),
+      IsExternal: rec['IsExternal'] === true,
+      ...(rec['IsSelf'] !== undefined ? { IsSelf: rec['IsSelf'] === true } : {}),
+    });
+  }
+  return { Valid: true, Participants: participants };
 }
 
 function safeParseRecord<T extends object | null>(json: string | undefined | null, fallback: T): T {
@@ -1225,6 +1294,7 @@ export function ScrubRevokedThreadState(
     TriagePriority: null,
     TriagePromptRunID: null,
     AudienceHash: null,
+    AudienceRecipients: null,
     FrontDoorContext: null,
     Messages: [],
     EntityLinks: thread.EntityLinks?.map((l) => ({ ...l, Preview: undefined })) ?? [],
@@ -1464,6 +1534,7 @@ export class InboxRemoteDataAdapter {
         RecordLinks: [],
         FrontDoorContext: null,
         AudienceHash: null,
+        AudienceRecipients: null,
         IsHydrated: false,
         HydrationError: res.ErrorMessage ?? 'Unable to load thread messages from server.',
       };
@@ -1644,29 +1715,59 @@ export class InboxRemoteDataAdapter {
   public async PreviewAudience(
     request: InboxAudiencePreviewRequest,
   ): Promise<InboxAudiencePreviewResult> {
+    const opInput: {
+      AccountID?: string;
+      ThreadID?: string;
+      DraftMessageID?: string;
+      MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward';
+      RecipientsJSON: string;
+    } = {
+      AccountID: request.AccountID,
+      ThreadID: request.ThreadID ?? undefined,
+      ...(request.DraftMessageID ? { DraftMessageID: request.DraftMessageID } : {}),
+      MessageKind: request.MessageKind,
+      RecipientsJSON: JSON.stringify(request.Recipients),
+    };
     const res = await new InboxPreviewAudienceOperation().Execute(
-      {
-        AccountID: request.AccountID,
-        ThreadID: request.ThreadID ?? undefined,
-        MessageKind: request.MessageKind,
-        RecipientsJSON: JSON.stringify(request.Recipients),
-      },
+      opInput,
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
       return {
         Success: false,
-        Recipients: request.Recipients,
+        Recipients: [],
         HasExternalRecipient: request.Recipients.some((r) => r.IsExternal),
         AudienceHash: null,
         ErrorMessage: res.ErrorMessage ?? 'Failed to preview audience.',
       };
     }
 
-    const recipients = safeParseArray<InboxParticipantModel>(res.Output.RecipientsJSON);
+    if (!res.Output.Success) {
+      return {
+        Success: false,
+        Recipients: [],
+        HasExternalRecipient: Boolean(res.Output.HasExternalRecipient),
+        AudienceHash: null,
+        ErrorMessage: res.Output.ErrorMessage ?? 'Failed to preview audience.',
+      };
+    }
+
+    // R4-H12: Require a valid non-empty recipient array from the server; NEVER substitute
+    // caller request.Recipients (or empty chat arrays) alongside a server AudienceHash.
+    const parsed = safeParseParticipantArrayStrict(res.Output.RecipientsJSON);
+    if (!parsed.Valid || parsed.Participants.length === 0) {
+      return {
+        Success: false,
+        Recipients: [],
+        HasExternalRecipient: Boolean(res.Output.HasExternalRecipient),
+        AudienceHash: null,
+        ErrorMessage: 'Audience preview returned an empty or invalid recipient list.',
+      };
+    }
+
     return {
-      Success: res.Output.Success,
-      Recipients: recipients.length > 0 ? recipients : request.Recipients,
+      Success: true,
+      Recipients: parsed.Participants,
       HasExternalRecipient: res.Output.HasExternalRecipient,
       AudienceHash: res.Output.AudienceHash ?? null,
       ErrorMessage: res.Output.ErrorMessage ?? null,
@@ -2418,6 +2519,12 @@ export class InboxRemoteDataAdapter {
         ErrorMessage: attachmentsResult.ErrorMessage,
       };
     }
+    // R4-M2: Omit empty RecipientsJSON ONLY for implicit-audience chat reply drafts so email
+    // drafts with an explicit empty list still fail validation loudly.
+    const omitEmptyReplyRecipients =
+      payload.Recipients.length === 0 &&
+      Boolean(payload.IsChatReply) &&
+      (payload.MessageKind === 'Reply' || payload.MessageKind === 'Reply All');
     const res = await new InboxSendDraftOperation().Execute(
       {
         MessageID: payload.MessageID,
@@ -2425,7 +2532,7 @@ export class InboxRemoteDataAdapter {
         BodyPlainText: payload.BodyPlainText,
         ...(payload.BodyHTML && payload.BodyHTML.trim() ? { BodyHTML: payload.BodyHTML } : {}),
         MessageKind: payload.MessageKind,
-        RecipientsJSON: JSON.stringify(payload.Recipients),
+        ...(omitEmptyReplyRecipients ? {} : { RecipientsJSON: JSON.stringify(payload.Recipients) }),
         AttachmentsJSON: attachmentsResult.Json,
         ExpectedAudienceHash: expectedHash,
         ExternalAcknowledged: payload.ExternalAcknowledged,
@@ -3259,6 +3366,7 @@ export class InboxRemoteDataAdapter {
       TagsJSON?: string;
       AudienceHash?: string;
       ReactionCapabilitiesJSON?: string;
+      AudienceRecipientsJSON?: string;
     },
     accounts: ReadonlyArray<InboxAccountModel>,
     internalDomains: ReadonlyArray<string>,
@@ -3277,33 +3385,61 @@ export class InboxRemoteDataAdapter {
     }
 
     const threadIsExternal = Boolean(rawThread?.IsExternalAudience ?? thread.IsExternalAudience);
-    const messages = rawMessages.map((m) => this.mapMessageRow(m, threadIsExternal));
+    const messages = rawMessages
+      .filter((m): m is InboxMessageRow => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+      .map((m) => this.mapMessageRow(m, threadIsExternal));
     const persistedChatParticipants: InboxParticipantModel[] = [];
-    for (const rawMsg of rawMessages) {
+    for (let i = rawMessages.length - 1; i >= 0; i--) {
+      const rawMsg = rawMessages[i];
+      if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) continue;
+      // R4-M10: Only read chatParticipants from eligible non-draft/sent messages.
+      if (rawMsg.IsDraft || rawMsg.MessageKind === 'Draft') continue;
+      if (rawMsg.OutboxState && rawMsg.OutboxState !== 'None' && rawMsg.OutboxState !== 'Sent') continue;
       const meta = safeParseRecord<{
-        chatParticipants?: Array<{
-          Name?: string;
-          Address?: string;
-          ExternalUserID?: string | null;
-          IsExternal?: boolean;
-          IsSelf?: boolean;
-          Role?: 'To' | 'CC' | 'BCC';
-        }>;
+        chatParticipants?: Array<unknown>;
       }>(rawMsg.MetadataJSON, {});
       if (Array.isArray(meta.chatParticipants) && meta.chatParticipants.length > 0) {
-        for (const cp of meta.chatParticipants) {
+        for (const item of meta.chatParticipants) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const cp = item as Record<string, unknown>;
+          const roleRaw = cp['Role'];
+          if (roleRaw === 'BCC') continue;
+          const cpAddr = typeof cp['Address'] === 'string' ? cp['Address'].trim() : '';
+          const cpName = typeof cp['Name'] === 'string' ? cp['Name'].trim() : '';
+          const cpExtId = typeof cp['ExternalUserID'] === 'string' ? cp['ExternalUserID'].trim() : '';
+          if (!cpAddr && !cpName && !cpExtId) continue;
           persistedChatParticipants.push({
-            Name: (cp.Name ?? cp.Address ?? '').trim(),
-            Address: (cp.Address ?? '').trim(),
-            ExternalUserID: cp.ExternalUserID ?? null,
-            IsExternal: Boolean(cp.IsExternal),
-            IsSelf: Boolean(cp.IsSelf),
-            Role: cp.Role ?? 'To',
+            Name: cpName || cpAddr || cpExtId,
+            Address: cpAddr,
+            ExternalUserID: cpExtId || null,
+            IsExternal: Boolean(cp['IsExternal']),
+            IsSelf: Boolean(cp['IsSelf']),
+            Role: roleRaw === 'CC' || roleRaw === 'To' ? roleRaw : 'To',
           });
         }
-        break;
+        if (persistedChatParticipants.length > 0) {
+          break;
+        }
       }
     }
+    const hasRawAudienceRecipientsJson =
+      output.AudienceRecipientsJSON !== undefined && output.AudienceRecipientsJSON !== null;
+    const parsedAudienceRecipients =
+      typeof output.AudienceRecipientsJSON === 'string' && output.AudienceRecipientsJSON.trim().length > 0
+        ? safeParseParticipantArrayStrict(output.AudienceRecipientsJSON)
+        : { Valid: false, Participants: [] };
+    const audienceRecipientsValid =
+      parsedAudienceRecipients.Valid && parsedAudienceRecipients.Participants.length > 0;
+    const authoritativeAudienceRecipients = audienceRecipientsValid
+      ? parsedAudienceRecipients.Participants
+      : null;
+    // R5-H12: Treat AudienceHash and AudienceRecipients as one paired state value — if the
+    // server sent AudienceRecipientsJSON (including empty/malformed JSON) that failed validation,
+    // clear BOTH AudienceHash and AudienceRecipients together!
+    const authoritativeAudienceHash =
+      hasRawAudienceRecipientsJson && !audienceRecipientsValid
+        ? null
+        : (output.AudienceHash ?? null);
     let latestProvenance: InboxTriageProvenanceModel | null = null;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
       const meta = safeParseRecord<{ triageProvenance?: InboxTriageProvenanceModel }>(
@@ -3387,7 +3523,8 @@ export class InboxRemoteDataAdapter {
       Messages: messages,
       EntityLinks: entityLinks,
       Tags: tags.length > 0 ? tags : thread.Tags,
-      AudienceHash: output.AudienceHash ?? thread.AudienceHash,
+      AudienceHash: authoritativeAudienceHash,
+      AudienceRecipients: authoritativeAudienceRecipients,
       IsHydrated: true,
       HydrationError: null,
     };
@@ -3410,25 +3547,37 @@ export class InboxRemoteDataAdapter {
       return {
         SenderName: fallback.SenderName,
         SenderAddress: fallback.SenderAddress,
-        Participants: fallback.Participants,
+        // R4-M10: On a hydrated thread with 0 messages, never fall back to potentially stale or
+        // BCC-contaminated summary participants.
+        Participants: [],
         HasSentMessage: fallback.HasSentMessage,
         MessagesPerHour: fallback.MessagesPerHour,
         MentionsCurrentUser: fallback.MentionsCurrentUser,
       };
     }
 
+    const effectiveInternalDomains = BuildEffectiveInternalDomains(internalDomains, selfAddressLower);
     const nonDrafts = messages.filter(
       (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
     );
-    const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
-    const primaryMsg = latestInbound ?? nonDrafts[nonDrafts.length - 1] ?? messages[messages.length - 1]!;
+    const eligibleMessages = messages.filter(IsEligibleReplyAnchorMessage);
+    const latestEligibleInbound = [...eligibleMessages].reverse().find((m) => m.Direction === 'Inbound');
+    const primaryMsg =
+      latestEligibleInbound ??
+      eligibleMessages[eligibleMessages.length - 1] ??
+      nonDrafts[nonDrafts.length - 1] ??
+      messages[messages.length - 1]!;
 
     const participantMap = new Map<string, InboxParticipantModel>();
     const addParticipant = (p: InboxParticipantModel) => {
       const key = p.Address.trim().toLowerCase();
       if (!key) return;
       if (!participantMap.has(key)) {
-        participantMap.set(key, p);
+        const normalizedExternal =
+          effectiveInternalDomains.length > 0 && p.Address.includes('@')
+            ? isExternalAddress(p.Address, effectiveInternalDomains)
+            : p.IsExternal;
+        participantMap.set(key, { ...p, IsExternal: normalizedExternal });
       }
     };
 
@@ -3453,20 +3602,24 @@ export class InboxRemoteDataAdapter {
       if (!Number.isNaN(msgTs) && nowMs - msgTs <= ONE_HOUR_MS) {
         recentCount++;
       }
-      if (msg.SenderAddress) {
-        const senderExt =
-          internalDomains.length > 0
-            ? isExternalAddress(msg.SenderAddress, internalDomains)
-            : msg.IsExternalAudience;
-        addParticipant({
-          Name: msg.SenderName || msg.SenderAddress,
-          Address: msg.SenderAddress,
-          Role: 'To',
-          IsExternal: senderExt,
-        });
-      }
-      for (const r of msg.Recipients) {
-        addParticipant(r);
+      if (IsEligibleReplyAnchorMessage(msg)) {
+        if (msg.SenderAddress) {
+          const senderExt =
+            effectiveInternalDomains.length > 0
+              ? isExternalAddress(msg.SenderAddress, effectiveInternalDomains)
+              : msg.IsExternalAudience;
+          addParticipant({
+            Name: msg.SenderName || msg.SenderAddress,
+            Address: msg.SenderAddress,
+            Role: 'To',
+            IsExternal: senderExt,
+          });
+        }
+        for (const r of msg.Recipients) {
+          // R4-H13 + R4-M10: Never surface historical BCC recipients in thread-level participants.
+          if (r.Role === 'BCC') continue;
+          addParticipant(r);
+        }
       }
       if (
         !mentionsSelf &&
@@ -3486,7 +3639,9 @@ export class InboxRemoteDataAdapter {
       SenderName: primaryMsg.SenderName || primaryMsg.SenderAddress || fallback.SenderName,
       SenderAddress: primaryMsg.SenderAddress || fallback.SenderAddress,
       Participants:
-        participantMap.size > 0 ? Array.from(participantMap.values()) : fallback.Participants,
+        eligibleMessages.length > 0
+          ? Array.from(participantMap.values())
+          : [],
       HasSentMessage: hasSent,
       MessagesPerHour: Math.max(fallback.MessagesPerHour, recentCount || 1),
       MentionsCurrentUser: mentionsSelf,
@@ -3984,7 +4139,31 @@ export class InboxRemoteDataAdapter {
       isInline?: boolean;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
     }>(row.AttachmentsJSON);
-    const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
+    const recipients: InboxParticipantModel[] = safeParseArray<unknown>(
+      row.RecipientsJSON,
+    ).flatMap((entry): InboxParticipantModel[] => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const r = entry as Record<string, unknown>;
+      const addr = typeof r['Address'] === 'string' ? r['Address'].trim() : '';
+      const extId = typeof r['ExternalUserID'] === 'string' ? r['ExternalUserID'].trim() : '';
+      const name = typeof r['Name'] === 'string' && r['Name'].trim() ? r['Name'].trim() : addr;
+      if (!addr && !name && !extId) return [];
+      const roleRaw = r['Role'];
+      const role: InboxParticipantModel['Role'] =
+        roleRaw === 'To' || roleRaw === 'CC' || roleRaw === 'BCC' || roleRaw === 'From'
+          ? roleRaw
+          : undefined;
+      return [
+        {
+          Name: name || extId,
+          Address: addr,
+          ...(role ? { Role: role } : {}),
+          ...(extId ? { ExternalUserID: extId } : {}),
+          IsExternal: Boolean(r['IsExternal']),
+          ...(r['IsSelf'] !== undefined ? { IsSelf: Boolean(r['IsSelf']) } : {}),
+        },
+      ];
+    });
     const hasExternalRecipient = recipients.some((r) => Boolean(r.IsExternal));
 
     const parsedMeta = safeParseRecord<{
@@ -4003,14 +4182,20 @@ export class InboxRemoteDataAdapter {
         ? (row.SentAt ?? row.ReceivedAt ?? row.__mj_CreatedAt)
         : (row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt);
 
+    const safeSenderAddress = typeof row.SenderAddress === 'string' ? row.SenderAddress : '';
+    const safeSenderName =
+      (typeof row.SenderName === 'string' && row.SenderName.trim()) ||
+      safeSenderAddress.trim() ||
+      'Unknown';
+
     return {
       ID: row.ID,
       ThreadID: row.ThreadID,
       MessageKind: row.MessageKind,
       Direction: row.Direction,
       SourceChannelKind: row.SourceChannelKind ?? null,
-      SenderName: row.SenderName || row.SenderAddress || 'Unknown',
-      SenderAddress: row.SenderAddress ?? '',
+      SenderName: safeSenderName,
+      SenderAddress: safeSenderAddress,
       ...(parsedMeta.teamsSenderUserId ? { SenderExternalUserID: parsedMeta.teamsSenderUserId } : {}),
       Recipients: recipients,
       Subject: row.Subject ?? '',

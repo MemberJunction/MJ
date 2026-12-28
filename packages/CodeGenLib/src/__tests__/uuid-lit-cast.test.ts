@@ -271,7 +271,7 @@ describe('ManageMetadataBase.uuidLit() and PostgreSQL quoteSQLForExecution (#595
       const pkQuoted = pgMeta.QuoteForExecution(pkRaw);
       expect(pkQuoted).toBe(pkRaw);
       expect(normalizeWhitespace(pkQuoted)).toContain(
-        `VALUES ( CAST('${FIELD_ID}' AS uuid), CAST('${ENTITY_ID}' AS uuid), (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM "__mj"."EntityField" WHERE "EntityID" = '${ENTITY_ID}'), 'RegionID', true, true, 'int', NOW(), NOW() )`,
+        `VALUES ( CAST('${FIELD_ID}' AS uuid), CAST('${ENTITY_ID}' AS uuid), (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM "__mj"."EntityField" WHERE "EntityID" = '${ENTITY_ID}'), 'RegionID', true, true, false, 'int', NOW(), NOW() )`,
       );
       expect(pkQuoted).not.toContain('"uuid"');
     });

@@ -4685,11 +4685,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
     CommsReinstateSendingDomainServerOperation,
-    CommsRenderWorkHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
@@ -4759,7 +4759,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2048;
+export const CLASS_REGISTRATIONS_COUNT = 2049;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
