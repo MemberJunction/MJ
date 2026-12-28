@@ -113,8 +113,8 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
       baseline-browser-mapping:
-        specifier: ^2.9.19
-        version: 2.9.19
+        specifier: ^2.11.0
+        version: 2.11.46
       browserslist:
         specifier: 4.28.1
         version: 4.28.1
@@ -576,6 +576,9 @@ importers:
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.7
         version: link:../../PIIProtection/Core
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.7
         version: link:../../Rubrics/Engine
@@ -14882,6 +14885,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.7
         version: link:../NetworkUtils
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/base
       '@memberjunction/storage':
         specifier: 6.3.0-edge.7
         version: link:../MJStorage
@@ -14892,6 +14898,9 @@ importers:
         specifier: ^1.0.3
         version: 1.0.3
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.7
+        version: link:../UnitTesting
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -16699,10 +16708,16 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/base
       '@memberjunction/storage':
         specifier: 6.3.0-edge.7
         version: link:../MJStorage
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.7
+        version: link:../UnitTesting
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -29413,8 +29428,9 @@ packages:
     resolution: {integrity: sha512-ir1UPr3dkwexU7FdV8qBBbNDRUhMmIekYMFZfi+C/sLNnRESKPl23nB9b2pltqfOQNnGzsDdId90AEtG5tCx4A==}
     engines: {node: '>=6.0.0'}
 
-  baseline-browser-mapping@2.9.19:
-    resolution: {integrity: sha512-ipDqC8FrAl/76p2SSWKSI+H9tFwm7vYqXQrItCuiVPt26Km0jS+NzSsBWAaBusvSbQcfJG+JitdMm+wZAgTYqg==}
+  baseline-browser-mapping@2.11.46:
+    resolution: {integrity: sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==}
+    engines: {node: '>=6.0.0'}
     hasBin: true
 
   basic-ftp@5.1.0:
@@ -48643,7 +48659,7 @@ snapshots:
 
   base64url@3.0.1: {}
 
-  baseline-browser-mapping@2.9.19: {}
+  baseline-browser-mapping@2.11.46: {}
 
   basic-ftp@5.1.0: {}
 
@@ -48903,7 +48919,7 @@ snapshots:
 
   browserslist@4.28.1:
     dependencies:
-      baseline-browser-mapping: 2.9.19
+      baseline-browser-mapping: 2.11.46
       caniuse-lite: 1.0.30001768
       electron-to-chromium: 1.5.286
       node-releases: 2.0.27

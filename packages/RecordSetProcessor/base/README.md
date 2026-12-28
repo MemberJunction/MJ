@@ -14,6 +14,7 @@ lives in [`@memberjunction/record-set-processor`](../engine).
 | `RecordSetProcessOptions` | type | the engine's per-run options |
 | `RecordRef`, `RecordBatch`, `ProcessCursor`, `RecordResult`, `ProcessRunResult`, … | types | the data shapes shared across the seams |
 | `ArraySource`, `ViewSource`, `ListSource`, `FilterSource`, `KeysetSource` | sources | the built-in record-set sources |
+| `MetadataProviderCapabilities` | helper | runs work in its own transaction scope (`RunIsolated`), optionally under the lock on one row (`RunWithRowLock`) |
 
 ## The three seams
 

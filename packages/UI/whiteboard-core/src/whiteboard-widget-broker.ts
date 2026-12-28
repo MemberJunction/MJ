@@ -58,6 +58,8 @@ interface WidgetEntry {
   Target: WhiteboardWidgetTarget;
   Generation: number;
   DocumentToken: string | null;
+  InvalidatedTokens: Set<string>;
+  Reloading: boolean;
   Ready: boolean;
   Restored: boolean;
   Actions: WhiteboardWidgetActionInfo[];
@@ -202,7 +204,12 @@ export class WhiteboardWidgetBroker {
     if (!entry) {
       return;
     }
+    if (entry.DocumentToken !== null) {
+      entry.InvalidatedTokens.add(entry.DocumentToken);
+    }
     entry.Ready = false;
+    entry.Restored = false;
+    entry.Reloading = true;
     entry.DocumentToken = null;
     this.failInFlight(itemId, 'widget_reloaded', 'The widget reloaded (its content changed) while the command ran. Inspect it again.');
   }
@@ -218,8 +225,11 @@ export class WhiteboardWidgetBroker {
     if (this.disposed) {
       return;
     }
-    this.mounted.set(itemId, target);
     const existing = this.entries.get(itemId);
+    if (existing && existing.Target === target && existing.InvalidatedTokens.has(documentToken)) {
+      return;
+    }
+    this.mounted.set(itemId, target);
     const sameDocument = existing !== undefined && existing.Target === target && existing.DocumentToken === documentToken;
     let actionsChanged = true;
     if (sameDocument) {
@@ -232,8 +242,12 @@ export class WhiteboardWidgetBroker {
       if (existing) {
         this.failInFlight(itemId, 'widget_reloaded', 'The widget reloaded while the command ran. Inspect it again.');
       }
+      const invalidatedTokens = existing && existing.Target === target
+        ? existing.InvalidatedTokens
+        : new Set<string>();
       this.entries.set(itemId, {
         Target: target, Generation: ++this.generationSeq, DocumentToken: documentToken,
+        InvalidatedTokens: invalidatedTokens, Reloading: false,
         Ready: true, Restored: false, Actions: actions, HasState: hasState
       });
       this.deliverRestore(itemId);
@@ -247,7 +261,7 @@ export class WhiteboardWidgetBroker {
   /** A validated actions message arrived. Reported to the host only when the list changed. */
   public OnActions(itemId: string, target: WhiteboardWidgetTarget, actions: WhiteboardWidgetActionInfo[]): void {
     const entry = this.entries.get(itemId);
-    if (!entry || entry.Target !== target || SameWhiteboardWidgetActions(entry.Actions, actions)) {
+    if (!entry || entry.Target !== target || entry.Reloading || SameWhiteboardWidgetActions(entry.Actions, actions)) {
       return;
     }
     entry.Actions = actions;
@@ -321,6 +335,7 @@ export class WhiteboardWidgetBroker {
       return entry?.Ready ? { Target: entry.Target, Generation: entry.Generation } : null;
     },
     MountedTarget: (itemId) => this.mounted.get(itemId) ?? null,
+    IsReloading: (itemId) => this.entries.get(itemId)?.Reloading === true,
     WaitForReady: (itemId, wake) => this.waitForReady(itemId, wake),
     PostCommand: (itemId, target, generation, op, args, settle) => {
       const id = `wbc-${++this.commandSeq}-${Math.random().toString(36).slice(2, 10)}`;
@@ -430,6 +445,7 @@ interface CommandRunPorts {
   Host(): WhiteboardWidgetBrokerHost;
   ReadyEntry(itemId: string): { Target: WhiteboardWidgetTarget; Generation: number } | null;
   MountedTarget(itemId: string): WhiteboardWidgetTarget | null;
+  IsReloading(itemId: string): boolean;
   WaitForReady(itemId: string, wake: () => void): () => void;
   PostCommand(
     itemId: string,
@@ -506,7 +522,9 @@ class CommandRun {
       this.cancelWait = null;
       this.attempt(false);
     });
-    const mountedTarget = firstTry ? this.broker.MountedTarget(this.request.ItemID) : null;
+    const mountedTarget = firstTry && !this.broker.IsReloading(this.request.ItemID)
+      ? this.broker.MountedTarget(this.request.ItemID)
+      : null;
     if (mountedTarget) {
       this.broker.PostHello(mountedTarget);
     }

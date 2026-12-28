@@ -202,6 +202,16 @@ describe('WorkQueueOperatorService repairs', () => {
         expect(Engine.OperatorFor('integration.apply').LastArgs).toEqual([DELIVERY_ID, TEST_USER.ID, 'fixed mapping']);
     });
 
+    it('reports a replay as done and logs the dead letter that could not be removed', async () => {
+        const { Engine } = scenario();
+        const warnings: string[] = [];
+        const service = new WorkQueueOperatorService(Engine, { Error: () => undefined, Warn: (message) => { warnings.push(message); } });
+        Engine.OperatorFor('integration.apply').Result = { Supported: true, Changed: true, DeadLetterRemains: true };
+        expect(await service.ReplayDeadLetter({ subscriptionName: 'integration.apply', deliveryID: DELIVERY_ID }, TEST_USER))
+            .toEqual({ supported: true, replayed: true });
+        expect(warnings).toEqual([expect.stringContaining(DELIVERY_ID)]);
+    });
+
     it('requires a discard reason and maps an unsupported transport', async () => {
         const { Engine, Service } = scenario();
         await expect(Service.DiscardDelivery({ subscriptionName: 'integration.apply', deliveryID: DELIVERY_ID, reason: '  ' }, TEST_USER)).rejects.toThrow('reason is required');
