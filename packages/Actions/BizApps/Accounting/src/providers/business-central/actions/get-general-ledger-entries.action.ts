@@ -1,8 +1,50 @@
 import { RegisterClass } from '@memberjunction/global';
+import { UserInfo } from '@memberjunction/core';
 import { BusinessCentralBaseAction } from '../business-central-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
+
+interface BCDimensionSetLineApiRecord {
+    id: string;
+    code: string;
+    displayName?: string;
+    valueId: string;
+    valueCode: string;
+    valueDisplayName?: string;
+}
+
+interface BCGeneralLedgerEntryApiRecord {
+    id: string;
+    entryNumber: number;
+    postingDate: string;
+    documentNumber?: string;
+    documentType?: string;
+    accountId: string;
+    accountNumber: string;
+    accountName?: string;
+    description?: string;
+    debitAmount?: number;
+    creditAmount?: number;
+    lastModifiedDateTime: string;
+    dimensionSetLines?: BCDimensionSetLineApiRecord[];
+}
+
+interface BCAccountDisplayNameResponse {
+    displayName?: string;
+}
+
+interface BCGeneralLedgerEntrySummary {
+    totalEntries: number;
+    totalDebits: number;
+    totalCredits: number;
+    netAmount: number;
+    earliestDate: Date | null;
+    latestDate: Date | null;
+    entriesByType: Record<string, number>;
+    entriesByAccount: Record<string, { count: number; debit: number; credit: number }>;
+    isBalanced: boolean;
+}
 
 /**
  * Interface for a General Ledger Entry from Business Central
@@ -99,8 +141,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
 
             // Business Central's generalLedgerEntry has no `amount` property, so MinAmount / MaxAmount
             // are applied after the read to the computed amount (debitAmount - creditAmount).
-            const minAmount = this.getOptionalNumberParam(params.Params, 'MinAmount');
-            const maxAmount = this.getOptionalNumberParam(params.Params, 'MaxAmount');
+            const minAmount = this.GetOptionalNumberParam(params.Params, 'MinAmount');
+            const maxAmount = this.GetOptionalNumberParam(params.Params, 'MaxAmount');
 
             // Select fields to retrieve
             const select = [
@@ -131,7 +173,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             const maxResults = this.getParamValue(params.Params, 'MaxResults') || 500;
 
             // Execute the query
-            const response = await this.queryBC<{ value: any[] }>(
+            const response = await this.queryBC<{ value?: BCGeneralLedgerEntryApiRecord[] }>(
                 'generalLedgerEntries',
                 filters,
                 select,
@@ -143,13 +185,14 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
 
             const bcEntries = response.value || [];
             const glEntries: BCGeneralLedgerEntry[] = [];
+            const accountNameCache = new Map<string, string>();
 
             // Map entries and get account names
             for (const entry of bcEntries) {
                 if (!this.isAmountInRange(this.computeEntryAmount(entry), minAmount, maxAmount)) {
                     continue;
                 }
-                const mappedEntry = await this.mapBCEntryToGLEntry(entry, contextUser);
+                const mappedEntry = await this.mapBCEntryToGLEntry(entry, contextUser, accountNameCache);
                 glEntries.push(mappedEntry);
             }
 
@@ -206,23 +249,12 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Maps a Business Central GL entry to our standard interface
      */
-    private async mapBCEntryToGLEntry(bcEntry: any, contextUser: any): Promise<BCGeneralLedgerEntry> {
-        // Get account name if not included
-        let accountName = bcEntry.accountName || '';
-        if (!accountName && bcEntry.accountId) {
-            try {
-                const accountResponse = await this.makeBCRequest<any>(
-                    `generalLedgerAccounts(${bcEntry.accountId})`,
-                    'GET',
-                    undefined,
-                    contextUser
-                );
-                accountName = accountResponse.displayName || '';
-            } catch (error) {
-                // If we can't get the account name, just use the number
-                accountName = bcEntry.accountNumber;
-            }
-        }
+    private async mapBCEntryToGLEntry(
+        bcEntry: BCGeneralLedgerEntryApiRecord,
+        contextUser: UserInfo,
+        accountNameCache: Map<string, string>
+    ): Promise<BCGeneralLedgerEntry> {
+        const accountName = await this.resolveAccountName(bcEntry, contextUser, accountNameCache);
 
         return {
             id: bcEntry.id,
@@ -240,6 +272,44 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             lastModifiedDateTime: this.parseBCDate(bcEntry.lastModifiedDateTime),
             dimensionSetLines: bcEntry.dimensionSetLines ? this.mapDimensionSetLines(bcEntry.dimensionSetLines) : undefined
         };
+    }
+
+    /**
+     * Resolves an entry's account display name via `accounts({id})`, caching lookups within the run.
+     */
+    private async resolveAccountName(
+        bcEntry: BCGeneralLedgerEntryApiRecord,
+        contextUser: UserInfo,
+        accountNameCache: Map<string, string>
+    ): Promise<string> {
+        if (bcEntry.accountName) {
+            return bcEntry.accountName;
+        }
+        if (!bcEntry.accountId) {
+            return '';
+        }
+
+        const cacheKey = bcEntry.accountId.toLowerCase();
+        const cached = accountNameCache.get(cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+
+        try {
+            const accountResponse = await this.makeBCRequest<BCAccountDisplayNameResponse | undefined>(
+                `accounts(${encodeURIComponent(bcEntry.accountId)})`,
+                'GET',
+                undefined,
+                contextUser
+            );
+            const resolvedName = accountResponse?.displayName || '';
+            accountNameCache.set(cacheKey, resolvedName);
+            return resolvedName;
+        } catch {
+            // If we can't get the account name, just use the number
+            accountNameCache.set(cacheKey, bcEntry.accountNumber);
+            return bcEntry.accountNumber;
+        }
     }
 
     /**
@@ -262,21 +332,9 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     }
 
     /**
-     * A param's value as a finite number, or `undefined` when it is absent, blank or not numeric.
-     */
-    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
-        const text = this.getOptionalStringParam(params, name);
-        if (text === undefined) {
-            return undefined;
-        }
-        const value = Number(text);
-        return Number.isFinite(value) ? value : undefined;
-    }
-
-    /**
      * Map dimension set lines
      */
-    private mapDimensionSetLines(dimensions: any[]): BCDimensionSetLine[] {
+    private mapDimensionSetLines(dimensions: BCDimensionSetLineApiRecord[]): BCDimensionSetLine[] {
         return dimensions.map(dim => ({
             id: dim.id,
             code: dim.code,
@@ -290,16 +348,16 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Calculate entry summary statistics
      */
-    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): any {
-        const summary = {
+    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): BCGeneralLedgerEntrySummary {
+        const summary: BCGeneralLedgerEntrySummary = {
             totalEntries: entries.length,
             totalDebits: 0,
             totalCredits: 0,
             netAmount: 0,
-            earliestDate: null as Date | null,
-            latestDate: null as Date | null,
-            entriesByType: {} as Record<string, number>,
-            entriesByAccount: {} as Record<string, { count: number; debit: number; credit: number }>,
+            earliestDate: null,
+            latestDate: null,
+            entriesByType: {},
+            entriesByAccount: {},
             isBalanced: true
         };
 
