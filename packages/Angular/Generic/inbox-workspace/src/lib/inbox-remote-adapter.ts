@@ -245,6 +245,7 @@ export interface InboxThreadSummaryRow {
   LastMessageDirection?: 'Inbound' | 'Outbound';
   LastMessageSenderName?: string;
   LastMessageSenderAddress?: string;
+  LastMessageIsCurrentUser?: boolean;
   Participants: Array<{
     Name?: string;
     Address: string;
@@ -1223,6 +1224,7 @@ export function ScrubRevokedThreadState(
     LastMessageDirection: null,
     LastMessageSenderName: null,
     LastMessageSenderAddress: null,
+    LastMessageIsCurrentUser: null,
     TriageSummary: null,
     TriageProvenance: null,
     TriageCategoryName: null,
@@ -1461,6 +1463,7 @@ export class InboxRemoteDataAdapter {
         LastMessageDirection: undefined,
         LastMessageSenderName: undefined,
         LastMessageSenderAddress: undefined,
+        LastMessageIsCurrentUser: undefined,
         TriageSummary: null,
         TriageProvenance: null,
         TriageCategoryName: null,
@@ -3325,15 +3328,32 @@ export class InboxRemoteDataAdapter {
 
     const entityLinks = rawLinks.map((l) => this.mapEntityLinkRow(l, reanchoredByLinkId.Get(l.ID)));
     const account = accounts.find((a) => UUIDsEqual(a.ID, thread.AccountID));
-    const selfAddress = (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
+    const isOrgShared = account?.AccountScope === 'OrgShared';
+    const selfAddress = (
+      isOrgShared
+        ? (this.provider.CurrentUser?.Email ?? '')
+        : (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
+    )
       .trim()
       .toLowerCase();
+    const sendAuthorizedByMsgId = new UUIDMap<string>();
+    for (const rawMsg of rawMessages) {
+      const authId = (rawMsg as { SendAuthorizedByUserID?: string | null }).SendAuthorizedByUserID;
+      if (rawMsg.ID && typeof authId === 'string' && authId.trim()) {
+        sendAuthorizedByMsgId.Set(rawMsg.ID, authId.trim());
+      }
+    }
 
     const derived = this.deriveThreadMetadataFromMessages(
       messages,
       selfAddress,
       internalDomains,
       thread,
+      {
+        IsOrgShared: isOrgShared,
+        CurrentUserID: this.provider.CurrentUser?.ID ?? null,
+        SendAuthorizedByMsgId: sendAuthorizedByMsgId,
+      },
     );
     const resolvedSourceKind = resolveThreadSourceChannelKind(
       thread.SourceChannelKind,
@@ -3379,6 +3399,7 @@ export class InboxRemoteDataAdapter {
       LastMessageDirection: derived.LastMessageDirection,
       LastMessageSenderName: derived.LastMessageSenderName,
       LastMessageSenderAddress: derived.LastMessageSenderAddress,
+      LastMessageIsCurrentUser: derived.LastMessageIsCurrentUser,
       Participants: persistedChatParticipants.length > 0 ? persistedChatParticipants : derived.Participants,
       HasSentMessage: derived.HasSentMessage,
       MessagesPerHour: derived.MessagesPerHour,
@@ -3397,12 +3418,18 @@ export class InboxRemoteDataAdapter {
     selfAddressLower: string,
     internalDomains: ReadonlyArray<string>,
     fallback: InboxThreadModel,
+    ownership?: {
+      IsOrgShared: boolean;
+      CurrentUserID: string | null;
+      SendAuthorizedByMsgId: UUIDMap<string>;
+    },
   ): {
     SenderName: string;
     SenderAddress: string;
     LastMessageDirection: 'Inbound' | 'Outbound' | null;
     LastMessageSenderName: string | null;
     LastMessageSenderAddress: string | null;
+    LastMessageIsCurrentUser: boolean | null;
     Participants: InboxParticipantModel[];
     HasSentMessage: boolean;
     MessagesPerHour: number;
@@ -3415,6 +3442,7 @@ export class InboxRemoteDataAdapter {
         LastMessageDirection: fallback.LastMessageDirection ?? null,
         LastMessageSenderName: fallback.LastMessageSenderName ?? null,
         LastMessageSenderAddress: fallback.LastMessageSenderAddress ?? null,
+        LastMessageIsCurrentUser: fallback.LastMessageIsCurrentUser ?? null,
         Participants: fallback.Participants,
         HasSentMessage: fallback.HasSentMessage,
         MessagesPerHour: fallback.MessagesPerHour,
@@ -3425,15 +3453,28 @@ export class InboxRemoteDataAdapter {
     const nonDrafts = messages.filter(
       (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
     );
+    // Match server-side Snippet semantics: queued/sending/failed/pending-approval replies have not updated
+    // thread.Snippet yet, so attribution must reflect the latest committed ('None' | 'Sent') message.
+    const committedMsgs = nonDrafts.filter(
+      (m) => m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent',
+    );
     const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
     const latestAny = nonDrafts[nonDrafts.length - 1] ?? messages[messages.length - 1]!;
-    const primaryMsg = latestInbound ?? latestAny;
-    const latestSenderAddr = (latestAny.SenderAddress ?? '').trim();
+    const latestCommitted = committedMsgs[committedMsgs.length - 1] ?? latestInbound ?? latestAny;
+    const primaryMsg = latestInbound ?? latestCommitted;
+    const latestSenderAddr = (latestCommitted.SenderAddress ?? '').trim();
     const latestMatchesSelf =
       selfAddressLower.length > 0 && latestSenderAddr.toLowerCase() === selfAddressLower;
     const lastMessageDirection: 'Inbound' | 'Outbound' =
-      latestAny.Direction === 'Outbound' || latestMatchesSelf ? 'Outbound' : 'Inbound';
-    const lastMessageSenderName = latestAny.SenderName || latestSenderAddr || null;
+      latestCommitted.Direction === 'Outbound' || latestMatchesSelf ? 'Outbound' : 'Inbound';
+    const isOrgShared = Boolean(ownership?.IsOrgShared);
+    const authorizedBy = ownership?.SendAuthorizedByMsgId.Get(latestCommitted.ID) ?? null;
+    const lastMessageIsCurrentUser = isOrgShared
+      ? lastMessageDirection === 'Outbound' &&
+        (Boolean(authorizedBy && ownership?.CurrentUserID && UUIDsEqual(authorizedBy, ownership.CurrentUserID)) ||
+          latestMatchesSelf)
+      : lastMessageDirection === 'Outbound';
+    const lastMessageSenderName = latestCommitted.SenderName || latestSenderAddr || null;
     const lastMessageSenderAddress = latestSenderAddr || null;
 
     const participantMap = new Map<string, InboxParticipantModel>();
@@ -3501,6 +3542,7 @@ export class InboxRemoteDataAdapter {
       LastMessageDirection: lastMessageDirection,
       LastMessageSenderName: lastMessageSenderName,
       LastMessageSenderAddress: lastMessageSenderAddress,
+      LastMessageIsCurrentUser: lastMessageIsCurrentUser,
       Participants:
         participantMap.size > 0 ? Array.from(participantMap.values()) : fallback.Participants,
       HasSentMessage: hasSent,
@@ -3911,6 +3953,8 @@ export class InboxRemoteDataAdapter {
       LastMessageDirection: summary?.LastMessageDirection ?? null,
       LastMessageSenderName: summary?.LastMessageSenderName ?? null,
       LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,
+      LastMessageIsCurrentUser:
+        typeof summary?.LastMessageIsCurrentUser === 'boolean' ? summary.LastMessageIsCurrentUser : null,
       Participants: participants,
       LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
       Status: MapThreadStatus(row.Status),

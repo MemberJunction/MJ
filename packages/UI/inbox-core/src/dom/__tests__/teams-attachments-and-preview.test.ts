@@ -11,6 +11,7 @@ import {
   HasVisibleHtmlContent,
   SanitizeInboxChannelHtml,
   StripTeamsAttachmentPlaceholders,
+  StripTeamsHostedContentImages,
 } from '../../engines/message-format.engine.js';
 import { ResolveThreadPreviewAttribution } from '../../engines/stream-state.engine.js';
 import type { InboxAttachmentModel, InboxMessageModel, InboxThreadModel } from '../../types/inbox-models.js';
@@ -429,5 +430,78 @@ describe('Bug 2 — Middle-rail thread preview attribution ("You: ") and read-st
       makeBaseThread({ LastMessageDirection: 'Outbound', LastMessageSenderName: 'Claire Dubois' }),
     );
     expect(fpInbound).not.toBe(fpOutbound);
+
+    // M2: OrgShared teammate outbound reply must NOT be labeled "You: "
+    const sharedTeammateReply = makeBaseThread({
+      LastMessageDirection: 'Outbound',
+      LastMessageIsCurrentUser: false,
+      LastMessageSenderName: 'Astrid Lindqvist',
+      LastMessageSenderAddress: 'astrid@cheese-federation.org',
+      SenderName: 'External Partner',
+      Snippet: 'We sent the revised contract.',
+    });
+    expect(ResolveThreadPreviewAttribution(sharedTeammateReply, false)).toEqual({
+      SpeakerPrefix: 'Astrid Lindqvist',
+      IsSelf: false,
+    });
+    const fpSharedTeammate = ComputeInboxThreadRowFingerprint(sharedTeammateReply);
+    const fpSharedSelf = ComputeInboxThreadRowFingerprint({
+      ...sharedTeammateReply,
+      LastMessageIsCurrentUser: true,
+    });
+    expect(fpSharedTeammate).not.toBe(fpSharedSelf);
+  });
+});
+
+describe('Security & edge-case regressions (ReDoS, URL encoding, Unicode, hosted images, unclosed tags)', () => {
+  it('C1: StripTeamsAttachmentPlaceholders executes in linear time without backtracking on adversarial NBSP and <br> inputs', () => {
+    const nbspAttack = `<attachment id="x"></attachment><p>${'\u00a0'.repeat(500)}x</p>`;
+    const brAttack = `<attachment id="x"></attachment>hi${'<br>\r\n'.repeat(500)}x`;
+
+    const t0 = performance.now();
+    const out1 = StripTeamsAttachmentPlaceholders(nbspAttack);
+    const out2 = StripTeamsAttachmentPlaceholders(brAttack);
+    const elapsedMs = performance.now() - t0;
+
+    expect(out1).toBe(`<p>${'\u00a0'.repeat(500)}x</p>`);
+    expect(out2.startsWith('hi')).toBe(true);
+    expect(out2.endsWith('x')).toBe(true);
+    expect(elapsedMs).toBeLessThan(200);
+  });
+
+  it('H1: ValidateSafeHttpsUrl encodes SharePoint spaces and apostrophes while rejecting unsafe schemes and hostnames', () => {
+    const spWithSpaces =
+      "https://icf.sharepoint.com/sites/events/Shared Documents/Microsoft Teams Chat Files/Director's Floorplan.pdf";
+    expect(ValidateSafeHttpsUrl(spWithSpaces)).toBe(
+      'https://icf.sharepoint.com/sites/events/Shared%20Documents/Microsoft%20Teams%20Chat%20Files/Director%27s%20Floorplan.pdf',
+    );
+    expect(ValidateSafeHttpsUrl('https://evil .example.com/file.pdf')).toBeUndefined();
+    expect(ValidateSafeHttpsUrl('https://icf.sharepoint.com/file\n.pdf')).toBeUndefined();
+    expect(ValidateSafeHttpsUrl('https://icf.sharepoint.com/"onload=alert(1)')).toBeUndefined();
+    expect(ValidateSafeHttpsUrl('https://icf.sharepoint.com/<script>')).toBeUndefined();
+  });
+
+  it('M4 & L1: handles Unicode İ case expansion and unclosed <attachment> tags without corrupting message content', () => {
+    expect(
+      StripTeamsAttachmentPlaceholders('<p>İİİ hi</p><attachment id="1"></attachment><p>After</p>'),
+    ).toBe('<p>İİİ hi</p><p>After</p>');
+
+    expect(
+      StripTeamsAttachmentPlaceholders('<attachment id="1"><p>KEEP ME</p><attachment id="2"></attachment>'),
+    ).toBe('<p>KEEP ME</p>');
+  });
+
+  it('M3: strips Teams hostedContents <img> tags and does not count CSP-blocked external images as visible HTML', () => {
+    const hostedOnlyHtml =
+      '<p><img src="https://graph.microsoft.com/v1.0/chats/19:dm/messages/1/hostedContents/hc1/$value" alt="screenshot"></p>';
+    expect(StripTeamsHostedContentImages(hostedOnlyHtml)).toBe('');
+    expect(HasVisibleHtmlContent(hostedOnlyHtml)).toBe(false);
+    expect(SanitizeEmailHtml(hostedOnlyHtml)).toBe('');
+
+    const externalOnlyHtml = '<p><img src="https://cdn.example.com/pixel.png"></p>';
+    expect(HasVisibleHtmlContent(externalOnlyHtml)).toBe(false);
+
+    const inlineDataImg = '<p><img src="data:image/png;base64,iVBORw0KGgo="></p>';
+    expect(HasVisibleHtmlContent(inlineDataImg)).toBe(true);
   });
 });

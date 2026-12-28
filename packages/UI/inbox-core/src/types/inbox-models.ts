@@ -1001,6 +1001,11 @@ export interface InboxThreadModel extends InboxRecordSources {
   LastMessageSenderName?: string | null;
   /** Address/UPN of the sender of the latest non-draft message driving `Snippet`. */
   LastMessageSenderAddress?: string | null;
+  /**
+   * Authoritative flag indicating whether the latest committed message was authored by the
+   * signed-in user (prevents `OrgShared` teammate replies from being labeled `"You: "`).
+   */
+  LastMessageIsCurrentUser?: boolean | null;
   Participants: InboxParticipantModel[];
   LastActivityAt: string;
   Status: InboxThreadStatus;

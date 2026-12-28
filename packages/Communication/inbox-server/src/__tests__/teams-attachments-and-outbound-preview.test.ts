@@ -12,6 +12,7 @@ import type {
   MJInboxChannelTypeEntity,
 } from '@memberjunction/core-entities';
 import {
+  ExtractTeamsAttachmentFallbackText,
   InboxService,
   LoadInboxServer,
   OutlookGraphInboxProvider,
@@ -89,12 +90,25 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
 
   const wrapEntity = (entityName: string, backing: MockRow): MockRow => {
     const obj: MockRow = { ...backing };
+    obj.GetAll = () => {
+      const copy: Record<string, unknown> = { ...obj };
+      delete copy.Save;
+      delete copy.GetAll;
+      delete copy.LoadFromData;
+      return copy;
+    };
+    obj.LoadFromData = async (data: Record<string, unknown>) => {
+      Object.assign(obj, data);
+      return true;
+    };
     obj.Save = async () => {
       const table = getTable(entityName);
       if (!obj.ID) obj.ID = randomUUID();
       const idx = table.findIndex((r) => r.ID.toLowerCase() === obj.ID.toLowerCase());
       const stored: MockRow = { ...obj };
       delete stored.Save;
+      delete stored.GetAll;
+      delete stored.LoadFromData;
       if (idx >= 0) {
         table[idx] = stored;
       } else {
@@ -654,7 +668,7 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
     expect(updatedThread.UnreadCount).toBe(0);
   });
 
-  it('syncing a self-sent Outlook email classifies it as Outbound and clears unread state when it is the newest message', async () => {
+  it('syncing a verified Sent Items Outlook email classifies it as Outbound and clears unread, while a forged From in Inbox never clears unread (M6)', async () => {
     const tables: Record<string, MockRow[]> = {
       'MJ: Inbox Threads': [
         {
@@ -672,6 +686,21 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
           IsExternalAudience: false,
           MessageCount: 1,
         },
+        {
+          ID: '72000000-0000-4000-8000-000000000099',
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'conv-outlook-forged',
+          Subject: 'Wire Transfer Notice',
+          Snippet: 'Earlier genuine inbound message.',
+          LastMessageAt: new Date('2026-12-28T10:00:00Z'),
+          Status: 'Open',
+          IsRead: false,
+          UnreadCount: 1,
+          IsArchived: false,
+          IsExternalAudience: true,
+          MessageCount: 1,
+        },
       ],
     };
 
@@ -687,6 +716,13 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
     >);
 
     const fakeGraphCommDriver = {
+      ListFolders: vi.fn(async () => ({
+        Success: true,
+        Folders: [
+          { ID: 'inbox-folder-id', Name: 'Inbox', SystemFolderType: 'inbox' },
+          { ID: 'sent-folder-id', Name: 'Sent Items', SystemFolderType: 'sent' },
+        ],
+      })),
       GetMessages: vi.fn(
         async (): Promise<GetMessagesResult> => ({
           Success: true,
@@ -701,10 +737,25 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
               Body: 'Confirmed — 48 booths locked in.',
               ReceivedAt: new Date('2026-12-28T10:30:00Z'),
               SentAt: new Date('2026-12-28T10:30:00Z'),
-              // Intentionally omit Direction to verify account-email self-detection!
+              Direction: 'Outbound',
+            },
+            {
+              ExternalSystemRecordID: 'msg-outlook-forged-inbox',
+              ThreadID: 'conv-outlook-forged',
+              From: 'claire@cheese-federation.org',
+              To: 'claire@cheese-federation.org',
+              ToRecipients: ['claire@cheese-federation.org'],
+              Subject: 'Re: Wire Transfer Notice',
+              Body: 'Spoofed from-self message sitting unread in Inbox.',
+              ReceivedAt: new Date('2026-12-28T10:35:00Z'),
+              // Simulate MSGraphProvider tagging From===mailbox as Outbound even though it's unread in Inbox!
+              Direction: 'Outbound',
             },
           ],
-          SourceData: [{ isRead: false, hasAttachments: false }],
+          SourceData: [
+            { isRead: true, hasAttachments: false, parentFolderId: 'sent-folder-id' },
+            { isRead: false, hasAttachments: false, parentFolderId: 'inbox-folder-id' },
+          ],
         }),
       ),
     } as unknown as BaseCommunicationProvider;
@@ -739,16 +790,25 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
 
     const driver = new OutlookGraphInboxProvider();
     const res = await driver.SyncAccount(outlookCtx, true);
-    expect(res.SyncedMessages).toBe(1);
+    expect(res.SyncedMessages).toBe(2);
 
-    const msg = tables['MJ: Inbox Messages']![0]!;
-    expect(msg.Direction).toBe('Outbound');
-    expect(msg.IsRead).toBe(true);
+    const sentMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'msg-outlook-self-2')!;
+    expect(sentMsg.Direction).toBe('Outbound');
+    expect(sentMsg.IsRead).toBe(true);
 
-    const thread = tables['MJ: Inbox Threads']![0]!;
-    expect(thread.IsRead).toBe(true);
-    expect(thread.UnreadCount).toBe(0);
-    expect(thread.Snippet).toBe('Confirmed — 48 booths locked in.');
+    const sentThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === THREAD_GROUP_ID)!;
+    expect(sentThread.IsRead).toBe(true);
+    expect(sentThread.UnreadCount).toBe(0);
+    expect(sentThread.Snippet).toBe('Confirmed — 48 booths locked in.');
+
+    // Forged From sitting unread in Inbox MUST remain unread and NEVER clear thread unread state!
+    const forgedMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'msg-outlook-forged-inbox')!;
+    expect(forgedMsg.IsRead).toBe(false);
+    const forgedThread = tables['MJ: Inbox Threads']!.find(
+      (t) => t.ID === '72000000-0000-4000-8000-000000000099',
+    )!;
+    expect(forgedThread.IsRead).toBe(false);
+    expect(forgedThread.UnreadCount).toBe(2);
   });
 
   it('ListThreads summaries return LastMessageDirection="Outbound" while preserving other participant as SenderName for 1:1 thread header', async () => {
@@ -846,5 +906,663 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
     expect(summary.LastMessageDirection).toBe('Outbound');
     expect(summary.LastMessageSenderName).toBe('Claire Dubois');
     expect(summary.LastMessageSenderAddress).toBe('claire@cheese-federation.org');
+    expect(summary.LastMessageIsCurrentUser).toBe(true);
+  });
+
+  it('H4 & M2: ListThreads ignores Queued Undo replies for attribution and distinguishes Org Shared teammate replies from current user', async () => {
+    const USER_ASTRID_ID = '32000000-0000-4000-8000-000000000099';
+    const ACCOUNT_SHARED_ID = '52000000-0000-4000-8000-000000000099';
+    const THREAD_QUEUED_ID = '72000000-0000-4000-8000-000000000031';
+    const THREAD_SHARED_ID = '72000000-0000-4000-8000-000000000032';
+
+    const tables: Record<string, MockRow[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_OUTLOOK_ID,
+          Name: 'OutlookGraph',
+          DisplayName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'First Party',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_OUTLOOK_ID,
+          ChannelTypeID: CH_OUTLOOK_ID,
+          ChannelType: 'OutlookGraph',
+          OwnerUserID: USER_CLAIRE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Claire — Outlook',
+          AddressOrHandle: 'claire@cheese-federation.org',
+          IsActive: true,
+        },
+        {
+          ID: ACCOUNT_SHARED_ID,
+          ChannelTypeID: CH_OUTLOOK_ID,
+          ChannelType: 'OutlookGraph',
+          OwnerUserID: USER_ASTRID_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Events Desk',
+          AddressOrHandle: 'events@cheese-federation.org',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: THREAD_QUEUED_ID,
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'conv-queued-1',
+          Subject: 'Budget Approval',
+          Snippet: 'Can you send the budget?',
+          LastMessageAt: new Date('2026-12-28T15:20:00Z'),
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsRead: true,
+          UnreadCount: 0,
+          IsArchived: false,
+          IsStarred: false,
+          NeedsReply: false,
+          IsExternalAudience: false,
+          MessageCount: 1,
+        },
+        {
+          ID: THREAD_SHARED_ID,
+          AccountID: ACCOUNT_SHARED_ID,
+          OwnerUserID: USER_ASTRID_ID,
+          ProviderThreadID: 'conv-shared-1',
+          Subject: 'Press Pass Request',
+          Snippet: 'Passes issued — see attached.',
+          LastMessageAt: new Date('2026-12-28T15:30:00Z'),
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsRead: true,
+          UnreadCount: 0,
+          IsArchived: false,
+          IsStarred: false,
+          NeedsReply: false,
+          IsExternalAudience: true,
+          MessageCount: 2,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '82000000-0000-4000-8000-000000000041',
+          ThreadID: THREAD_QUEUED_ID,
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: 'm-q-1',
+          Direction: 'Inbound',
+          SourceChannelKind: 'Email',
+          SenderName: 'Marcus Chen',
+          SenderAddress: 'marcus@cheese-federation.org',
+          RecipientsJSON: '[]',
+          BodyPlainText: 'Can you send the budget?',
+          ReceivedAt: new Date('2026-12-28T15:20:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'None',
+        },
+        {
+          ID: '82000000-0000-4000-8000-000000000042',
+          ThreadID: THREAD_QUEUED_ID,
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: 'm-q-2',
+          Direction: 'Outbound',
+          SourceChannelKind: 'Email',
+          SenderName: 'Claire Dubois',
+          SenderAddress: 'claire@cheese-federation.org',
+          SendAuthorizedByUserID: USER_CLAIRE_ID,
+          RecipientsJSON: '[]',
+          BodyPlainText: 'Sending shortly!',
+          ReceivedAt: new Date('2026-12-28T15:21:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'Queued Undo',
+        },
+        {
+          ID: '82000000-0000-4000-8000-000000000043',
+          ThreadID: THREAD_SHARED_ID,
+          AccountID: ACCOUNT_SHARED_ID,
+          OwnerUserID: USER_ASTRID_ID,
+          ProviderMessageID: 'm-s-1',
+          Direction: 'Inbound',
+          SourceChannelKind: 'Email',
+          SenderName: 'Press Desk',
+          SenderAddress: 'press@external-news.example',
+          RecipientsJSON: '[]',
+          BodyPlainText: 'Requesting two press passes.',
+          ReceivedAt: new Date('2026-12-28T15:10:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'None',
+        },
+        {
+          ID: '82000000-0000-4000-8000-000000000044',
+          ThreadID: THREAD_SHARED_ID,
+          AccountID: ACCOUNT_SHARED_ID,
+          OwnerUserID: USER_ASTRID_ID,
+          ProviderMessageID: 'm-s-2',
+          Direction: 'Outbound',
+          SourceChannelKind: 'Email',
+          SenderName: 'Astrid Lindqvist',
+          SenderAddress: 'events@cheese-federation.org',
+          SendAuthorizedByUserID: USER_ASTRID_ID,
+          RecipientsJSON: '[]',
+          BodyPlainText: 'Passes issued — see attached.',
+          SentAt: new Date('2026-12-28T15:30:00Z'),
+          ReceivedAt: new Date('2026-12-28T15:30:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'Sent',
+        },
+      ],
+    };
+
+    const provider = createInMemoryProvider(tables);
+    const service = new InboxService({ HmacSecret: TEST_SECRET });
+    const listRes = await service.ListThreads(provider, makeClaireUser(), {});
+
+    // H4: Queued Undo reply must NOT flip attribution to Outbound while Snippet still holds Marcus's text
+    const queuedSummary = listRes.ThreadSummaries.find((s) => s.ThreadID === THREAD_QUEUED_ID)!;
+    expect(queuedSummary.LastMessageDirection).toBe('Inbound');
+    expect(queuedSummary.LastMessageSenderName).toBe('Marcus Chen');
+    expect(queuedSummary.LastMessageIsCurrentUser).toBe(false);
+
+    // M2: Org Shared reply authorized by Astrid must NOT claim LastMessageIsCurrentUser=true for Claire
+    const sharedSummary = listRes.ThreadSummaries.find((s) => s.ThreadID === THREAD_SHARED_ID)!;
+    expect(sharedSummary.LastMessageDirection).toBe('Outbound');
+    expect(sharedSummary.LastMessageSenderName).toBe('Astrid Lindqvist');
+    expect(sharedSummary.LastMessageIsCurrentUser).toBe(false);
+  });
+});
+
+describe('Adversarial hardening regressions (H1, H2, H3, H5, M1, M3, M5, L2, L3)', () => {
+  const origFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('H1 & H2: parses SharePoint URLs with spaces/apostrophes and preserves URL-less card, code-snippet, and forwarded messages', () => {
+    const parsed = ParseTeamsGraphAttachments({
+      Attachments: [
+        {
+          id: 'att-sp-spaces',
+          contentType: 'reference',
+          name: "Director's Floorplan.pdf",
+          contentUrl:
+            "https://icf.sharepoint.com/sites/events/Shared Documents/Microsoft Teams Chat Files/Director's Floorplan.pdf",
+        },
+      ],
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.ExternalUrl).toBe(
+      'https://icf.sharepoint.com/sites/events/Shared%20Documents/Microsoft%20Teams%20Chat%20Files/Director%27s%20Floorplan.pdf',
+    );
+
+    const cardFallback = ExtractTeamsAttachmentFallbackText([
+      {
+        id: 'c1',
+        contentType: 'application/vnd.microsoft.card.adaptive',
+        content: JSON.stringify({ type: 'AdaptiveCard', body: [{ type: 'TextBlock', text: 'Pavilion Status: Ready' }] }),
+      },
+    ]);
+    expect(cardFallback).toContain('Pavilion Status: Ready');
+
+    const codeFallback = ExtractTeamsAttachmentFallbackText([
+      {
+        id: 's1',
+        contentType: 'application/vnd.microsoft.card.codesnippet',
+        content: JSON.stringify({ language: 'typescript' }),
+      },
+    ]);
+    expect(codeFallback).toContain('Code snippet (typescript)');
+
+    const fwdFallback = ExtractTeamsAttachmentFallbackText([
+      {
+        id: 'f1',
+        contentType: 'forwardedMessageReference',
+        content: JSON.stringify({ messagePreview: 'Meet at Gate B at 9am' }),
+      },
+    ]);
+    expect(fwdFallback).toBe('[Forwarded message] Meet at Gate B at 9am');
+  });
+
+  it('H3, H5, M1, M3, L3: Teams re-sync backfills old <attachment> rows, preserves manual Mark unread, rejects same-name guest impersonation, strips hosted img HTML, and decrements older flipped unread rows', async () => {
+    const THREAD_BACKFILL_ID = '72000000-0000-4000-8000-000000000051';
+    const THREAD_MANUAL_UNREAD_ID = '72000000-0000-4000-8000-000000000052';
+    const THREAD_GUEST_ID = '72000000-0000-4000-8000-000000000053';
+    const THREAD_OLDER_FLIP_ID = '72000000-0000-4000-8000-000000000054';
+
+    const tables: Record<string, MockRow[]> = {
+      'MJ: Inbox Threads': [
+        {
+          ID: THREAD_BACKFILL_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'teams-19:chat-backfill',
+          Subject: 'Marcus Chen',
+          Snippet: '<attachment id="att-old"></attachment>',
+          LastMessageAt: new Date('2026-12-28T14:00:00Z'),
+          Status: 'Open',
+          IsRead: true,
+          UnreadCount: 0,
+          IsArchived: false,
+          IsExternalAudience: false,
+          MessageCount: 1,
+        },
+        {
+          ID: THREAD_MANUAL_UNREAD_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'teams-19:chat-manual-unread',
+          Subject: 'Marcus Chen',
+          Snippet: 'Already sent earlier',
+          LastMessageAt: new Date('2026-12-28T14:10:00Z'),
+          Status: 'Open',
+          // User explicitly marked thread unread as a follow-up reminder!
+          IsRead: false,
+          UnreadCount: 1,
+          IsArchived: false,
+          IsExternalAudience: false,
+          MessageCount: 1,
+        },
+        {
+          ID: THREAD_GUEST_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'teams-19:chat-guest',
+          Subject: 'External Guest',
+          Snippet: 'Earlier note',
+          LastMessageAt: new Date('2026-12-28T14:00:00Z'),
+          Status: 'Open',
+          IsRead: false,
+          UnreadCount: 1,
+          IsArchived: false,
+          IsExternalAudience: true,
+          MessageCount: 1,
+        },
+        {
+          ID: THREAD_OLDER_FLIP_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: 'teams-19:chat-older-flip',
+          Subject: 'Marcus Chen',
+          Snippet: 'Newer inbound from Marcus',
+          LastMessageAt: new Date('2026-12-28T15:00:00Z'),
+          Status: 'Open',
+          IsRead: false,
+          UnreadCount: 2,
+          IsArchived: false,
+          IsExternalAudience: false,
+          MessageCount: 2,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '82000000-0000-4000-8000-000000000061',
+          ThreadID: THREAD_BACKFILL_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: 'teams-19:chat-backfill-m-old',
+          Direction: 'Inbound',
+          SenderName: 'Marcus Chen',
+          BodyPlainText: '<attachment id="att-old"></attachment>',
+          BodyHTML: '<div><attachment id="att-old"></attachment></div>',
+          AttachmentsJSON: null,
+          ReceivedAt: new Date('2026-12-28T14:00:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'None',
+        },
+        {
+          ID: '82000000-0000-4000-8000-000000000062',
+          ThreadID: THREAD_MANUAL_UNREAD_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: 'teams-19:chat-manual-unread-m-self',
+          Direction: 'Outbound',
+          SenderName: 'Claire Dubois',
+          SenderAddress: 'claire@cheese-federation.org',
+          BodyPlainText: 'Already sent earlier',
+          ReceivedAt: new Date('2026-12-28T14:10:00Z'),
+          IsRead: true,
+          IsDraft: false,
+          OutboxState: 'Sent',
+        },
+        {
+          ID: '82000000-0000-4000-8000-000000000063',
+          ThreadID: THREAD_OLDER_FLIP_ID,
+          AccountID: ACCOUNT_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: 'teams-19:chat-older-flip-m-older-self',
+          Direction: 'Inbound',
+          SenderName: 'Claire Dubois',
+          BodyPlainText: 'My older message misclassified before this PR',
+          ReceivedAt: new Date('2026-12-28T14:00:00Z'),
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+        },
+      ],
+    };
+
+    vi.spyOn(
+      DefaultUserDelegatedOAuthTokenResolver.prototype,
+      'ResolveTokenForCommunicationProvider',
+    ).mockResolvedValue({
+      AccessToken: 'delegated-teams-token',
+      ConnectedAccountID: 'uca-teams-claire',
+      ExternalEmail: 'claire@cheese-federation.org',
+    } as Awaited<
+      ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>
+    >);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/me?$select=')) {
+        return new Response(
+          JSON.stringify({
+            id: 'entra-claire-real',
+            mail: 'claire@cheese-federation.org',
+            userPrincipalName: 'claire@cheese-federation.org',
+            displayName: 'Claire Dubois',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-backfill/members')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { userId: 'entra-claire-real', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org', tenantId: 'tenant-icf' },
+              { userId: 'entra-marcus', displayName: 'Marcus Chen', email: 'marcus@cheese-federation.org', tenantId: 'tenant-icf' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-backfill/messages')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'm-old',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:00:00Z',
+                from: { user: { id: 'entra-marcus', displayName: 'Marcus Chen' } },
+                body: { contentType: 'html', content: '<div><attachment id="att-old"></attachment></div>' },
+                attachments: [
+                  {
+                    id: 'att-old',
+                    contentType: 'reference',
+                    name: 'icf-pavilion-floorplan.pdf',
+                    contentUrl: 'https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf',
+                  },
+                ],
+              },
+              {
+                id: 'm-hosted-img-only',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:05:00Z',
+                from: { user: { id: 'entra-marcus', displayName: 'Marcus Chen' } },
+                body: {
+                  contentType: 'html',
+                  content:
+                    '<p><img src="https://graph.microsoft.com/v1.0/chats/19:chat-backfill/messages/m-hosted-img-only/hostedContents/hc-only-1/$value"></p>',
+                },
+              },
+              {
+                id: 'm-card-only',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:06:00Z',
+                from: { user: { id: 'entra-marcus', displayName: 'Marcus Chen' } },
+                body: { contentType: 'html', content: '<attachment id="card-only-1"></attachment>' },
+                attachments: [
+                  {
+                    id: 'card-only-1',
+                    contentType: 'application/vnd.microsoft.card.adaptive',
+                    content: JSON.stringify({ type: 'AdaptiveCard', body: [{ type: 'TextBlock', text: 'Vote closes at 5pm' }] }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-manual-unread/members')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { userId: 'entra-claire-real', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org', tenantId: 'tenant-icf' },
+              { userId: 'entra-marcus', displayName: 'Marcus Chen', email: 'marcus@cheese-federation.org', tenantId: 'tenant-icf' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-manual-unread/messages')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'm-self',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:10:00Z',
+                from: { user: { id: 'entra-claire-real', displayName: 'Claire Dubois' } },
+                body: { contentType: 'text', content: 'Already sent earlier' },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-guest/members')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              // Guest listed FIRST with identical display name "Claire Dubois" but DIFFERENT userId & external tenant!
+              { userId: 'entra-guest-imposter', displayName: 'Claire Dubois', email: 'claire@external-guest.example', tenantId: 'tenant-external' },
+              { userId: 'entra-claire-real', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org', tenantId: 'tenant-icf' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-guest/messages')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'm-guest-1',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:20:00Z',
+                from: { user: { id: 'entra-guest-imposter', displayName: 'Claire Dubois' } },
+                body: { contentType: 'text', content: 'Hello from external Claire!' },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-older-flip/members')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { userId: 'entra-claire-real', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org', tenantId: 'tenant-icf' },
+              { userId: 'entra-marcus', displayName: 'Marcus Chen', email: 'marcus@cheese-federation.org', tenantId: 'tenant-icf' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/chats/19%3Achat-older-flip/messages')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'm-older-self',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T14:00:00Z',
+                from: { user: { id: 'entra-claire-real', displayName: 'Claire Dubois' } },
+                body: { contentType: 'text', content: 'My older message misclassified before this PR' },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/me/chats')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { id: '19:chat-backfill', chatType: 'oneOnOne' },
+              { id: '19:chat-manual-unread', chatType: 'oneOnOne' },
+              { id: '19:chat-guest', chatType: 'oneOnOne' },
+              { id: '19:chat-older-flip', chatType: 'oneOnOne' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ value: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    const provider = createInMemoryProvider(tables);
+    const driver = new TeamsDelegatedChatInboxProvider();
+    await driver.SyncAccount(makeTeamsCtx(provider), true);
+
+    // H3: Pre-existing attachment-only message has BodyPlainText, BodyHTML, AttachmentsJSON & Snippet cleanly backfilled!
+    const oldMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'teams-19:chat-backfill-m-old')!;
+    expect(oldMsg.BodyPlainText).toBe('');
+    expect(oldMsg.BodyHTML).toBeNull();
+    expect(JSON.parse(String(oldMsg.AttachmentsJSON))[0].FileName).toBe('icf-pavilion-floorplan.pdf');
+
+    // M3: Hosted-image-only message stores no dead Graph <img> BodyHTML while extracting HostedImage attachment
+    const imgOnlyMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'teams-19:chat-backfill-m-hosted-img-only')!;
+    expect(imgOnlyMsg.BodyHTML).toBeUndefined();
+    expect(JSON.parse(String(imgOnlyMsg.AttachmentsJSON))[0].ID).toBe('hosted:hc-only-1');
+
+    // H2: Card-only message is preserved with readable card text
+    const cardOnlyMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'teams-19:chat-backfill-m-card-only')!;
+    expect(cardOnlyMsg).toBeDefined();
+    expect(cardOnlyMsg.BodyPlainText).toContain('Vote closes at 5pm');
+
+    // M1: Manual "Mark unread" on already-outbound thread is preserved across re-sync!
+    const manualUnreadThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === THREAD_MANUAL_UNREAD_ID)!;
+    expect(manualUnreadThread.IsRead).toBe(false);
+    expect(manualUnreadThread.UnreadCount).toBe(1);
+
+    // H5: Same-name external guest is classified Inbound + Unread (never Outbound, never clears unread!)
+    const guestMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'teams-19:chat-guest-m-guest-1')!;
+    expect(guestMsg.Direction).toBe('Inbound');
+    expect(guestMsg.IsRead).toBe(false);
+    const guestThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === THREAD_GUEST_ID)!;
+    expect(guestThread.IsRead).toBe(false);
+    expect(guestThread.UnreadCount).toBe(2);
+    expect(guestThread.IsExternalAudience).toBe(true);
+
+    // L3: Flipping an older misclassified unread message to Outbound decrements UnreadCount (2 -> 1) without clearing newer unread mail
+    const olderFlipThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === THREAD_OLDER_FLIP_ID)!;
+    expect(olderFlipThread.UnreadCount).toBe(1);
+    expect(olderFlipThread.IsRead).toBe(false);
+  });
+
+  it('M5 & L2: GetAttachmentContent cancels oversized chunked streams without Content-Length and rejects non-Microsoft redirect hosts', async () => {
+    vi.spyOn(
+      DefaultUserDelegatedOAuthTokenResolver.prototype,
+      'ResolveTokenForCommunicationProvider',
+    ).mockResolvedValue({
+      AccessToken: 'delegated-teams-token',
+      ConnectedAccountID: 'uca-teams-claire',
+      ExternalEmail: 'claire@cheese-federation.org',
+    } as Awaited<
+      ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>
+    >);
+
+    let streamCancelled = false;
+    let evilHostFetched = false;
+    const spBigUrl = 'https://icf.sharepoint.com/sites/events/huge-video.mp4';
+    const spEvilRedirectUrl = 'https://icf.sharepoint.com/sites/events/evil-redirect.pdf';
+    const bigShareToken = Buffer.from(spBigUrl, 'utf8').toString('base64url');
+    const evilShareToken = Buffer.from(spEvilRedirectUrl, 'utf8').toString('base64url');
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(bigShareToken)) {
+        // Chunked stream with NO Content-Length that yields 1 MiB chunks exceeding 25 MiB cap
+        let emitted = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            emitted++;
+            if (emitted > 30) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+      }
+      if (url.includes(evilShareToken)) {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example.com/steal.pdf' },
+        });
+      }
+      if (url.includes('attacker.example.com')) {
+        evilHostFetched = true;
+        return new Response('should never be fetched', { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    const driver = new TeamsDelegatedChatInboxProvider();
+    const ctx = makeTeamsCtx(createInMemoryProvider({}));
+
+    // M5: oversized chunked response cancels stream and gracefully falls back to safe ExternalUrl
+    const bigRes = await driver.GetAttachmentContent(ctx, {
+      ProviderMessageID: 'teams-19:c-m1',
+      AttachmentID: 'att-big',
+      Attachment: {
+        ID: 'att-big',
+        FileName: 'huge-video.mp4',
+        ContentType: 'video/mp4',
+        SizeBytes: 0,
+        ExternalUrl: spBigUrl,
+        AttachmentKind: 'Reference',
+      },
+    });
+    expect(streamCancelled).toBe(true);
+    expect(bigRes.Success).toBe(true);
+    expect(bigRes.Base64Content).toBeUndefined();
+    expect(bigRes.ExternalUrl).toBe(spBigUrl);
+
+    // L2: redirect to non-Microsoft host is NEVER fetched, gracefully falls back to safe ExternalUrl
+    const evilRes = await driver.GetAttachmentContent(ctx, {
+      ProviderMessageID: 'teams-19:c-m2',
+      AttachmentID: 'att-evil',
+      Attachment: {
+        ID: 'att-evil',
+        FileName: 'evil-redirect.pdf',
+        ContentType: 'application/pdf',
+        SizeBytes: 0,
+        ExternalUrl: spEvilRedirectUrl,
+        AttachmentKind: 'Reference',
+      },
+    });
+    expect(evilHostFetched).toBe(false);
+    expect(evilRes.Success).toBe(true);
+    expect(evilRes.Base64Content).toBeUndefined();
+    expect(evilRes.ExternalUrl).toBe(spEvilRedirectUrl);
   });
 });

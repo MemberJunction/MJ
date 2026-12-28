@@ -272,6 +272,7 @@ export function ResolveThreadPreviewAttribution(
     | 'LastMessageDirection'
     | 'LastMessageSenderName'
     | 'LastMessageSenderAddress'
+    | 'LastMessageIsCurrentUser'
   >,
   isGroupConversation: boolean,
   currentUserAddresses?: ReadonlyArray<string | null | undefined>,
@@ -301,7 +302,10 @@ export function ResolveThreadPreviewAttribution(
     .toLowerCase();
   const isLastSenderSelfAddress =
     lastSenderAddress.length > 0 && selfAddresses.has(lastSenderAddress);
-  const isSelf = effectiveDirection === 'Outbound' || isLastSenderSelfAddress;
+  const isSelf =
+    typeof thread.LastMessageIsCurrentUser === 'boolean'
+      ? thread.LastMessageIsCurrentUser
+      : effectiveDirection === 'Outbound' || isLastSenderSelfAddress;
 
   if (isSelf) {
     if (!rawSnippet || /^you\s*:/i.test(rawSnippet)) {

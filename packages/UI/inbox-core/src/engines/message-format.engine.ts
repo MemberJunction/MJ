@@ -71,44 +71,74 @@ export function HasInboxRichFormattingOrLineBreaks(markdown: string): boolean {
   return RICH_FORMATTING_SIGNAL_RE.test(markdown);
 }
 
+const MAX_EMPTY_WRAPPER_COLLAPSE_PASSES = 3; // bounds nested <div><p><span></span></p></div> cleanup to O(n)
+const EMPTY_WRAPPER_TAG_RE = /<(div|p|span)(?:\s[^>]*)?>(?:&nbsp;|<br\s*\/?>|\s)*<\/\1>/gi;
+const SINGLE_BR_TAG_RE = /^<br\s*\/?>$/i;
+const TEAMS_HOSTED_IMG_TAG_RE =
+  /<img\b[^>]*\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^"\s]+\/messages\/[^"\s]+\/hostedContents\/[^"\s]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^'\s]+\/messages\/[^'\s]+\/hostedContents\/[^'\s]+\/\$value')[^>]*\/?>/gi;
+const SAFE_INLINE_IMG_TAG_RE =
+  /<img\b[^>]*\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
+
+function trimLeadingBreaks(input: string): string {
+  let current = input;
+  for (;;) {
+    const trimmed = current.trimStart();
+    if (!trimmed.startsWith('<')) return trimmed;
+    const gt = trimmed.indexOf('>');
+    if (gt < 0 || !SINGLE_BR_TAG_RE.test(trimmed.slice(0, gt + 1))) {
+      return trimmed;
+    }
+    current = trimmed.slice(gt + 1);
+  }
+}
+
+function trimTrailingBreaks(input: string): string {
+  let current = input;
+  for (;;) {
+    const trimmed = current.trimEnd();
+    const lt = trimmed.lastIndexOf('<');
+    if (lt < 0 || !SINGLE_BR_TAG_RE.test(trimmed.slice(lt))) {
+      return trimmed;
+    }
+    current = trimmed.slice(0, lt);
+  }
+}
+
+function collapseEmptyWrappersAndBreaks(html: string): string {
+  let collapsed = html;
+  for (let pass = 0; pass < MAX_EMPTY_WRAPPER_COLLAPSE_PASSES; pass++) {
+    const next = collapsed.replace(EMPTY_WRAPPER_TAG_RE, '');
+    if (next === collapsed) break;
+    collapsed = next;
+  }
+  return trimTrailingBreaks(trimLeadingBreaks(collapsed));
+}
+
 /**
  * Remove Microsoft Teams inline `<attachment id="..."></attachment>` (and self-closing
- * `<attachment .../>`) placeholder tags in linear time without regex backtracking,
- * collapsing any empty block wrappers left solely by stripped attachment placeholders.
+ * `<attachment .../>`) placeholder tags in linear time directly against the original string
+ * (Unicode-safe for characters whose lowercase expansion changes length, e.g. `İ`), without
+ * regex backtracking, collapsing any empty block wrappers left solely by stripped placeholders.
  */
 export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
   if (!rawHtml) {
     return '';
   }
-  const lower = rawHtml.toLowerCase();
-  if (!lower.includes('<attachment')) {
-    return rawHtml;
-  }
+  const openRe = /<attachment(?=[\s/>])/gi;
+  const closeRe = /<\/attachment\s*>/gi;
 
   let out = '';
   let cursor = 0;
   let removedAny = false;
 
-  while (cursor < rawHtml.length) {
-    const openIdx = lower.indexOf('<attachment', cursor);
-    if (openIdx === -1) {
+  for (;;) {
+    openRe.lastIndex = cursor;
+    const openMatch = openRe.exec(rawHtml);
+    if (!openMatch) {
       out += rawHtml.slice(cursor);
       break;
     }
-    const charAfterName = lower[openIdx + '<attachment'.length] ?? '';
-    const isTagBoundary =
-      charAfterName === '>' ||
-      charAfterName === '/' ||
-      charAfterName === ' ' ||
-      charAfterName === '\t' ||
-      charAfterName === '\n' ||
-      charAfterName === '\r';
-    if (!isTagBoundary) {
-      out += rawHtml.slice(cursor, openIdx + '<attachment'.length);
-      cursor = openIdx + '<attachment'.length;
-      continue;
-    }
-
+    const openIdx = openMatch.index;
     const openEnd = rawHtml.indexOf('>', openIdx);
     if (openEnd === -1) {
       out += rawHtml.slice(cursor);
@@ -124,51 +154,66 @@ export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
       continue;
     }
 
-    const closeStart = lower.indexOf('</attachment', openEnd + 1);
-    if (closeStart === -1) {
+    // Check whether a matching </attachment> appears before any subsequent <attachment open tag.
+    // If another <attachment opens first, treat this tag as unclosed and strip only its opening tag.
+    closeRe.lastIndex = openEnd + 1;
+    const closeMatch = closeRe.exec(rawHtml);
+    openRe.lastIndex = openEnd + 1;
+    const nextOpenMatch = openRe.exec(rawHtml);
+
+    if (!closeMatch || (nextOpenMatch && nextOpenMatch.index < closeMatch.index)) {
       cursor = openEnd + 1;
       continue;
     }
-    const closeEnd = rawHtml.indexOf('>', closeStart);
-    cursor = closeEnd === -1 ? rawHtml.length : closeEnd + 1;
+    cursor = closeMatch.index + closeMatch[0].length;
   }
 
   if (!removedAny) {
     return rawHtml;
   }
 
-  let collapsed = out;
-  for (let pass = 0; pass < 3; pass++) {
-    const next = collapsed.replace(
-      /<(div|p|span)(?:\s[^>]*)?>\s*(?:&nbsp;|\u00a0|<br\s*\/?>|\s)*<\/\1>/gi,
-      '',
-    );
-    if (next === collapsed) break;
-    collapsed = next;
+  return collapseEmptyWrappersAndBreaks(out);
+}
+
+/**
+ * Strip Microsoft Graph Teams `hostedContents` `<img>` tags once those images have been
+ * extracted into structured `HostedImage` attachments, preventing broken image frames inside
+ * the strict `img-src data: blob:` sandboxed reader iframe.
+ */
+export function StripTeamsHostedContentImages(rawHtml: string): string {
+  if (!rawHtml) {
+    return '';
   }
-  return collapsed
-    .replace(/^(?:\s*<br\s*\/?>\s*)+/i, '')
-    .replace(/(?:\s*<br\s*\/?>\s*)+$/i, '')
-    .trim();
+  TEAMS_HOSTED_IMG_TAG_RE.lastIndex = 0;
+  if (!TEAMS_HOSTED_IMG_TAG_RE.test(rawHtml)) {
+    return rawHtml;
+  }
+  TEAMS_HOSTED_IMG_TAG_RE.lastIndex = 0;
+  const stripped = rawHtml.replace(TEAMS_HOSTED_IMG_TAG_RE, '');
+  return collapseEmptyWrappersAndBreaks(stripped);
 }
 
 /**
  * Determine whether an HTML message body still contains visible user content after
- * stripping Microsoft Teams `<attachment>` placeholders. Prevents rendering an empty
- * blank iframe for attachment-only Teams messages.
+ * stripping Microsoft Teams `<attachment>` placeholders and Graph `hostedContents` images.
+ * Prevents rendering an empty blank iframe for attachment-only or hosted-image-only Teams messages.
  */
 export function HasVisibleHtmlContent(rawHtml: string | null | undefined): boolean {
   if (!rawHtml || !rawHtml.trim()) {
     return false;
   }
-  const withoutAttachments = StripTeamsAttachmentPlaceholders(rawHtml);
-  if (!withoutAttachments.trim()) {
+  const withoutPlaceholders = StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml));
+  if (!withoutPlaceholders.trim()) {
     return false;
   }
-  if (/<(?:img|hr|svg|video|audio|canvas)\b/i.test(withoutAttachments)) {
+  if (/<(?:hr|svg|video|audio|canvas)\b/i.test(withoutPlaceholders)) {
     return true;
   }
-  const textOnly = withoutAttachments
+  // Sandboxed reader iframes enforce `img-src data: blob:`, so only inline data:/blob: images render visually.
+  if (SAFE_INLINE_IMG_TAG_RE.test(withoutPlaceholders)) {
+    return true;
+  }
+  const textOnly = withoutPlaceholders
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<[^>]+>/g, '')

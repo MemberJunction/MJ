@@ -121,7 +121,7 @@ const TEXT_EXTENSIONS = new Set<string>([
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const BASE64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
-const URL_FORBIDDEN_CHAR_RE = /[\u0000-\u001f\u007f\s"'<>]/;
+const URL_FORBIDDEN_CHAR_RE = /[\u0000-\u001f\u007f\t\r\n"<>]/;
 const REAL_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 
 const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
@@ -160,8 +160,10 @@ const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
 /**
  * Strictly validate an external attachment or thumbnail URL.
  * Accepts ONLY `https://` URLs with a non-empty hostname, no control characters,
- * no embedded whitespace/quotes/angle brackets, and no embedded userinfo credentials.
- * Rejects `http:`, `javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, and relative paths.
+ * no embedded quotes/angle brackets/tabs/newlines, and no embedded userinfo credentials.
+ * Percent-encodes literal spaces and apostrophes (common in SharePoint `"Microsoft Teams Chat Files"`
+ * paths) before WHATWG URL parsing. Rejects `http:`, `javascript:`, `data:`, `vbscript:`, `file:`,
+ * `blob:`, and relative paths.
  */
 export function ValidateSafeHttpsUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -169,10 +171,11 @@ export function ValidateSafeHttpsUrl(raw: unknown): string | undefined {
   if (!trimmed || URL_FORBIDDEN_CHAR_RE.test(trimmed)) {
     return undefined;
   }
+  const normalized = trimmed.replace(/ /g, '%20').replace(/'/g, '%27');
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(normalized);
     if (parsed.protocol !== 'https:') return undefined;
-    if (!parsed.hostname) return undefined;
+    if (!parsed.hostname || /[\s%]/.test(parsed.hostname)) return undefined;
     if (parsed.username || parsed.password) return undefined;
     return parsed.toString();
   } catch {

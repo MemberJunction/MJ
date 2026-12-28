@@ -1220,11 +1220,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
+    const hasSentLabel = labelIds.includes('SENT');
     const isOutbound =
-      labelIds.includes('SENT') ||
+      hasSentLabel ||
       (senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
-    const isRead = isOutbound ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !labelIds.includes('SENT');
+    const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1257,6 +1258,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       ReceivedAt: receivedAt,
       IsRead: isRead,
       IsArchived: isArchived,
+      OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };

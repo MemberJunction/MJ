@@ -1273,6 +1273,8 @@ export class MJInboxConnectedWorkspaceComponent
                 LastMessageDirection: preserved.LastMessageDirection ?? existing.LastMessageDirection ?? null,
                 LastMessageSenderName: preserved.LastMessageSenderName ?? existing.LastMessageSenderName ?? null,
                 LastMessageSenderAddress: preserved.LastMessageSenderAddress ?? existing.LastMessageSenderAddress ?? null,
+                LastMessageIsCurrentUser:
+                  preserved.LastMessageIsCurrentUser ?? existing.LastMessageIsCurrentUser ?? null,
                 Participants:
                   existing.Participants.length > 0 ? existing.Participants : preserved.Participants,
                 HasSentMessage: existing.HasSentMessage || preserved.HasSentMessage,

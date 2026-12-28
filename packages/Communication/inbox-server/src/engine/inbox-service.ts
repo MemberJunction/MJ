@@ -442,6 +442,8 @@ export interface InboxThreadSummary {
   LastMessageSenderName?: string;
   /** Sender address/UPN of the latest non-draft message driving `Snippet`. */
   LastMessageSenderAddress?: string;
+  /** Whether the latest committed message was sent by the signed-in user (aware of `Org Shared` accounts). */
+  LastMessageIsCurrentUser?: boolean;
   Participants: InboxRecipient[];
   HasSentMessage: boolean;
   MessagesPerHour: number;
@@ -12779,6 +12781,7 @@ export class InboxService {
       | 'SourceChannelKind'
       | 'SenderName'
       | 'SenderAddress'
+      | 'SendAuthorizedByUserID'
       | 'RecipientsJSON'
       | 'MetadataJSON'
       | 'BodyPlainText'
@@ -12796,6 +12799,7 @@ export class InboxService {
       'SourceChannelKind',
       'SenderName',
       'SenderAddress',
+      'SendAuthorizedByUserID',
       'RecipientsJSON',
       'MetadataJSON',
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
@@ -12874,8 +12878,10 @@ export class InboxService {
     return threads.map((thread): InboxThreadSummary => {
       const msgs = sortMessagesByEffectiveTime(messagesByThread.Get(thread.ID) ?? []);
       const nonDrafts = msgs.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
+      const committedMsgs = nonDrafts.filter((m) => m.OutboxState === 'None' || m.OutboxState === 'Sent');
       const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
       const latestAny = nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
+      const latestCommitted = committedMsgs[committedMsgs.length - 1] ?? latestInbound ?? latestAny;
       const primary = latestInbound ?? latestAny;
 
       const participantsMap = new Map<string, InboxRecipient>();
@@ -12937,19 +12943,29 @@ export class InboxService {
             }
           : null,
       });
+      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
       const selfAddressesLower = new Set<string>();
-      if (provenance?.AccountAddress) selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      if (!isOrgShared && provenance?.AccountAddress) {
+        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      }
       if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
-      const latestSenderAddr = (latestAny?.SenderAddress ?? '').trim();
+      const latestSenderAddr = (latestCommitted?.SenderAddress ?? '').trim();
       const latestSenderMatchesSelf =
         latestSenderAddr.length > 0 && selfAddressesLower.has(latestSenderAddr.toLowerCase());
-      const latestDirection: MJInboxMessageEntity['Direction'] | undefined = latestAny
-        ? latestAny.Direction === 'Outbound' || latestSenderMatchesSelf
+      const latestDirection: MJInboxMessageEntity['Direction'] | undefined = latestCommitted
+        ? latestCommitted.Direction === 'Outbound' || latestSenderMatchesSelf
           ? 'Outbound'
-          : latestAny.Direction
+          : latestCommitted.Direction
+        : undefined;
+      const latestIsCurrentUser: boolean | undefined = latestCommitted
+        ? isOrgShared
+          ? latestDirection === 'Outbound' &&
+            (Boolean(latestCommitted.SendAuthorizedByUserID && UUIDsEqual(latestCommitted.SendAuthorizedByUserID, user.ID)) ||
+              (Boolean(user.Email?.trim()) && latestSenderAddr.toLowerCase() === user.Email.trim().toLowerCase()))
+          : latestDirection === 'Outbound'
         : undefined;
       const latestSenderName =
-        (latestAny?.SenderName ?? '').trim() || latestSenderAddr || undefined;
+        (latestCommitted?.SenderName ?? '').trim() || latestSenderAddr || undefined;
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -12957,6 +12973,7 @@ export class InboxService {
         ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
         ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),
         ...(latestSenderAddr ? { LastMessageSenderAddress: latestSenderAddr } : {}),
+        ...(latestIsCurrentUser !== undefined ? { LastMessageIsCurrentUser: latestIsCurrentUser } : {}),
         Participants: [...participantsMap.values()],
         HasSentMessage: hasSent,
         MessagesPerHour: recentCount,
@@ -12989,6 +13006,7 @@ export class InboxService {
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
       AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>
   > {
     const out = new UUIDMap<{
@@ -12998,6 +13016,7 @@ export class InboxService {
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
       AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>();
     const ownAccountIds = new UUIDSet();
     const sharedAccountIds = new UUIDSet();
@@ -13010,7 +13029,10 @@ export class InboxService {
       }
     }
 
-    type AccountProvenanceRow = Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID' | 'ChannelType' | 'AddressOrHandle'>;
+    type AccountProvenanceRow = Pick<
+      MJInboxAccountEntity,
+      'ID' | 'ChannelTypeID' | 'ChannelType' | 'AddressOrHandle' | 'AccountScope'
+    >;
     type ChannelProvenanceRow = Pick<
       MJInboxChannelTypeEntity,
       'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Category' | 'CapabilitiesJSON'
@@ -13023,7 +13045,7 @@ export class InboxService {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${ownIds})`,
           ResultType: 'simple',
         },
@@ -13037,7 +13059,7 @@ export class InboxService {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${sharedIds})`,
           ResultType: 'simple',
         },
@@ -13083,6 +13105,7 @@ export class InboxService {
         ChannelCategory: ch?.Category ?? 'Custom',
         ChannelShape: shape,
         AccountAddress: (acct.AddressOrHandle ?? '').trim(),
+        AccountScope: acct.AccountScope ?? 'Personal',
       });
     }
     return out;

@@ -3451,6 +3451,9 @@ export class MJInboxWorkspaceController {
     };
     push(this.currentUserAddress);
     for (const acct of this.data.Accounts) {
+      // Never treat an OrgShared mailbox address as the individual signed-in user's personal address,
+      // so teammate replies sent from a shared inbox aren't misattributed as "You: ".
+      if (acct.AccountScope === 'OrgShared') continue;
       push(acct.AddressOrHandle);
     }
     return out;
@@ -3460,6 +3463,7 @@ export class MJInboxWorkspaceController {
     draftMessageID: string,
     result: InboxSendResultModel,
   ): void {
+    const RESENT_SNIPPET_PREVIEW_CHARS = 160; // matches server-side thread snippet preview width
     const msgKey = draftMessageID.toLowerCase();
     const resentAtIso = new Date().toISOString();
     this.restoredUndoneMessageIds.delete(msgKey);
@@ -3476,16 +3480,19 @@ export class MJInboxWorkspaceController {
         SentOrReceivedAt: resentAtIso,
       };
       const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
+      const resentSnippet = (updatedTarget.BodyPlainText || '').trim().slice(0, RESENT_SNIPPET_PREVIEW_CHARS);
       return {
         ...t,
         ...(result.OutboxState === 'Sent'
           ? {
               LastActivityAt: resentAtIso,
+              ...(resentSnippet ? { Snippet: resentSnippet } : {}),
               IsRead: true,
               UnreadCount: 0,
               LastMessageDirection: 'Outbound' as const,
               LastMessageSenderName: updatedTarget.SenderName,
               LastMessageSenderAddress: updatedTarget.SenderAddress,
+              LastMessageIsCurrentUser: true,
             }
           : {}),
         Messages: [...remaining, updatedTarget],

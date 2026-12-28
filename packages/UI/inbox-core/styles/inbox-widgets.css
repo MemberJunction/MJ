@@ -156,6 +156,7 @@
     color: var(--mj-inbox-accent-on);
     font-size: 12.5px;
     font-weight: 600;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -165,6 +166,11 @@
 
   .mj-inbox-btn-primary:hover:not(:disabled) {
     background: var(--mj-inbox-accent-hover);
+  }
+
+  .mj-inbox-btn-primary:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-primary:disabled {
@@ -181,6 +187,7 @@
     color: var(--mj-inbox-text-primary);
     font-size: 12.5px;
     font-weight: 500;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -190,6 +197,11 @@
 
   .mj-inbox-btn-secondary:hover:not(:disabled) {
     background: var(--mj-inbox-bg-hover);
+  }
+
+  .mj-inbox-btn-secondary:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-secondary:disabled {
@@ -206,11 +218,17 @@
     color: var(--mj-inbox-text-secondary);
     font-size: 12px;
     font-weight: 500;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
     transition: background var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-btn-subtle:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-subtle:hover:not(:disabled) {
