@@ -252,6 +252,15 @@ const reference: Check = (v, p) => {
     if (typeof v !== 'string' || !/^[\p{L}\p{N}_][\p{L}\p{N}_ .:-]*$/u.test(v) || /^(?:javascript|data|https?):/i.test(v)) fail(p);
 };
 const display = one('kpi', 'summary', 'table');
+// Treat short UI instructions as text. Keep even single-column SELECTs
+// blocked elsewhere, and look for procedure syntax after EXEC / EXECUTE.
+function isQueryText(value: string): boolean {
+    const text = value.trim().replace(/ +/g, ' ');
+    if (/^select (?:[\p{L}]+ )*(?:items?|options?|entries|values?) from (?:(?:a|the) )?(?:list|menu|dropdown)$/iu.test(text)) return false;
+    return /\bselect\b.*\bfrom\b/i.test(text) ||
+        /\bexec(?:ute)?(?: ?[('"\[@]| \w+[._;(]| \w+ [@'"\d])/i.test(text) ||
+        /\b(?:insert into|delete from|update \S+ set|drop (?:table|database))\b/i.test(text);
+}
 const parameters: Check = (v, p) => {
     if (!record(v)) fail(p);
     for (const [key, item] of Object.entries(v)) {
@@ -259,17 +268,18 @@ const parameters: Check = (v, p) => {
         const words = key
             .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
             .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
-            .replace(/[_-]+/g, ' ');
-        if (!/^[\w-]+$/.test(key) || /\b(?:secret|password|token|credential|api ?key|query|sql|script|url)\b/i.test(words)) fail(path);
+            .replace(/[_-]+/g, ' ').trim();
+        if (!/^[\w-]+$/.test(key) || /\b(?:secret|password|credential|api ?key|sql|script|url)\b/i.test(words) ||
+            /\b(?:(?:access|refresh|auth|bearer) token|raw query)\b/i.test(words) ||
+            /\b(?:token|query)(?:$| (?:text|value|string|body|secret)\b)/i.test(words)) fail(path);
         if (typeof item === 'boolean' || typeof item === 'number') continue;
         // Limit a literal to a short filter value, excluding active schemes and query text.
         if (
             typeof item !== 'string' ||
             item.length > 4096 ||
-            /[\x00-\x1f\x7f]|<script\b|\/\/|\b(?:javascript|vbscript|data|https?|file|mailto):/i.test(item) ||
-            /\b(?:select\b.*\bfrom|insert +into|delete +from|update +\S+ +set|drop +(?:table|database)|exec(?:ute)? +\S+|bearer +\S+)/i.test(
-                item,
-            )
+            /[\x00-\x1f\x7f]|<script\b|\/\/|\bbearer +\S+/i.test(item) ||
+            /^\s*(?:(?:javascript|vbscript|https?|file|mailto):|data:(?:\S|[^,]*,))/i.test(item) ||
+            isQueryText(item)
         )
             fail(path);
     }
@@ -578,6 +588,13 @@ function encodePaintOrder(entries: PaintEntry[]): void {
     }
 }
 
+/** Map visible, unlocked layer IDs to their owning pages. */
+export function EditableDiagramLayers(doc: DiagramDocument): DiagramIdMap<string> {
+    const editable = new DiagramIdMap<string>();
+    for (const layer of doc.Layers ?? []) if (layer.Visible && !layer.Locked) editable.Set(layer.ID, layer.PageID);
+    return editable;
+}
+
 function place(
     doc: DiagramDocument,
     ids: DiagramIdSet,
@@ -591,14 +608,12 @@ function place(
     if (!doc.Layers?.length) fail('$.Layers', 'missing layer');
     const layers = index(doc.Layers, '$.Layers', ids, report);
     const defaults = new DiagramIdMap<string>();
-    const editable = new DiagramIdSet();
+    const editable = EditableDiagramLayers(doc);
     for (const [i, layer] of doc.Layers.sort(CompareDiagramOrder).entries()) {
         if (!pages.Has(layer.PageID)) report(`$.Layers[${i}].PageID`, 'missing page', 'invalid-placement');
-        if (!defaults.Has(layer.PageID)) defaults.Set(layer.PageID, layer.ID);
-        if (layer.Visible && !layer.Locked && !editable.Has(layer.PageID)) {
+        const current = defaults.Get(layer.PageID);
+        if (!current || (!editable.Has(current) && editable.Has(layer.ID)))
             defaults.Set(layer.PageID, layer.ID);
-            editable.Add(layer.PageID);
-        }
     }
     if (defaults.Size !== pages.Size) report('$.Layers', 'each page requires a layer', 'invalid-placement');
     function bind(item: Item, path: string, source?: Item): void {
@@ -628,7 +643,12 @@ function place(
         if (n.Kind === 'card' && !n.Card) report(`$.Nodes[${i}].Card`);
     });
     doc.Annotations?.forEach((a, i) => bind(a, `$.Annotations[${i}]`));
-    doc.Edges.forEach((e, i) => bind(e, `$.Edges[${i}]`, nodes.Get(e.SourceNodeID)));
+    doc.Edges.forEach((e, i) => {
+        const source = nodes.Get(e.SourceNodeID);
+        e.PageID ??= source?.PageID;
+        const endpoint = [source, nodes.Get(e.TargetNodeID)].find(n => editable.Has(n?.LayerID));
+        bind(e, '$.Edges[' + i + ']', endpoint);
+    });
 }
 
 function validateGraph(doc: DiagramDocument, report: Report): void {

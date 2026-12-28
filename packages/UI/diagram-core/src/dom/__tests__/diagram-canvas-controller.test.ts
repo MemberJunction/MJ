@@ -66,6 +66,33 @@ function createFixtureDocument(): DiagramDocument {
 }
 
 describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
+    it('keeps hidden and locked layers intact on Ctrl+A followed by Delete', () => {
+        const doc = createFixtureDocument();
+        doc.Pages = [{ ID: 'p', Name: 'Main', Order: 0 }];
+        doc.Layers = ['locked', 'hidden', 'open'].map((ID, Order) => ({
+            ID, Order, PageID: 'p', Name: ID, Locked: ID === 'locked', Visible: ID !== 'hidden',
+        }));
+        doc.Groups[0]!.LayerID = 'locked';
+        doc.Nodes[2]!.LayerID = 'hidden';
+        doc.Nodes.push({ ...doc.Nodes[2]!, ID: 'editable', LayerID: 'open' });
+        doc.Edges[0]!.LayerID = 'locked';
+        doc.Edges[1]!.LayerID = 'hidden';
+        const host = document.createElement('div');
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc });
+        try {
+            const root = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+            expect(ctrl.Selection).toMatchObject({ NodeIDs: ['editable'], GroupIDs: [], EdgeIDs: [] });
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+            expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(['n1', 'n2', 'n3']);
+            expect(ctrl.Document.Edges).toHaveLength(2);
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document.Nodes).toHaveLength(4);
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
     it('renders swimlanes, stencils, routed SVG paths, label pills, toolbar, palette, and minimap', () => {
         const host = document.createElement('div');
         document.body.appendChild(host);

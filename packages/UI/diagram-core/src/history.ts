@@ -14,7 +14,7 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
-import { CompareDiagramOrder, DiagramPaintComparator, NormalizeDiagramDocument } from './model-validation.js';
+import { CompareDiagramOrder, DiagramPaintComparator, EditableDiagramLayers, NormalizeDiagramDocument } from './model-validation.js';
 import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
@@ -278,13 +278,7 @@ export class DiagramDocumentStore {
     }
 
     public Select(selection: Partial<DiagramSelection>): void {
-        this.selection = {
-            NodeIDs: [...(selection.NodeIDs ?? [])],
-            EdgeIDs: [...(selection.EdgeIDs ?? [])],
-            GroupIDs: [...(selection.GroupIDs ?? [])],
-            AnnotationIDs: selection.AnnotationIDs?.slice(),
-        };
-        this.pruneSelection();
+        this.selection = this.selectableElements(selection);
         this.notify('select');
     }
 
@@ -294,12 +288,7 @@ export class DiagramDocumentStore {
     }
 
     public SelectAll(): void {
-        this.selection = {
-            NodeIDs: this.document.Nodes.map((n) => n.ID),
-            EdgeIDs: this.document.Edges.map((e) => e.ID),
-            GroupIDs: this.document.Groups.map((g) => g.ID),
-            AnnotationIDs: this.document.Annotations?.map(a => a.ID),
-        };
+        this.selection = this.selectableElements();
         this.notify('select-all');
     }
 
@@ -325,32 +314,7 @@ export class DiagramDocumentStore {
     }
 
     public MoveNodes(positions: ReadonlyMap<string, DiagramPoint>, recordHistory: boolean = true): void {
-        const byKey = new DiagramIdMap<DiagramPoint>();
-        for (const [id, pt] of positions.entries()) byKey.Set(id, checkedPoint(pt));
-        const locked = lockedLayers(this.document);
-        const updater = (doc: DiagramDocument): DiagramDocument => ({
-            ...doc,
-            Nodes: doc.Nodes.map((n) => {
-                if (n.Locked || locked.Has(n.LayerID)) return n;
-                const nextPos = byKey.Get(n.ID);
-                return nextPos ? { ...n, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : n;
-            }),
-        });
-        if (recordHistory) {
-            this.mutate(updater, 'move-nodes');
-        } else {
-            const next = updater(this.document);
-            checkLockedLayers(this.document, next);
-            const changed = next.Nodes.some((n, idx) => {
-                const prev = this.document.Nodes[idx];
-                return !prev || prev.Position.X !== n.Position.X || prev.Position.Y !== n.Position.Y;
-            });
-            if (changed && this.transactionBase !== null) {
-                this.transactionDirty = true;
-            }
-            this.document = next;
-            this.notify('move-nodes-live');
-        }
+        this.moveElements(recordHistory, positions);
     }
 
     /** Updates group positions (and optionally descendant member positions) atomically. */
@@ -359,47 +323,37 @@ export class DiagramDocumentStore {
         memberPositions?: ReadonlyMap<string, DiagramPoint>,
         recordHistory: boolean = true,
     ): void {
-        const gByKey = new DiagramIdMap<DiagramPoint>();
-        for (const [id, pt] of groupPositions.entries()) gByKey.Set(id, checkedPoint(pt));
-        const nByKey = new DiagramIdMap<DiagramPoint>();
-        if (memberPositions) {
-            for (const [id, pt] of memberPositions.entries()) nByKey.Set(id, checkedPoint(pt));
-        }
-        const locked = lockedLayers(this.document);
-        const updater = (doc: DiagramDocument): DiagramDocument => ({
-            ...doc,
-            Groups: doc.Groups.map((g) => {
-                if (g.Locked || locked.Has(g.LayerID)) return g;
-                const nextPos = gByKey.Get(g.ID);
-                return nextPos ? { ...g, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : g;
-            }),
-            Nodes: nByKey.Size > 0
-                ? doc.Nodes.map((n) => {
-                    if (n.Locked || locked.Has(n.LayerID)) return n;
-                    const nextPos = nByKey.Get(n.ID);
-                    return nextPos ? { ...n, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : n;
-                })
-                : doc.Nodes,
-        });
-        if (recordHistory) {
-            this.mutate(updater, 'move-group');
-        } else {
-            const next = updater(this.document);
-            checkLockedLayers(this.document, next);
-            const groupChanged = next.Groups.some((g, idx) => {
-                const prev = this.document.Groups[idx];
-                return !prev || prev.Position.X !== g.Position.X || prev.Position.Y !== g.Position.Y;
+        this.moveElements(recordHistory, memberPositions, groupPositions);
+    }
+
+    private moveElements(
+        recordHistory: boolean,
+        nodes?: ReadonlyMap<string, DiagramPoint>,
+        groups?: ReadonlyMap<string, DiagramPoint>,
+    ): void {
+        const reason = groups ? 'move-group' : 'move-nodes';
+        const editable = EditableDiagramLayers(this.document);
+        let changed = false;
+        function move<T extends DiagramNode | DiagramGroup>(items: T[], positions?: ReadonlyMap<string, DiagramPoint>): T[] {
+            if (!positions?.size) return items;
+            const byKey = new DiagramIdMap<DiagramPoint>();
+            for (const [id, point] of positions) byKey.Set(id, checkedPoint(point));
+            return items.map(item => {
+                const point = byKey.Get(item.ID);
+                if (!point || item.Locked || !editable.Has(item.LayerID)) return item;
+                const X = Math.round(point.X);
+                const Y = Math.round(point.Y);
+                if (item.Position.X === X && item.Position.Y === Y) return item;
+                changed = true;
+                return { ...item, Position: { X, Y } };
             });
-            const nodeChanged = next.Nodes.some((n, idx) => {
-                const prev = this.document.Nodes[idx];
-                return !prev || prev.Position.X !== n.Position.X || prev.Position.Y !== n.Position.Y;
-            });
-            if ((groupChanged || nodeChanged) && this.transactionBase !== null) {
-                this.transactionDirty = true;
-            }
-            this.document = next;
-            this.notify('move-group-live');
         }
+        const next = { ...this.document, Nodes: move(this.document.Nodes, nodes), Groups: move(this.document.Groups, groups) };
+        if (recordHistory) return this.mutate(() => next, reason);
+        checkLockedLayers(this.document, next);
+        if (changed && this.transactionBase !== null) this.transactionDirty = true;
+        this.document = next;
+        this.notify(reason + '-live');
     }
 
     public AddEdge(edge: DiagramEdge): DiagramEdge {
@@ -454,12 +408,21 @@ export class DiagramDocumentStore {
         );
     }
 
-    /** Removes the specified nodes (plus their incident edges), edges, and groups. */
+    /** Keep targets of protected anchors and endpoints of protected edges intact during cascade deletion. */
     public RemoveElements(target: Partial<DiagramSelection>): void {
-        const removedNodes = new DiagramIdSet(target.NodeIDs ?? []);
-        const removedEdges = new DiagramIdSet(target.EdgeIDs ?? []);
-        const removedGroups = new DiagramIdSet(target.GroupIDs ?? []);
-        const removedNotes = new DiagramIdSet(target.AnnotationIDs);
+        const editable = EditableDiagramLayers(this.document);
+        const retained = new DiagramIdSet();
+        for (const { LayerID, Anchor } of this.document.Annotations ?? []) {
+            if (!editable.Has(LayerID) && Anchor && Anchor.Kind !== 'canvas') retained.Add(Anchor.ElementID);
+        }
+        for (const edge of this.document.Edges) {
+            if (!editable.Has(edge.LayerID) || retained.Has(edge.ID)) retained.Add(edge.SourceNodeID).Add(edge.TargetNodeID);
+        }
+        const removals = (ids?: string[]) => new DiagramIdSet(ids?.filter(id => !retained.Has(id)));
+        const removedNodes = removals(target.NodeIDs);
+        const removedEdges = removals(target.EdgeIDs);
+        const removedGroups = removals(target.GroupIDs);
+        const removedNotes = removals(target.AnnotationIDs);
         if (!(removedNodes.Size || removedEdges.Size || removedGroups.Size || removedNotes.Size)) return;
         for (const e of this.document.Edges) {
             if (removedNodes.Has(e.SourceNodeID) || removedNodes.Has(e.TargetNodeID)) removedEdges.Add(e.ID);
@@ -475,9 +438,7 @@ export class DiagramDocumentStore {
                 Nodes: doc.Nodes
                     .filter((n) => !removedNodes.Has(n.ID))
                     .map((n) => (n.GroupID && removedGroups.Has(n.GroupID) ? { ...n, GroupID: null } : n)),
-                Edges: doc.Edges.filter(
-                    (e) => !removedEdges.Has(e.ID) && !removedNodes.Has(e.SourceNodeID) && !removedNodes.Has(e.TargetNodeID),
-                ),
+                Edges: doc.Edges.filter(e => !removedEdges.Has(e.ID)),
                 Groups: doc.Groups
                     .filter((g) => !removedGroups.Has(g.ID))
                     .map((g) => (g.ParentGroupID && removedGroups.Has(g.ParentGroupID) ? { ...g, ParentGroupID: null } : g)),
@@ -504,9 +465,9 @@ export class DiagramDocumentStore {
 
     public AutoSizeGroups(): void {
         this.mutate((doc) => {
-            const locked = lockedLayers(doc);
+            const editable = EditableDiagramLayers(doc);
             const Groups = AutoSizeDiagramGroups(doc).map((group, index) =>
-                locked.Has(group.LayerID) ? doc.Groups[index]! : group);
+                editable.Has(group.LayerID) ? group : doc.Groups[index]!);
             return { ...doc, Groups };
         }, 'auto-size-groups');
     }
@@ -521,7 +482,8 @@ export class DiagramDocumentStore {
         const notes = this.document.Annotations?.filter(a => noteSet.Has(a.ID));
         if (!nodes.length && !groups.length && !notes?.length) return null;
 
-        const edges = this.document.Edges.filter((e) => nodeSet.Has(e.SourceNodeID) && nodeSet.Has(e.TargetNodeID));
+        const editable = EditableDiagramLayers(this.document);
+        const edges = this.document.Edges.filter(e => editable.Has(e.LayerID) && nodeSet.Has(e.SourceNodeID) && nodeSet.Has(e.TargetNodeID));
         // Capture source tie-breaks before paste replaces IDs and rebases z-indices.
         for (const peers of [groups, edges, nodes, notes]) peers?.sort(CompareDiagramOrder);
         this.clipboard = {
@@ -732,15 +694,26 @@ export class DiagramDocumentStore {
     }
 
     private pruneSelection(): void {
-        const nodeSet = new DiagramIdSet(this.document.Nodes.map((n) => n.ID));
-        const edgeSet = new DiagramIdSet(this.document.Edges.map((e) => e.ID));
-        const groupSet = new DiagramIdSet(this.document.Groups.map((g) => g.ID));
-        const notes = new DiagramIdSet(this.document.Annotations?.map(a => a.ID));
-        this.selection = {
-            NodeIDs: this.selection.NodeIDs.filter((id) => nodeSet.Has(id)),
-            EdgeIDs: this.selection.EdgeIDs.filter((id) => edgeSet.Has(id)),
-            GroupIDs: this.selection.GroupIDs.filter((id) => groupSet.Has(id)),
-            AnnotationIDs: this.selection.AnnotationIDs?.filter(id => notes.Has(id)),
+        this.selection = this.selectableElements(this.selection);
+    }
+
+    // The keyboard controller supplies its own list to Select. Apply the same
+    // layer policy when accepting that list, restoring a snapshot or selecting all.
+    private selectableElements(selection?: Partial<DiagramSelection>): DiagramSelection {
+        const editable = EditableDiagramLayers(this.document);
+        function ids(items: { ID: string; LayerID?: string }[], requested?: string[]): string[] {
+            if (selection && !requested?.length) return [];
+            const allowed = items.filter(item => editable.Has(item.LayerID)).map(item => item.ID);
+            if (!requested) return allowed;
+            const set = new DiagramIdSet(allowed);
+            return requested.filter(id => set.Has(id));
+        }
+        const { Nodes, Edges, Groups, Annotations } = this.document;
+        return {
+            NodeIDs: ids(Nodes, selection?.NodeIDs),
+            EdgeIDs: ids(Edges, selection?.EdgeIDs),
+            GroupIDs: ids(Groups, selection?.GroupIDs),
+            AnnotationIDs: (selection ? selection.AnnotationIDs : Annotations) && ids(Annotations ?? [], selection?.AnnotationIDs),
         };
     }
 
@@ -793,10 +766,7 @@ function preparePastePlacement(
     existingGroups: DiagramIdMap<DiagramGroup>,
 ): boolean {
     const pasted = [...newGroups, ...newNodes, ...newEdges, ...notes];
-    const editable = new DiagramIdMap<string>();
-    for (const layer of doc.Layers!) {
-        if (layer.Visible && !layer.Locked) editable.Set(layer.ID, layer.PageID);
-    }
+    const editable = EditableDiagramLayers(doc);
     if (pasted.some(item => !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID))) {
         // Move the whole connected selection together, including its internal references.
         const target = doc.Layers!.find(layer => editable.Has(layer.ID));
@@ -851,10 +821,6 @@ function patchElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: 
     return copyElement(next);
 }
 
-function lockedLayers(doc: DiagramDocument): DiagramIdSet {
-    return new DiagramIdSet(doc.Layers?.filter(layer => layer.Locked).map(layer => layer.ID));
-}
-
 function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): void {
     const locked = new DiagramIdSet([...(previous.Layers ?? []), ...(next.Layers ?? [])].filter(l => l.Locked).map(l => l.ID));
     if (!locked.Size) return;
@@ -871,7 +837,7 @@ function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): vo
 
 function layoutPages(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
     const pages = new DiagramIdMap<DiagramDocument>();
-    const editable = new DiagramIdSet(doc.Layers?.filter(l => !l.Locked && l.Visible).map(l => l.ID));
+    const editable = EditableDiagramLayers(doc);
     for (const p of doc.Pages ?? []) pages.Set(p.ID, { ...doc, Nodes: [], Edges: [], Groups: [] });
     for (const n of doc.Nodes) if (editable.Has(n.LayerID)) pages.Get(n.PageID)!.Nodes.push(n);
     for (const g of doc.Groups) if (editable.Has(g.LayerID)) pages.Get(g.PageID)!.Groups.push(g);

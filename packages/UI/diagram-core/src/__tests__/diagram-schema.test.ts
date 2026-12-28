@@ -401,6 +401,30 @@ describe('legacy upgrade and graph regressions', () => {
             expect(() => query({ Description: value })).toThrow('Parameters.Description');
     });
 
+    it.each<[string, string | number]>([
+        ['Region', 'Exec Team'], ['Title', 'Execute Plan'], ['Category', 'Data: EMEA'],
+        ['Name', 'Select items from list'], ['TokenCount', 40], ['QueryDate', '2026-12-28'],
+    ])('round trips the saved-query filter %s=%s through history', (key, value) => {
+        const Parameters = { [key]: value };
+        const store = new DiagramDocumentStore(base);
+        store.UpdateNode(node.ID, { Card: { Kind: 'SavedQuery', QueryID: 'q', Display: 'table', Parameters } });
+        store.Undo();
+        store.Redo();
+        const saved = ImportDiagramFromJson(ExportDiagramToJson(store.Document));
+        expect(saved.Nodes[0]?.Card).toMatchObject({ Parameters });
+    });
+
+    it.each([
+        { Token: 'private' }, { RefreshToken: 'private' }, { Query: 'private' }, { RawQuery: 'private' },
+        { Region: '  Data:text/plain,hello' }, { Region: 'exec dbo.GetUsers' }, { Region: 'EXECUTE GetUsers @ID=1' },
+        { Region: 'SELECT name, id FROM users' }, { Region: 'select id from dbo.Users where active=1' },
+        { Region: 'select name from users' }, { Region: 'exec(@sql)' }, { AccessTokenValue: 'private' },
+        { Region: 'SELECT password FROM list' }, { RefreshTokenPayload: 'private' },
+    ])('rejects sensitive keys, active content and SQL in filters %j', (Parameters) => {
+        const Card = { Kind: 'SavedQuery', QueryID: 'q', Display: 'table', Parameters };
+        expect(() => read({ ...base, Nodes: [{ ...node, Card }] })).toThrow('Parameters.');
+    });
+
     it('reports simultaneous geometry, ID, cycle and reference defects on their elements', () => {
         const issues = ValidateDiagramDocument({
             ...legacyGraph,
@@ -438,6 +462,84 @@ describe('implicit placement and mixed moves', () => {
         Layers: [{ ...main, Order: -1, ID: 'locked', Locked: true }, main, { ...main, ID: 'second', PageID: 'other' }],
         Groups: [{ ...group, LayerID: 'second' }],
     };
+
+    const layers = [...doc.Layers, { ...main, ID: 'hidden', Visible: false }, { ...main, ID: 'target', Order: 2 }];
+    const nodes = ['locked', 'hidden', 'target'].map(LayerID => ({ ...node, ID: LayerID + '-node', LayerID }));
+
+    it.each([
+        ['locked', 'target', 'target'], ['hidden', 'target', 'target'],
+        ['target', 'locked', 'target'], ['locked', 'hidden', 'front'],
+    ])('places a connector from %s to %s on %s', (source, target, layer) => {
+        const store = new DiagramDocumentStore({ ...doc, Layers: layers, Nodes: nodes });
+        const edge = { ID: 'e', SourceNodeID: source + '-node', TargetNodeID: target + '-node' };
+        store.AddEdge(edge);
+        expect(store.Document.Edges[0]).toMatchObject({ PageID: 'main', LayerID: layer });
+        store.Undo();
+        expect(store.Document.Edges).toEqual([]);
+        expect(() => store.AddEdge({ ...edge, LayerID: 'locked' })).toThrow(/locked/);
+        expect(store.CanRedo).toBe(true);
+    });
+
+    it('limits select-all and deletion to visible, unlocked layers across all element kinds', () => {
+        const store = new DiagramDocumentStore({
+            ...doc, Layers: layers, Nodes: nodes,
+            Groups: nodes.map(n => ({ ...group, ID: n.ID + '-group', LayerID: n.LayerID })),
+            Annotations: nodes.map(n => ({ ...box, ...placement, ID: n.ID + '-note', LayerID: n.LayerID, Kind: 'sticky', Text: n.ID })),
+            Edges: nodes.map(n => ({ ID: n.ID + '-edge', LayerID: n.LayerID, SourceNodeID: n.ID, TargetNodeID: n.ID })),
+        });
+        const before = store.Document;
+        store.SelectAll();
+        expect(store.Selection).toEqual({
+            NodeIDs: ['target-node'], GroupIDs: ['target-node-group'],
+            EdgeIDs: ['target-node-edge'], AnnotationIDs: ['target-node-note'],
+        });
+        store.RemoveElements(store.Selection);
+        for (const kind of ['Nodes', 'Edges', 'Groups', 'Annotations'] as const)
+            expect(store.Document[kind]).toEqual(before[kind]!.slice(0, 2));
+        store.Undo();
+        expect(store.Document).toEqual(before);
+    });
+
+    it.each(['locked', 'hidden'])('preserves endpoints and anchors referenced from a %s layer', (LayerID) => {
+        const store = new DiagramDocumentStore({
+            ...doc, Layers: layers, Nodes: [...nodes, node, { ...node, ID: 'free' }],
+            Edges: [{ ID: 'link', LayerID, SourceNodeID: 'target-node', TargetNodeID: 'locked-node' }],
+            Annotations: [{ ...box, ...placement, ID: 'note', LayerID, Kind: 'sticky', Text: 'review',
+                Anchor: { Kind: 'node', PageID: 'main', ElementID: node.ID } }],
+        });
+        store.SelectAll();
+        store.RemoveElements(store.Selection);
+        expect(store.Document.Nodes.map(n => n.ID)).toEqual([...nodes.map(n => n.ID), node.ID]);
+        expect(store.Document.Edges).toHaveLength(1);
+        expect(store.Document.Annotations![0]?.Anchor).toMatchObject({ ElementID: node.ID });
+    });
+
+    it('keeps an edge and both endpoints when a locked callout references the edge', () => {
+        const store = new DiagramDocumentStore({
+            ...doc, Groups: [], Nodes: [node, { ...node, ID: 'other-node' }],
+            Edges: [{ ID: 'link', SourceNodeID: node.ID, TargetNodeID: 'other-node' }],
+            Annotations: [{ ...box, PageID: 'main', ID: 'note', LayerID: 'locked', Kind: 'callout', Text: 'review',
+                Anchor: { Kind: 'edge', PageID: 'main', ElementID: 'link' } }],
+        });
+        store.SelectAll();
+        store.RemoveElements(store.Selection);
+        expect(store.Document.Edges).toHaveLength(1);
+        expect(store.Document.Nodes).toHaveLength(2);
+        expect(store.CanUndo).toBe(false);
+    });
+
+    it('drops stale selections on visibility changes and excludes protected internal edges from copy', () => {
+        const store = new DiagramDocumentStore({
+            ...doc, Layers: layers, Groups: [], Nodes: [node, { ...node, ID: 'other-node' }],
+            Edges: [{ ID: 'link', LayerID: 'hidden', SourceNodeID: node.ID, TargetNodeID: 'other-node' }],
+        });
+        store.SelectAll();
+        expect(store.CopySelection()?.Edges).toEqual([]);
+        const updated = structuredClone(store.Document);
+        updated.Layers!.find(layer => layer.ID === main.ID)!.Visible = false;
+        store.ReplaceDocument(updated);
+        expect(store.Selection.NodeIDs).toEqual([]);
+    });
 
     it('auto-sizes only groups on editable layers in one undo step', () => {
         const Groups = [{ ...group, ID: 'fixed', LayerID: 'locked' }, { ...group, ID: 'free', ...placement }];
@@ -700,7 +802,7 @@ describe('PR1-S03 Cycle 6 review regressions (F-1..F-4)', () => {
         const reClass = ImportDiagramFromJson(ExportDiagramToJson(classDoc));
         expect(reClass.SemanticModel?.Kind).toBe('class');
         if (reClass.SemanticModel?.Kind === 'class') {
-            expect(reClass.SemanticModel.Classes.a.map(m => m.Name)).toEqual(['constructor', 'prototype']);
+            expect(reClass.SemanticModel.Classes.a!.map(m => m.Name)).toEqual(['constructor', 'prototype']);
         }
 
         const erDoc = ImportDiagramFromJson(JSON.stringify({
@@ -717,7 +819,7 @@ describe('PR1-S03 Cycle 6 review regressions (F-1..F-4)', () => {
         const reEr = ImportDiagramFromJson(ExportDiagramToJson(erDoc));
         expect(reEr.SemanticModel?.Kind).toBe('er');
         if (reEr.SemanticModel?.Kind === 'er') {
-            expect(reEr.SemanticModel.Entities.e1[0]?.Name).toBe('prototype');
+            expect(reEr.SemanticModel.Entities.e1![0]?.Name).toBe('prototype');
         }
     });
 
