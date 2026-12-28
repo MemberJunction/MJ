@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { CloneDiagramValue, ValidateDiagramDocument } from '../index.js';
 import { AutoLayoutDiagramDocument, AutoSizeDiagramGroups, NormalizeDiagramLayoutDirection } from '../layout.js';
 import { MaterializeDiagram } from '../materialize.js';
+import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
+    ApplyDiagramInverse,
     ApplyDiagramOperation,
     ApplyDiagramOperations,
     CommitDiagramOperationCandidate,
@@ -112,10 +114,10 @@ function expectSuccess(res: ReturnType<typeof ApplyDiagramOperations>): DiagramO
 function assertExactUndo(doc: DiagramDocument, candidate: DiagramOperationCandidate): void {
     const baseRev = ComputeDiagramRevision(doc);
     expect(candidate.BaseRevision).toBe(baseRev);
+    const serializedInverse = JSON.parse(JSON.stringify(candidate.Inverse)) as DiagramOperation[];
     const undone = expectSuccess(
-        ApplyDiagramOperations(candidate.Document, candidate.Inverse, {
+        ApplyDiagramInverse(candidate.Document, serializedInverse, {
             ExpectedRevision: candidate.Revision,
-            AllowReservedIDs: true,
         }),
     );
     expect(undone.Revision).toBe(baseRev);
@@ -175,6 +177,15 @@ describe('ComputeDiagramRevision & Two-Phase Atomic Commit', () => {
         const live = expectSuccess(
             ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n2', Changes: { Label: 'Concurrent' } }),
         ).Document;
+        // Default call (without BaseDocument) uses the candidate's recorded base and reports only n2, never staged n1
+        const defaultFailedCommit = CommitDiagramOperationCandidate(live, staged);
+        expect(defaultFailedCommit).toMatchObject({
+            Success: false,
+            Code: 'stale-revision',
+            FailedIndex: -1,
+            Revision: ComputeDiagramRevision(live),
+            ChangedIDs: ['n2'],
+        });
         const failedCommit = CommitDiagramOperationCandidate(live, staged, { BaseDocument: doc });
         expect(failedCommit).toMatchObject({
             Success: false,
@@ -183,6 +194,16 @@ describe('ComputeDiagramRevision & Two-Phase Atomic Commit', () => {
             Revision: ComputeDiagramRevision(live),
             ChangedIDs: ['n2'],
         });
+        // Deserialized candidate with unknown base omits ChangedIDs rather than fabricating staged edits as conflicts
+        const deserializedStaged = JSON.parse(JSON.stringify(staged)) as DiagramOperationCandidate;
+        const unknownBaseCommit = CommitDiagramOperationCandidate(live, deserializedStaged);
+        expect(unknownBaseCommit).toMatchObject({
+            Success: false,
+            Code: 'stale-revision',
+            FailedIndex: -1,
+            Revision: ComputeDiagramRevision(live),
+        });
+        expect(unknownBaseCommit.Success ? undefined : unknownBaseCommit.ChangedIDs).toBeUndefined();
 
         // Tampering with staged document after staging is rejected
         const tampered: DiagramOperationCandidate = {
@@ -923,5 +944,396 @@ describe('MaterializeDiagram Deterministic Graph Repair (§2.4.2)', () => {
         expect(classRes.Document.SemanticModel).toEqual({ Kind: 'class', Classes: { n1: [{ Name: 'Run', Method: true }] }, Relationships: { e1: 'association' } });
         const seqRes = MaterializeDiagram(baseDoc({ SemanticModel: { Kind: 'sequence', Participants: ['n1', 'n1', 'ghost'], Events: [{ Kind: 'call', EdgeID: 'e1' }, { Kind: 'call', EdgeID: 'ghost' }, { Kind: 'note', AnnotationID: 'ghostNote' }, { Kind: 'phase', Label: 'P1' }] } }));
         expect(seqRes.Document.SemanticModel).toEqual({ Kind: 'sequence', Participants: ['n1'], Events: [{ Kind: 'call', EdgeID: 'e1' }, { Kind: 'phase', Label: 'P1' }] });
+    });
+
+    it('preserves v1 stacking order and legacy null fields identically to NormalizeDiagramDocument(doc, { wire: true })', () => {
+        const legacyOverlapping: DiagramDocument = {
+            SchemaVersion: 1,
+            ID: 'v1-stacking',
+            Nodes: [
+                { ID: 'z', Kind: 'process', Label: 'Bottom Z', Position: { X: 100, Y: 100 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                { ID: 'a', Kind: 'process', Label: 'Top A', Position: { X: 120, Y: 110 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+            ],
+            Edges: [],
+            Groups: [],
+        };
+        const expectedV1 = NormalizeDiagramDocument(legacyOverlapping, { wire: true });
+        const materializedV1 = MaterializeDiagram(legacyOverlapping);
+        expect(materializedV1.Repaired).toBe(false);
+        expect(materializedV1.Diagnostics).toEqual([]);
+        expect(materializedV1.Document).toEqual(expectedV1);
+        expect(materializedV1.Document.Nodes.map((n) => [n.ID, n.ZIndex])).toEqual([
+            ['z', undefined],
+            ['a', 1],
+        ]);
+
+        // Legacy undefined SchemaVersion with Groups: null, Ports: null, and implicit default port ref
+        const legacyNulls = {
+            ID: 'v1-nulls',
+            Nodes: [
+                { ID: 'z', Kind: 'process', Label: 'Z', Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 70 }, Ports: null },
+                { ID: 'a', Kind: 'process', Label: 'A', Position: { X: 20, Y: 20 }, Size: { Width: 140, Height: 70 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'z', TargetNodeID: 'a', SourcePortID: 'z-right' }],
+            Groups: null,
+        } as unknown as DiagramDocument;
+        const expectedNulls = NormalizeDiagramDocument(legacyNulls, { wire: true });
+        const materializedNulls = MaterializeDiagram(legacyNulls);
+        expect(materializedNulls.Repaired).toBe(false);
+        expect(materializedNulls.Diagnostics).toEqual([]);
+        expect(materializedNulls.Document).toEqual(expectedNulls);
+        expect(materializedNulls.Document.Edges[0]?.SourcePortID).toBe('z-right');
+
+        // v2 documents still reject Groups: null and Ports: null
+        expect(() => MaterializeDiagram({ ...baseDoc(), Groups: null as unknown as DiagramGroup[] })).toThrow(/expected array/i);
+        expect(() =>
+            MaterializeDiagram({
+                ...baseDoc(),
+                Nodes: [{ ...makeNode('n1'), Ports: null as unknown as DiagramNode['Ports'] }],
+            }),
+        ).toThrow(/expected array/i);
+    });
+
+    it('deterministically repairs concurrent Kind/payload mismatches with diagnostics and stays idempotent', () => {
+        const merged = baseDoc({
+            Nodes: [
+                makeNode('n-stray-target', { Kind: 'process', TargetPageID: 'p2' }),
+                makeNode('n-empty-card', { Kind: 'card', Card: undefined }),
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [
+                makeNote('a-sticky-card', {
+                    Kind: 'sticky',
+                    Card: { Kind: 'Artifact', ArtifactID: 'art-1', Display: 'link' },
+                }),
+                makeNote('a-callout-card', {
+                    Kind: 'callout',
+                    Card: { Kind: 'Artifact', ArtifactID: 'art-2', Display: 'preview' },
+                }),
+            ],
+        });
+        const res = MaterializeDiagram(merged);
+        expect(res.Repaired).toBe(true);
+        expect(ValidateDiagramDocument(res.Document)).toEqual([]);
+        expect(res.Diagnostics.map((d) => [d.Code, d.ElementID])).toEqual([
+            ['repaired-card-mismatch', 'n-empty-card'],
+            ['repaired-page-reference', 'n-stray-target'],
+            ['repaired-card-mismatch', 'a-sticky-card'],
+        ]);
+        expect(res.Document.Nodes.find((n) => n.ID === 'n-stray-target')?.TargetPageID).toBeUndefined();
+        expect(res.Document.Nodes.find((n) => n.ID === 'n-empty-card')?.Kind).toBe('process');
+        expect(res.Document.Annotations?.find((a) => a.ID === 'a-sticky-card')?.Card).toBeUndefined();
+        expect(res.Document.Annotations?.find((a) => a.ID === 'a-callout-card')?.Card).toEqual({
+            Kind: 'Artifact',
+            ArtifactID: 'art-2',
+            Display: 'preview',
+        });
+
+        const second = MaterializeDiagram(res.Document);
+        expect(second.Repaired).toBe(false);
+        expect(second.Diagnostics).toEqual([]);
+        expect(second.Document).toEqual(res.Document);
+
+        // Malformed payload types still fail rather than being silently dropped
+        expect(() =>
+            MaterializeDiagram(
+                baseDoc({
+                    Nodes: [makeNode('n-bad', { Kind: 'process', TargetPageID: 42 as unknown as string })],
+                    Edges: [],
+                    Annotations: [],
+                }),
+            ),
+        ).toThrow();
+        expect(() =>
+            MaterializeDiagram(
+                baseDoc({
+                    Annotations: [makeNote('a-bad', { Kind: 'sticky', Card: 'not-a-card' as unknown as DiagramAnnotation['Card'] })],
+                }),
+            ),
+        ).toThrow();
+    });
+});
+
+describe('Regression Coverage: Large Inverses, JSON Clear, Locked Groups, and Mixed-Case UUID Undo', () => {
+    it('applies default-options undo cleanly over >100 elements for cascade delete, delete-members, page relocation, and auto_layout while keeping forward batch cap', () => {
+        const count = 105;
+
+        // 1. Cascade delete_node over 106 nodes / 105 incident edges (>100 inverse ops)
+        const cascadeNodes = [makeNode('hub', { Position: { X: 50, Y: 50 } })];
+        const cascadeEdges: DiagramEdge[] = [];
+        for (let i = 0; i < count; i++) {
+            const nid = `spoke-${String(i).padStart(3, '0')}`;
+            cascadeNodes.push(makeNode(nid, { Position: { X: 300 + (i % 10) * 180, Y: Math.floor(i / 10) * 110 } }));
+            cascadeEdges.push(makeEdge(`edge-${String(i).padStart(3, '0')}`, 'hub', nid));
+        }
+        const cascadeDoc = baseDoc({ Nodes: cascadeNodes, Edges: cascadeEdges, Groups: [], Annotations: [] });
+        const cascadeCandidate = expectSuccess(
+            ApplyDiagramOperation(cascadeDoc, { Type: 'delete_node', NodeID: 'hub', CascadeEdges: true }),
+        );
+        expect(cascadeCandidate.Inverse.length).toBe(count + 1);
+        const cascadeUndone = expectSuccess(
+            ApplyDiagramInverse(cascadeCandidate.Document, cascadeCandidate.Inverse, { ExpectedRevision: cascadeCandidate.Revision }),
+        );
+        expect(cascadeUndone.Revision).toBe(cascadeCandidate.BaseRevision);
+        expect(ValidateDiagramDocument(cascadeUndone.Document)).toEqual([]);
+
+        // Forward batches over 100 operations STILL fail even with AllowReservedIDs: true
+        const forwardOverLimit = ApplyDiagramOperations(cascadeCandidate.Document, cascadeCandidate.Inverse, {
+            ExpectedRevision: cascadeCandidate.Revision,
+            AllowReservedIDs: true,
+        });
+        expect(forwardOverLimit).toMatchObject({ Success: false, Code: 'batch-limit-exceeded', FailedIndex: -1 });
+
+        // 2. delete_group (delete-members) over >100 elements
+        const groupNodes = Array.from({ length: count }, (_, i) =>
+            makeNode(`gn-${String(i).padStart(3, '0')}`, { GroupID: 'g-large', Position: { X: (i % 10) * 180, Y: Math.floor(i / 10) * 100 } }),
+        );
+        const groupDoc = baseDoc({
+            Groups: [makeGroup('g-large')],
+            Nodes: groupNodes,
+            Edges: [makeEdge('ge-0', 'gn-000', 'gn-001')],
+            Annotations: [],
+        });
+        const deleteMembersCandidate = expectSuccess(
+            ApplyDiagramOperation(groupDoc, { Type: 'delete_group', GroupID: 'g-large', Mode: 'delete-members' }),
+        );
+        expect(deleteMembersCandidate.Inverse.length).toBeGreaterThan(DEFAULT_MAX_OPERATIONS_PER_BATCH);
+        assertExactUndo(groupDoc, deleteMembersCandidate);
+
+        // 3. delete_page relocation over >100 elements
+        const pageNodes = [
+            ...Array.from({ length: count }, (_, i) =>
+                makeNode(`pn-${String(i).padStart(3, '0')}`, { PageID: 'p1', LayerID: 'l1', Position: { X: (i % 10) * 180, Y: Math.floor(i / 10) * 100 } }),
+            ),
+            makeNode('p2-anchor', { PageID: 'p2', LayerID: 'l2' }),
+        ];
+        const pageDoc = baseDoc({
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Primary', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: pageNodes,
+            Edges: [],
+            Annotations: [],
+        });
+        const pageCandidate = expectSuccess(
+            ApplyDiagramOperation(pageDoc, { Type: 'delete_page', PageID: 'p1', MoveToPageID: 'p2', MoveToLayerID: 'l2' }),
+        );
+        expect(pageCandidate.Inverse.length).toBeGreaterThan(DEFAULT_MAX_OPERATIONS_PER_BATCH);
+        assertExactUndo(pageDoc, pageCandidate);
+
+        // 4. auto_layout over >100 elements
+        const layoutNodes = Array.from({ length: count }, (_, i) =>
+            makeNode(`ln-${String(i).padStart(3, '0')}`, { Position: { X: 10, Y: 10 } }),
+        );
+        const layoutEdges = Array.from({ length: count - 1 }, (_, i) =>
+            makeEdge(`le-${String(i).padStart(3, '0')}`, `ln-${String(i).padStart(3, '0')}`, `ln-${String(i + 1).padStart(3, '0')}`),
+        );
+        const layoutDoc = baseDoc({ Groups: [], Nodes: layoutNodes, Edges: layoutEdges, Annotations: [] });
+        const layoutCandidate = expectSuccess(
+            ApplyDiagramOperation(layoutDoc, { Type: 'auto_layout', PageID: 'p1', Direction: 'TB' }),
+        );
+        expect(layoutCandidate.Inverse.length).toBeGreaterThan(DEFAULT_MAX_OPERATIONS_PER_BATCH);
+        assertExactUndo(layoutDoc, layoutCandidate);
+
+        // Redo via ApplyDiagramInverse also succeeds over >100 elements
+        const undoneLayout = expectSuccess(
+            ApplyDiagramInverse(layoutCandidate.Document, layoutCandidate.Inverse, { ExpectedRevision: layoutCandidate.Revision }),
+        );
+        const redoneLayout = expectSuccess(
+            ApplyDiagramInverse(undoneLayout.Document, undoneLayout.Inverse, { ExpectedRevision: undoneLayout.Revision }),
+        );
+        expect(redoneLayout.Revision).toBe(layoutCandidate.Revision);
+    });
+
+    it('supports JSON-safe Clear on update operations and restores exact base revisions after JSON serialization of inverses', () => {
+        const doc = baseDoc({
+            Description: 'Initial desc',
+            Nodes: [makeNode('n1', { Subtitle: 'Initial sub' }), makeNode('n2')],
+            Edges: [makeEdge('e1', 'n1', 'n2', { Label: 'Flow', Waypoints: [{ X: 250, Y: 120 }] })],
+            Groups: [makeGroup('g1', { Subtitle: 'Group sub' })],
+            Annotations: [makeNote('a1', { Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'n1' } })],
+        });
+
+        // Setting previously absent optional fields and clearing existing ones through pure JSON payloads
+        const forwardOps = JSON.parse(
+            JSON.stringify([
+                { Type: 'update_node', NodeID: 'n2', Changes: { Subtitle: 'Added sub', Locked: true } },
+                { Type: 'update_node', NodeID: 'n1', Clear: ['Subtitle'] },
+                { Type: 'update_edge', EdgeID: 'e1', Clear: ['Label', 'Waypoints'] },
+                { Type: 'update_group', GroupID: 'g1', Clear: ['Subtitle'] },
+                { Type: 'update_annotation', AnnotationID: 'a1', Clear: ['Anchor'] },
+                { Type: 'update_page', PageID: 'p1', Changes: { BackgroundToken: '--mj-bg-canvas' } },
+                { Type: 'update_document', Clear: ['Description'] },
+            ]),
+        ) as DiagramOperation[];
+
+        const candidate = expectSuccess(ApplyDiagramOperations(doc, forwardOps));
+        expect(candidate.Document.Nodes.find((n) => n.ID === 'n1')?.Subtitle).toBeUndefined();
+        expect(candidate.Document.Nodes.find((n) => n.ID === 'n2')?.Subtitle).toBe('Added sub');
+        expect(candidate.Document.Edges[0]?.Label).toBeUndefined();
+        expect(candidate.Document.Edges[0]?.Waypoints).toBeUndefined();
+        expect(candidate.Document.Groups[0]?.Subtitle).toBeUndefined();
+        expect(candidate.Document.Annotations?.[0]?.Anchor).toBeUndefined();
+        expect(candidate.Document.Description).toBeUndefined();
+
+        // JSON round-trip of Inverse restores exact BaseRevision (including deleting previously-absent Locked & Subtitle)
+        const jsonInverse = JSON.parse(JSON.stringify(candidate.Inverse)) as DiagramOperation[];
+        const undone = expectSuccess(
+            ApplyDiagramInverse(candidate.Document, jsonInverse, { ExpectedRevision: candidate.Revision }),
+        );
+        expect(undone.Revision).toBe(candidate.BaseRevision);
+        expect(undone.Document).toEqual(NormalizeDiagramDocument(doc, { wire: true }));
+
+        // Clear validation rejects immutable, conflicting, and placement fields
+        expect(ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n1', Clear: ['PageID'] })).toMatchObject({
+            Success: false,
+            Code: 'invalid-placement',
+        });
+        expect(ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n1', Changes: { Subtitle: 'X' }, Clear: ['Subtitle'] })).toMatchObject({
+            Success: false,
+            Code: 'invalid-operation',
+        });
+        expect(
+            ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n1', Clear: ['ID' as unknown as keyof Omit<DiagramNode, 'ID'>] }),
+        ).toMatchObject({ Success: false, Code: 'immutable-field' });
+    });
+
+    it('blocks all membership changes on locked groups across nodes and nested groups while allowing unlock and non-membership edits', () => {
+        const doc = baseDoc({
+            Groups: [
+                makeGroup('g-locked', { Locked: true }),
+                makeGroup('g-child', { ParentGroupID: 'g-locked' }),
+                makeGroup('g-free'),
+            ],
+            Nodes: [
+                makeNode('n-member', { GroupID: 'g-locked' }),
+                makeNode('n-free'),
+            ],
+            Edges: [],
+            Annotations: [],
+        });
+
+        // Every attempt to alter membership of g-locked must fail with 'locked'
+        const blockedOps: DiagramOperation[] = [
+            { Type: 'add_node', Node: { ID: 'n-new', GroupID: 'g-locked', Label: 'New', Position: { X: 80, Y: 80 }, Size: { Width: 100, Height: 60 } } },
+            { Type: 'update_node', NodeID: 'n-free', Changes: { GroupID: 'g-locked' } },
+            { Type: 'update_node', NodeID: 'n-member', Changes: { GroupID: null } },
+            { Type: 'update_node', NodeID: 'n-member', Clear: ['GroupID'] },
+            { Type: 'update_node', NodeID: 'n-member', Changes: { GroupID: 'g-free' } },
+            { Type: 'delete_node', NodeID: 'n-member' },
+            { Type: 'add_group', Group: { ID: 'g-new', ParentGroupID: 'g-locked', Label: 'Sub', Position: { X: 80, Y: 80 }, Size: { Width: 120, Height: 80 } } },
+            { Type: 'add_group', Group: { ID: 'g-steal-node', Label: 'Steal', Position: { X: 80, Y: 80 }, Size: { Width: 120, Height: 80 } }, MemberIDs: ['n-member'] },
+            { Type: 'add_group', Group: { ID: 'g-steal-group', Label: 'StealG', Position: { X: 80, Y: 80 }, Size: { Width: 120, Height: 80 } }, MemberIDs: ['g-child'] },
+            { Type: 'update_group', GroupID: 'g-free', Changes: { ParentGroupID: 'g-locked' } },
+            { Type: 'update_group', GroupID: 'g-child', Changes: { ParentGroupID: null } },
+            { Type: 'update_group', GroupID: 'g-child', Clear: ['ParentGroupID'] },
+            { Type: 'update_group', GroupID: 'g-child', Changes: { ParentGroupID: 'g-free' } },
+            { Type: 'delete_group', GroupID: 'g-child', Mode: 'ungroup' },
+            { Type: 'delete_group', GroupID: 'g-child', Mode: 'delete-members' },
+        ];
+        for (const op of blockedOps) {
+            expect(ApplyDiagramOperation(doc, op)).toMatchObject({ Success: false, Code: 'locked', FailedIndex: 0 });
+        }
+
+        // Non-membership edit on an unlocked member of a locked group still succeeds
+        const renamedMember = expectSuccess(
+            ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n-member', Changes: { Label: 'Renamed' } }),
+        );
+        assertExactUndo(doc, renamedMember);
+
+        // Creating a new locked group with unlocked members is cleanly invertible (unlocks group before restoring members)
+        const lockedWithMember = expectSuccess(
+            ApplyDiagramOperation(doc, {
+                Type: 'add_group',
+                Group: { ID: 'g-new-locked', Label: 'Sealed', Locked: true, Position: { X: 80, Y: 80 }, Size: { Width: 200, Height: 140 } },
+                MemberIDs: ['n-free'],
+            }),
+        );
+        assertExactUndo(doc, lockedWithMember);
+    });
+
+    it('restores exact base revision on undo when UUID references use mixed casing across groups, nodes, edges, pages, and layers', () => {
+        const pageUpper = '11111111-1111-4111-8111-111111111111';
+        const page2Upper = '22222222-2222-4222-8222-222222222222';
+        const layerUpper = '33333333-3333-4333-8333-333333333333';
+        const layer2Upper = '44444444-4444-4444-8444-444444444444';
+        const groupUpper = 'AAAAAAAA-0000-4000-8000-000000000001';
+        const subGroupUpper = 'BBBBBBBB-0000-4000-8000-000000000002';
+        const nodeAUpper = 'CCCCCCCC-0000-4000-8000-000000000003';
+        const nodeBUpper = 'DDDDDDDD-0000-4000-8000-000000000004';
+        const edgeUpper = 'EEEEEEEE-0000-4000-8000-000000000005';
+
+        const mixedDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'mixed-case-uuid-doc',
+            Pages: [
+                { ID: pageUpper, Name: 'Main', Order: 0 },
+                { ID: page2Upper, Name: 'Other', Order: 1 },
+            ],
+            Layers: [
+                { ID: layerUpper, PageID: pageUpper.toLowerCase(), Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: layer2Upper, PageID: page2Upper, Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [
+                makeGroup(groupUpper, { PageID: pageUpper.toLowerCase(), LayerID: layerUpper.toLowerCase() }),
+                makeGroup(subGroupUpper, {
+                    PageID: pageUpper.toLowerCase(),
+                    LayerID: layerUpper.toLowerCase(),
+                    ParentGroupID: groupUpper.toLowerCase(),
+                }),
+            ],
+            Nodes: [
+                makeNode(nodeAUpper, {
+                    PageID: pageUpper.toLowerCase(),
+                    LayerID: layerUpper.toLowerCase(),
+                    GroupID: groupUpper.toLowerCase(),
+                }),
+                makeNode(nodeBUpper, {
+                    PageID: pageUpper.toLowerCase(),
+                    LayerID: layerUpper.toLowerCase(),
+                }),
+            ],
+            Edges: [
+                makeEdge(edgeUpper, nodeAUpper.toLowerCase(), nodeBUpper.toLowerCase(), {
+                    PageID: pageUpper.toLowerCase(),
+                    LayerID: layerUpper.toLowerCase(),
+                    SourcePortID: `${nodeAUpper.toLowerCase()}-out`,
+                    TargetPortID: `${nodeBUpper.toLowerCase()}-in`,
+                }),
+            ],
+            Annotations: [],
+        };
+
+        // Ungrouping uppercase group referenced in lowercase restores exact base revision
+        const ungrouped = expectSuccess(
+            ApplyDiagramOperation(mixedDoc, { Type: 'delete_group', GroupID: groupUpper.toLowerCase(), Mode: 'ungroup' }),
+        );
+        assertExactUndo(mixedDoc, ungrouped);
+
+        // Deleting edge with lowercase endpoint/page/layer UUIDs restores exact base revision
+        const deletedEdge = expectSuccess(
+            ApplyDiagramOperation(mixedDoc, { Type: 'delete_edge', EdgeID: edgeUpper.toLowerCase() }),
+        );
+        assertExactUndo(mixedDoc, deletedEdge);
+
+        // Cascade deleting node with mixed-case refs restores exact base revision
+        const deletedNode = expectSuccess(
+            ApplyDiagramOperation(mixedDoc, { Type: 'delete_node', NodeID: nodeAUpper.toLowerCase(), CascadeEdges: true }),
+        );
+        assertExactUndo(mixedDoc, deletedNode);
+
+        // Deleting page with mixed-case layer/item PageIDs restores exact base revision
+        const deletedPage = expectSuccess(
+            ApplyDiagramOperation(mixedDoc, {
+                Type: 'delete_page',
+                PageID: pageUpper.toLowerCase(),
+                MoveToPageID: page2Upper.toLowerCase(),
+                MoveToLayerID: layer2Upper.toLowerCase(),
+            }),
+        );
+        assertExactUndo(mixedDoc, deletedPage);
     });
 });

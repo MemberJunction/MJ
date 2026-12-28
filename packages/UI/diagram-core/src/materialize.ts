@@ -17,7 +17,7 @@ export type DiagramRepairCode =
     | 'synthesized-page' | 'synthesized-layer' | 'suppressed-orphan-layer' | 'rebound-placement'
     | 'lifted-from-missing-group' | 'detached-mismatched-group' | 'broke-group-cycle'
     | 'suppressed-orphan-edge' | 'suppressed-cross-page-edge' | 'detached-missing-port'
-    | 'detached-missing-anchor' | 'repaired-page-reference' | 'pruned-semantic-reference';
+    | 'detached-missing-anchor' | 'repaired-page-reference' | 'repaired-card-mismatch' | 'pruned-semantic-reference';
 
 export interface DiagramRepairDiagnostic {
     Code: DiagramRepairCode; Severity: 'warning'; ElementID?: string; TargetID?: string; Message: string;
@@ -170,12 +170,67 @@ function checkGroupLink(
     return undefined;
 }
 
-function repairGroupsAndNodes(doc: DiagramDocument, ctx: RepairCtx) {
+function deleteLegacyValues(items: unknown, fields: ReadonlyArray<[string, null | '']>): void {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+        if (!isRecord(item)) continue;
+        for (const [key, target] of fields) {
+            if (item[key] === target) delete item[key];
+        }
+    }
+}
+
+function projectLegacyFields(doc: DiagramDocument): void {
+    const rec = doc as unknown as Record<string, unknown>;
+    if (rec.Groups === null) delete rec.Groups;
+    deleteLegacyValues(rec.Nodes, [['Ports', null], ['GroupID', '']]);
+    deleteLegacyValues(rec.Groups, [['ParentGroupID', '']]);
+    deleteLegacyValues(rec.Edges, [['SourcePortID', ''], ['TargetPortID', '']]);
+}
+
+/** Encodes legacy v1 array paint order into explicit ZIndex before canonical sorting (`model-validation.ts` parity). */
+function preserveLegacyPaintOrder(doc: DiagramDocument): void {
+    const categories = ['Groups', 'Edges', 'Nodes', 'Annotations'] as const;
+    type PaintEntry = { item: { ID: string } & Partial<DiagramPlacement>; rank: number; z: number };
+    const layers = new DiagramIdMap<PaintEntry[]>();
+    for (const [rank, key] of categories.entries()) {
+        for (const item of doc[key] ?? []) {
+            const layer = item.LayerID!;
+            const entries = layers.Get(layer) ?? [];
+            const z = typeof item.ZIndex === 'number' && Number.isFinite(item.ZIndex) ? item.ZIndex : 0;
+            entries.push({ item, rank, z });
+            layers.Set(layer, entries);
+        }
+    }
+    for (const entries of layers.Values()) {
+        entries.sort((a, b) => a.rank - b.rank || a.z - b.z);
+        let last: PaintEntry | undefined;
+        let floor = -Infinity;
+        for (const entry of entries) {
+            const inverted = last && (last.rank > entry.rank ||
+                (last.rank === entry.rank && CanonicalDiagramKey(last.item.ID) > CanonicalDiagramKey(entry.item.ID)));
+            if (inverted && entry.z <= floor) {
+                if (floor + 1 === floor) {
+                    entries.forEach(({ item }, index) => { item.ZIndex = index; });
+                    break;
+                }
+                floor++;
+            }
+            floor = Math.max(floor, entry.z);
+            if ((entry.item.ZIndex ?? 0) < floor) entry.item.ZIndex = floor;
+            last = entry;
+        }
+    }
+}
+
+function repairGroupsAndNodes(doc: DiagramDocument, ctx: RepairCtx, preserveOrder: boolean) {
+    const orderedGroups = preserveOrder ? doc.Groups.slice().sort(CompareDiagramOrder) : doc.Groups;
+    const orderedNodes = preserveOrder ? doc.Nodes.slice().sort(CompareDiagramOrder) : doc.Nodes;
     const groups = new DiagramIdMap<DiagramGroup>();
     const byKey = new Map<string, DiagramGroup>();
     const placed = new DiagramIdSet();
-    for (const g of doc.Groups) { groups.Set(g.ID, g); byKey.set(CanonicalDiagramKey(g.ID), g); }
-    for (const group of doc.Groups) {
+    for (const g of orderedGroups) { groups.Set(g.ID, g); byKey.set(CanonicalDiagramKey(g.ID), g); }
+    for (const group of orderedGroups) {
         const chain: DiagramGroup[] = [];
         for (let cur: DiagramGroup | undefined = group; cur && !placed.Has(cur.ID); cur = groups.Get(cur.ParentGroupID)) {
             placed.Add(cur.ID);
@@ -184,7 +239,7 @@ function repairGroupsAndNodes(doc: DiagramDocument, ctx: RepairCtx) {
         for (const g of chain.reverse()) repairPlacement(g, ctx, groups.Get(g.ParentGroupID));
     }
     const parentOf = new Map<string, string>();
-    for (const g of doc.Groups) {
+    for (const g of orderedGroups) {
         const parent = checkGroupLink(g, g.ParentGroupID, groups, ctx, () => { g.ParentGroupID = null; });
         if (parent) parentOf.set(CanonicalDiagramKey(g.ID), CanonicalDiagramKey(parent.ID));
     }
@@ -195,39 +250,52 @@ function repairGroupsAndNodes(doc: DiagramDocument, ctx: RepairCtx) {
         warn(ctx.diagnostics, 'broke-group-cycle', `Broke group cycle at greatest canonical key "${g.ID}"`, g.ID, old);
     }
     const nodes = new DiagramIdMap<DiagramNode>();
-    for (const n of doc.Nodes) {
+    for (const n of orderedNodes) {
         repairPlacement(n, ctx, groups.Get(n.GroupID));
         nodes.Set(n.ID, n);
         checkGroupLink(n, n.GroupID, groups, ctx, () => { n.GroupID = null; });
-        if (n.Kind === 'page-reference' && (!ctx.pages.Has(n.TargetPageID) || DiagramIdsEqual(n.TargetPageID, n.PageID))) {
+        if (n.Kind === 'page-reference') {
+            if (!ctx.pages.Has(n.TargetPageID) || DiagramIdsEqual(n.TargetPageID, n.PageID)) {
+                const old = n.TargetPageID;
+                n.Kind = 'process';
+                delete n.TargetPageID;
+                warn(ctx.diagnostics, 'repaired-page-reference', `Repaired broken page-reference "${n.ID}"`, n.ID, old);
+            }
+        } else if (typeof n.TargetPageID === 'string' && n.TargetPageID.trim()) {
             const old = n.TargetPageID;
-            n.Kind = 'process';
             delete n.TargetPageID;
-            warn(ctx.diagnostics, 'repaired-page-reference', `Repaired broken page-reference "${n.ID}"`, n.ID, old);
+            warn(ctx.diagnostics, 'repaired-page-reference', `Cleared TargetPageID on non-page-reference node "${n.ID}"`, n.ID, old);
+        }
+        if (n.Kind === 'card' && n.Card === undefined) {
+            n.Kind = 'process';
+            warn(ctx.diagnostics, 'repaired-card-mismatch', `Downgraded card node "${n.ID}" without Card payload to process`, n.ID);
         }
     }
     return { groups, nodes };
 }
 
-function repairEdges(doc: DiagramDocument, nodes: DiagramIdMap<DiagramNode>, ctx: RepairCtx): DiagramIdMap<DiagramEdge> {
+function repairEdges(doc: DiagramDocument, nodes: DiagramIdMap<DiagramNode>, ctx: RepairCtx, preserveOrder: boolean): DiagramIdMap<DiagramEdge> {
     const editable = EditableDiagramLayers(doc);
     const ports = new DiagramIdMap<DiagramIdSet>();
-    const surviving: DiagramEdge[] = [];
+    const suppressedSet = new DiagramIdSet();
     const edges = new DiagramIdMap<DiagramEdge>();
     for (const n of doc.Nodes) {
         const ok = n.Ports === undefined || (Array.isArray(n.Ports) && n.Ports.every((p) => isRecord(p) && typeof p.ID === 'string'));
         ports.Set(n.ID, new DiagramIdSet(ok ? GetEffectiveNodePorts({ ID: n.ID, Ports: n.Ports ?? [] }).map((p) => p.ID) : []));
     }
-    for (const e of doc.Edges) {
+    const orderedEdges = preserveOrder ? doc.Edges.slice().sort(CompareDiagramOrder) : doc.Edges;
+    for (const e of orderedEdges) {
         const src = nodes.Get(e.SourceNodeID);
         const tgt = nodes.Get(e.TargetNodeID);
         if (!src || !tgt) {
             ctx.suppressedEdges.push(e.ID);
+            suppressedSet.Add(e.ID);
             warn(ctx.diagnostics, 'suppressed-orphan-edge', `Suppressed orphan edge "${e.ID}"`, e.ID, !src ? e.SourceNodeID : e.TargetNodeID);
             continue;
         }
         if (!DiagramIdsEqual(src.PageID, tgt.PageID)) {
             ctx.suppressedEdges.push(e.ID);
+            suppressedSet.Add(e.ID);
             warn(ctx.diagnostics, 'suppressed-cross-page-edge', `Suppressed cross-page edge "${e.ID}"`, e.ID);
             continue;
         }
@@ -247,10 +315,9 @@ function repairEdges(doc: DiagramDocument, nodes: DiagramIdMap<DiagramNode>, ctx
                 warn(ctx.diagnostics, 'detached-missing-port', `Detached missing port "${old}"`, e.ID, old);
             }
         }
-        surviving.push(e);
         edges.Set(e.ID, e);
     }
-    doc.Edges = surviving;
+    doc.Edges = doc.Edges.filter((e) => !suppressedSet.Has(e.ID));
     return edges;
 }
 
@@ -260,11 +327,17 @@ function repairAnnotations(
     edges: DiagramIdMap<DiagramEdge>,
     groups: DiagramIdMap<DiagramGroup>,
     ctx: RepairCtx,
+    preserveOrder: boolean,
 ): void {
+    const orderedNotes = preserveOrder ? (doc.Annotations ?? []).slice().sort(CompareDiagramOrder) : (doc.Annotations ?? []);
     const notes = new DiagramIdMap<NonNullable<DiagramDocument['Annotations']>[number]>();
-    for (const a of doc.Annotations ?? []) { repairPlacement(a, ctx); notes.Set(a.ID, a); }
+    for (const a of orderedNotes) { repairPlacement(a, ctx); notes.Set(a.ID, a); }
     const targets = { node: nodes, edge: edges, group: groups, annotation: notes };
-    for (const a of doc.Annotations ?? []) {
+    for (const a of orderedNotes) {
+        if (a.Kind !== 'callout' && isRecord(a.Card) && (a.Card.Kind === 'EntityView' || a.Card.Kind === 'SavedQuery' || a.Card.Kind === 'Artifact')) {
+            delete a.Card;
+            warn(ctx.diagnostics, 'repaired-card-mismatch', `Cleared Card payload on non-callout annotation "${a.ID}"`, a.ID);
+        }
         if (!a.Anchor || !isRecord(a.Anchor)) continue;
         if (a.Anchor.Kind === 'canvas') {
             if (!DiagramIdsEqual(a.Anchor.PageID, a.PageID)) {
@@ -346,22 +419,37 @@ export function PruneDiagramSemanticModel(
 export function MaterializeDiagram(input: DiagramDocument, options?: MaterializeDiagramOptions): MaterializedDiagramResult {
     if (!isRecord(input)) FailDiagramValidation('$', 'expected diagram object');
     const doc = CopyDiagramData(input, false, options?.MaxTokens) as DiagramDocument;
+    const legacy = doc.SchemaVersion === undefined || doc.SchemaVersion === 1;
     if (typeof doc.ID !== 'string' || !doc.ID.trim()) FailDiagramValidation('$.ID', 'invalid identifier');
+    if (legacy) projectLegacyFields(doc);
     assertItems(doc.Nodes, '$.Nodes');
+    for (let i = 0; i < doc.Nodes.length; i++) {
+        const ports = doc.Nodes[i]!.Ports;
+        if (ports !== undefined && !Array.isArray(ports)) FailDiagramValidation(`$.Nodes[${i}].Ports`, 'expected array');
+    }
     assertItems(doc.Edges, '$.Edges');
     doc.Groups = doc.Groups === undefined ? [] : (assertItems(doc.Groups, '$.Groups'), doc.Groups);
     if (doc.Annotations !== undefined) assertItems(doc.Annotations, '$.Annotations');
     if (doc.Pages !== undefined) assertItems(doc.Pages, '$.Pages');
     if (doc.Layers !== undefined) assertItems(doc.Layers, '$.Layers');
-    if (doc.SchemaVersion === undefined || doc.SchemaVersion === 1) UpgradeImplicitPlacement(doc);
+    if (legacy) UpgradeImplicitPlacement(doc);
     const ctx = repairPagesAndLayers(doc);
-    doc.Groups.sort(CompareDiagramOrder);
-    doc.Nodes.sort(CompareDiagramOrder);
-    doc.Edges.sort(CompareDiagramOrder);
-    doc.Annotations?.sort(CompareDiagramOrder);
-    const { groups, nodes } = repairGroupsAndNodes(doc, ctx);
-    const edges = repairEdges(doc, nodes, ctx);
-    repairAnnotations(doc, nodes, edges, groups, ctx);
+    if (!legacy) {
+        doc.Groups.sort(CompareDiagramOrder);
+        doc.Nodes.sort(CompareDiagramOrder);
+        doc.Edges.sort(CompareDiagramOrder);
+        doc.Annotations?.sort(CompareDiagramOrder);
+    }
+    const { groups, nodes } = repairGroupsAndNodes(doc, ctx, legacy);
+    const edges = repairEdges(doc, nodes, ctx, legacy);
+    repairAnnotations(doc, nodes, edges, groups, ctx, legacy);
+    if (legacy) {
+        preserveLegacyPaintOrder(doc);
+        doc.Groups.sort(CompareDiagramOrder);
+        doc.Nodes.sort(CompareDiagramOrder);
+        doc.Edges.sort(CompareDiagramOrder);
+        doc.Annotations?.sort(CompareDiagramOrder);
+    }
     PruneDiagramSemanticModel(
         doc.SemanticModel,
         { Nodes: nodes, Edges: edges, Groups: groups, Annotations: new DiagramIdSet((doc.Annotations ?? []).map((a) => a.ID)) },
