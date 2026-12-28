@@ -3199,34 +3199,54 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * stale signed poster URLs are purged from cards immediately on change detection (R7-M2).
    */
   public ngDoCheck(): void {
-    if (this.lastPosterScopeKey === null) {
+    if (this.isDestroyed || this.lastPosterScopeKey === null) {
       return;
     }
     const currentScope = this.getPosterScopeKey();
     if (currentScope !== this.lastPosterScopeKey) {
-      this.clearStalePostersIfScopeChanged(currentScope);
-      if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
-        void this.resolvePosterThumbnailsForItems(this.AllItems);
-      }
+      this.handlePosterScopeChange(currentScope);
+    }
+  }
+
+  private clearStalePosters(): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    this.failedPosterKeys.clear();
+    const hadAnyPosterUrl = this.AllItems.some((item) => Boolean(item.PosterUrl));
+    if (hadAnyPosterUrl) {
+      this.AllItems = this.AllItems.map((item) =>
+        item.PosterUrl ? { ...item, PosterUrl: null } : item,
+      );
+      this.cdr.markForCheck();
+    }
+  }
+
+  private handlePosterScopeChange(currentScope: string): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
+      this.clearStalePosters();
+    }
+    this.lastPosterScopeKey = currentScope;
+    if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+      void this.resolvePosterThumbnailsForItems(this.AllItems);
     }
   }
 
   private clearStalePostersIfScopeChanged(currentScope: string): void {
+    if (this.isDestroyed) {
+      return;
+    }
     if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
-      this.failedPosterKeys.clear();
-      const hadAnyPosterUrl = this.AllItems.some((item) => Boolean(item.PosterUrl));
-      if (hadAnyPosterUrl) {
-        this.AllItems = this.AllItems.map((item) =>
-          item.PosterUrl ? { ...item, PosterUrl: null } : item,
-        );
-        this.cdr.markForCheck();
-      }
+      this.clearStalePosters();
     }
     this.lastPosterScopeKey = currentScope;
   }
 
   private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
-    if (!this.hasExecuteGQL(this.ProviderToUse) || !this.ShowCardThumbnails) {
+    if (this.isDestroyed || !this.hasExecuteGQL(this.ProviderToUse) || !this.ShowCardThumbnails) {
       return;
     }
 
@@ -3265,7 +3285,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       let cursor = 0;
       const worker = async (): Promise<void> => {
         while (cursor < pendingEntries.length) {
-          if (this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
+          if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
             return;
           }
           const entry = pendingEntries[cursor++];
@@ -3277,6 +3297,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           const mintPromise = (async (): Promise<void> => {
             try {
               const result = await MintMediaAccessUrl(provider, entry.fileId);
+              if (this.isDestroyed) {
+                return;
+              }
               if (result?.Success && result.Url) {
                 const parsedExpiry = result.ExpiresAt ? Date.parse(result.ExpiresAt) : NaN;
                 const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
@@ -3289,6 +3312,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             } finally {
               this.posterUrlInFlight.delete(entry.cacheKey);
             }
+            if (this.isDestroyed) {
+              return;
+            }
             // Apply settled poster update progressively so one slow card never blocks another card's update/eviction (R7-M3).
             this.applyCachedPostersForScope(scopeKey);
           })();
@@ -3299,20 +3325,37 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
     }
 
+    if (this.isDestroyed) {
+      return;
+    }
+
     if (awaitedExisting.length > 0) {
       await Promise.all(awaitedExisting);
+    }
+
+    if (this.isDestroyed) {
+      return;
     }
 
     this.applyCachedPostersForScope(scopeKey);
   }
 
   private applyCachedPostersForScope(scopeKey: string): void {
+    if (this.isDestroyed) {
+      return;
+    }
     // Only discard if provider/principal scope changed or thumbnails were turned off (R4-M4:
     // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
     const currentScopeKey = this.getPosterScopeKey();
     if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
       if (currentScopeKey !== scopeKey) {
-        this.clearStalePostersIfScopeChanged(currentScopeKey);
+        // Clear stale posters immediately AND schedule replacement mints for the new principal
+        // rather than advancing lastPosterScopeKey without starting a refresh (R8-M4).
+        this.clearStalePosters();
+        if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+          this.lastPosterScopeKey = currentScopeKey;
+          void this.resolvePosterThumbnailsForItems(this.AllItems);
+        }
       }
       return;
     }

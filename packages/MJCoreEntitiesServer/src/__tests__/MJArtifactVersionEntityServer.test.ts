@@ -18,6 +18,7 @@ import {
     RunViewParams,
     RunViewResult,
     TransactionGroupBase,
+    TransactionItem,
     type TransactionResult,
     UserInfo,
     WellKnownUserSource
@@ -2501,13 +2502,30 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
             },
         }));
 
+        const savedPayloads: Array<{ Content: string | null; Configuration: string | null; ContentSizeBytes: number | null; ContentHash: string | null }> = [];
         vi.spyOn(provider, 'Save').mockImplementation(async (entity) => {
             providerSaveCount += 1;
+            const ver = entity as MJArtifactVersionEntityServer;
+            const snap = {
+                Content: ver.Content ?? null,
+                Configuration: ver.Configuration ?? null,
+                ContentSizeBytes: ver.ContentSizeBytes ?? null,
+                ContentHash: ver.ContentHash ?? null,
+            };
+            savedPayloads.push(snap);
+            if (entity.TransactionGroup) {
+                entity.TransactionGroup.AddTransaction(
+                    new TransactionItem(entity, 'Update', 'EXEC spUpdateArtifactVersion', snap, {}, () => undefined),
+                );
+            }
             return {
                 ID: entity.Get('ID') || versionId,
                 ArtifactID: artifactId,
                 VersionNumber: 1,
-                Content: specJson,
+                Content: snap.Content ?? specJson,
+                Configuration: snap.Configuration,
+                ContentHash: snap.ContentHash,
+                ContentSizeBytes: snap.ContentSizeBytes,
             };
         });
 
@@ -2551,6 +2569,8 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
                 { ID: 'f-mode', EntityID: VERSION_ENTITY_ID, Name: 'ContentMode', CodeName: 'ContentMode', Type: 'nvarchar', Sequence: 7, Status: 'Active' },
                 { ID: 'f-file', EntityID: VERSION_ENTITY_ID, Name: 'FileID', CodeName: 'FileID', Type: 'uniqueidentifier', Sequence: 8, Status: 'Active' },
                 { ID: 'f-user', EntityID: VERSION_ENTITY_ID, Name: 'UserID', CodeName: 'UserID', Type: 'uniqueidentifier', Sequence: 9, Status: 'Active' },
+                { ID: 'f-hash', EntityID: VERSION_ENTITY_ID, Name: 'ContentHash', CodeName: 'ContentHash', Type: 'nvarchar', Sequence: 10, Status: 'Active', AllowUpdateAPI: true },
+                { ID: 'f-bytes', EntityID: VERSION_ENTITY_ID, Name: 'ContentSizeBytes', CodeName: 'ContentSizeBytes', Type: 'int', Sequence: 11, Status: 'Active', AllowUpdateAPI: true },
             ],
             EntityPermissions: [
                 { ID: 'p-dev', EntityID: VERSION_ENTITY_ID, RoleID: CACHE_ROLE_ID, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
@@ -2607,8 +2627,10 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         }
         expect(cancelSpy).toHaveBeenCalledOnce();
 
-        // Round 7 H1: System-user grouped saves restoring persisted '{}' on a null-MIME Text-mode version
-        // MUST also detect pending Video Production state and cancel the queued link creation!
+        // Round 7 H1 + Round 8 H1: System-user grouped ordinary Save() (without IgnoreDirtyState)
+        // restoring persisted '{}' on a null-MIME Text-mode version MUST coalesce superseded queued
+        // version update(s), recompute ContentHash/ContentSizeBytes (2 bytes for '{}'), invoke
+        // provider.Save twice, and cancel the queued link creation so submitted content matches links!
         vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(owner);
         vi.mocked(WellKnownUserSource.Instance.GetSystemUser).mockResolvedValue(owner);
         await ent.LoadFromData(
@@ -2622,12 +2644,23 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         })();
         ent.TransactionGroup = sysGroup;
         const sysCancelSpy = vi.spyOn(sysGroup, 'CancelPendingTransaction');
+        const sysCancelItemsSpy = vi.spyOn(sysGroup, 'CancelPendingItems');
+        vi.mocked(provider.Save).mockClear();
+        savedPayloads.length = 0;
+
         for (const content of [specJson, '{}']) {
             ent.Content = content;
             MarkTrustedCompactionVersionSave(ent);
-            expect(await ent.Save({ IgnoreDirtyState: true })).toBe(true);
+            expect(await ent.Save()).toBe(true);
         }
         expect(sysCancelSpy).toHaveBeenCalledOnce();
+        expect(sysCancelItemsSpy).toHaveBeenCalledOnce();
+        expect(provider.Save).toHaveBeenCalledTimes(2);
+        expect(sysGroup.GetPendingItemsForEntity(ent)).toHaveLength(1);
+        expect(savedPayloads[1]?.Content).toBe('{}');
+        expect(savedPayloads[1]?.Configuration).toBeNull();
+        expect(savedPayloads[1]?.ContentSizeBytes).toBe(2);
+        expect(savedPayloads[1]?.ContentHash).toBe(ent.CalculateContentHash('{}'));
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

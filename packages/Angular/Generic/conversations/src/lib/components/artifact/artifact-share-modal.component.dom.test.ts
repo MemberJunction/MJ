@@ -826,4 +826,84 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
 
     expect(f.componentInstance.CapturedDataCheckState).toBe('captured');
   });
+
+  it('prevents stale LoadGuestShareLinks responses from overwriting newer post-creation rows and cancels pending mutations on destroy (Round 8 M5 + M6)', async () => {
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue(
+      Object.assign(Object.create(MJNotificationService.prototype) as MJNotificationService, {
+        CreateSimpleNotification: vi.fn(),
+      }),
+    );
+    let resolveSlowInitialList!: (val: { ListArtifactGuestShareLinks: { Success: boolean; Links: MockGuestShareLinkSummary[] } }) => void;
+    const newRow: MockGuestShareLinkSummary = {
+      ID: 'link-newer-2',
+      MagicLinkInviteID: 'invite-newer-2',
+      ArtifactID: TEST_ARTIFACT.ID,
+      ArtifactVersionID: 'ver-1',
+      Label: 'Fresh Guest Link',
+      ShareMode: 'Frozen',
+      ExpiresAt: '2027-02-01T00:00:00.000Z',
+      RevokedAt: null,
+      CreatedAt: '2026-11-12T00:00:00.000Z',
+    };
+
+    mockProvider.ExecuteGQL
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlowInitialList = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ListArtifactGuestShareLinks: {
+          Success: true,
+          Links: [...activeLinks, newRow],
+        },
+      });
+
+    vi.spyOn(CreateGuestShareLinkOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: {
+        LinkID: 'link-newer-2',
+        Token: 'tok-newer-2',
+        ShareUrlPath: '/magic-link/redeem?token=tok-newer-2',
+        ArtifactID: TEST_ARTIFACT.ID,
+        VersionID: 'ver-1',
+        VersionNumber: 1,
+        ShareMode: 'Frozen',
+        ExpiresAt: '2027-02-01T00:00:00.000Z',
+      },
+    });
+
+    const f = renderModal(true);
+    await flushMicrotasks();
+
+    // CreateGuestShareLink completes and loads the newer 2-row list BEFORE the initial 1-row list resolves:
+    await f.componentInstance.CreateGuestShareLink();
+    await flushMicrotasks();
+    expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1', 'link-newer-2']);
+
+    // Now the older 1-row response resolves late -> MUST NOT overwrite the 2-row list!
+    resolveSlowInitialList({
+      ListArtifactGuestShareLinks: {
+        Success: true,
+        Links: activeLinks,
+      },
+    });
+    await flushMicrotasks();
+    expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1', 'link-newer-2']);
+
+    // R8-M6: Destroying the modal while OnAddUser awaits isOwner MUST cancel grantPermission!
+    let resolveOwnerCheck!: (val: boolean) => void;
+    permissionServiceMock.isOwner.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveOwnerCheck = resolve;
+      }),
+    );
+    f.componentInstance.SelectedUser = { id: 'user-target-9', name: 'Target User', email: 't@example.com', firstName: 'Target', lastName: 'User' };
+    const addPromise = f.componentInstance.OnAddUser();
+    f.destroy();
+    resolveOwnerCheck(true);
+    await addPromise;
+    expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+  });
 });

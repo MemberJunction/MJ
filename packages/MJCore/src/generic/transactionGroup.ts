@@ -26,6 +26,21 @@ export class TransactionItem {
     public PrepareBeforeSubmit?: () => Promise<void>;
     public RevertAfterRollback?: () => void;
     /**
+     * Optional cleanup callback invoked exactly once if this item is cancelled or pruned
+     * before execution (for example via {@link TransactionGroupBase.CancelPendingTransaction},
+     * {@link TransactionGroupBase.CancelPendingItems}, or {@link ShouldExecuteBeforeSubmit}).
+     * Providers use this to release any per-item state acquired at queue time (such as
+     * refresh suspension).
+     */
+    public OnCancel?: () => void;
+    /**
+     * Optional predicate evaluated inside the group's database transaction after
+     * {@link PrepareBeforeSubmit} and before {@link CheckBeforeSubmit} / `HandleSubmit`.
+     * Returning `false` prunes this item from execution (invoking {@link OnCancel} once)
+     * without rolling back the rest of the transaction group.
+     */
+    public ShouldExecuteBeforeSubmit?: () => Promise<boolean>;
+    /**
      * Optional check that runs inside the group's database transaction, after every item's
      * {@link PrepareBeforeSubmit} and before any item's statement executes. Returning `false`
      * rejects the whole group: nothing is written, the transaction rolls back, and
@@ -192,6 +207,44 @@ export abstract class TransactionGroupBase {
     private _variables: TransactionVariable[] = [];
     private _status: 'Pending' | 'In Progress' | 'Complete' | 'Failed' = 'Pending';
     private _batchedSubmit: boolean = false;
+    private _lifecycleCleanupHooks: Array<() => void> = [];
+
+    /**
+     * Registers a cleanup callback invoked in `Submit()`'s `finally` block once this group
+     * settles (commits, fails, or throws). Used by cross-operation coordinators to release
+     * per-group tracking state and unblock waiting writers.
+     */
+    public RegisterLifecycleCleanup(cb: () => void): void {
+        this._lifecycleCleanupHooks.push(cb);
+    }
+
+    /**
+     * Returns a snapshot of pending {@link TransactionItem}s currently queued for `entity`.
+     */
+    public GetPendingItemsForEntity(entity: BaseEntity): ReadonlyArray<TransactionItem> {
+        return this._pendingTransactions.filter((t) => t.BaseEntity === entity);
+    }
+
+    private runLifecycleCleanupHooks(): void {
+        const hooks = this._lifecycleCleanupHooks.splice(0, this._lifecycleCleanupHooks.length);
+        for (const hook of hooks) {
+            try {
+                hook();
+            } catch (err) {
+                LogError(err);
+            }
+        }
+    }
+
+    private invokeCancelOnce(item: TransactionItem): void {
+        const onCancel = item.OnCancel;
+        item.OnCancel = undefined;
+        try {
+            onCancel?.();
+        } catch (err) {
+            LogError(err);
+        }
+    }
 
     /**
      * Opt-in: when true, a provider implementation MAY execute the group's items as a single
@@ -342,14 +395,59 @@ export abstract class TransactionGroupBase {
         if (this._status !== 'Pending') {
             return false;
         }
-        const before = this._pendingTransactions.length;
-        this._pendingTransactions = this._pendingTransactions.filter((t) => t.BaseEntity !== entity);
+        const removed: TransactionItem[] = [];
+        this._pendingTransactions = this._pendingTransactions.filter((t) => {
+            if (t.BaseEntity === entity) {
+                removed.push(t);
+                return false;
+            }
+            return true;
+        });
         this._inTransactionAfterSaveHooks.delete(entity);
-        if (this._pendingTransactions.length < before) {
+        if (removed.length > 0) {
+            for (const item of removed) {
+                this.invokeCancelOnce(item);
+            }
             entity.TransactionGroup = null;
             return true;
         }
         return false;
+    }
+
+    /**
+     * Removes specific pending {@link TransactionItem} instance(s) while the group is still
+     * `'Pending'`, invoking each removed item's {@link TransactionItem.OnCancel} hook exactly
+     * once. An entity's `TransactionGroup` reference is cleared only if it has no remaining
+     * pending items in this group.
+     * @returns `true` if at least one pending item was removed.
+     */
+    public CancelPendingItems(items: ReadonlyArray<TransactionItem>): boolean {
+        if (this._status !== 'Pending' || items.length === 0) {
+            return false;
+        }
+        const toRemove = new Set<TransactionItem>(items);
+        const removed: TransactionItem[] = [];
+        this._pendingTransactions = this._pendingTransactions.filter((t) => {
+            if (toRemove.has(t)) {
+                removed.push(t);
+                return false;
+            }
+            return true;
+        });
+        if (removed.length === 0) {
+            return false;
+        }
+        const remainingEntities = new Set<BaseEntity>(this._pendingTransactions.map((t) => t.BaseEntity));
+        for (const item of removed) {
+            this.invokeCancelOnce(item);
+            if (!remainingEntities.has(item.BaseEntity)) {
+                this._inTransactionAfterSaveHooks.delete(item.BaseEntity);
+                if (item.BaseEntity.TransactionGroup === this) {
+                    item.BaseEntity.TransactionGroup = null;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -416,6 +514,14 @@ export abstract class TransactionGroupBase {
                 await this.preEvaluateCrossEntityPolicies();
                 await this.BeginGroupTransaction();
                 await this.preparePendingTransactions();
+                await this.pruneSkippedPendingTransactions();
+
+                if (this._pendingTransactions.length === 0) {
+                    await this.CommitGroupTransaction();
+                    committed = true;
+                    this._status = 'Complete';
+                    return true;
+                }
 
                 if (!(await this.checkPendingTransactions())) {
                     await rollbackGroupOnce();
@@ -502,6 +608,7 @@ export abstract class TransactionGroupBase {
         finally {
             this._inTransactionAfterSaveHooks.clear();
             CrossEntityPolicyEngine.Instance.ClearTransactionGroupScope(this);
+            this.runLifecycleCleanupHooks();
         }
     }
 
@@ -597,6 +704,30 @@ export abstract class TransactionGroupBase {
      *
      * @returns `true` when every check passed (or no item has one)
      */
+    private async pruneSkippedPendingTransactions(): Promise<void> {
+        const snapshot = [...this._pendingTransactions];
+        const skipped = new Set<TransactionItem>();
+        for (const pending of snapshot) {
+            if (pending.ShouldExecuteBeforeSubmit && !(await pending.ShouldExecuteBeforeSubmit())) {
+                skipped.add(pending);
+            }
+        }
+        if (skipped.size === 0) {
+            return;
+        }
+        this._pendingTransactions = this._pendingTransactions.filter((t) => !skipped.has(t));
+        const remainingEntities = new Set<BaseEntity>(this._pendingTransactions.map((t) => t.BaseEntity));
+        for (const item of skipped) {
+            this.invokeCancelOnce(item);
+            if (!remainingEntities.has(item.BaseEntity)) {
+                this._inTransactionAfterSaveHooks.delete(item.BaseEntity);
+                if (item.BaseEntity.TransactionGroup === this) {
+                    item.BaseEntity.TransactionGroup = null;
+                }
+            }
+        }
+    }
+
     private async checkPendingTransactions(): Promise<boolean> {
         let allPassed = true;
         for (const pending of this._pendingTransactions) {

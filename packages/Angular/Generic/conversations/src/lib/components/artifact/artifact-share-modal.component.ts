@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, DoCheck, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, DoCheck, OnDestroy, ChangeDetectorRef } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
 import { MJWindowComponent, MJButtonDirective, MJEmptyStateComponent, MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -612,12 +612,14 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
     `,
     styleUrls: ['./artifact-share-modal.component.css']
 })
-export class ArtifactShareModalComponent implements OnInit, DoCheck {
+export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
     private _isOpen = false;
     private _artifact: MJArtifactEntity | null = null;
     private _provider: IMetadataProvider | null = null;
     private _currentUser!: UserInfo;
     private isInitialized = false;
+    private isDestroyed = false;
+    private guestLinksLoadToken = 0;
     private modalLoadToken = 0;
     private activeMutationToken = 0;
     private activeGuestCreateToken = 0;
@@ -855,13 +857,23 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
         }
     }
 
+    ngOnDestroy(): void {
+        this.isDestroyed = true;
+        this.modalLoadToken++;
+        this.guestLinksLoadToken++;
+        this.activeMutationToken++;
+        this.activeGuestCreateToken++;
+        this.activeGuestRevokeToken++;
+        this.sessionCreatedUrls.clear();
+    }
+
     /**
      * Detects in-place `Provider.CurrentUser` mutations while the modal remains open (which bypass
      * `@Input()` setters) so materialized guest rows, banners, and permissions are purged immediately
      * and reloaded for the new principal (R7-H2).
      */
     ngDoCheck(): void {
-        if (!this.isInitialized || !this._isOpen || !this._artifact) {
+        if (this.isDestroyed || !this.isInitialized || !this._isOpen || !this._artifact) {
             return;
         }
         const currentScope = this.getContextScope();
@@ -874,6 +886,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     private resetArtifactScopedState(hasTargetArtifact: boolean): void {
         this.modalLoadToken++;
+        this.guestLinksLoadToken++;
         this.activeMutationToken++;
         this.activeGuestCreateToken++;
         this.activeGuestRevokeToken++;
@@ -926,6 +939,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     private isCurrentLoad(token: number, artifactId: string, contextScope: string): boolean {
         return (
+            !this.isDestroyed &&
             token === this.modalLoadToken &&
             UUIDsEqual(this.Artifact?.ID, artifactId) &&
             this.getContextScope() === contextScope
@@ -949,7 +963,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     private async reloadModalData(): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact) return;
+        if (this.isDestroyed || !artifact) return;
         const token = ++this.modalLoadToken;
         const provider = this.ProviderToUse;
         const currentUser = this.CurrentUser;
@@ -1257,7 +1271,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
     async OnAddUser(): Promise<void> {
         const artifact = this.Artifact;
         const selectedUser = this.SelectedUser;
-        if (!selectedUser || !artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+        if (this.isDestroyed || !selectedUser || !artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
 
         // Snapshot target context at action entry and revalidate after every await (H4, H5, M3, M7).
         const token = this.modalLoadToken;
@@ -1324,7 +1338,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             console.error('Error adding user:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to add user. Please try again.', 'error', 5000);
         } finally {
-            if (this.activeMutationToken === mutationToken) {
+            if (!this.isDestroyed && this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1363,7 +1377,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     async OnSavePermission(permission: PermissionDisplay): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+        if (this.isDestroyed || !artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
         // Verify the permission row belongs to the active artifact (H5).
         if (!UUIDsEqual(permission.artifactId, artifact.ID)) return;
 
@@ -1432,7 +1446,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             console.error('Error updating permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
         } finally {
-            if (this.activeMutationToken === mutationToken) {
+            if (!this.isDestroyed && this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1446,7 +1460,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     async OnRevokePermission(permission: PermissionDisplay): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+        if (this.isDestroyed || !artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
         // Verify the permission row belongs to the active artifact (H5).
         if (!UUIDsEqual(permission.artifactId, artifact.ID)) return;
 
@@ -1478,7 +1492,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             console.error('Error revoking permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
         } finally {
-            if (this.activeMutationToken === mutationToken) {
+            if (!this.isDestroyed && this.activeMutationToken === mutationToken) {
                 this.IsMutatingPermissions = false;
                 this.cdr.markForCheck();
             }
@@ -1496,10 +1510,15 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
         provider = this.ProviderToUse,
     ): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact || !this.CanModifyPermissions || this.isVideoProductionArtifact(artifact)) {
+        if (this.isDestroyed || !artifact || !this.CanModifyPermissions || this.isVideoProductionArtifact(artifact)) {
             this.GuestLinks = [];
             return;
         }
+        const guestLoadToken = ++this.guestLinksLoadToken;
+        const isCurrentGuestLoad = (targetArtifactId: string): boolean =>
+            guestLoadToken === this.guestLinksLoadToken &&
+            this.isCurrentLoad(token, targetArtifactId, contextScope);
+
         this.IsLoadingGuestLinks = true;
         this.GuestLinksError = null;
         this.cdr.detectChanges();
@@ -1509,7 +1528,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             const fallbackArtifactId = artifact.ID;
             const gqlProvider = provider as ExecuteGQLProvider;
             if (typeof gqlProvider?.ExecuteGQL !== 'function') {
-                if (this.isCurrentLoad(token, fallbackArtifactId, contextScope)) {
+                if (isCurrentGuestLoad(fallbackArtifactId)) {
                     this.GuestLinksError = 'Failed to load guest share links: GraphQL provider is unavailable.';
                     this.GuestLinks = [];
                 }
@@ -1518,7 +1537,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             const gqlData = await gqlProvider.ExecuteGQL(LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL, {
                 artifactId: fallbackArtifactId,
             });
-            if (!this.isCurrentLoad(token, fallbackArtifactId, contextScope)) {
+            if (!isCurrentGuestLoad(fallbackArtifactId)) {
                 return;
             }
             const payload = gqlData?.ListArtifactGuestShareLinks;
@@ -1541,12 +1560,12 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
                     CreatedShareUrl: cache.get(this.getSessionGuestUrlKey(contextScope, row.ID)) ?? null,
                 }));
         } catch (err) {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (isCurrentGuestLoad(artifact.ID)) {
                 this.GuestLinksError = err instanceof Error ? err.message : 'Failed to load guest share links.';
                 this.GuestLinks = [];
             }
         } finally {
-            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            if (isCurrentGuestLoad(artifact.ID)) {
                 this.IsLoadingGuestLinks = false;
                 this.cdr.detectChanges();
             }
@@ -1555,7 +1574,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     public async CreateGuestShareLink(): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact || this.IsCreatingGuestLink || this.IsShareMutationDisabled || this.IsVideoProductionArtifact || !this.IsOpen) {
+        if (this.isDestroyed || !artifact || this.IsCreatingGuestLink || this.IsShareMutationDisabled || this.IsVideoProductionArtifact || !this.IsOpen) {
             return;
         }
         const token = this.modalLoadToken;
@@ -1599,7 +1618,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            if (this.activeGuestCreateToken === createToken) {
+            if (!this.isDestroyed && this.activeGuestCreateToken === createToken) {
                 this.IsCreatingGuestLink = false;
                 this.cdr.detectChanges();
             }
@@ -1649,7 +1668,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
 
     public async RevokeGuestShareLink(link: GuestShareLinkRow): Promise<void> {
         const artifact = this.Artifact;
-        if (!artifact || !link?.ID || this.IsShareMutationDisabled || !this.IsOpen) {
+        if (this.isDestroyed || !artifact || !link?.ID || this.IsShareMutationDisabled || !this.IsOpen) {
             return;
         }
         if (link.ArtifactID && !UUIDsEqual(link.ArtifactID, artifact.ID)) {
@@ -1705,7 +1724,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck {
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            if (this.activeGuestRevokeToken === revokeToken) {
+            if (!this.isDestroyed && this.activeGuestRevokeToken === revokeToken) {
                 this.RevokingGuestLinkId = null;
                 this.cdr.detectChanges();
             }

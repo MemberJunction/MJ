@@ -2898,6 +2898,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             }
                         },
                     );
+                    txItem.OnCancel = (): void => {
+                        resumeRefresh();
+                        entityResult.EndedAt = new Date();
+                    };
                     if (deferAutoNumberToGroup) {
                         let groupAssignedFields: string[] = [];
                         txItem.PrepareBeforeSubmit = async (): Promise<void> => {

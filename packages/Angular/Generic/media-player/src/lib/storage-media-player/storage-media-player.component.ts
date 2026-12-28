@@ -4,6 +4,7 @@ import {
   Component,
   DoCheck,
   Input,
+  OnDestroy,
   OnInit,
   inject,
 } from '@angular/core';
@@ -48,7 +49,7 @@ interface CachedAuxUrlEntry {
   styleUrls: ['./storage-media-player.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
+export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
 
   private static readonly URL_EXPIRY_MARGIN_MS = 60_000; // re-mint signed URLs 60s before token expiry
@@ -224,6 +225,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
   // ---------------------------------------------------------------------------
 
   private _initialized = false;
+  private _isDestroyed = false;
   private _resolvedTracks: MediaTrack[] = [];
   private _resolvedTracksScope: string | null = null;
   private _activeResolveScope: string | null = null;
@@ -278,13 +280,21 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
     await this.resolveTracks();
   }
 
+  ngOnDestroy(): void {
+    this._isDestroyed = true;
+    this._resolveToken++;
+    this._posterResolveToken++;
+    this._captionsResolveToken++;
+    this._activeResolveScope = null;
+  }
+
   /**
    * Detects in-place `Provider.CurrentUser` mutations on the same `Provider` reference during
    * change detection (which bypass `@Input()` setters) so stale signed URLs are purged immediately
    * and re-resolved for the active principal (R6-H3).
    */
   ngDoCheck(): void {
-    if (!this._initialized) {
+    if (!this._initialized || this._isDestroyed) {
       return;
     }
     const currentScope = this.getProviderScopeTag(this.ProviderToUse);
@@ -370,6 +380,9 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
   }
 
   private ensureScopeMatchesOrReset(expectedScope: string, restartResolve: boolean): boolean {
+    if (this._isDestroyed) {
+      return false;
+    }
     if (this.getProviderScopeTag(this.ProviderToUse) === expectedScope) {
       return true;
     }
@@ -378,7 +391,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
     this._accessError = null;
     this._isLoading = false;
     this.cdr.markForCheck();
-    if (restartResolve && this._initialized && this.collectFileIds().length > 0) {
+    if (restartResolve && this._initialized && !this._isDestroyed && this.collectFileIds().length > 0) {
       void this.resolveTracks();
     }
     return false;
@@ -653,12 +666,13 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
       needCaptions && captionsFileId ? MintMediaAccessUrl(provider, captionsFileId) : Promise.resolve(null),
     ]);
 
-    // Reject stale results if another resolution started OR Provider/CurrentUser changed mid-flight (H5, H6).
-    if (token !== this._resolveToken) {
+    // Reject stale results if another resolution started, component was destroyed, OR Provider/CurrentUser
+    // changed mid-flight — restarting resolution for the new principal when scope drifted (H5, H6, R8-M3).
+    if (token !== this._resolveToken || this._isDestroyed) {
       return;
     }
     this._activeResolveScope = null;
-    if (!this.ensureScopeMatchesOrReset(scope, false)) {
+    if (!this.ensureScopeMatchesOrReset(scope, true)) {
       return;
     }
 

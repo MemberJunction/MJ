@@ -91,6 +91,18 @@ class LifecycleTestProvider extends DatabaseProviderBase {
     public Group = new ProgrammableTransactionGroup();
     public readonly HookCalls: Array<{ Hook: string; PrimaryKeyValue: RowValue }> = [];
     public OnSaveCompletedError: Error | null = null;
+    public SuspendRefreshCount = 0;
+    public ResumeRefreshCount = 0;
+
+    protected override OnSuspendRefresh(): void {
+        this.SuspendRefreshCount++;
+        super.OnSuspendRefresh();
+    }
+
+    protected override OnResumeRefresh(): void {
+        this.ResumeRefreshCount++;
+        super.OnResumeRefresh();
+    }
 
     private static readonly _uuidPattern =
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -634,5 +646,39 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
 
         expect(await tg.Submit()).toBe(false);
         expect(provider.Group.Events).toEqual(['begin', 'check:First', 'check:Second', 'rollback']);
+    });
+
+    it('releases provider refresh suspension exactly once when a queued Save() is cancelled via CancelPendingTransaction or CancelPendingItems (Round 8 M1)', async () => {
+        const provider = useProvider();
+        const widgetA = await loadedWidget('88888888-8888-4888-8888-888888888881', 'Widget A');
+        const widgetB = await loadedWidget('88888888-8888-4888-8888-888888888882', 'Widget B');
+        const tg = await provider.CreateTransactionGroup();
+
+        widgetA.TransactionGroup = tg;
+        widgetA.Name = 'Widget A Updated';
+        expect(await widgetA.Save()).toBe(true);
+        expect(provider.SuspendRefreshCount).toBe(1);
+        expect(provider.ResumeRefreshCount).toBe(0);
+
+        // Cancelling widgetA releases its suspension exactly once (and repeat cancel is a no-op).
+        expect(tg.CancelPendingTransaction(widgetA)).toBe(true);
+        expect(tg.CancelPendingTransaction(widgetA)).toBe(false);
+        expect(provider.SuspendRefreshCount).toBe(1);
+        expect(provider.ResumeRefreshCount).toBe(1);
+        expect(widgetA.TransactionGroup).toBeNull();
+
+        // Queue widgetB twice (coalescing superseded item via CancelPendingItems) and submit:
+        widgetB.TransactionGroup = tg;
+        widgetB.Name = 'Widget B v1';
+        expect(await widgetB.Save()).toBe(true);
+        const firstItems = tg.GetPendingItemsForEntity(widgetB);
+        expect(firstItems).toHaveLength(1);
+        widgetB.Name = 'Widget B v2';
+        expect(await widgetB.Save()).toBe(true);
+        expect(tg.CancelPendingItems(firstItems)).toBe(true);
+        // Widget B still has its newer item in tg, so TransactionGroup stays attached.
+        expect(widgetB.TransactionGroup).toBe(tg);
+        expect(await tg.Submit()).toBe(true);
+        expect(provider.SuspendRefreshCount).toBe(provider.ResumeRefreshCount);
     });
 });

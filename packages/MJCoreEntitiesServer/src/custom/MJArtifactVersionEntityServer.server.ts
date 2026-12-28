@@ -1082,8 +1082,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             if (hasPendingVideoVersionInGroup) {
                 videoProduction = true;
             }
+            const effectiveContentChanged = Boolean(contentDirty || hasPendingVideoVersionInGroup);
 
-            if (contentDirty || this.safeGetField('ContentMode')?.Dirty || hasPendingVideoVersionInGroup) {
+            if (effectiveContentChanged || this.safeGetField('ContentMode')?.Dirty) {
                 if (db && isServerSystemUser(actor) && IsValidUUID(this.ArtifactID)) {
                     // Trusted compaction must obey the same schema as an interactive save.
                     const parent = await RunView.FromMetadataProvider(db).RunView<Pick<MJArtifactEntity, 'Type'>>({
@@ -1100,7 +1101,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     return this.recordPermissionFailure(saveType, 'Invalid Workflow draft content. No version was saved.');
             }
 
-            if ((contentDirty || configDirty) && currentContentMode !== 'File') {
+            if ((effectiveContentChanged || configDirty) && currentContentMode !== 'File') {
                 const effectiveContent = this.safeReadStringProp('Content') ?? '';
                 const effectiveConfig = this.safeReadStringProp('Configuration');
                 const looksLikeSpreadsheet = (raw: string | null | undefined): boolean => {
@@ -1134,9 +1135,10 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 }
             }
 
-            if (contentDirty && currentContentMode !== 'File') {
+            if (effectiveContentChanged && currentContentMode !== 'File') {
                 const effectiveContent = this.safeReadStringProp('Content') ?? '';
-                // 1. Always recompute server-side ContentHash & ContentSizeBytes when content changes (`B3`).
+                // 1. Always recompute server-side ContentHash & ContentSizeBytes when content changes
+                //    or replaces a pending grouped version save (`B3`, `R8-H1`).
                 const currentHash = this.hasInitializedFields() ? this.ContentHash : Object.getOwnPropertyDescriptor(this, 'ContentHash')?.value;
                 if (effectiveContent.length > 0 || (typeof currentHash === 'string' && currentHash.length > 0)) {
                     const nextHash = effectiveContent.length > 0 ? this.CalculateContentHash(effectiveContent) : '';
@@ -1150,7 +1152,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     }
                 }
 
-                // 2. Extract attributes when content is non-empty
+                // 2. Extract attributes when content is non-empty (or clear stale pending attributes when cleared)
                 if (effectiveContent.length > 0) {
                     try {
                         await this.ExtractAndSaveAttributes();
@@ -1162,13 +1164,15 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                             }`
                         );
                     }
+                } else {
+                    this._pendingAttributes = null;
                 }
             }
 
             let preVerifiedVideoFileIDs: string[] | undefined;
             const needsVideoProductionReconcile = Boolean(
                 videoProduction &&
-                    (contentDirty || hasPendingVideoVersionInGroup) &&
+                    effectiveContentChanged &&
                     currentContentMode !== 'File' &&
                     provider &&
                     IsValidUUID(this.ArtifactID),
@@ -1206,9 +1210,19 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     ? await db.BeginEntityTransaction()
                     : null;
             const preSaveSnapshot = ownVideoTx && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+            const priorPendingItems =
+                hasPendingVideoVersionInGroup && group ? group.GetPendingItemsForEntity(this) : [];
+            const saveOptionsForSuper: EntitySaveOptions | undefined = hasPendingVideoVersionInGroup
+                ? Object.assign(new EntitySaveOptions(), options ?? {}, { IgnoreDirtyState: true })
+                : options;
             let saveResult = false;
             try {
-                saveResult = await super.Save(options);
+                saveResult = await super.Save(saveOptionsForSuper);
+                if (saveResult && priorPendingItems.length > 0 && group) {
+                    // Coalesce superseded queued version update(s) in the same group so Submit()
+                    // persists only the final Content/Configuration/Hash/Bytes matching links (R8-H1).
+                    group.CancelPendingItems(priorPendingItems);
+                }
 
                 if (saveResult && needsVideoProductionReconcile && provider) {
                     const reconcileResult = await ReconcileVideoProductionArtifactFileLinks({

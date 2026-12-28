@@ -1332,5 +1332,48 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
     const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
     expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
+
+    // Round 8 M4: When a stale response settles after an in-place principal switch (before ngDoCheck),
+    // replacement resolution for the new principal MUST still run and populate the new principal's poster!
+    await flushAsync();
+    const resolverForP3 = resolvers.get(posterSettled);
+    expect(resolverForP3).toBeDefined();
+    resolverForP3!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=for-p3`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=for-p3');
+
+    // Round 8 M7: Destroying the fixture while poster mints are in flight MUST stop further worker
+    // dispatches and avoid applying or triggering CD against the destroyed view!
+    const callsBeforeDestroy = executeGqlMock.mock.calls.length;
+    const posterDestroyed = 'aaaaaaaa-8888-4888-8888-888888888888';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterDestroyed }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBeGreaterThan(callsBeforeDestroy);
+    const callsAtDestroy = executeGqlMock.mock.calls.length;
+    fixture.destroy();
+    resolvers.get(posterDestroyed)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterDestroyed}/poster.png?token=after-destroy`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBe(callsAtDestroy);
   });
 });

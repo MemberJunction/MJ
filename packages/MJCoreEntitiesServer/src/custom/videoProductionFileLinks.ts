@@ -22,12 +22,14 @@
  */
 
 import {
+    BaseEntity,
     DatabaseProviderBase,
     IMetadataProvider,
     LogError,
     RunView,
     RunViewParams,
     TransactionGroupBase,
+    TransactionItem,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -189,6 +191,140 @@ const artifactLinkMutexes = new Map<string, Promise<void>>();
 
 /** Per-TransactionGroup pending-state overlay preventing stale DB scans and duplicate queued inserts (H2). */
 const groupArtifactTxStates = new WeakMap<TransactionGroupBase, Map<string, GroupArtifactTxState>>();
+
+interface PendingGroupLinkDeleteEntry {
+    Group: TransactionGroupBase;
+    GroupState: GroupArtifactTxState;
+    ArtifactID: string;
+    FileID: string;
+    LinkEntity: BaseEntity;
+    TxItems: ReadonlyArray<TransactionItem>;
+    SettledPromise: Promise<void>;
+}
+
+interface GroupSettlementRecord {
+    Promise: Promise<void>;
+    Resolve: () => void;
+    Entries: Set<PendingGroupLinkDeleteEntry>;
+}
+
+/**
+ * Tracks queued `MJ: File Entity Record Links` deletions across active `TransactionGroup`s so
+ * competing writers for the same artifact either cancel superseded pending deletes or wait for
+ * an in-progress group commit before checking link existence (R8-H2).
+ */
+const pendingGroupLinkDeletesByArtifact = new Map<string, Set<PendingGroupLinkDeleteEntry>>();
+const groupSettlementRecords = new WeakMap<TransactionGroupBase, GroupSettlementRecord>();
+
+function getOrCreateGroupSettlement(group: TransactionGroupBase): GroupSettlementRecord {
+    let rec = groupSettlementRecords.get(group);
+    if (!rec) {
+        let resolve!: () => void;
+        const promise = new Promise<void>((res) => {
+            resolve = res;
+        });
+        const entries = new Set<PendingGroupLinkDeleteEntry>();
+        rec = { Promise: promise, Resolve: resolve, Entries: entries };
+        groupSettlementRecords.set(group, rec);
+        group.RegisterLifecycleCleanup(() => {
+            for (const entry of entries) {
+                const artKey = NormalizeUUID(entry.ArtifactID);
+                const bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+                if (bucket) {
+                    bucket.delete(entry);
+                    if (bucket.size === 0) {
+                        pendingGroupLinkDeletesByArtifact.delete(artKey);
+                    }
+                }
+            }
+            entries.clear();
+            groupSettlementRecords.delete(group);
+            resolve();
+        });
+    }
+    return rec;
+}
+
+function registerPendingGroupLinkDelete(entry: PendingGroupLinkDeleteEntry): void {
+    const artKey = NormalizeUUID(entry.ArtifactID);
+    let bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+    if (!bucket) {
+        bucket = new Set<PendingGroupLinkDeleteEntry>();
+        pendingGroupLinkDeletesByArtifact.set(artKey, bucket);
+    }
+    bucket.add(entry);
+    const settlement = getOrCreateGroupSettlement(entry.Group);
+    settlement.Entries.add(entry);
+}
+
+function unregisterPendingGroupLinkDelete(entry: PendingGroupLinkDeleteEntry): void {
+    const artKey = NormalizeUUID(entry.ArtifactID);
+    const bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+    if (bucket) {
+        bucket.delete(entry);
+        if (bucket.size === 0) {
+            pendingGroupLinkDeletesByArtifact.delete(artKey);
+        }
+    }
+    const settlement = groupSettlementRecords.get(entry.Group);
+    settlement?.Entries.delete(entry);
+}
+
+function collectInProgressGroupPromisesForArtifact(
+    artifactId: string,
+    ownGroup: TransactionGroupBase | null,
+): Promise<void>[] {
+    const bucket = pendingGroupLinkDeletesByArtifact.get(NormalizeUUID(artifactId));
+    if (!bucket || bucket.size === 0) {
+        return [];
+    }
+    const promises = new Set<Promise<void>>();
+    for (const entry of bucket) {
+        if (entry.Group !== ownGroup && entry.Group.Status === 'In Progress') {
+            promises.add(entry.SettledPromise);
+        }
+    }
+    return Array.from(promises);
+}
+
+/**
+ * Cancels conflicting pending link deletions in OTHER `'Pending'` transaction groups for any
+ * file newly/still desired by this writer. Returns settlement promises for any OTHER group that
+ * is already `'In Progress'` so the caller can wait outside the artifact mutex and re-read
+ * post-commit DB state (R8-H2).
+ */
+function resolveConflictingGroupLinkDeletes(
+    artifactId: string,
+    desiredFileIds: readonly string[],
+    ownGroup: TransactionGroupBase | null,
+): Promise<void>[] {
+    const bucket = pendingGroupLinkDeletesByArtifact.get(NormalizeUUID(artifactId));
+    if (!bucket || bucket.size === 0 || desiredFileIds.length === 0) {
+        return [];
+    }
+    const desiredSet = new UUIDSet(desiredFileIds);
+    const inProgressPromises = new Set<Promise<void>>();
+    const matchingEntries = Array.from(bucket).filter(
+        (entry) => entry.Group !== ownGroup && desiredSet.Has(entry.FileID),
+    );
+    for (const entry of matchingEntries) {
+        if (entry.Group.Status === 'Pending') {
+            if (entry.TxItems.length > 0) {
+                entry.Group.CancelPendingItems(entry.TxItems);
+            } else {
+                entry.Group.CancelPendingTransaction(entry.LinkEntity);
+            }
+            entry.GroupState.PendingDeletedFileIDs.Delete(entry.FileID);
+            entry.GroupState.PersistedDeletedFileIDs.Delete(entry.FileID);
+            unregisterPendingGroupLinkDelete(entry);
+        } else if (entry.Group.Status === 'In Progress') {
+            inProgressPromises.add(entry.SettledPromise);
+        } else {
+            unregisterPendingGroupLinkDelete(entry);
+        }
+    }
+    return Array.from(inProgressPromises);
+}
 
 function getGroupArtifactTxState(
     group: TransactionGroupBase,
@@ -791,9 +927,27 @@ export async function ReconcileVideoProductionArtifactFileLinks(
         };
     }
 
-    return withArtifactLinkMutex(params.ArtifactID, () =>
-        reconcileVideoProductionArtifactFileLinksLocked(params),
-    );
+    const ownGroup = params.TransactionGroup ?? null;
+    while (true) {
+        const preWait = collectInProgressGroupPromisesForArtifact(params.ArtifactID, ownGroup);
+        if (preWait.length > 0) {
+            await Promise.all(preWait);
+        }
+        let retryAfter: Promise<void>[] = [];
+        const outcome = await withArtifactLinkMutex(params.ArtifactID, async () => {
+            const desiredPreview = ExtractVideoProductionFileIDsFromJson(params.CurrentContent);
+            const inProgress = resolveConflictingGroupLinkDeletes(params.ArtifactID, desiredPreview, ownGroup);
+            if (inProgress.length > 0) {
+                retryAfter = inProgress;
+                return null;
+            }
+            return reconcileVideoProductionArtifactFileLinksLocked(params);
+        });
+        if (outcome !== null) {
+            return outcome;
+        }
+        await Promise.all(retryAfter);
+    }
 }
 
 async function reconcileVideoProductionArtifactFileLinksLocked(
@@ -1122,7 +1276,9 @@ export async function RepairVideoProductionArtifactFileLinks(
             }
 
             // Persist repaired posterFileId and/or newly created managedVideoFileIds onto the latest version
-            // (and every referencing historical version) inside the same transaction (H4 + M2 + L3).
+            // (and every referencing historical version) inside the same transaction (H4 + M2 + L3 + R8-M2).
+            // Merge onto the FRESHLY loaded entity's Configuration and Content so concurrent edits
+            // (such as thumbnailDataUrl or user poster overrides) are never clobbered.
             const createdSet = new UUIDSet(out.LinkedFileIDs);
             const latest = versionsRes.Results[0];
             let willStampPoster = false;
@@ -1131,37 +1287,87 @@ export async function RepairVideoProductionArtifactFileLinks(
                 if (!verRow?.ID || !IsValidUUID(verRow.ID)) {
                     continue;
                 }
-                const isLatest = latest?.ID && UUIDsEqual(verRow.ID, latest.ID);
-                const rowRefs = ExtractVideoProductionFileIDsFromJson(verRow.Content);
-                const newlyManagedForRow = rowRefs.filter((id) => createdSet.Has(id));
-                const existingCfg: ArtifactVersionConfiguration =
+                const isLatest = Boolean(latest?.ID && UUIDsEqual(verRow.ID, latest.ID));
+                const scannedRefs = ExtractVideoProductionFileIDsFromJson(verRow.Content);
+                const scannedNewlyManaged = scannedRefs.filter((id) => createdSet.Has(id));
+                const scannedCfg: ArtifactVersionConfiguration =
                     ParseArtifactVersionConfiguration(verRow.Configuration) ?? {};
-                const nextCfg: ArtifactVersionConfiguration = { ...existingCfg };
-                let configChanged = false;
+                const scannedCandidatePoster = isLatest
+                    ? ExtractVideoProductionPosterFileIDFromJson(verRow.Content)
+                    : null;
+                const mayNeedConfigRepair =
+                    scannedNewlyManaged.length > 0 ||
+                    (isLatest && out.LinkedFileIDs.length > 0) ||
+                    Boolean(isLatest && scannedCandidatePoster && !scannedCfg.posterFileId);
 
-                if (newlyManagedForRow.length > 0 || (isLatest && out.LinkedFileIDs.length > 0)) {
-                    const priorManaged = ExtractManagedVideoFileIDsFromConfig(verRow.Configuration);
-                    const mergedSet = new UUIDSet([
-                        ...priorManaged,
-                        ...(isLatest ? out.LinkedFileIDs : newlyManagedForRow),
-                    ]);
-                    nextCfg.managedVideoFileIds = Array.from(mergedSet);
-                    configChanged = true;
+                if (!mayNeedConfigRepair) {
+                    continue;
                 }
 
-                if (isLatest) {
-                    const candidatePosterId = ExtractVideoProductionPosterFileIDFromJson(verRow.Content);
-                    if (candidatePosterId && !existingCfg.posterFileId) {
+                const verEntity = await params.Provider.GetEntityObject<MJArtifactVersionEntity>(
+                    'MJ: Artifact Versions',
+                    systemUser,
+                );
+                const loaded = await verEntity.Load(verRow.ID);
+                if (!loaded) {
+                    const comp = await rollbackOrCompensateRepair();
+                    return {
+                        ...out,
+                        ErrorMessage:
+                            `Failed loading artifact version "${verRow.ID}" to persist repaired configuration.` +
+                            formatCompensationFailureSuffix(comp),
+                    };
+                }
+
+                const previousConfig = verEntity.Configuration ?? null;
+                const parsedFreshCfg = ParseArtifactVersionConfiguration(previousConfig);
+                if (previousConfig && previousConfig.trim().length > 0 && !parsedFreshCfg) {
+                    // Never clobber an intervening non-JSON / corrupt Configuration string.
+                    continue;
+                }
+                const freshCfg: ArtifactVersionConfiguration = parsedFreshCfg ? { ...parsedFreshCfg } : {};
+                const freshContent =
+                    typeof verEntity.Content === 'string'
+                        ? verEntity.Content
+                        : verEntity.Content === null
+                          ? null
+                          : verRow.Content;
+                const freshRefs = ExtractVideoProductionFileIDsFromJson(freshContent);
+                const freshNewlyManaged = freshRefs.filter((id) => createdSet.Has(id));
+                let configChanged = false;
+                let stampedPosterForRow = false;
+
+                if (freshNewlyManaged.length > 0 || (isLatest && out.LinkedFileIDs.length > 0)) {
+                    const priorManaged = ExtractManagedVideoFileIDsFromConfig(previousConfig);
+                    const mergedSet = new UUIDSet([
+                        ...priorManaged,
+                        ...(isLatest ? out.LinkedFileIDs : freshNewlyManaged),
+                    ]);
+                    const nextManaged = Array.from(mergedSet);
+                    const prevManagedSet = new UUIDSet(priorManaged);
+                    const managedChanged =
+                        nextManaged.length !== priorManaged.length ||
+                        nextManaged.some((id) => !prevManagedSet.Has(id));
+                    if (managedChanged) {
+                        freshCfg.managedVideoFileIds = nextManaged;
+                        configChanged = true;
+                    }
+                }
+
+                if (isLatest && !freshCfg.posterFileId) {
+                    const freshCandidatePoster = ExtractVideoProductionPosterFileIDFromJson(freshContent);
+                    if (freshCandidatePoster) {
                         const updatedPosterJson = await StampVerifiedVideoProductionPosterConfig(
-                            JSON.stringify(nextCfg),
-                            verRow.Content,
+                            JSON.stringify(freshCfg),
+                            freshContent,
                             params.Provider,
                             params.Actor,
                             params.IsSystemActor,
                         );
                         const parsedPosterCfg = ParseArtifactVersionConfiguration(updatedPosterJson);
                         if (parsedPosterCfg?.posterFileId) {
-                            nextCfg.posterFileId = parsedPosterCfg.posterFileId;
+                            freshCfg.posterFileId = parsedPosterCfg.posterFileId;
+                            stampedPosterForRow = true;
                             willStampPoster = true;
                             configChanged = true;
                         }
@@ -1169,22 +1375,7 @@ export async function RepairVideoProductionArtifactFileLinks(
                 }
 
                 if (configChanged) {
-                    const verEntity = await params.Provider.GetEntityObject<MJArtifactVersionEntity>(
-                        'MJ: Artifact Versions',
-                        systemUser,
-                    );
-                    const loaded = await verEntity.Load(verRow.ID);
-                    if (!loaded) {
-                        const comp = await rollbackOrCompensateRepair();
-                        return {
-                            ...out,
-                            ErrorMessage:
-                                `Failed loading artifact version "${verRow.ID}" to persist repaired configuration.` +
-                                formatCompensationFailureSuffix(comp),
-                        };
-                    }
-                    const previousConfig = verEntity.Configuration ?? null;
-                    verEntity.Configuration = JSON.stringify(nextCfg);
+                    verEntity.Configuration = JSON.stringify(freshCfg);
                     if (!(await verEntity.Save())) {
                         const comp = await rollbackOrCompensateRepair();
                         return {
@@ -1199,7 +1390,7 @@ export async function RepairVideoProductionArtifactFileLinks(
                         versionId: verRow.ID,
                         entity: verEntity,
                         previousConfig,
-                        stampedPoster: isLatest && willStampPoster,
+                        stampedPoster: stampedPosterForRow,
                     });
                 }
             }
@@ -1559,6 +1750,9 @@ async function cleanupRemovedSpecLinks(
             groupState.PendingDeletedFileIDs.Add(staleFileId);
             continue;
         }
+        const beforeDeleteItems = params.TransactionGroup
+            ? new Set<TransactionItem>(params.TransactionGroup.GetPendingItemsForEntity(linkEntity))
+            : null;
         if (params.TransactionGroup) {
             linkEntity.TransactionGroup = params.TransactionGroup;
         }
@@ -1569,6 +1763,56 @@ async function cleanupRemovedSpecLinks(
             }`;
             LogError(msg);
             return { Success: false, ErrorMessage: msg };
+        }
+        if (params.TransactionGroup && groupState && beforeDeleteItems) {
+            const addedDeleteItems = params.TransactionGroup
+                .GetPendingItemsForEntity(linkEntity)
+                .filter((item) => !beforeDeleteItems.has(item));
+            const settlement = getOrCreateGroupSettlement(params.TransactionGroup);
+            const deleteEntry: PendingGroupLinkDeleteEntry = {
+                Group: params.TransactionGroup,
+                GroupState: groupState,
+                ArtifactID: params.ArtifactID,
+                FileID: staleFileId,
+                LinkEntity: linkEntity,
+                TxItems: addedDeleteItems,
+                SettledPromise: settlement.Promise,
+            };
+            registerPendingGroupLinkDelete(deleteEntry);
+
+            // Revalidate retained references inside the group's DB transaction right before
+            // physical DELETE executes so concurrent cross-process/out-of-group writers that
+            // reused this file never lose their required link (R8-H2).
+            const providerRef = params.Provider;
+            const artifactIdRef = params.ArtifactID;
+            const internalGuardRef = params.InternalVersionQueryGuard;
+            const capturedGroupState = groupState;
+            const capturedFileId = staleFileId;
+            for (const txItem of addedDeleteItems) {
+                txItem.ShouldExecuteBeforeSubmit = async (): Promise<boolean> => {
+                    // If this same group already queued a replacement Create after this Delete, execute
+                    // the Delete so the replacement Create does not collide on the unique constraint.
+                    if (capturedGroupState.PendingCreatedFileIDs.Has(capturedFileId)) {
+                        return true;
+                    }
+                    const liveRetained = await loadRetainedFileIdsAcrossArtifactVersions(
+                        providerRef,
+                        artifactIdRef,
+                        null,
+                        null,
+                        [],
+                        null,
+                        systemUser,
+                        capturedGroupState,
+                        internalGuardRef,
+                    );
+                    if (!liveRetained.Success || !liveRetained.Retained) {
+                        // Fail conservative: preserve link rather than deleting when live retention cannot be confirmed.
+                        return false;
+                    }
+                    return !liveRetained.Retained.Has(capturedFileId);
+                };
+            }
         }
         groupState?.PendingCreatedFileIDs.Delete(staleFileId);
         groupState?.PendingCreatedEntities.delete(normStaleId);

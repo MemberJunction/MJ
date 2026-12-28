@@ -328,14 +328,16 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
   });
 
   it('rejects a mint completed after the principal changes on the same Provider, clears IsLoading, and invalidates User A tracks on User B caption update (Round 3 H6 + Round 4 H4)', async () => {
-    const provider = stubProvider({
-      V: {
-        Success: true,
-        Url: 'https://stub/video-for-A',
-        MimeType: 'video/mp4',
-      },
-    });
-    provider.CurrentUser = new UserInfo(undefined, { ID: 'A', Name: 'User A', Email: 'a@example.com' });
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'A', Name: 'User A', Email: 'a@example.com' }),
+      ExecuteGQL: vi.fn(async () => ({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `https://stub/video-for-${provider.CurrentUser.ID}`,
+          MimeType: 'video/mp4',
+        },
+      })),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
 
     const fixture = renderComponentFixture(MJStorageMediaPlayerComponent, {
       inputs: { Provider: provider, FileID: 'V' },
@@ -343,9 +345,11 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
 
     provider.CurrentUser = new UserInfo(undefined, { ID: 'B', Name: 'User B', Email: 'b@example.com' });
     await flush();
+    await flush();
     await fixture.whenStable();
 
     expect(fixture.componentInstance.ResolvedTracks.map((t) => t.Url)).not.toContain('https://stub/video-for-A');
+    expect(fixture.componentInstance.ResolvedTracks.map((t) => t.Url)).toEqual(['https://stub/video-for-B']);
     expect(fixture.componentInstance.IsLoading).toBe(false);
 
     // Part 2 (R4-H4): Playback resolves for user A; switching to user B and updating CaptionsFileID
@@ -484,6 +488,35 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     await flush();
     await flush();
     expect(fixture4.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-2-for-F');
+
+    // Part 7 (R8-M3): Switching principal during initial resolution when the stale response settles
+    // BEFORE ngDoCheck() runs MUST still restart resolution for User G (never stranded empty)!
+    let resolveInitialForF:
+      | ((val: { CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }) => void)
+      | null = null;
+    initExec.mockImplementationOnce(
+      () =>
+        new Promise<{ CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }>((resolve) => {
+          resolveInitialForF = resolve;
+        }),
+    );
+    activeUserTag = 'F';
+    const initProvider3 = {
+      ExecuteGQL: initExec,
+      CurrentUser: new UserInfo(undefined, { ID: 'F', Name: 'User F', Email: 'f@example.com' }),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+    const fixture5 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: initProvider3, FileID: 'VID-INIT-3' },
+    });
+    activeUserTag = 'G';
+    initProvider3.CurrentUser = new UserInfo(undefined, { ID: 'G', Name: 'User G', Email: 'g@example.com' });
+    // Stale response resolves BEFORE any ngDoCheck / detectChanges runs:
+    resolveInitialForF!({
+      CreateMediaAccessToken: { Success: true, Url: 'https://stub/VID-INIT-3-for-F', MimeType: 'video/mp4' },
+    });
+    await flush();
+    await flush();
+    expect(fixture5.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-3-for-G');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {
