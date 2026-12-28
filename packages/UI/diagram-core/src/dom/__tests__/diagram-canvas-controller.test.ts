@@ -1375,4 +1375,142 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             c4.Destroy();
         }
     });
+
+    it('handles Date metadata parity, same-ID layout mismatch, throwing history cleanup, uncontrolled AfterNodeMove suppression, and controlled cross-doc selection reset (R7-M1, L1)', () => {
+        // R7-M1: Date metadata changes are tracked in controlled history and match JSON-round-tripped Undo
+        const d1: DiagramDocument = {
+            ...createFixtureDocument(),
+            Metadata: { updatedAt: new Date('2026-01-01T00:00:00.000Z') },
+        };
+        const d2: DiagramDocument = {
+            ...createFixtureDocument(),
+            Metadata: { updatedAt: new Date('2026-06-15T12:30:00.000Z') },
+        };
+        const cDate = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: d1,
+            Controlled: true,
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+        });
+        try {
+            cDate.SetDocument(d2, { PreserveHistory: true });
+            expect(cDate.CanUndo).toBe(true);
+
+            let queuedUndo: DiagramDocument | null = null;
+            const unsubUndo = cDate.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'undo') {
+                    queuedUndo = ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument));
+                }
+            });
+            expect(cDate.Undo()).toBe(true);
+            unsubUndo();
+            // Wrong date must NOT match pending undo
+            const wrongDate: DiagramDocument = {
+                ...createFixtureDocument(),
+                Metadata: { updatedAt: new Date('2027-02-02T00:00:00.000Z') },
+            };
+            cDate.SetDocument(wrongDate, { PreserveHistory: true });
+            expect(cDate.CanRedo).toBe(false);
+
+            // Reset to d1 -> d2 and acknowledge with exact JSON-round-tripped d1
+            cDate.SetDocument(d1, { PreserveHistory: false });
+            cDate.SetDocument(d2, { PreserveHistory: true });
+            const unsubUndo2 = cDate.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'undo') {
+                    queuedUndo = ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument));
+                }
+            });
+            expect(cDate.Undo()).toBe(true);
+            unsubUndo2();
+            cDate.SetDocument(queuedUndo!, { PreserveHistory: true });
+            expect(cDate.CanRedo).toBe(true);
+
+            // Same-ID document with Direction:'horizontal' but different node layout does NOT accept pending explicit AutoLayout('horizontal')
+            cDate.AutoLayout('horizontal');
+            const sameIdDifferentLayout: DiagramDocument = {
+                ...createFixtureDocument(),
+                Direction: 'horizontal',
+                Nodes: createFixtureDocument().Nodes.map((n) => ({ ...n, Position: { X: n.Position.X + 123, Y: n.Position.Y } })),
+            };
+            cDate.SetDocument(sameIdDifferentLayout, { PreserveHistory: true });
+            expect(cDate.ExportMermaid()).toContain('flowchart TD');
+
+            // Throwing BeforeDocumentMutation during AutoLayout cleans up pending explicit layout state
+            let proposedFromThrow: DiagramDocument | null = null;
+            const unsubThrow = cDate.On('BeforeDocumentMutation', (e) => {
+                proposedFromThrow = e.ProposedDocument;
+                throw new Error('layout hook boom');
+            });
+            expect(() => cDate.AutoLayout('horizontal')).toThrow('layout hook boom');
+            unsubThrow();
+            cDate.SetDocument(proposedFromThrow!, { PreserveHistory: true });
+            expect(cDate.ExportMermaid()).toContain('flowchart TD');
+
+            // Throwing BeforeDocumentMutation during Undo cleans up pending history transition
+            cDate.SetDocument(d1, { PreserveHistory: false });
+            cDate.SetDocument(d2, { PreserveHistory: true });
+            let proposedUndoThrow: DiagramDocument | null = null;
+            const unsubUndoThrow = cDate.On('BeforeDocumentMutation', (e) => {
+                proposedUndoThrow = e.ProposedDocument;
+                throw new Error('undo hook boom');
+            });
+            expect(() => cDate.Undo()).toThrow('undo hook boom');
+            unsubUndoThrow();
+            cDate.SetDocument(proposedUndoThrow!, { PreserveHistory: true });
+            expect(cDate.CanRedo).toBe(false);
+        } finally {
+            cDate.Destroy();
+        }
+
+        // Uncontrolled group drag switching doc in AfterGroupMove suppresses AfterNodeMove too
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const hGrp = document.createElement('div');
+        const cGrp = new MJDiagramCanvasController(hGrp, {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        try {
+            const afterNodeMoves = vi.fn();
+            cGrp.On('AfterGroupMove', () => cGrp.SetDocument({ ID: 'B-GRP-STOP', Nodes: [], Edges: [], Groups: [] }));
+            cGrp.On('AfterNodeMove', afterNodeMoves);
+            const handle = hGrp.querySelector<HTMLElement>('[data-group-drag-handle="lane-1"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 0 }));
+            expect(afterNodeMoves).not.toHaveBeenCalled();
+        } finally {
+            cGrp.Destroy();
+            vi.unstubAllGlobals();
+        }
+
+        // Controlled cross-document Undo clears NodeIDs, EdgeIDs, and GroupIDs in Selection (explicit & PreserveHistory)
+        for (const useExplicit of [true, false]) {
+            const hCtrl = document.createElement('div');
+            const docA = { ...createFixtureDocument(), ID: 'CTRL-A' };
+            const docB = { ...createFixtureDocument(), ID: 'CTRL-B' };
+            const cCtrl = new MJDiagramCanvasController(hCtrl, {
+                Document: docA,
+                Controlled: true,
+                AutoFitOnMount: false,
+            });
+            try {
+                cCtrl.SetDocument(docB, { PreserveHistory: true });
+                cCtrl.Select({ NodeIDs: ['n1'], EdgeIDs: ['e1'], GroupIDs: ['lane-1'] });
+                cCtrl.On('BeforeDocumentMutation', (e) => {
+                    if (e.Reason === 'undo') {
+                        cCtrl.SetDocument(
+                            e.ProposedDocument,
+                            useExplicit ? { HistoryAction: 'undo' } : { PreserveHistory: true },
+                        );
+                    }
+                });
+                expect(cCtrl.Undo()).toBe(true);
+                expect(cCtrl.Document.ID).toBe('CTRL-A');
+                expect(cCtrl.Selection).toEqual({ NodeIDs: [], EdgeIDs: [], GroupIDs: [] });
+            } finally {
+                cCtrl.Destroy();
+            }
+        }
+    });
 });

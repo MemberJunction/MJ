@@ -1630,25 +1630,26 @@ function canonicalizeJsonValue(value: unknown): unknown {
 
 function serializeDiagramDocumentForHistory(doc: DiagramDocument): string {
     try {
-        return JSON.stringify(
-            canonicalizeJsonValue({
-                ...doc,
-                ID: doc.ID.trim(),
-                SchemaVersion: doc.SchemaVersion ?? DIAGRAM_SCHEMA_VERSION,
-                Direction: doc.Direction ?? 'horizontal',
-                DefaultRouting: doc.DefaultRouting ?? 'orthogonal',
-                Nodes: (doc.Nodes ?? []).map((n) => ({
-                    ...n,
-                    Kind: n.Kind ?? 'process',
-                    Ports: n.Ports ?? [],
-                })),
-                Edges: doc.Edges ?? [],
-                Groups: (doc.Groups ?? []).map((g) => ({
-                    ...g,
-                    Kind: g.Kind === 'swimlane' ? 'swimlane' : 'group',
-                })),
-            }),
-        );
+        const normalized = {
+            ...doc,
+            ID: doc.ID.trim(),
+            SchemaVersion: doc.SchemaVersion ?? DIAGRAM_SCHEMA_VERSION,
+            Direction: doc.Direction ?? 'horizontal',
+            DefaultRouting: doc.DefaultRouting ?? 'orthogonal',
+            Nodes: (doc.Nodes ?? []).map((n) => ({
+                ...n,
+                Kind: n.Kind ?? 'process',
+                Ports: n.Ports ?? [],
+            })),
+            Edges: doc.Edges ?? [],
+            Groups: (doc.Groups ?? []).map((g) => ({
+                ...g,
+                Kind: g.Kind === 'swimlane' ? 'swimlane' : 'group',
+            })),
+        };
+        // Normalize JSON values (e.g. Date via toJSON()) before canonical key sorting
+        const jsonNormalized: unknown = JSON.parse(JSON.stringify(normalized));
+        return JSON.stringify(canonicalizeJsonValue(jsonNormalized));
     } catch {
         return '';
     }
