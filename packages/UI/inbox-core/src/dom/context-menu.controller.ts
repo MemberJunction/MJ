@@ -62,6 +62,7 @@ export interface InboxContextMenuOpenRequest {
 }
 
 /** Reusable L1 viewport-clamped keyboard-accessible context menu controller. */
+// mj-ui-layers-allow: mounted internally by MJInboxWorkspaceController (consumed by MJInboxWorkspaceComponent in @memberjunction/ng-inbox)
 export class MJInboxContextMenuController {
   private container: HTMLElement | null = null;
   private readonly menuListeners = new InboxDomListenerBag();
