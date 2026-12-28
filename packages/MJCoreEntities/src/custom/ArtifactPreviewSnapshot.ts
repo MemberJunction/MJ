@@ -63,8 +63,8 @@ const DEFAULT_RENDERED_DRIVERS = new Set<string>([
   'ImageArtifactViewerPlugin',
 ]);
 
-const DEFAULT_STRUCTURAL_TYPE_NAMES = new Set<string>(['excel spreadsheet']);
-const DEFAULT_STRUCTURAL_DRIVERS = new Set<string>(['SpreadsheetArtifactViewerPlugin']);
+const DEFAULT_STRUCTURAL_TYPE_NAMES = new Set<string>(['excel spreadsheet', 'workflow']);
+const DEFAULT_STRUCTURAL_DRIVERS = new Set<string>(['SpreadsheetArtifactViewerPlugin', 'WorkflowArtifactViewerPlugin']);
 
 const MAX_THUMBNAIL_DATA_URL_LENGTH = 250_000;
 const VALID_THUMBNAIL_DATA_URL_RE =
@@ -483,6 +483,14 @@ export function BuildArtifactPreviewSnapshot(
     return extractSlideSnapshot(content, fallbackTitle, maskLiveData);
   }
 
+  if (driver === 'WorkflowArtifactViewerPlugin') {
+    try {
+      return workflowSnapshot(JSON.parse(content));
+    } catch {
+      return null;
+    }
+  }
+
   if (driver === 'WhiteboardArtifactViewerPlugin') {
     return extractWhiteboardSnapshot(content);
   }
@@ -495,6 +503,7 @@ export function BuildArtifactPreviewSnapshot(
       const parsed = JSON.parse(trimmed) as PreviewJsonValue;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const obj = parsed as PreviewRecord;
+        if (obj['Kind'] === 'Flow') return workflowSnapshot(obj);
         if (Array.isArray(obj['Worksheets'])) {
           return extractSheetSnapshot(content, maskLiveData);
         }
@@ -1053,4 +1062,24 @@ export function BuildArtifactVersionConfigurationWithPreview(
       ? MergeArtifactVersionPreviewConfig(rawConfig, null, null, true)
       : rawConfig;
   return MergeArtifactVersionPreviewConfig(effectiveRawConfig, snapshot, thumbnailDataUrl, false);
+}
+
+
+/** Use the existing document card. Never include mappings, payloads or sample data.
+ * A live base denotes a published workflow, not proof that this revision is live. */
+function workflowSnapshot(doc: PreviewRecord): ArtifactPreviewSnapshot | null {
+  if (doc?.Kind !== 'Flow' || doc.SchemaVersion !== 1) return null;
+  const steps = doc.StepsByID;
+  const agent = doc.Agent as PreviewRecord | undefined;
+  if (!steps || typeof steps !== 'object' || Array.isArray(steps) || typeof agent?.Name !== 'string') return null;
+  const count = Object.keys(steps).length;
+  const triggers = Object.values((doc.TriggersByID ?? {}) as Record<string, PreviewRecord>)
+    .map(t => t.Type === 'Schedule' ? 'Schedule' : t.Type === 'EntityEvent' ? 'Event' : 'On Demand');
+  const base = doc.Base as PreviewRecord | undefined;
+  return {
+    Kind: 'doc',
+    Heading: agent.Name,
+    Excerpt: `${count} step${count === 1 ? '' : 's'} · ${[...new Set(triggers)].join(' · ') || 'On Demand'}`,
+    Callout: base?.AgentID && base.LiveFingerprint ? 'Published workflow · Draft view' : 'Draft',
+  };
 }

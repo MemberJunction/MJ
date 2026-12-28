@@ -174,7 +174,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 Cross-cutting "read this before you build that" guides, categorized. **Consult the index before working in an unfamiliar area** — they capture patterns already litigated. Frequently needed: [Alternate Base Views](guides/ALTERNATE_BASE_VIEWS_GUIDE.md), [Caching & Pub/Sub](guides/CACHING_AND_PUBSUB_GUIDE.md), [UUID Comparison](guides/UUID_COMPARISON_GUIDE.md), [Unified Permissions](guides/UNIFIED_PERMISSIONS_GUIDE.md), [Search Overview](guides/SEARCH_OVERVIEW_GUIDE.md), [Dashboard Best Practices](guides/DASHBOARD_BEST_PRACTICES.md), [Forms Architecture](guides/FORMS_ARCHITECTURE_GUIDE.md), [Transport Layer](guides/TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md), [Remote Operations](guides/REMOTE_OPERATIONS_GUIDE.md).
 
-**UI work is layered — L0 runtime → L1 widget → L2 composite → L3 Explorer surface.** Nothing below L3 imports `@angular/router` or an Explorer package; nothing at L3 holds domain logic. Read [`guides/UI_LAYERING_GUIDE.md`](guides/UI_LAYERING_GUIDE.md) before building any UI, in this repo or any MJ app repo.
+**Build `L0 → L1 → L5` first (MJ & all BizApps/OpenApps):** Always build headless logic at `L0` and framework-agnostic DOM widgets at `L1` first, then wrap cleanly up `L2 → L3 → L4 → L5` (`A`/`R`/`RN`, `mjUILayerExports`) — never build Angular-only or Explorer-only monoliths. Zero MJ below L2; no Router below L4. See [`guides/UI_LAYERING_GUIDE.md`](guides/UI_LAYERING_GUIDE.md).
 
 ### Skills — discovered via `.agents/skills.json` + `.agents/skills/`
 

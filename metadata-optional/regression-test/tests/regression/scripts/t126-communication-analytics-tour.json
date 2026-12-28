@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "44fc7286",
-  "RecordedAt": "2026-11-22T18:55:21.927Z",
+  "RecordedAt": "2026-12-27T03:20:05.588Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to open the Communication app using the application switcher dropdown next to the logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A welcome tour modal is blocking the page. I will click 'Not now' to dismiss it so I can use the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the application switcher dropdown next to the logo (element 2) to find and open the Communication app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. Communication app is listed in interactive elements as index [33]. I will click it to switch to Communication.",
+      "Instruction": "The application switcher is open. I see 'Communication' in the interactive elements list as element 39, so I will click it to open the Communication app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Communication",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[34]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 969,
-            "XMax": 778,
-            "YMax": 1047
+            "XMin": 217,
+            "YMin": 1180,
+            "XMax": 492,
+            "YMax": 1259
           }
         }
       },
@@ -71,7 +91,33 @@
       }
     },
     {
-      "Instruction": "We are currently in Communication app on the 'Monitor' section. However, the tour order requires us to start with (1) comm-providers, then (2) comm-monitor, then (3) comm-runs. So let's open the Provi",
+      "Instruction": "I am in the Communication app on the Monitor page. I need to visit Providers first (comm-providers). I will dismiss the Guided Tour popup by clicking 'Not now' (element 19) and then click the 'More' n",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "I am in the Communication app on the Monitor page. I need to visit Providers first (comm-providers). I will dismiss the Guided Tour popup by clicking 'Not now' (element 19) and then click the 'More' n",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -80,26 +126,22 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 671,
+            "XMin": 596,
             "YMin": 13,
-            "XMax": 786,
-            "YMax": 46
+            "XMax": 713,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
-      },
-      "CheckpointsSeen": [
-        "comm-monitor"
-      ]
+        "ReadyBeacon": false
+      }
     },
     {
-      "Instruction": "The 'More' dropdown menu is open and 'Providers' is visible as element index 7. I will click on 'Providers' to navigate to the Providers section, completing step 1 of the task order.",
+      "Instruction": "The More menu is open showing the 'Providers' link (element 8). I will click it to navigate to the Providers section and verify the comm-providers checkpoint.",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -108,12 +150,12 @@
         "Target": {
           "Role": "link",
           "Name": "Providers",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 625,
-            "YMin": 59,
-            "XMax": 823,
-            "YMax": 96
+            "XMin": 557,
+            "YMin": 98,
+            "XMax": 771,
+            "YMax": 136
           }
         }
       },
@@ -127,7 +169,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Providers page ('Providers & Enterprise Mailbox Governance'). The provider cards are fully rendered showing capabilities, stats, status badges (Active), and footer actions. This fulf",
+      "Instruction": "The Providers page has loaded showing provider cards (Expo Push, Gmail, Local JSON Mock) with capability chips, 24h stats rows, Status badges (ACTIVE/DISABLED), and footer actions. I will signal check",
       "UrlBefore": "http://localhost:4200/app/communication/Providers",
       "Action": {
         "Method": "click",
@@ -138,10 +180,10 @@
           "Name": "Monitor",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 467,
+            "XMin": 479,
             "YMin": 13,
-            "XMax": 574,
-            "YMax": 46
+            "XMax": 592,
+            "YMax": 47
           }
         }
       },
@@ -152,13 +194,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/communication/Monitor"
-      },
-      "CheckpointsSeen": [
-        "comm-providers"
-      ]
+      }
     },
     {
-      "Instruction": "We are on the Monitor page (/app/communication/Monitor). The monitor analytics rendered showing: KPI strip with four cards (Total Sent, Delivery Rate %, Pending, Failed), Delivery Volume chart, etc. S",
+      "Instruction": "I am on the Monitor section and can see the KPI cards and Delivery Volume (24h) chart. I will signal the 'comm-monitor' checkpoint and click the 'More' navigation menu (element 6) to find and open the",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -167,12 +206,12 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 671,
+            "XMin": 596,
             "YMin": 13,
-            "XMax": 786,
-            "YMax": 46
+            "XMax": 713,
+            "YMax": 47
           }
         }
       },
@@ -183,7 +222,153 @@
       }
     },
     {
-      "Instruction": "I need to navigate to the Bulk Runs (Runs) section. The More dropdown menu is open and 'Runs' is visible as index [9]. Clicking it will open the Runs section, reaching the 'comm-runs' checkpoint.",
+      "Instruction": "Closing the 'More' menu and scrolling down on the Monitor page to verify the Delivery Volume chart, Provider Health list, and Channel Breakdown sections.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 596,
+            "YMin": 13,
+            "XMax": 713,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "Closing the 'More' menu and scrolling down on the Monitor page to verify the Delivery Volume chart, Provider Health list, and Channel Breakdown sections.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'More' menu is closed, but the Monitor page did not scroll visibly. I will scroll down inside the main content area (X=500, Y=500) to view the Delivery Volume chart, Provider Health list, and Chan",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      },
+      "CheckpointsSeen": [
+        "comm-providers"
+      ]
+    },
+    {
+      "Instruction": "The scroll worked and revealed the Delivery Volume chart and Recent Activity. I will scroll down further to check the rest of the Monitor page (Provider Health and Channel Breakdown).",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "Scrolling down further on the Monitor page to view the 'Provider Health' list and 'Channel Breakdown' sections.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "Scrolling down further on the Monitor page to see the rest of the 'Provider Health' list and the 'Channel Breakdown' section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "Scrolling down further on the Monitor page to verify the 'Channel Breakdown' section below Provider Health.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "The 'Channel Breakdown' section is now visible at the bottom of the Monitor page showing Email (3 messages). All Monitor components (KPI strip, Delivery Volume chart, Provider Health list, Channel Bre",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 596,
+            "YMin": 13,
+            "XMax": 713,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown menu is open. I will click 'Runs' (element 10) to navigate to the Bulk Runs section.",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -192,12 +377,12 @@
         "Target": {
           "Role": "link",
           "Name": "Runs",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[4]",
           "BoundingBox": {
-            "XMin": 625,
-            "YMin": 133,
-            "XMax": 823,
-            "YMax": 170
+            "XMin": 557,
+            "YMin": 174,
+            "XMax": 771,
+            "YMax": 212
           }
         }
       },
@@ -208,35 +393,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/communication/Runs"
-      }
-    },
-    {
-      "Instruction": "We are now on the Bulk Runs (Runs) page. It displays the summary row (Active Runs: 0, Completed 24h: 0, Success Rate: 100%) and a run timeline listing a run (#E48B473E) with a status badge 'COMPLETE'.",
-      "UrlBefore": "http://localhost:4200/app/communication/Runs",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Refresh",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-runs-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 1159,
-            "YMin": 84,
-            "XMax": 1256,
-            "YMax": 117
-          }
-        }
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/Runs"
-      }
+      "CheckpointsSeen": [
+        "comm-monitor"
+      ]
     },
     {
-      "Instruction": "I will click the 'Refresh' button [11] to satisfy the prompt requirement of confirming the view reloads and stays functional in the comm-runs section.",
+      "Instruction": "The Runs (Bulk Runs) page has loaded, showing the summary row (0 Active Runs, 0 Completed (24h), 100% Success Rate) and the run timeline listing Run #9189483E with status badges (COMPLETE, 6 processed",
       "UrlBefore": "http://localhost:4200/app/communication/Runs",
       "Action": {
         "Method": "click",
@@ -245,9 +408,9 @@
         "Target": {
           "Role": "button",
           "Name": "Refresh",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-runs-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-runs-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1159,
+            "XMin": 1156,
             "YMin": 84,
             "XMax": 1256,
             "YMax": 117

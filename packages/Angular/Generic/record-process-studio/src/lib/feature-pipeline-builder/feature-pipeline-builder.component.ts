@@ -29,12 +29,14 @@ import {
     MJRecordProcessEntity,
     MJAIPromptEntity,
     MJEntityDocumentEntity,
+    MJRedactionModeEntity,
     KnowledgeHubMetadataEngine,
     MJFeaturePipelineTypeEntity,
 } from '@memberjunction/core-entities';
 import {
     DataFeatureSpec,
     DataFeatureOutput,
+    type DataFeaturePIIProtection,
     ValueConstraint,
     OutputTarget,
     OutputTargets,
@@ -78,6 +80,21 @@ export interface PipelineTypeOption {
     DisplayName?: string;
     Description?: string | null;
 }
+
+export type RedactionModeOption = Pick<
+    MJRedactionModeEntity,
+    'ID' | 'Name' | 'Description' | 'DriverClass' | 'IsReversible' | 'IconClass' | 'DisplayOrder' | 'Status'
+>;
+
+type BuilderPIIProfile = NonNullable<DataFeaturePIIProtection['Profile']>;
+
+const PII_PROFILE_OPTIONS: ReadonlyArray<{ Value: BuilderPIIProfile; Label: string }> = [
+    { Value: 'StructuredPII', Label: 'Structured PII (Default)' },
+    { Value: 'CredentialsOnly', Label: 'Credentials Only' },
+    { Value: 'EnterpriseNER', Label: 'Enterprise NER' },
+    { Value: 'HIPAA_SafeHarbor', Label: 'HIPAA Safe Harbor' },
+    { Value: 'PCIDSS', Label: 'PCI-DSS' },
+];
 
 /** The target-mode picker's values: a write mode, or `none` for a Feature-Value-only output (no `Target`). */
 type BuilderTargetMode = OutputTarget['Mode'] | 'none';
@@ -130,6 +147,57 @@ export function ParseConfidenceFloor(raw: string): number {
                                 <option value="false">No</option>
                             </select>
                         </div>
+                    </div>
+                }
+                <div class="fpb-pii-divider"></div>
+                <div class="rpe-grid2 rpe-mt fpb-pii-row">
+                    <div class="field">
+                        <label>PII Redaction Mode</label>
+                        <select class="mj-input fpb-redaction-mode-select" (change)="OnRedactionModeChange($event)">
+                            <option value="" [selected]="!Record?.RedactionModeID">None (Off)</option>
+                            @if (HasUnavailableRedactionMode) {
+                                <option [value]="Record!.RedactionModeID!" [selected]="true">{{ UnavailableRedactionModeLabel }}</option>
+                            }
+                            @for (mode of AvailableRedactionModes; track mode.ID) {
+                                <option [value]="mode.ID" [selected]="IsSelectedRedactionMode(mode)">{{ mode.Name }}{{ mode.IsReversible ? ' (Reversible)' : '' }}</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Redaction Behavior</label>
+                        <div class="rpe-static-text fpb-redaction-desc">
+                            @if (SelectedRedactionMode) {
+                                <span>{{ SelectedRedactionMode.Description || SelectedRedactionMode.DriverClass }}</span>
+                            } @else if (HasUnavailableRedactionMode) {
+                                <span class="fpb-redaction-unavailable">The configured redaction mode is disabled or could not be loaded. Runs will fail closed until an active mode is chosen or redaction is set to None (Off).</span>
+                            } @else {
+                                <span>Disabled — record fields are sent as-is without PII scrubbing.</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+                @if (Record?.RedactionModeID) {
+                    <div class="rpe-grid2 rpe-mt fpb-pii-options-row">
+                        <div class="field">
+                            <label>PII Detection Profile</label>
+                            <select class="mj-input fpb-pii-profile-select" [value]="CurrentPIIProfile" (change)="OnPIIProfileChange($event)">
+                                @for (prof of PIIProfileOptions; track prof.Value) {
+                                    <option [value]="prof.Value" [selected]="prof.Value === CurrentPIIProfile">{{ prof.Label }}</option>
+                                }
+                            </select>
+                        </div>
+                        @if (SelectedRedactionMode?.IsReversible) {
+                            <div class="field fpb-rehydrate-field">
+                                <label>Output Rehydration</label>
+                                <label class="fpb-checkbox-label fpb-rehydrate-toggle">
+                                    <input
+                                        type="checkbox"
+                                        [checked]="spec.PIIProtection?.RehydrateOutputs === true"
+                                        (change)="OnPIIRehydrateOutputsToggle($event)">
+                                    <span>Rehydrate string outputs before materializing (keeps cache &amp; LLM inputs scrubbed)</span>
+                                </label>
+                            </div>
+                        }
                     </div>
                 }
             </section>
@@ -623,7 +691,7 @@ export function ParseConfidenceFloor(raw: string): number {
         .fpb-output-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid var(--mj-border-subtle); padding-bottom: 8px; }
         .fpb-output-head h4 { margin: 0; font-size: 14px; font-weight: 600; }
         .fpb-issues-card { border-radius: 8px; padding: 12px 16px; font-size: 13px; }
-        .fpb-issues-card--error { background: rgba(239, 68, 68, 0.08); border: 1px solid var(--mj-status-error); color: var(--mj-status-error-text); }
+        .fpb-issues-card--error { background: color-mix(in srgb, var(--mj-status-error) 8%, transparent); border: 1px solid var(--mj-status-error); color: var(--mj-status-error-text); }
         .fpb-issues-card h4 { margin: 0 0 8px 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
         .fpb-issues-card ul { margin: 0; padding-left: 20px; }
         .fpb-confirm-issues { margin: 10px 0 0 0; padding-left: 20px; color: var(--mj-status-error-text, var(--mj-text-primary)); font-size: 13px; }
@@ -638,6 +706,10 @@ export function ParseConfidenceFloor(raw: string): number {
         .fpb-escalation-toggle-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
         .fpb-checkbox-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--mj-text-primary); user-select: none; }
         .fpb-checkbox-label input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; accent-color: var(--mj-brand-primary); }
+        .fpb-pii-divider { border-top: 1px solid var(--mj-border-subtle); margin-top: 16px; }
+        .fpb-rehydrate-field { justify-content: flex-end; }
+        .fpb-rehydrate-toggle { padding: 6px 0; }
+        .fpb-redaction-unavailable { color: var(--mj-status-warning-text); }
     `],
 })
 export class FeaturePipelineBuilderComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
@@ -661,6 +733,8 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
     public AvailablePipelineTypes: PipelineTypeOption[] = [
         { Name: 'LLM', Description: null },
     ];
+    public AvailableRedactionModes: RedactionModeOption[] = [];
+    public readonly PIIProfileOptions = PII_PROFILE_OPTIONS;
     public ShowTypeSwitchConfirm = false;
     public PendingPipelineType: string | null = null;
     public TypeSwitchIssues: string[] = [];
@@ -719,6 +793,33 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
         const cur = this.CurrentPipelineTypeName.toLowerCase();
         const opt = this.AvailablePipelineTypes.find((t) => t.Name.toLowerCase() === cur);
         return opt?.Description ?? '';
+    }
+
+    public get SelectedRedactionMode(): RedactionModeOption | null {
+        const id = this.Record?.RedactionModeID;
+        if (!id) {
+            return null;
+        }
+        return this.AvailableRedactionModes.find((m) => UUIDsEqual(m.ID, id)) ?? null;
+    }
+
+    /** True when the pipeline has a saved RedactionModeID that is disabled or absent from loaded active modes (F-4). */
+    public get HasUnavailableRedactionMode(): boolean {
+        return Boolean(this.Record?.RedactionModeID && !this.SelectedRedactionMode);
+    }
+
+    /** Display label for a saved RedactionModeID that is disabled or failed to load (F-4). */
+    public get UnavailableRedactionModeLabel(): string {
+        const name = this.Record?.RedactionMode?.trim();
+        return name ? `${name} (Unavailable)` : `${this.Record?.RedactionModeID ?? 'Configured Mode'} (Unavailable)`;
+    }
+
+    public IsSelectedRedactionMode(mode: RedactionModeOption): boolean {
+        return Boolean(this.Record?.RedactionModeID && UUIDsEqual(mode.ID, this.Record.RedactionModeID));
+    }
+
+    public get CurrentPIIProfile(): BuilderPIIProfile {
+        return this.spec.PIIProtection?.Profile ?? 'StructuredPII';
     }
 
     /** `none` (Feature Value only) is always offered, first: it writes nothing, so no driver capability gates it. */
@@ -939,6 +1040,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
             (a.DisplayName || a.Name).localeCompare(b.DisplayName || b.Name)
         );
         await this.loadPipelineTypes();
+        await this.loadRedactionModes();
         await this.loadPrompts();
         await this.loadEntityDocs();
         await this.LoadEscalationTargets();
@@ -983,6 +1085,11 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
                     // Carried so the capability check sees what the runtime sees, and the next edit keeps them
                     this.spec.CaptureReasoning = parsed.CaptureReasoning;
                     this.spec.Watermark = parsed.Watermark;
+                    if (parsed.PIIProtection && typeof parsed.PIIProtection === 'object') {
+                        this.spec.PIIProtection = { ...parsed.PIIProtection };
+                    } else {
+                        delete this.spec.PIIProtection;
+                    }
                 }
             }
         }
@@ -1092,6 +1199,68 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
             DisplayName: label,
             Description: desc,
         });
+    }
+
+    private async loadRedactionModes(): Promise<void> {
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const res = await rv.RunView<RedactionModeOption>({
+                EntityName: 'MJ: Redaction Modes',
+                Fields: ['ID', 'Name', 'Description', 'DriverClass', 'IsReversible', 'IconClass', 'DisplayOrder', 'Status'],
+                ExtraFilter: "Status = 'Active'",
+                OrderBy: 'DisplayOrder ASC, Name ASC',
+                ResultType: 'simple',
+            });
+            if (res.Success && Array.isArray(res.Results)) {
+                this.AvailableRedactionModes = res.Results;
+            } else {
+                this.AvailableRedactionModes = [];
+                LogError(`Failed to load MJ: Redaction Modes: ${res.ErrorMessage || 'unknown error'}`);
+            }
+        } catch (error) {
+            this.AvailableRedactionModes = [];
+            LogError('Error loading MJ: Redaction Modes', undefined, error);
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnRedactionModeChange(event: Event): void {
+        const selectedId = (event.target as HTMLSelectElement).value.trim();
+        if (this.Record) {
+            this.Record.RedactionModeID = selectedId.length > 0 ? selectedId : null;
+        }
+        if (selectedId.length === 0) {
+            delete this.spec.PIIProtection;
+        } else {
+            const mode = this.AvailableRedactionModes.find((m) => UUIDsEqual(m.ID, selectedId));
+            this.spec.PIIProtection = {
+                Profile: this.spec.PIIProtection?.Profile ?? 'StructuredPII',
+                ...(this.spec.PIIProtection ?? {}),
+                ...(mode?.IsReversible ? {} : { RehydrateOutputs: undefined }),
+            };
+            if (!mode?.IsReversible) {
+                delete this.spec.PIIProtection.RehydrateOutputs;
+            }
+        }
+        this.emitChanges();
+    }
+
+    public OnPIIProfileChange(event: Event): void {
+        const profile = (event.target as HTMLSelectElement).value as BuilderPIIProfile;
+        this.spec.PIIProtection = {
+            ...(this.spec.PIIProtection ?? {}),
+            Profile: profile,
+        };
+        this.emitChanges();
+    }
+
+    public OnPIIRehydrateOutputsToggle(event: Event): void {
+        const checked = (event.target as HTMLInputElement).checked;
+        this.spec.PIIProtection = {
+            ...(this.spec.PIIProtection ?? {}),
+            RehydrateOutputs: checked,
+        };
+        this.emitChanges();
     }
 
     private async loadPrompts(): Promise<void> {

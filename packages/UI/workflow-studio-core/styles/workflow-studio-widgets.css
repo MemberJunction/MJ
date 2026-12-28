@@ -1,0 +1,40 @@
+.mj-workflow-widget, .mj-workflow-widget fieldset, .mj-workflow-widget label, .mj-workflow-widget section {
+    display: grid;
+    gap: 0.7rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: var(--mj-text-primary);
+    font-size: 0.875rem;
+}
+.mj-workflow-widget label { gap: 0.32rem; font-weight: 600; }
+.mj-workflow-widget section, .mj-workflow-rule {
+    background: var(--mj-bg-surface-card);
+    padding: 0.75rem;
+    border: 1px solid var(--mj-border-subtle);
+    border-radius: 0.65rem;
+}
+.mj-workflow-rule { display: grid; gap: 0.45rem; }
+.mj-workflow-widget nav, .mj-workflow-pills { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.mj-workflow-widget :is(button, input, select, textarea) {
+    font: inherit;
+    font-weight: 400;
+    color: var(--mj-text-primary);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: 0.45rem;
+    padding: 0.48rem;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+.mj-workflow-widget input[type=checkbox] { justify-self: start; accent-color: var(--mj-brand-primary); }
+.mj-workflow-widget button { cursor: pointer; overflow-wrap: anywhere; }
+.mj-workflow-widget nav button { flex: 1; }
+.mj-workflow-widget button:hover, .mj-workflow-widget [aria-pressed=true] { background: var(--mj-bg-surface-active); color: var(--mj-brand-primary); }
+.mj-workflow-widget small { color: var(--mj-text-secondary); font-weight: 400; }
+.mj-workflow-widget pre, .mj-workflow-widget textarea { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
+.mj-workflow-widget textarea { resize: vertical; min-height: 6rem; }
+.mj-workflow-widget :invalid { border-color: var(--mj-status-error); }
+.mj-workflow-pills button { border-radius: 2rem; font-size: 0.78rem; color: var(--mj-text-link); }

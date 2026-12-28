@@ -1,3 +1,7 @@
+import {
+  ValidateSlideToolBlock
+} from '../artifact-tools/slide-deck-design-tools.helper';
+import * as artifactHelpers from '../artifact-tools/artifact-comment-suggestion-helper';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
@@ -93,6 +97,20 @@ describe('SlideDeckToolLibrary', () => {
         const mutatedSlide = parsedBatch.Slides.find((s) => s.SlideID === targetSlide.SlideID);
         expect(mutatedSlide?.Title).toBe('Updated Agenda');
         expect(mutatedSlide?.SpeakerNotes).toBe('Final note');
+    });
+
+    it.each(['duplicate_slide', 'delete_slide'])('M03 rejects %s when it shifts an owner-locked second slide', async tool => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        Object.assign(deck.Slides[1], { Locked: true, LockedByUserID: ownerId, AllowEditors: false });
+        const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+        const args = { slideId: deck.Slides[0].SlideID };
+        const context = { actorUserId: editorId, ownerUserId: ownerId, isEditor: true };
+        const rejected = await lib.InvokeTool(tool, args, raw, context);
+        expect(rejected.success).toBe(false);
+        expect(rejected.errorMessage).toContain(deck.Slides[1].SlideID);
+        expect(rejected.data).toBeNull();
+        const allowed = await lib.InvokeTool(tool, args, raw, { ...context, actorUserId: ownerId });
+        expect(allowed.success).toBe(true);
     });
 
     it('clears the sole region in place via delete_slide_element and rejects batch_mutate_slides if any slide is locked', async () => {
@@ -404,7 +422,7 @@ describe('SlideDeckToolLibrary', () => {
         const slide2Id = afterPreset.Slides[1].SlideID;
         const beautifyRes = await lib.InvokeTool(
             'beautify_slide',
-            { slideId: slide2Id },
+            { slideId: slide2Id, enableMotion: true },
             afterPresetStr,
             { contextUser: owner, ownerUserId: ownerId, actorUserId: ownerId }
         );
@@ -774,5 +792,261 @@ describe('SlideDeckToolLibrary', () => {
         const inheritedRes = await lib.InvokeTool('apply_brand_kit', { brandId: childBrand }, raw, ctx);
         expect(inheritedRes.success).toBe(true);
         expect((inheritedRes.data as { brandKitId: string }).brandKitId).toBe(kitA1.ID);
+    });
+});
+
+describe('SlideDeckToolLibrary structured composition and repair', () => {
+    const lib = new SlideDeckToolLibrary();
+    const engine = SlideDeckEngine.Instance;
+
+    function sample() {
+        const deck = engine.CreateDefaultDeck('Review');
+        const first = engine.CreateSlide('TitleAndBody');
+        first.Title = 'Evidence';
+        first.SpeakerNotes = 'Original notes';
+        first.Regions[0].MarkdownContent = 'Key finding.\n\n' + 'supporting evidence '.repeat(50) + 'without any loss.';
+        deck.Slides = [first, deck.Slides[1]];
+        return deck;
+    }
+
+    it('preserves KPI data during a label-only edit', async () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = engine.CreateSlide('BigNumber');
+        slide.Regions[0].BigNumberValue = '123';
+        deck.Slides = [slide];
+        const result = await lib.InvokeTool('upsert_slide_element', {
+            slideId: slide.SlideID, regionId: slide.Regions[0].RegionID, label: 'Revised',
+        }, engine.SerializeDeckSpec(deck));
+        expect(result.success).toBe(true);
+        const data = result.data as { updatedContent: string };
+        expect(engine.ParseDeckSpec(data.updatedContent).Slides[0].Regions[0].BigNumberValue).toBe('123');
+    });
+
+    it.each(['EntityView', 'SavedQuery', 'InteractiveComponent', 'DashboardPart', 'Artifact'])(
+        'rejects incomplete %s targets before adding a slide', async (Kind) => {
+            const result = await lib.InvokeTool('add_slide', {
+                title: 'Data', regions: [{ RegionID: 'data', Kind: 'mj-block', BlockSpec: { Kind, Mode: 'Live' } }],
+            }, engine.SerializeDeckSpec(sample()));
+            expect(result.success).toBe(false);
+            expect(result.data).toBeNull();
+        },
+    );
+
+    it('retains qualifications and surrounding prose on structured blocks', async () => {
+        const block = { BlockID: 'data', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Users' };
+        const directive = ':::mj-block\n' + JSON.stringify(block) + '\n:::';
+        for (const text of ['Totals exclude returns.', 'Before\n' + directive + '\nAfter']) {
+            const result = await lib.InvokeTool('add_slide', {
+                title: 'Data', regions: [{ Kind: 'mj-block', BlockSpec: block, MarkdownContent: text }],
+            }, engine.SerializeDeckSpec(sample()));
+            expect(result.success).toBe(true);
+            const data = result.data as { updatedContent: string };
+            const region = engine.ParseDeckSpec(data.updatedContent).Slides[2].Regions[0];
+            expect(region.BlockSpec?.BlockID).toBe('data');
+            expect(region.MarkdownContent).toContain(text.split('\n')[0]);
+            expect(region.MarkdownContent).toContain(text.split('\n').at(-1));
+        }
+    });
+
+    it('duplicates a block and its narrative with a single fresh ID', async () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = deck.Slides[2];
+        const region = slide.Regions[0];
+        region.MarkdownContent = 'Before\n' + region.MarkdownContent + '\nAfter';
+        const result = await lib.InvokeTool('duplicate_region', {
+            slideId: slide.SlideID, regionId: region.RegionID,
+        }, engine.SerializeDeckSpec(deck));
+        expect(result.success).toBe(true);
+        const data = result.data as { updatedContent: string };
+        const copy = engine.ParseDeckSpec(data.updatedContent).Slides[2].Regions[1];
+        expect(copy.BlockSpec?.BlockID).not.toBe(region.BlockSpec?.BlockID);
+        expect(copy.MarkdownContent).toContain(copy.BlockSpec?.BlockID);
+        expect(copy.MarkdownContent).toMatch(/Before[\s\S]*:::mj-block[\s\S]*After/);
+    });
+
+    it('retains chart roles through structured creation', async () => {
+      const e = SlideDeckEngine.Instance;
+      const result = await lib.InvokeTool('add_slide', {
+        title: 'Sales',
+        regions: [{
+          Kind: 'mj-block',
+          BlockSpec: {
+            Kind: 'SavedQuery', QueryName: 'Sales',
+            DisplayMode: 'chart', ChartType: 'bar',
+            XColumn: 'Market', YColumns: ['Revenue']
+          }
+        }]
+      }, e.SerializeDeckSpec(e.CreateDefaultDeck()));
+
+      const data = result.data as { updatedContent: string };
+      const s = e.ParseDeckSpec(data.updatedContent)
+        .Slides.find(item => item.Title === 'Sales')!;
+
+      expect(s.Regions[0].BlockSpec).toMatchObject({
+        XColumn: 'Market', YColumns: ['Revenue']
+      });
+    });
+
+    it('rejects an unresolved pinned chart', async () => {
+      const error = await ValidateSlideToolBlock({
+        Kind: 'Artifact', Mode: 'Live', BlockID: 'b',
+        ArtifactID: 'book', VersionID: 'v1',
+        SheetID: 'Actual', SheetChartID: 'sales',
+        SheetRange: 'A1:B4'
+      }, {
+        actorUserId: 'editor',
+        ResolveChartRefs: async () => undefined
+      });
+
+      expect(error).not.toBeNull();
+    });
+    it('retains ordered chart roles on upsert and rejects invalid types', async () => {
+        const deck = engine.CreateDefaultDeck();
+        const slide = deck.Slides[1];
+        const raw = engine.SerializeDeckSpec(deck);
+        const args = { slideId: slide.SlideID, regionId: slide.Regions[0].RegionID };
+        const mjBlock = { Kind: 'SavedQuery', QueryName: 'Sales', XColumn: 'Market', YColumns: ['Sales', 'Cost'] };
+        const result = await lib.InvokeTool('upsert_slide_element', { ...args, mjBlock }, raw);
+        const data = result.data as { updatedContent: string };
+        expect(engine.ParseDeckSpec(data.updatedContent).Slides[1].Regions[0].BlockSpec).toMatchObject(mjBlock);
+        for (const invalid of [{ XColumn: 42 }, { YColumns: ['Cost', false] }, { YColumns: 'Price' }]) {
+            expect((await lib.InvokeTool('upsert_slide_element', { ...args, mjBlock: { ...mjBlock, ...invalid } }, raw)).success).toBe(false);
+        }
+    });
+
+    it('handles a failed chart resolver and validates ranges independently', async () => {
+        const block = { Kind: 'Artifact', Mode: 'Live', BlockID: 'b', ArtifactID: 'book', VersionID: 'v1',
+            SheetID: 'Actual', SheetRange: 'A1:B4' } as const;
+        const context = { actorUserId: 'editor', ResolveChartRefs: async () => { throw new Error('offline'); } };
+        expect(await ValidateSlideToolBlock({ ...block, SheetChartID: 'sales' }, context)).toMatch(/catalog/i);
+        expect(await ValidateSlideToolBlock(block, context)).toBeNull();
+    });
+
+    it('H12 never masks a resolver failure with a previously loaded catalog', async () => {
+        const chart = { ArtifactID: 'book', ArtifactName: 'Book', WorksheetName: 'Plan', ChartID: 'sales',
+            RangeAddress: 'A1:B4', ChartTitle: 'Plan' };
+        const context = { actorUserId: 'editor', AvailableChartRefs: [chart], ResolveChartRefs: async () => undefined };
+        const result = await ValidateSlideToolBlock({ Kind: 'Artifact', Mode: 'Live', BlockID: 'b',
+            ArtifactID: chart.ArtifactID, SheetID: chart.WorksheetName, SheetRange: chart.RangeAddress,
+            SheetChartID: chart.ChartID }, context);
+        expect(result).toMatch(/catalog/i);
+    });
+
+    it('rejects chart tuples assembled from different catalog entries', async () => {
+        const access = vi.spyOn(artifactHelpers, 'ValidateEmbeddedArtifactAccess').mockResolvedValue({ Ok: true });
+        const ArtifactID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const chart = { ArtifactID, ArtifactName: 'Book', WorksheetName: 'Plan', ChartID: 'sales', RangeAddress: 'A1:B4', ChartTitle: 'Plan' };
+        const context = { actorUserId: 'editor', AvailableChartRefs: [chart, { ...chart, WorksheetName: 'Actual', ChartID: 'actual' }] };
+        try {
+            for (const SheetID of ['Plan', 'Actual']) {
+                const result = await lib.InvokeTool('add_slide', {
+                    title: 'Sales', regions: [{ Kind: 'mj-block', BlockSpec: {
+                        Kind: 'Artifact', ArtifactID, SheetID, SheetChartID: 'sales', SheetRange: 'A1:B4',
+                    } }],
+                }, engine.SerializeDeckSpec(sample()), context);
+                expect(result.success).toBe(SheetID === 'Plan');
+                if (SheetID !== 'Plan') expect(result.data).toBeNull();
+            }
+        } finally {
+            access.mockRestore();
+        }
+    });
+
+    it('exposes structured creation, analysis and repair tools', () => {
+        const tools = lib.GetToolList();
+        expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+            'add_slide', 'analyze_deck_design', 'split_slide', 'move_detail_to_notes',
+        ]));
+        expect(tools.find((tool) => tool.name === 'add_slide')?.inputSchema).toMatchObject({
+            properties: { regions: { type: 'array', items: { type: 'object' } } },
+        });
+    });
+
+    it('adds structured regions atomically and leaves omitted slots free of sample metrics', async () => {
+        const raw = engine.SerializeDeckSpec(sample());
+        const regions = [
+            { RegionID: 'actual', Kind: 'big-number', BigNumberLabel: 'Actual', BigNumberValue: '127',
+                MarkdownContent: 'March', Visual: { Emphasis: 'primary' }, RevealStep: 1 },
+            { RegionID: 'plan', Kind: 'big-number', BigNumberLabel: 'Plan', BigNumberValue: '102' },
+            { RegionID: 'summary', Kind: 'callout', CalloutTone: 'TIP', MarkdownContent: 'Revisit the plan' },
+        ];
+        const result = await lib.InvokeTool('add_slide', { title: 'Variance', layout: 'MetricComparison', regions }, raw);
+        expect(result.success).toBe(true);
+        expect(result.data).toMatchObject({ addedSlide: { Regions: regions } });
+        expect(engine.ParseDeckSpec((result.data as { updatedContent: string }).updatedContent).Slides[2].Regions).toMatchObject(regions);
+        const blank = await lib.InvokeTool('add_slide', { title: 'Scorecard', layout: 'KpiStrip' }, raw);
+        expect(blank.success).toBe(true);
+        expect(JSON.stringify(blank.data)).not.toMatch(/\$14\.8M|98\.4%|3\.4x/);
+    });
+
+    it('rejects duplicate IDs, invalid regions, frozen payloads, and self-embeds without a partial update', async () => {
+        const raw = engine.SerializeDeckSpec(sample());
+        const region = { RegionID: 'one', Kind: 'rich-text' };
+        const artifactId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        for (const regions of [
+            [region, region], [region, { Kind: 'unsupported' }],
+            [{ Kind: 'mj-block', BlockSpec: { Kind: 'Artifact', Mode: 'Frozen', FrozenSnapshot: {} } }],
+            [{ Kind: 'mj-block', BlockSpec: { Kind: 'Artifact', ArtifactID: artifactId } }],
+        ]) {
+            const result = await lib.InvokeTool('add_slide', { title: 'Review', regions }, raw, { artifactId });
+            expect(result.success).toBe(false);
+            expect(result.data).toBeNull();
+        }
+    });
+
+    it('reports per-slide density without writing a new revision', async () => {
+        const raw = engine.SerializeDeckSpec(sample());
+        const result = await lib.InvokeTool('analyze_deck_design', {}, raw);
+        expect(result.success).toBe(true);
+        expect(result.data).toMatchObject({
+            revisionHash: lib.ComputeRevisionHash(raw), composition: { Warnings: expect.any(Array) },
+            slides: [expect.objectContaining({ Status: 'overflow-risk' }), expect.any(Object)],
+        });
+        expect(result.data).not.toHaveProperty('updatedContent');
+    });
+
+    it.each(['split_slide', 'move_detail_to_notes'])('%s keeps all source text and original notes', async (tool) => {
+        const deck = sample();
+        const raw = engine.SerializeDeckSpec(deck);
+        const slide = deck.Slides[0];
+        const region = slide.Regions[0];
+        const result = await lib.InvokeTool(tool, {
+            slideId: slide.SlideID, regionId: region.RegionID, expectedRevisionHash: lib.ComputeRevisionHash(raw),
+        }, raw);
+        expect(result.success).toBe(true);
+        const data = result.data as { updatedContent: string; revisionHash: string };
+        expect(data.revisionHash).toBe(lib.ComputeRevisionHash(data.updatedContent));
+        const slides = engine.ParseDeckSpec(data.updatedContent).Slides;
+        expect(slides[0].SlideID).toBe(slide.SlideID);
+        expect(slides[0].Regions[0].RegionID).toBe(region.RegionID);
+        expect(slides[0].SpeakerNotes).toContain(slide.SpeakerNotes);
+        const first = slides[0].Regions[0].MarkdownContent;
+        if (tool === 'split_slide') {
+            expect(slides.map((item) => item.SlideNumber)).toEqual([1, 2, 3]);
+            expect(slides[2].SlideID).toBe(deck.Slides[1].SlideID);
+            expect(first + slides[1].Regions[0].MarkdownContent).toBe(region.MarkdownContent);
+        } else {
+            expect(slides).toHaveLength(2);
+            expect(first + slides[0].SpeakerNotes.slice(slide.SpeakerNotes.length + 2)).toBe(region.MarkdownContent);
+        }
+    });
+
+    it.each(['split_slide', 'move_detail_to_notes'])('%s checks stale hashes and slide or region locks', async (tool) => {
+        const deck = sample();
+        const slide = deck.Slides[0];
+        const input = { slideId: slide.SlideID };
+        const stale = await lib.InvokeTool(tool, { ...input, expectedRevisionHash: 'stale' }, engine.SerializeDeckSpec(deck));
+        expect(stale.success).toBe(false);
+        expect(stale.errorMessage).toMatch(/stale/i);
+        for (const target of [slide, slide.Regions[0], ...(tool === 'split_slide' ? [deck.Slides[1]] : [])]) {
+            target.Locked = true;
+            target.LockedByUserID = 'owner';
+            const result = await lib.InvokeTool(tool, input, engine.SerializeDeckSpec(deck), {
+                actorUserId: 'editor', ownerUserId: 'owner', isEditor: true,
+            });
+            expect(result.success).toBe(false);
+            expect(result.errorMessage).toMatch(/lock/i);
+            target.Locked = false;
+        }
     });
 });

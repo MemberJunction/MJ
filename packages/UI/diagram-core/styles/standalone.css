@@ -1,0 +1,3 @@
+/* Standalone stylesheet entry point bundling MemberJunction semantic design tokens + diagram canvas styles. */
+@import '@memberjunction/ui-primitives-core/styles/tokens.css';
+@import './diagram-canvas.css';

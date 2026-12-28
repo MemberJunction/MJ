@@ -35,6 +35,8 @@ describe('SlidesVersionDiffComponent DOM', () => {
     f.detectChanges();
     expect(query(f, '[data-testid="slides-visual-version-diff"]')).not.toBeNull();
     expect(text(f, '[data-testid="slides-visual-version-diff"]')).toContain('Q4 Board Review');
+    expect(query(f, '[data-testid="slides-diff-filmstrip"] .mj-slide-scene[data-mode="thumbnail"]')).not.toBeNull();
+    expect(f.nativeElement.querySelectorAll('.mj-slides-vdiff__slide-card .mj-slide-scene[data-mode="preview"]')).toHaveLength(2);
   });
 
   it('counts added slides in DiffResult', () => {
@@ -99,6 +101,7 @@ describe('SlidesVersionDiffComponent DOM', () => {
       'Deck v2',
     );
     targetDeck.Theme.PrimaryColor = '#ff5500';
+    targetDeck.Slides[0].Transition = 'zoom';
     targetDeck.Slides[0].SpeakerNotes = 'Updated executive note';
     targetDeck.Slides[0].Regions[1].MarkdownContent = 'Revenue accelerated 24%';
 
@@ -112,9 +115,38 @@ describe('SlidesVersionDiffComponent DOM', () => {
     f.detectChanges();
 
     const hostText = text(f, '[data-testid="slides-visual-version-diff"]');
-    expect(hostText).toContain('Deck & Theme Changes');
+    expect(hostText).toContain('Presentation changes');
+    expect(hostText).toContain('Transition');
+    expect(hostText).toContain('zoom');
     expect(hostText).toContain('Speaker Notes');
-    expect(hostText).toContain('Hero chart');
+    expect(query(f, '.mj-slides-vdiff__slide-card img[alt="Hero chart"]')).not.toBeNull();
     expect(hostText).toContain('CFO');
   });
+});
+
+it('H15 reports motif and logo changes with independent preview authorization', () => {
+  const base = SlideDeckEngine.Instance.CreateDefaultDeck('Review');
+  const target = structuredClone(base);
+  target.Slides[0].Visual = { Motif: 'corner-glow' };
+  target.Theme.LogoVariants = { ForDarkSurface: 'https://example.org/dark.png' };
+  const f = renderComponentFixture(SlidesVersionDiffComponent, {
+    imports: [SlidesVersionDiffComponent],
+    inputs: {
+      BaseVersion: makeVersion('v1', 1, JSON.stringify(base)),
+      TargetVersion: makeVersion('v2', 2, JSON.stringify(target)),
+    },
+  });
+  const viewer = f.componentInstance;
+  const diff = viewer.DiffResult!;
+  expect(diff.Slides[0].Status).toBe('modified');
+  expect(diff.DeckDeltas.length).toBeGreaterThan(0);
+  viewer.ToggleChangedSlidesOnly();
+  f.detectChanges();
+  expect(query(f, '.mj-slides-vdiff__slide-card .mj-corner-accent')).toBeTruthy();
+  const keys = new Set(['approved-target']);
+  f.componentRef.setInput('TargetVerification', { VersionID: 'v2', VerifiedSnapshotKeys: keys });
+  f.detectChanges();
+  const plan = viewer.PreviewPlan(diff.TargetDeck.Slides[0], diff.TargetDeck);
+  expect(plan.Options).toMatchObject({ Mode: 'preview', HostArtifactID: 'art-slide-1', VerifiedSnapshotKeys: keys });
+  expect(viewer.PreviewPlan(diff.BaseDeck.Slides[0], diff.BaseDeck).Options.VerifiedSnapshotKeys?.size).toBe(0);
 });

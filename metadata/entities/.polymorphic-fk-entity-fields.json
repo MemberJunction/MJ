@@ -2371,5 +2371,30 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Workflow Enrollments"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Inbox Entity Links: TargetRecordID pairs with TargetEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Entity Links"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "TargetEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
+    }
   }
 ]

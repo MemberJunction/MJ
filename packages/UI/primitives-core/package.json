@@ -3,7 +3,16 @@
   "version": "6.3.0-edge.7",
   "description": "MemberJunction UI Primitives shared framework-agnostic UI primitives core (surface & row), publishable design tokens/CSS, 4-surface tracer bindings (Angular, Web React, ComponentSpec, React Native), catalog generator, and gates G1-G7.",
   "type": "module",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./core": "L0",
+    "./catalog": "L0",
+    "./angular": "L1A",
+    "./react": "L1R",
+    "./react-native": "L1RN",
+    "./component-spec": "L1R"
+  },
   "sideEffects": false,
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
@@ -49,7 +58,8 @@
     "./primitives.css": "./styles/primitives.css",
     "./styles/*": "./styles/*",
     "./components.json": "./catalog/components.json",
-    "./tokens.json": "./catalog/tokens.json"
+    "./tokens.json": "./catalog/tokens.json",
+    "./ai-declarations.d.ts": "./catalog/ai-declarations.d.ts"
   },
   "scripts": {
     "clean": "rimraf dist",

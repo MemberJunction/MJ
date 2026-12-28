@@ -13,6 +13,7 @@ import { DatabaseConnection, Introspector, DataSampler } from '../database/Datab
 import { AutoDocConnectionConfig } from '../types/driver.js';
 import type { BaseAutoDocDriver } from '../drivers/BaseAutoDocDriver.js';
 import { PrepareIndexesForRun } from '../utils/index-hints.js';
+import { ResolveExportProvider, ResolveSQLGeneratorProvider } from '../utils/provider-resolution.js';
 import { TopologicalSorter } from '../database/TopologicalSorter.js';
 import { StateManager } from '../state/StateManager.js';
 import { IterationTracker } from '../state/IterationTracker.js';
@@ -630,8 +631,11 @@ export class AnalysisOrchestrator {
 
       // Export SQL and Markdown
       this.onProgress('Exporting documentation files');
+      const exportProvider = ResolveExportProvider(undefined, state.database.provider, this.config.database.provider);
       const sqlGen = new SQLGenerator();
-      const sql = sqlGen.generate(state, {});
+      const sql = sqlGen.Generate(state, {
+        provider: ResolveSQLGeneratorProvider(exportProvider)
+      });
       const sqlPath = path.join(runFolder, 'extended-props.sql');
       await fs.writeFile(sqlPath, sql, 'utf-8');
 
@@ -642,8 +646,9 @@ export class AnalysisOrchestrator {
 
       // Generate additionalSchemaInfo.json for CodeGen soft FK/PK + organic key support
       const schemaInfoGen = new AdditionalSchemaInfoGenerator();
-      const schemaInfo = schemaInfoGen.generate(state, {
+      const schemaInfo = schemaInfoGen.Generate(state, {
         OrganicKeys: organicKeyOutput,
+        Provider: exportProvider,
         FoldSpellingVariants: dataQuality.IsActive(state) && dataQuality.Config.Checks.CaseWhitespaceVariants,
       });
       const schemaInfoPath = path.join(runFolder, 'additionalSchemaInfo.json');

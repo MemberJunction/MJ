@@ -71,3 +71,30 @@
     margin-left: 6px;
     color: var(--mj-brand-primary);
 }
+
+.mj-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.pager-btn:focus-visible {
+    outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pager-btn {
+        transition: none;
+    }
+
+    .pager-loading {
+        animation: none;
+    }
+}

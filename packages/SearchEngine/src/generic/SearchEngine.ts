@@ -359,6 +359,10 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private static readonly MAX_OVERFETCH_FACTOR = 20;
 
     private _cache: Map<string, { result: SearchResult; expires: number }> = new Map();
+    /** Monotonic global cache generation incremented on ClearResultCache / global invalidation (R1-M9). */
+    private _globalCacheGeneration = 0;
+    /** Per-user cache generation incremented on InvalidateCacheForUser(userId) to fence in-flight pre-revocation searches (R1-M9). */
+    private _userCacheGeneration = new Map<string, number>();
     /**
      * Per-provider set of scope IDs observed to have governed `MJ: Search Scope Graphs` rows from
      * the single batched `SearchEngineBase.ScopeGraphs` load (Finding 447). Ensures pre-marker
@@ -555,6 +559,20 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // share an entry.
             // ──────────────────────────────────────────────────────────
             const cacheKey = isPreview ? null : this.buildCacheKey(trimmed, params, contextUser);
+            const startGlobalCacheGen = this._globalCacheGeneration;
+            // Capture cache generation for BOTH caller and every distinct audience reader (R2-H11)
+            // so revocation of any reader in-flight blocks stale cache population.
+            const trackedCachePrincipalKeys = new Set<string>();
+            const callerGenKey = contextUser?.ID?.trim().toLowerCase() ?? '';
+            if (callerGenKey) trackedCachePrincipalKeys.add(callerGenKey);
+            for (const readerId of this.audienceReaderIDs(params.Audience, contextUser) ?? []) {
+                const rk = readerId.trim().toLowerCase();
+                if (rk) trackedCachePrincipalKeys.add(rk);
+            }
+            const startPrincipalCacheGens = new Map<string, number>();
+            for (const pk of trackedCachePrincipalKeys) {
+                startPrincipalCacheGens.set(pk, this._userCacheGeneration.get(pk) ?? 0);
+            }
             if (cacheKey) {
                 const hit = this._cache.get(cacheKey);
                 if (hit && hit.expires > Date.now()) {
@@ -743,7 +761,16 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 ...(searchNotices.length > 0 ? { Notices: searchNotices } : {}),
             };
 
-            if (cacheKey) {
+            let allPrincipalGensUnchanged = this._globalCacheGeneration === startGlobalCacheGen;
+            if (allPrincipalGensUnchanged) {
+                for (const [pk, startGen] of startPrincipalCacheGens.entries()) {
+                    if ((this._userCacheGeneration.get(pk) ?? 0) !== startGen) {
+                        allPrincipalGensUnchanged = false;
+                        break;
+                    }
+                }
+            }
+            if (cacheKey && allPrincipalGensUnchanged) {
                 this.cachePut(cacheKey, finalResult);
             }
 
@@ -1298,7 +1325,32 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
     /** Test / admin hook: clear the result cache. */
     public ClearResultCache(): void {
+        this._globalCacheGeneration++;
         this._cache.clear();
+    }
+
+    /**
+     * Evicts cached search results for a specific user (or all users when omitted) AND bumps
+     * the invalidation generation so in-flight pre-revocation searches completing later cannot
+     * repopulate withdrawn results (R1-M9).
+     */
+    public InvalidateCacheForUser(userId?: string | null): number {
+        const cleanUserId = userId?.trim().toLowerCase() ?? '';
+        if (!cleanUserId) {
+            this._globalCacheGeneration++;
+            const count = this._cache.size;
+            this._cache.clear();
+            return count;
+        }
+        this._userCacheGeneration.set(cleanUserId, (this._userCacheGeneration.get(cleanUserId) ?? 0) + 1);
+        let evicted = 0;
+        for (const key of Array.from(this._cache.keys())) {
+            if (key.toLowerCase().includes(cleanUserId)) {
+                this._cache.delete(key);
+                evicted++;
+            }
+        }
+        return evicted;
     }
 
     /**

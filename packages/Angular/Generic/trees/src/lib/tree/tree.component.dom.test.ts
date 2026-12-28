@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { CommonModule } from '@angular/common';
@@ -6,6 +6,7 @@ import { FormsModule } from '@angular/forms';
 import { ComponentRef } from '@angular/core';
 import { renderComponentFixture, query, queryAll, text, attr, hasClass, click, capture } from '@memberjunction/ng-test-utils';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { TreeViewComponent } from '@memberjunction/ng-tree-view';
 import { TreeComponent } from './tree.component';
 import { CreateDefaultTreeNode, TreeNode } from '../models/tree-types';
 import { AfterNodeClickEventArgs } from '../events/tree-events';
@@ -21,7 +22,7 @@ import { AfterNodeClickEventArgs } from '../events/tree-events';
  */
 function renderTree(options: { inputs?: Record<string, unknown>; setup?: (i: TreeComponent, r: ComponentRef<TreeComponent>) => void } = {}) {
   return renderComponentFixture(TreeComponent, {
-    imports: [CommonModule, FormsModule, MJEmptyStateComponent],
+    imports: [CommonModule, FormsModule, MJEmptyStateComponent, TreeViewComponent],
     declarations: [TreeComponent],
     inputs: { AutoLoad: false, ...(options.inputs ?? {}) },
     setup: options.setup,
@@ -151,11 +152,12 @@ describe('TreeComponent (DOM)', () => {
           i.Nodes = [branch({ ID: 'a', Label: 'A', Children: [child], Expanded: false })];
         },
       });
-      // collapsed: child group not rendered
-      expect(query(fixture, '.tree-node-children')).toBeNull();
+      // collapsed: child treeitem is not rendered until ExpandAll runs through <mj-tree-view>
+      expect(query(fixture, 'mj-tree-view')).not.toBeNull();
+      expect(query(fixture, '[data-node-id="c"]')).toBeNull();
       click(fixture, '.tree-toolbar__btn:first-child');
       fixture.detectChanges();
-      expect(query(fixture, '.tree-node-children')).not.toBeNull();
+      expect(query(fixture, '[data-node-id="c"]')).not.toBeNull();
     });
   });
 
@@ -175,7 +177,7 @@ describe('TreeComponent (DOM)', () => {
           i['applyInitialExpansion']();
         },
       });
-      expect(queryAll(fixture, '.tree-node-children').length).toBe(2);
+      expect(queryAll(fixture, '[role="treeitem"]').length).toBe(3);
     });
 
     it("'none' leaves everything collapsed", () => {
@@ -186,7 +188,7 @@ describe('TreeComponent (DOM)', () => {
           i['applyInitialExpansion']();
         },
       });
-      expect(queryAll(fixture, '.tree-node-children').length).toBe(0);
+      expect(queryAll(fixture, '[role="treeitem"]').length).toBe(1);
     });
 
     it("default ('first-level') expands only root branches", () => {
@@ -196,7 +198,7 @@ describe('TreeComponent (DOM)', () => {
           i['applyInitialExpansion']();
         },
       });
-      expect(queryAll(fixture, '.tree-node-children').length).toBe(1);
+      expect(queryAll(fixture, '[role="treeitem"]').length).toBe(2);
     });
   });
 
@@ -278,7 +280,7 @@ describe('TreeComponent (DOM)', () => {
           i.Nodes = [branch({ ID: 'a', Label: 'A', Children: [leaf({ ID: 'c', Label: 'C', ParentID: 'a' })], Expanded: false })];
         },
       });
-      const icon = query(fixture, '[data-node-id="a"] .tree-node-toggle__icon');
+      const icon = query(fixture, '[data-mj-expand-btn="a"] .fa-chevron-right');
       expect(icon).not.toBeNull();
       expect(icon!.className).toContain('fa-chevron-right');
     });
@@ -334,6 +336,65 @@ describe('TreeComponent (DOM)', () => {
         },
       });
       expect(hasClass(fixture, '.tree-container', 'tree-container--loading')).toBe(true);
+    });
+  });
+
+  describe('ExpandToNode / ExpandToNodes', () => {
+    /** Point the component's node lookup at the given nodes, as a load would. */
+    const withNodeMap = (i: TreeComponent, nodes: TreeNode[]): void => {
+      (i as unknown as { nodeMap: Map<string, TreeNode> }).nodeMap = new Map(nodes.map(n => [n.ID, n]));
+    };
+    const cdrOf = (i: TreeComponent) => (i as unknown as { cdr: { detectChanges(): void } }).cdr;
+
+    it('returns on a parent cycle instead of looping, expanding each ancestor once', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const a = branch({ ID: 'a', ParentID: 'b' });
+      const b = branch({ ID: 'b', ParentID: 'a' });
+      const c = leaf({ ID: 'c', ParentID: 'a' });
+      withNodeMap(i, [a, b, c]);
+
+      expect(i.ExpandToNode('c')).toBe(c);
+      expect(a.Expanded).toBe(true);
+      expect(b.Expanded).toBe(true);
+    });
+
+    it('expands many matches with one change-detection pass', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const root = branch({ ID: 'root' });
+      const mid = branch({ ID: 'mid', ParentID: 'root' });
+      const leaves = [1, 2, 3].map(n => leaf({ ID: `l${n}`, ParentID: 'mid' }));
+      withNodeMap(i, [root, mid, ...leaves]);
+      const detect = vi.spyOn(cdrOf(i), 'detectChanges');
+
+      const found = i.ExpandToNodes(['l1', 'l2', 'missing', 'l3']);
+
+      expect(found.map(n => n.ID)).toEqual(['l1', 'l2', 'l3']);
+      expect(root.Expanded && mid.Expanded).toBe(true);
+      expect(detect).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves change detection to the caller when asked, while still syncing tree view expanded IDs', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const root = branch({ ID: 'root' });
+      const x = leaf({ ID: 'x', ParentID: 'root' });
+      root.Children = [x];
+      i.Nodes = [root];
+      withNodeMap(i, [root, x]);
+      const detect = vi.spyOn(cdrOf(i), 'detectChanges');
+
+      i.ExpandToNodes(['x'], false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
+
+      root.Expanded = false;
+      (i as unknown as { syncTreeViewInputs(): void }).syncTreeViewInputs();
+      expect(i.EffectiveExpandedViewIDs).not.toContain('root');
+
+      i.ExpandToNode('x', false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
+      expect(detect).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
-import { createElement } from 'react';
+import { createElement } from 'react'; // mj-ui-layers-allow: tests ./component-spec tracer binding
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CreateComponentSpecPrimitiveHostProps,

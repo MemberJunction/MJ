@@ -29,7 +29,7 @@ import type {
     TaskGraphSpec,
     TaskGraphValidationError,
 } from '@memberjunction/ai-core-plus';
-import { CollectDecisionStepKeys, CompileFlowToTaskGraph, ValidateTaskGraphSpec } from '@memberjunction/ai-core-plus';
+import { CollectDecisionStepKeys, CompileFlowToTaskGraph, ValidateTaskGraphSpec, WorkflowCompilerStep } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual } from '@memberjunction/global';
 
 /** The step types that wrap a body and repeat it. */
@@ -71,8 +71,12 @@ export function ValidateLoopStep(step: AgentStep, index: number): string[] {
 
     const where = `${step.StepType} step "${step.Name}" (index ${index})`;
 
-    validateLoopBody(step, where, errors);
     const config = parseLoopConfiguration(step, where, errors);
+    const enqueue = step.StepType === 'ForEach' && isPlainObject(config?.['enqueue']);
+    const actions = config?.['steps'];
+    const multi = step.LoopBodyType === 'Action' && Array.isArray(actions) && actions.length > 0 &&
+        actions.every(action => isPlainObject(action) && typeof action['name'] === 'string' && action['name'].trim());
+    if (!enqueue && !multi) validateLoopBody(step, where, errors);
     if (config) validateLoopBounds(step, config, where, errors);
 
     return errors;
@@ -314,22 +318,14 @@ function stepRef(step: Pick<AgentStep, 'ID' | 'Name'>): string {
 
 /** A spec step as the compiler reads it: the row `AgentSpecSync` would save. */
 function toCompilerStep(step: AgentStep): FlowCompilerStep {
-    return {
-        ID: stepRef(step),
-        Name: step.Name,
-        Description: step.Description ?? null,
-        StepType: step.StepType,
-        StartingStep: step.StartingStep === true,
-        // AgentSpecSync saves every step Active.
-        Status: 'Active',
-        ActionID: step.ActionID || null,
-        SubAgentID: step.SubAgentID || (runsSubAgent(step) ? FILLED_ON_SAVE : null),
-        PromptID: step.PromptID || (hasInlinePrompt(step) ? FILLED_ON_SAVE : null),
-        LoopBodyType: step.LoopBodyType,
-        Configuration: StepConfigurationText(step),
-        ActionInputMapping: mappingText(step.ActionInputMapping),
-        ActionOutputMapping: mappingText(step.ActionOutputMapping),
-    };
+    return WorkflowCompilerStep({
+        // Architect validates the authoring graph, including disabled steps. Publication
+        // separately compiles the active subset and requires an active starting step.
+        ...step, ID: stepRef(step), Status: 'Active',
+        SubAgentID: step.SubAgentID || (runsSubAgent(step) ? FILLED_ON_SAVE : undefined),
+        PromptID: step.PromptID || (hasInlinePrompt(step) ? FILLED_ON_SAVE : undefined),
+        Configuration: StepConfigurationText(step) ?? undefined
+    });
 }
 
 /** A Sub-Agent step, or a loop whose body is one. The Architect accepts either with no sub-agent ID yet. */
@@ -341,12 +337,6 @@ function runsSubAgent(step: AgentStep): boolean {
 function hasInlinePrompt(step: AgentStep): boolean {
     const runsPrompt = step.StepType === 'Prompt' || (IsLoopStep(step) && step.LoopBodyType === 'Prompt');
     return runsPrompt && !!step.PromptText?.trim();
-}
-
-/** An action mapping as the JSON text the column stores. */
-function mappingText(mapping: AgentStep['ActionInputMapping']): string | null {
-    if (mapping == null || mapping === '') return null;
-    return typeof mapping === 'string' ? mapping : JSON.stringify(mapping);
 }
 
 /**

@@ -1,0 +1,100 @@
+[
+  {
+    "fields": {
+      "Name": "Action Required",
+      "Description": "Requires a direct decision, approval, deliverable, or reply from the user.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-bolt",
+      "ColorToken": "--mj-status-warning",
+      "SortOrder": 10,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "73F08A23-04A2-43B8-BC2E-A8EFAE08C1E8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Waiting On",
+      "Description": "Awaiting a reply, confirmation, or external action from another party.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-hourglass-half",
+      "ColorToken": "--mj-status-info",
+      "SortOrder": 20,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "03DB6FDB-F783-4442-ACB9-0E4A877FF36E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Member Inquiry",
+      "Description": "Inbound question, renewal request, event inquiry, or service request from a member or customer.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-id-card",
+      "ColorToken": "--mj-brand-primary",
+      "SortOrder": 30,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "9EC98881-41E8-4763-B02F-9A8F06E40727"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Deal / Renewal",
+      "Description": "Commercial opportunity, sponsorship, contract negotiation, invoice, or renewal thread.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-handshake",
+      "ColorToken": "--mj-status-success",
+      "SortOrder": 40,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "8A471D0F-00C2-4F32-B528-AA3C1BEBA730"
+    }
+  },
+  {
+    "fields": {
+      "Name": "FYI / Updates",
+      "Description": "Informational updates, status notices, CC threads, and non-blocking announcements.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-circle-info",
+      "ColorToken": "--mj-text-secondary",
+      "SortOrder": 50,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "275E9374-6717-4740-9341-64CCFAD8BDB6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Newsletter / Bulk",
+      "Description": "Marketing digests, newsletters, automated notifications, and low-urgency bulk broadcasts.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-newspaper",
+      "ColorToken": "--mj-text-muted",
+      "SortOrder": 60,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "499FBC21-4156-46D5-A78A-85D623B2AB77"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Security / Compliance",
+      "Description": "Security alerts, legal holds, privacy requests, policy notices, and compliance reviews.",
+      "ParentID": null,
+      "Icon": "fa-solid fa-shield-halved",
+      "ColorToken": "--mj-status-error",
+      "SortOrder": 70,
+      "OwnerUserID": null
+    },
+    "primaryKey": {
+      "ID": "28C4F8B1-F281-4053-B372-53BF5BD16B3D"
+    }
+  }
+]

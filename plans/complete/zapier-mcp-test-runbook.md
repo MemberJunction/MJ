@@ -357,7 +357,7 @@ cd packages/Angular/Explorer/dashboards && npm test   # Expect: 158 passed, 0 fa
 
 ## 4.2 Build everything
 ```bash
-cd /Users/madhavsubramaniyam/Projects/MJ/mj-pr-2209-zapier-mcp
+cd <worktrees>/mj-pr-2209-zapier-mcp
 npm run build
 ```
 Expect all packages green.

@@ -17,7 +17,8 @@ export class MJUserConnectedAccountTypeFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false }
+            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false },
+            { sectionKey: 'mJInboxChannelTypes', sectionName: 'Inbox Channel Types', isExpanded: false }
         ]);
     }
 }

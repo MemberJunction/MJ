@@ -450,3 +450,20 @@ mj-collapsible-panel.mj-panel-has-warnings:not(.mj-chrome-show) > .mj-forms-pane
   color: var(--mj-brand-primary);
 }
 
+
+/* ============================================
+   EMBEDDED DETAIL ROW (FRAMELESS MODE)
+   ============================================ */
+.mj-forms-panel--embedded-detail {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.mj-forms-panel--embedded-detail > .mj-forms-panel-body > .mj-forms-panel-content {
+  padding: 0;
+  max-height: none;
+  overflow: visible;
+}

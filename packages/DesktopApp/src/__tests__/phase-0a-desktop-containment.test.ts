@@ -123,6 +123,7 @@ function createManager(options: {
     const { Factory, Windows } = createWindowFactory();
     const auditSink: DesktopControlAuditSink = { Emit: vi.fn(async () => true) };
     const manager = new DesktopControlHostManager({
+        DesktopControlEnabled: true,
         InputBackend: backend,
         ScreenHost: createDualScreenHost(),
         Platform: "darwin", GlobalShortcutHost: shortcutHost,

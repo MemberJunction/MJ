@@ -1,3 +1,4 @@
+import { IsClientSafeRefusal } from '../generic/entityInfo';
 import { describe, it, expect } from 'vitest';
 import { CompositeKey } from '../generic/compositeKey';
 import {
@@ -16,6 +17,7 @@ describe('RunViewParams.AfterKey support', () => {
             expect(err.Reason).toBe('CompositePK');
             expect(err.message).toBe('because');
             expect(err.name).toBe('AfterKeyNotSupportedError');
+            expect(IsClientSafeRefusal(err)).toBe(true);
         });
 
         it('supports all defined reason codes', () => {

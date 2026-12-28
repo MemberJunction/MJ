@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t078-admin-erd-viewer.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,admin",
@@ -51,7 +52,7 @@
     "ID": "FA9B363B-9A93-4DE8-8807-654137E4A483"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.767Z",
-    "checksum": "23bceb5ecb0feab1b2e7475b787455aef65b195da1efb12afb2e5641d326fcaf"
+    "lastModified": "2026-12-27T00:23:09.482Z",
+    "checksum": "b569bac304dc4002413b29a18e8407fe0b87ff85537540503730559d79fd0b11"
   }
 }

@@ -9,7 +9,7 @@ import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import { HostSatisfiesCapabilities } from '../host-contracts';
 import { MergeTourOverrides } from '../stores';
 import { EvaluateTourCondition } from '../tour-graph-compiler';
-import type { TourDefinition } from '../types';
+import { NormalizeDismissedTourKeys, type TourDefinition } from '../types';
 import { BaseTourAnchorResolver } from './base-anchor-resolver';
 import { BaseTourCompletionCheck } from './base-completion-check';
 import { BaseTourEligibilityPolicy } from './base-eligibility-policy';
@@ -289,8 +289,18 @@ export class StatusPolicy extends BaseTourEligibilityPolicy {
             return pass();
         }
 
-        if (ctx.Preferences && ctx.Preferences.OffersEnabled === false) {
-            return fail('StatusPolicy', 'User disabled proactive tour offers in preferences.');
+        if (ctx.Preferences) {
+            const hasActiveBeaconTrigger =
+                ctx.Preferences.ShowBeacons &&
+                (ctx.Tour.Triggers ?? []).some((t) => t.Status === 'Active' && t.Delivery === 'Beacon');
+            if (ctx.Preferences.OffersEnabled === false && !hasActiveBeaconTrigger) {
+                return fail('StatusPolicy', 'User disabled proactive tour offers in preferences.');
+            }
+            const normalizedTourKey = ctx.Tour.TourKey.trim().toLowerCase();
+            const dismissedKeys = NormalizeDismissedTourKeys(ctx.Preferences.DismissedTourKeys);
+            if (dismissedKeys.some((k) => k.toLowerCase() === normalizedTourKey)) {
+                return fail('StatusPolicy', 'Tour offer was dismissed by the user.');
+            }
         }
 
         const nowMs = (ctx.Now ?? new Date()).getTime();

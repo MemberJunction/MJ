@@ -3,18 +3,15 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "bd340a0b",
-  "RecordedAt": "2026-12-13T22:06:29.094Z",
+  "RecordedAt": "2026-12-26T22:53:40.886Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "On Home page. Navigating directly to the MJ: AI Agent Runs entity grid URL as the goal allows.",
+      "Instruction": "The Welcome modal is showing on the Home page. I will navigate directly to the MJ: AI Agent Runs entity grid URL as permitted by the instructions.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
@@ -30,7 +27,7 @@
       }
     },
     {
-      "Instruction": "The AI Agent Runs grid is loaded with 1 Completed row. Clicking the row to open its preview.",
+      "Instruction": "The MJ: AI Agent Runs grid is loaded with 1 record whose Status is 'Completed' (Memory Manager). I will click this row to open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs",
       "Action": {
         "Method": "click",
@@ -38,13 +35,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "A1575099-1576-45E9-A6FD-88102FB7E510\n—\nCompleted\nDec 13, 2026\nDec 13, 2026\n$420.00\n$0.00\n—\n—",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "—\nA1575099-1576-45E9-A6FD-88102FB7E510\nMemory Manager\ncu-t032@regression.test\nCompleted\nDec 26, 2026\nDec 26, 2026\n—\n420\n",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[2]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:AI Agent Runs — Grid view",
           "BoundingBox": {
-            "XMin": 288,
-            "YMin": 320,
-            "XMax": 2048,
-            "YMax": 360
+            "XMin": 289,
+            "YMin": 294,
+            "XMax": 1999,
+            "YMax": 334
           }
         }
       },
@@ -55,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The row preview drawer is open on the right. I will click 'Open full record' (index 73) to open the full AI Agent Run detail page.",
+      "Instruction": "The Completed row (Memory Manager) is selected and its preview drawer is open on the right. I will click 'Open full record' (element 68) to open the full AI Agent Run detail view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}",
       "Action": {
         "Method": "click",

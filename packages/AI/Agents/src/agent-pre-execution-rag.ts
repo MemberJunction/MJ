@@ -27,7 +27,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
+import { AgentExecutionContext, IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -148,6 +148,22 @@ export class AgentPreExecutionRAG {
      */
     public async Execute(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
         if (!params.agent?.ID) return null;
+        const ctxManager = AgentExecutionContext?.Instance;
+        const activeAgentId = ctxManager?.ActiveAgentID ?? null;
+        if (ctxManager && (!activeAgentId || !UUIDsEqual(activeAgentId, params.agent.ID))) {
+            return ctxManager.Run(
+                {
+                    AgentID: params.agent.ID,
+                    AgentName: params.agent.Name ?? null,
+                    ContextUser: params.contextUser ?? null,
+                },
+                () => this.executeInsideAgentContext(params),
+            );
+        }
+        return this.executeInsideAgentContext(params);
+    }
+
+    private async executeInsideAgentContext(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
         if (typeof SearchEngineBase.Instance.HasActiveAgentScopes === 'function') {
             const hasScopes = await SearchEngineBase.Instance.HasActiveAgentScopes(
                 params.agent.ID,

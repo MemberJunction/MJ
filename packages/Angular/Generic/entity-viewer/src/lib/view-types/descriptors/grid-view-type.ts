@@ -1,7 +1,8 @@
 import { Type } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { GridViewRendererComponent } from '../renderers/grid-view-renderer.component';
+import { GridDataRendererComponent } from '@memberjunction/ng-data-viewer';
+import { GridViewPropSheetComponent } from '../renderers/grid-view-prop-sheet.component';
 
 /**
  * Grid view type — the classic tabular AG-Grid renderer. Available for every entity.
@@ -14,7 +15,8 @@ export class GridViewType extends BaseViewTypeDescriptor {
   readonly Name = 'GridViewType';
   readonly DisplayName = 'Grid';
   readonly Icon = 'fa-solid fa-table';
-  readonly RendererComponent: Type<unknown> = GridViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = GridDataRendererComponent;
+  override readonly PropSheetComponent: Type<unknown> = GridViewPropSheetComponent;
 
   /**
    * The grid renders the view's canonical columns, so its `config.gridState` is backed by the
@@ -25,11 +27,11 @@ export class GridViewType extends BaseViewTypeDescriptor {
   override readonly UsesCanonicalGridState = true;
 
   /**
-   * The grid renderer has its own in-toolbar "Export" button (full result set + format/sampling
-   * dialog), so hosts should NOT add a duplicate fallback Export button when the grid is active.
-   * See {@link IViewTypeDescriptor.ProvidesOwnExport}.
+   * The unified L2A `<mj-grid-data-renderer>` delegates export to its host (`ViewWorkspaceComponent`
+   * with full result-set `FetchAllRowsForExport` + `<mj-export-dialog>`), so hosts should display
+   * their Export button when Grid view is active. See {@link IViewTypeDescriptor.ProvidesOwnExport}.
    */
-  override readonly ProvidesOwnExport = true;
+  override readonly ProvidesOwnExport = false;
 
   // IsAvailableFor inherits the base "always available" behavior.
 }

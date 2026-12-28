@@ -213,6 +213,23 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** 'fill': the dashboard fills the editor. 'card': a padded card body. */
     @Input() BodyStyle: DashboardEditorBodyStyle = 'fill';
 
+    /** Optional bound record key (single PK or compact CompositeKey segment) forwarded to the viewer for Record Dashboards. */
+    @Input()
+    set BoundRecordKey(value: string | null) {
+        const normalized = value && value.trim().length > 0 ? value.trim() : null;
+        this._boundRecordKey = normalized;
+        if (this.viewer) {
+            this.viewer.BoundRecordKey = normalized;
+        }
+    }
+    get BoundRecordKey(): string | null {
+        return this._boundRecordKey;
+    }
+    private _boundRecordKey: string | null = null;
+
+    /** Emitted when the user selects or clears a record in the viewer's generic Entity Record Picker. */
+    @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
+
     // ── Outputs ───────────────────────────────────────────────
     /** The dashboard's layout is ready. Once for each DashboardId. */
     @Output() Loaded = new EventEmitter<MJDashboardEntity>();
@@ -419,6 +436,16 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** The dashboard's properties, which the part dialog maps onto a part's inputs. */
     public get DashboardProperties(): DashboardProperty[] { return this.viewer?.GetDashboardProperties() ?? NO_PROPERTIES; }
     /** The dashboard's wires. */
+    /** Optional entity name when the loaded dashboard is configured as an entity-bound Record Dashboard. */
+    public get DashboardBoundEntityName(): string | null {
+        return typeof this.viewer?.GetBoundEntityName === 'function' ? this.viewer.GetBoundEntityName() : null;
+    }
+
+    /** True only when editing the shared base dashboard (never in Personal Customize mode). */
+    public get AllowBoundEntityEdit(): boolean {
+        return this.IsEditing && this.CanEdit && (!this.IsCardGridMode || this.isEditingAdminBaseLayer());
+    }
+
     public get DashboardWires(): DashboardWire[] { return this.viewer?.GetWires() ?? NO_WIRES; }
     /** True when someone else owns the dashboard and shared it with the user. */
     public get IsSharedWithUser(): boolean { return !this.Permissions.IsOwner && this.Permissions.PermissionSource !== 'none'; }
@@ -570,6 +597,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Sets the viewer up for the editor, which shows the header, and passes the viewer's events on. */
     private configureViewer(viewer: DashboardViewerComponent): void {
         viewer.Provider = this.Provider;
+        viewer.BoundRecordKey = this._boundRecordKey;
         viewer.ShowToolbar = false;
         viewer.ShowBreadcrumb = false;
         viewer.ShowOpenInTabButton = false;
@@ -577,6 +605,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         viewer.CanEdit = this.Permissions.CanEdit;
         viewer.Categories = DashboardEngine.Instance.DashboardCategories;
         viewer.NavigationRequested.pipe(takeUntil(this.viewerChanged$)).subscribe(event => this.NavigationRequested.emit(event));
+        viewer.BoundRecordKeyChange?.pipe(takeUntil(this.viewerChanged$)).subscribe(key => {
+            this.BoundRecordKeyChange.emit(key);
+        });
         viewer.DashboardSaved.pipe(takeUntil(this.viewerChanged$)).subscribe(saved => this.onViewerSaved(saved));
         viewer.error.pipe(takeUntil(this.viewerChanged$)).subscribe(e => LogError(`Dashboard editor: ${e.message}${e.error ? `: ${e.error.message}` : ''}`));
         viewer.configChanged.pipe(takeUntil(this.viewerChanged$)).subscribe(() => this.ConfigChanged.emit());
@@ -2231,7 +2262,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             SafeDetectChanges(this.cdr);
             return;
         }
-        await this.applyPartChange('Could not update the properties', v => v.SetPropertiesAndWires(result.Properties, result.Wires));
+        await this.applyPartChange('Could not update the properties', v =>
+            result.BoundEntityName !== undefined
+                ? v.SetPropertiesAndWires(result.Properties, result.Wires, result.BoundEntityName)
+                : v.SetPropertiesAndWires(result.Properties, result.Wires)
+        );
     }
 
     /**

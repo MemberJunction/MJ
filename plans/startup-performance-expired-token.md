@@ -10,7 +10,7 @@ The delay is caused by **multiple compounding factors** introduced across recent
 ```
 [MSAL] Starting initialization...
 [MSAL] Cached accounts found: 1
-[MSAL] Restoring session from cached account: robert.kihm@bluecypress.io
+[MSAL] Restoring session from cached account: user@example.com
 [MSAL] Performing proactive token refresh (offset: 7200s)...
 [MSAL] Initialization completed (cached session restored)         ← init done BEFORE refresh
 [MSAL] Proactive token refresh successful                         ← refresh finishes in background

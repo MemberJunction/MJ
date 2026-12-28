@@ -20,6 +20,7 @@ export class MJContentTypeFormComponent extends BaseFormComponent {
             { sectionKey: 'aIModelSettings', sectionName: 'AI Model Settings', isExpanded: true },
             { sectionKey: 'taggingRules', sectionName: 'Tagging Rules', isExpanded: true },
             { sectionKey: 'advancedConfiguration', sectionName: 'Advanced Configuration', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJContentSources', sectionName: 'Content Sources', isExpanded: false },
             { sectionKey: 'mJContentItems', sectionName: 'Content Items', isExpanded: false }
