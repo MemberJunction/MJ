@@ -38,6 +38,7 @@ import {
   type IdentityVerifiedEventPayload,
   type RealtimeChannelExposure,
   type RealtimeChannelScopeResult,
+  type RealtimeChannelVerb,
   type RealtimeHostChannelNarrowing,
   type RealtimeHostNarrowing,
   type RealtimeSessionClientTools,
@@ -94,7 +95,7 @@ import { ParseDelegationResultJson, ParsedDelegationArtifact, FormatToolName } f
 import { BaseRealtimeChannelClient, ChannelVideoSourceID, RealtimeChannelContext } from '../channels/base-realtime-channel-client';
 import { DEFAULT_CHANNEL_SURFACE_PLACEMENT, ReadChannelSurfacePlacement, type ChannelSurfacePlacement } from '../channels/channel-surface-placement';
 import { IRealtimeMediaHost, IRealtimeSessionRecorder } from '../hosts/IRealtimeMediaHost';
-import { ChannelActionDispatcher, type DispatchableChannel } from '../channels/channel-action-dispatcher';
+import { CHANNEL_OPEN_ACTION, ChannelActionDispatcher, type DispatchableChannel } from '../channels/channel-action-dispatcher';
 import { BuildChannelCatalogNote, type ChannelCatalogEntry, type UnavailableChannelEntry } from '../channels/channel-catalog-note';
 import type { RealtimeContextActionRequest, RealtimeContextActionResult } from '../channels/channel-contract-types';
 import { AppClientToolRegistry, DEFAULT_APP_TOOL_OWNER, type AppClientToolRegistration } from './app-client-tool-registry';
@@ -4433,20 +4434,46 @@ export class RealtimeSessionRuntime {
       return;
     }
     this.RegisterClientToolHandler(plugin.ToolNamePrefix, (toolName, argsJson) => {
-      // The agent is ACTING on this channel — surface-discovery signal for the overlay
-      // (first activity registers + auto-reveals + focuses the channel tab) before the
-      // tool applies. Record the channel as USED so the overlay tabs it (channels other
-      // than the whiteboard are tab-less until they're first used).
-      this.noteChannelActivity(plugin);
       // A native tool whose result would show the agent what exposure policy withholds is refused here, as it is on the
-      // ContextTool route; the legacy tool-result shape carries the reason.
-      const withheld = plugin.FindVerbForNativeTool(toolName);
-      const refusal = withheld ? plugin.RefuseVerbForExposure(withheld) : null;
+      // ContextTool route; the legacy tool-result shape carries the reason. Run this BEFORE noting channel activity so a
+      // refused call never pops open the surface panel or marks the channel used.
+      const verb = plugin.FindVerbForNativeTool(toolName);
+      const refusal = verb ? plugin.RefuseVerbForExposure(verb) : null;
       if (refusal) {
         return JSON.stringify({ success: false, errorCode: 'exposure_restricted', error: refusal });
       }
+      // Only mutating / visual-output tools trigger surface-discovery activity (auto-revealing + focusing the channel tab).
+      // Read-only inspection tools (ReadsOnly: true) peek at state without popping open the panel or marking the channel used.
+      if (!this.isReadOnlyChannelTool(plugin, toolName, verb)) {
+        this.noteChannelActivity(plugin);
+      }
       return plugin.ApplyAgentTool(toolName, argsJson);
     });
+  }
+
+  /** Whether a native channel tool is read-only (declared via `ReadsOnly: true` on the tool or `IsReadOnlyTool`/`IsReadOnlyVerb`). */
+  private isReadOnlyChannelTool(
+    plugin: BaseRealtimeChannelClient,
+    toolName: string,
+    verb: RealtimeChannelVerb | undefined,
+  ): boolean {
+    if (plugin.IsReadOnlyTool(toolName)) {
+      return true;
+    }
+    return verb ? plugin.IsReadOnlyVerb(verb.Name) : false;
+  }
+
+  /** Whether a channel-addressed ContextTool action is read-only (explicit `open` is never read-only). */
+  private isReadOnlyChannelAction(
+    plugin: BaseRealtimeChannelClient,
+    action: string,
+    instanceId?: string,
+  ): boolean {
+    const wanted = action.trim().toLowerCase();
+    if (wanted === CHANNEL_OPEN_ACTION) {
+      return false;
+    }
+    return plugin.IsReadOnlyVerb(action, instanceId);
   }
 
   /** Records that the agent acted on a channel (the overlay's first-use reveal signal). */
@@ -4521,7 +4548,7 @@ export class RealtimeSessionRuntime {
     const result = await this.channelDispatcher.Dispatch(request);
     if (result.Success) {
       const channel = this.findDispatchableChannel(request.Target.Channel);
-      if (channel) {
+      if (channel && !this.isReadOnlyChannelAction(channel.Plugin, request.Action, request.Target.Instance)) {
         this.noteChannelActivity(channel.Plugin);
       }
     }
