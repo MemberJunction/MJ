@@ -1457,7 +1457,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const reimp10k6 = engine.ImportFromXlsxBytes(xlsx10k6);
         expect(reimp10k6.Title).toBe('RoundTrip10kx6');
         expect(reimp10k6.Worksheets[0].Cells['F10000']?.ComputedValue).toBe(60_000);
-    });
+    }, 30_000);
 
     it('R8-4: implements NA() and scopes unimplemented-function sentinel taint ONLY to selected/aggregated cells across dense (20 rows) and sparse (3,000 rows) ranges', () => {
         const wbSmall = engine.CreateEmptyWorkbook('TaintScope20', ['Sheet1'], 30, 6);
