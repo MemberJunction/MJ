@@ -51,16 +51,6 @@ describe('widget tool definitions', () => {
     expect(IsWhiteboardWidgetToolName('Whiteboard_OperateWidget')).toBe(true);
     expect(IsWhiteboardWidgetToolName('Whiteboard_AddNote')).toBe(false);
   });
-
-  it('marks only Whiteboard_InspectWidget as ReadsOnly (#6391)', () => {
-    const readOnlyNames = WHITEBOARD_TOOL_DEFINITIONS.filter((d) => d.ReadsOnly === true).map((d) => d.Name);
-    expect(readOnlyNames).toEqual([WHITEBOARD_TOOL_NAMES.InspectWidget]);
-    for (const def of WHITEBOARD_TOOL_DEFINITIONS) {
-      if (def.Name !== WHITEBOARD_TOOL_NAMES.InspectWidget) {
-        expect(def.ReadsOnly).toBeUndefined();
-      }
-    }
-  });
 });
 
 describe('widget access', () => {

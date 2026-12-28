@@ -86,10 +86,13 @@ describe('shipped channel descriptors', () => {
     }
   });
 
-  it('marks only purely read-only channel tools and verbs with ReadsOnly: true (#6391)', () => {
+  it('marks only purely read-only channel tools and verbs as read-only (#6391)', () => {
     const browserChannel = new RemoteBrowserChannel();
     const browserReadOnlyTools = browserChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true).map((t) => t.Name);
-    const browserReadOnlyVerbs = browserChannel.GetDescriptor().Verbs.filter((v) => v.ReadsOnly === true).map((v) => v.NativeToolName);
+    const browserReadOnlyVerbs = browserChannel
+      .GetDescriptor()
+      .Verbs.filter((v) => browserChannel.IsReadOnlyVerb(v.Name))
+      .map((v) => v.NativeToolName);
     expect(browserReadOnlyTools).toEqual([
       'browser_Inspect',
       'browser_GetPageText',
@@ -97,20 +100,28 @@ describe('shipped channel descriptors', () => {
       'browser_LocateElement',
     ]);
     expect(browserReadOnlyVerbs).toEqual(browserReadOnlyTools);
-    expect(browserChannel.GetDescriptor().Verbs.find((v) => v.NativeToolName === 'browser_AchieveGoal')?.ReadsOnly).toBeUndefined();
+    expect(browserChannel.IsReadOnlyTool('browser_AchieveGoal')).toBe(false);
+    expect(browserChannel.IsReadOnlyVerb('AchieveGoal')).toBe(false);
 
     const boardChannel = new RealtimeWhiteboardChannel();
-    expect(boardChannel.GetDescriptor().Verbs.filter((v) => v.ReadsOnly === true).map((v) => v.NativeToolName)).toEqual([
+    expect(boardChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true).map((t) => t.Name)).toEqual([
       'Whiteboard_InspectWidget',
     ]);
-    expect(boardChannel.GetDescriptor().Verbs.find((v) => v.NativeToolName === 'Whiteboard_AddNote')?.ReadsOnly).toBeUndefined();
-    expect(boardChannel.GetDescriptor().Verbs.find((v) => v.NativeToolName === 'Whiteboard_OperateWidget')?.ReadsOnly).toBeUndefined();
+    expect(
+      boardChannel
+        .GetDescriptor()
+        .Verbs.filter((v) => boardChannel.IsReadOnlyVerb(v.Name))
+        .map((v) => v.NativeToolName),
+    ).toEqual(['Whiteboard_InspectWidget']);
+    expect(boardChannel.IsReadOnlyTool('Whiteboard_AddNote')).toBe(false);
+    expect(boardChannel.IsReadOnlyTool('Whiteboard_OperateWidget')).toBe(false);
 
     const mediaChannel = new RealtimeMediaChannel();
-    expect(mediaChannel.GetDescriptor().Verbs.filter((v) => v.ReadsOnly === true)).toEqual([]);
+    expect(mediaChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true)).toEqual([]);
+    expect(mediaChannel.GetDescriptor().Verbs.filter((v) => mediaChannel.IsReadOnlyVerb(v.Name))).toEqual([]);
 
     const workspaceChannel = new ArtifactWorkspaceChannel();
-    expect(workspaceChannel.GetDescriptor().Verbs.filter((v) => v.ReadsOnly === true).map((v) => v.Name)).toEqual(['get_state']);
+    expect(workspaceChannel.GetDescriptor().Verbs.filter((v) => workspaceChannel.IsReadOnlyVerb(v.Name)).map((v) => v.Name)).toEqual(['get_state']);
   });
 
   it('a subclass that adds a tool gets a verb for it automatically (the descriptor cannot lie)', () => {

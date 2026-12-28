@@ -185,7 +185,6 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
             },
             InvokableBy: 'agent',
             ReturnsChannelData: 'state',
-            ReadsOnly: true,
         },
         {
             Name: 'GetPageText',
@@ -199,7 +198,6 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
             },
             InvokableBy: 'agent',
             ReturnsChannelData: 'state',
-            ReadsOnly: true,
         },
         {
             Name: 'DescribePage',
@@ -213,7 +211,6 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
             },
             InvokableBy: 'agent',
             ReturnsChannelData: 'state',
-            ReadsOnly: true,
         },
         {
             Name: 'ClickElement',

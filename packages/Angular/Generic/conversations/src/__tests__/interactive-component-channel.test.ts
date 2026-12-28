@@ -154,6 +154,17 @@ describe('InteractiveComponentChannel: identity and descriptor', () => {
         expect(merged?.Description).toContain('Pipeline board: territory');
         expect(verbs.filter((v) => v.Name === 'refresh')).toHaveLength(1);
     });
+
+    it('reports only get_data_state, validate, and is_dirty as read-only via IsReadOnlyVerb (#6391)', async () => {
+        const { Channel } = makeRig();
+        await open(Channel, V1, { inputs: { year: 2026 } });
+        expect(Channel.IsReadOnlyVerb('get_data_state')).toBe(true);
+        expect(Channel.IsReadOnlyVerb('validate')).toBe(true);
+        expect(Channel.IsReadOnlyVerb('is_dirty')).toBe(true);
+        for (const mutating of ['refresh', 'reset', 'print', 'scroll_to', 'focus', 'setRegion', 'show_version', 'close']) {
+            expect(Channel.IsReadOnlyVerb(mutating)).toBe(false);
+        }
+    });
 });
 
 describe('InteractiveComponentChannel: open', () => {

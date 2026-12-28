@@ -38,6 +38,8 @@ export interface DerivedVerb {
     Verb: RealtimeChannelVerb;
     /** How the channel runs it. */
     Binding: VerbBinding;
+    /** When `true`, this verb only inspects component state without mutating it or changing what the user sees. */
+    ReadsOnly?: boolean;
 }
 
 /** A method the contract could not expose, and why (kept so a spec problem is visible rather than silently dropped). */
@@ -210,9 +212,9 @@ function deriveStandardVerbs(spec: ComponentSpec): DerivedVerb[] {
             ParametersSchema: schema,
             InvokableBy: 'both',
             ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}),
-            ...(readsOnly ? { ReadsOnly: true } : {}),
         },
         Binding: { Kind: 'standard', Standard: key },
+        ...(readsOnly ? { ReadsOnly: true } : {}),
     });
     const verbs: DerivedVerb[] = [];
     if (supported.refresh) {
@@ -351,10 +353,9 @@ export function MergeVerbOffers(offers: ReadonlyArray<{ Component: string; Verb:
         }
     }
     // The dispatcher checks the merged verb, so it may refuse only what EVERY component would refuse; the exact check against
-    // the addressed component happens when the verb runs. Similarly, a merged verb is ReadsOnly only when every offer is.
+    // the addressed component happens when the verb runs.
     const levels = offers.map((offer) => offer.Verb.ReturnsChannelData);
     const returnsChannelData = levels.every((level) => level !== undefined) ? (levels.includes('state') ? 'state' : 'pixels') : undefined;
-    const readsOnly = offers.every((offer) => offer.Verb.ReadsOnly === true);
     const signatures = offers.map((offer) => `${offer.Component}: ${Object.keys(schemaProperties(offer.Verb)).join(', ') || '(no parameters)'}`);
     return {
         Name: offers[0].Verb.Name,
@@ -362,6 +363,5 @@ export function MergeVerbOffers(offers: ReadonlyArray<{ Component: string; Verb:
         ParametersSchema: { type: 'object', properties, additionalProperties: false },
         InvokableBy: 'both',
         ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}),
-        ...(readsOnly ? { ReadsOnly: true } : {}),
     };
 }

@@ -40,11 +40,11 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MediaDevice, MediaPlacement, MediaVideoSource } from '@memberjunction/ai-realtime-client/media';
 import { SharePanelRegistry } from '@memberjunction/ng-realtime-media';
 import {
-  WHITEBOARD_TOOL_DEFINITIONS,
   WHITEBOARD_TOOL_NAMES,
   WHITEBOARD_TOOL_PREFIX,
   WhiteboardState,
 } from '@memberjunction/ng-whiteboard';
+import { WHITEBOARD_CHANNEL_TOOL_DEFINITIONS } from './whiteboard/whiteboard-channel';
 import {
   REMOTE_BROWSER_TOOL_DEFINITIONS,
   REMOTE_BROWSER_TOOL_NAMES,
@@ -2711,7 +2711,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
         public override get ToolNamePrefix(): string { return WHITEBOARD_TOOL_PREFIX; }
         public override get TabTitle(): string { return 'Whiteboard'; }
         public override get TabIcon(): string { return 'fa-solid fa-chalkboard'; }
-        public override GetToolDefinitions(): RealtimeToolDefinition[] { return WHITEBOARD_TOOL_DEFINITIONS; }
+        public override GetToolDefinitions(): RealtimeToolDefinition[] { return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS; }
         public override GetSurfaceComponent(): Type<TestBoardComponent> { return TestBoardComponent; }
         public override GetDescriptor(): RealtimeChannelDescriptor {
           return {

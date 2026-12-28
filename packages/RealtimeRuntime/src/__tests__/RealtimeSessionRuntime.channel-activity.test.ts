@@ -93,7 +93,6 @@ class WorkspaceProxyChannel extends BaseRealtimeChannelClient {
                     ParametersSchema: { type: 'object', properties: {} },
                     InvokableBy: 'agent',
                     ReturnsChannelData: 'state',
-                    ReadsOnly: true,
                 },
                 {
                     Name: 'focus',
@@ -106,6 +105,10 @@ class WorkspaceProxyChannel extends BaseRealtimeChannelClient {
             DefaultAvailability: 'all-sessions',
             MaxExposure: 'state',
         };
+    }
+
+    public override IsReadOnlyVerb(verbName: string): boolean {
+        return verbName.trim().toLowerCase() === 'get_state';
     }
 
     public override ApplyVerb(verb: string, _args: JSONObject): RealtimeChannelVerbResult {
@@ -275,17 +278,20 @@ describe('RealtimeSessionRuntime: ChannelActivity$ skips ReadsOnly and exposure-
 
     afterEach(() => vi.restoreAllMocks());
 
-    it('BuildToolBackedVerbs propagates ReadsOnly: true only for read-only tools', () => {
-        const verbs = BuildToolBackedVerbs(INSPECTOR_TOOLS, 'Inspector_', 'agent', {
-            Inspector_GetPageText: 'state',
-            Inspector_Inspect: 'state',
-            Inspector_AchieveGoal: 'state',
-        });
-        expect(verbs.find((v) => v.Name === 'GetPageText')?.ReadsOnly).toBe(true);
-        expect(verbs.find((v) => v.Name === 'Inspect')?.ReadsOnly).toBe(true);
-        expect(verbs.find((v) => v.Name === 'OpenUrl')?.ReadsOnly).toBeUndefined();
-        expect('ReadsOnly' in (verbs.find((v) => v.Name === 'OpenUrl') ?? {})).toBe(false);
-        expect(verbs.find((v) => v.Name === 'AchieveGoal')?.ReadsOnly).toBeUndefined();
+    it('BaseRealtimeChannelClient.IsReadOnlyTool and IsReadOnlyVerb reflect ReadsOnly: true on tools and proxy overrides', () => {
+        const inspector = new InspectorChannel();
+        expect(inspector.IsReadOnlyTool('Inspector_GetPageText')).toBe(true);
+        expect(inspector.IsReadOnlyTool('Inspector_Inspect')).toBe(true);
+        expect(inspector.IsReadOnlyTool('Inspector_OpenUrl')).toBe(false);
+        expect(inspector.IsReadOnlyTool('Inspector_AchieveGoal')).toBe(false);
+        expect(inspector.IsReadOnlyVerb('GetPageText')).toBe(true);
+        expect(inspector.IsReadOnlyVerb('Inspect')).toBe(true);
+        expect(inspector.IsReadOnlyVerb('OpenUrl')).toBe(false);
+        expect(inspector.IsReadOnlyVerb('AchieveGoal')).toBe(false);
+
+        const proxy = new WorkspaceProxyChannel();
+        expect(proxy.IsReadOnlyVerb('get_state')).toBe(true);
+        expect(proxy.IsReadOnlyVerb('focus')).toBe(false);
     });
 
     it('calling a ReadsOnly native tool executes the tool but does NOT emit ChannelActivity$ or mark the channel used', async () => {
@@ -370,6 +376,13 @@ describe('RealtimeSessionRuntime: ChannelActivity$ skips ReadsOnly and exposure-
         expect(WorkspaceProxyChannel.AppliedVerbs).toEqual(['get_state', 'focus']);
         expect(activities).toEqual(['WorkspaceProxy']);
         expect(runtime.HasChannelBeenUsed('WorkspaceProxy')).toBe(true);
+
+        // Tool-backed channel reached via ContextTool proxy also honors ReadsOnly: true without spending reveal.
+        const proxyReadNative = await dispatch({ Target: { Channel: 'Inspector' }, Action: 'GetPageText', Params: {} });
+        expect(proxyReadNative.Success).toBe(true);
+        expect(InspectorChannel.Applied).toEqual(['Inspector_GetPageText']);
+        expect(activities).toEqual(['WorkspaceProxy']);
+        expect(runtime.HasChannelBeenUsed('Inspector')).toBe(false);
 
         await runtime.EndRealtimeSession();
     });

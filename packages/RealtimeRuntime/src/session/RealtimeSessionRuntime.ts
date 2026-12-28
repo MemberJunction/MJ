@@ -4451,34 +4451,29 @@ export class RealtimeSessionRuntime {
     });
   }
 
-  /** Whether a native channel tool is read-only (declared on its descriptor verb or tool definition). */
+  /** Whether a native channel tool is read-only (declared via `ReadsOnly: true` on the tool or `IsReadOnlyTool`/`IsReadOnlyVerb`). */
   private isReadOnlyChannelTool(
     plugin: BaseRealtimeChannelClient,
     toolName: string,
     verb: RealtimeChannelVerb | undefined,
   ): boolean {
-    if (verb?.ReadsOnly === true) {
+    if (plugin.IsReadOnlyTool(toolName)) {
       return true;
     }
-    const tool = plugin.GetToolDefinitions().find((t) => t.Name === toolName);
-    return tool?.ReadsOnly === true;
+    return verb ? plugin.IsReadOnlyVerb(verb.Name) : false;
   }
 
   /** Whether a channel-addressed ContextTool action is read-only (explicit `open` is never read-only). */
-  private isReadOnlyChannelAction(plugin: BaseRealtimeChannelClient, action: string): boolean {
+  private isReadOnlyChannelAction(
+    plugin: BaseRealtimeChannelClient,
+    action: string,
+    instanceId?: string,
+  ): boolean {
     const wanted = action.trim().toLowerCase();
     if (wanted === CHANNEL_OPEN_ACTION) {
       return false;
     }
-    const verb = plugin.GetDescriptor().Verbs.find((v) => v.Name.toLowerCase() === wanted);
-    if (verb?.ReadsOnly === true) {
-      return true;
-    }
-    if (verb?.NativeToolName) {
-      const tool = plugin.GetToolDefinitions().find((t) => t.Name === verb.NativeToolName);
-      return tool?.ReadsOnly === true;
-    }
-    return false;
+    return plugin.IsReadOnlyVerb(action, instanceId);
   }
 
   /** Records that the agent acted on a channel (the overlay's first-use reveal signal). */
@@ -4553,7 +4548,7 @@ export class RealtimeSessionRuntime {
     const result = await this.channelDispatcher.Dispatch(request);
     if (result.Success) {
       const channel = this.findDispatchableChannel(request.Target.Channel);
-      if (channel && !this.isReadOnlyChannelAction(channel.Plugin, request.Action)) {
+      if (channel && !this.isReadOnlyChannelAction(channel.Plugin, request.Action, request.Target.Instance)) {
         this.noteChannelActivity(channel.Plugin);
       }
     }

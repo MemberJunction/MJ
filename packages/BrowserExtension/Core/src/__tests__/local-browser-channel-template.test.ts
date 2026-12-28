@@ -66,12 +66,4 @@ describe('LocalBrowserChannel instruction template parity', () => {
     channel.SetInstructionsTemplate('   ');
     expect(channel.GetDescriptor()).toBe(LOCAL_BROWSER_CHANNEL_DESCRIPTOR);
   });
-
-  it('marks only read-only browser inspection verbs with ReadsOnly: true (#6391)', () => {
-    const readOnly = LOCAL_BROWSER_CHANNEL_DESCRIPTOR.Verbs.filter((v) => v.ReadsOnly === true).map((v) => v.Name);
-    expect(readOnly).toEqual(['GetPageContext', 'GetPageText', 'DescribePage']);
-    for (const mutating of ['Navigate', 'ClickElement', 'FillInput', 'HighlightElement', 'ClearHighlights', 'WaitForUserAction', 'RunPlaybookStep']) {
-      expect(LOCAL_BROWSER_CHANNEL_DESCRIPTOR.Verbs.find((v) => v.Name === mutating)?.ReadsOnly).toBeUndefined();
-    }
-  });
 });

@@ -123,13 +123,6 @@ export interface RealtimeChannelVerb {
      */
     ReturnsChannelData?: 'state' | 'pixels';
     /**
-     * When `true`, this verb only reads or inspects the channel without changing what the user sees.
-     * The realtime runtime skips marking the channel visually active (auto-revealing / focusing its
-     * surface panel) when the agent invokes a read-only verb, preserving the panel's state until a
-     * mutating action occurs. Omit or set `false` for verbs that mutate or present visual output.
-     */
-    ReadsOnly?: boolean;
-    /**
      * The native provider tool this verb is ALSO exposed as, when the channel is mounted at
      * session start (e.g. `'Whiteboard_AddNote'`). Present so prompts and transcripts that
      * already know the tool name stay valid, and so the dispatcher can route a proxy call to the

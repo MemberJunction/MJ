@@ -65,7 +65,6 @@ export function BuildToolBackedVerbs(
         InvokableBy: invokableBy,
         NativeToolName: tool.Name,
         ...(returnsChannelData[tool.Name] ? { ReturnsChannelData: returnsChannelData[tool.Name] } : {}),
-        ...(tool.ReadsOnly === true ? { ReadsOnly: true } : {}),
     }));
 }
 
