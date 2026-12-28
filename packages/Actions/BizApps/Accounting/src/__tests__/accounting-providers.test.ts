@@ -671,6 +671,33 @@ describe('GetBusinessCentralGeneralLedgerEntriesAction', () => {
     const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
     expect(entries[0].accountName).toBe('10100');
   });
+
+  it('should cache accounts({id}) lookups across entries sharing an accountId within a single run', async () => {
+    const sharedAccountId = 'a2a5738a-44e3-ea11-bb43-000d3a2feca1';
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [
+            { ...bcEntry('e1', 100, 0), accountId: sharedAccountId, accountNumber: '10100' },
+            { ...bcEntry('e2', 200, 0), accountId: sharedAccountId.toUpperCase(), accountNumber: '10100' },
+          ],
+        };
+      }
+      if (endpoint === `accounts(${sharedAccountId})`) {
+        return { id: sharedAccountId, number: '10100', displayName: 'Operating Cash' };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    }) as never);
+    const params = inputs({ CompanyID: 'comp-1' });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const accountCalls = spy.mock.calls.map((c) => String(c[0])).filter((e) => e.startsWith('accounts('));
+    expect(accountCalls).toEqual([`accounts(${sharedAccountId})`]);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries.map((e) => e.accountName)).toEqual(['Operating Cash', 'Operating Cash']);
+  });
 });
 
 // ─── Business Central: GetBusinessCentralGLAccountsAction ───────────────────
@@ -842,6 +869,120 @@ describe('GetBusinessCentralGLAccountsAction', () => {
     expect(endpoint).toMatch(/^accounts\?/);
     expect(endpoint).toContain("(accountType eq 'Posting' or accountType eq 'Total')");
     expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s Equity')");
+  });
+
+  it('should scan past MaxResults before applying MinBalance and cap matches at MaxResults', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        { id: 'a1', number: '1000', displayName: 'Low 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 10 },
+        { id: 'a2', number: '1010', displayName: 'Low 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 20 },
+        { id: 'a3', number: '1020', displayName: 'Low 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 30 },
+        { id: 'a4', number: '2000', displayName: 'High 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 150000 },
+        { id: 'a5', number: '2010', displayName: 'High 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 200000 },
+        { id: 'a6', number: '2020', displayName: 'High 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 300000 },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toContain('$top=1000');
+    expect(endpoint).not.toContain('$top=2&');
+    expect(endpoint).not.toMatch(/\$top=2$/);
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['a4', 'a5']);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as { totalAccounts: number; netBalance: number };
+    expect(summary.totalAccounts).toBe(2);
+    expect(summary.netBalance).toBe(350000);
+  });
+
+  it('should follow @odata.nextLink pages when scanning accounts for MinBalance/MaxBalance', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skiptoken=2')) {
+        return {
+          value: [
+            { id: 'a3', number: '2000', displayName: 'Match 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 120000 },
+            { id: 'a4', number: '2010', displayName: 'Match 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 180000 },
+            { id: 'a5', number: '2020', displayName: 'Match 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 250000 },
+          ],
+        };
+      }
+      return {
+        '@odata.nextLink': 'https://api.businesscentral.dynamics.com/v2.0/t/prod/api/v2.0/companies(c1)/accounts?$orderby=number&$skiptoken=2',
+        value: [
+          { id: 'a1', number: '1000', displayName: 'Low 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 50 },
+          { id: 'a2', number: '1010', displayName: 'Low 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 75 },
+        ],
+      };
+    }) as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([
+      expect.stringMatching(/^accounts\?/),
+      'accounts?$orderby=number&$skiptoken=2',
+    ]);
+    expect(spy.mock.calls.every((c) => !String(c[0]).includes('generalLedgerAccounts'))).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['a3', 'a4']);
+  });
+
+  it('should page with $skip when a full page returns no @odata.nextLink and balance bounds need more matches', async () => {
+    const fullLowPage = Array.from({ length: 1000 }, (_, i) => ({
+      id: `low-${i}`,
+      number: String(10000 + i),
+      displayName: `Low ${i}`,
+      category: 'Assets',
+      accountType: 'Posting',
+      blocked: false,
+      netChange: 10,
+    }));
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skip=1000')) {
+        return {
+          value: [
+            { id: 'high-1', number: '90001', displayName: 'High 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 150000 },
+            { id: 'high-2', number: '90002', displayName: 'High 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 250000 },
+          ],
+        };
+      }
+      return { value: fullLowPage };
+    }) as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(String(spy.mock.calls[0][0])).not.toContain('$skip=');
+    expect(String(spy.mock.calls[1][0])).toContain('$skip=1000');
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['high-1', 'high-2']);
+  });
+
+  it('should stop paging if a server repeats previously seen accounts', async () => {
+    const repeatedFullPage = Array.from({ length: 1000 }, (_, i) => ({
+      id: `dup-${i}`,
+      number: String(10000 + i),
+      displayName: `Low ${i}`,
+      category: 'Assets',
+      accountType: 'Posting',
+      blocked: false,
+      netChange: 1,
+    }));
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: repeatedFullPage } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 5 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(0);
   });
 });
 
@@ -1313,7 +1454,7 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
       ],
     } as never);
 
-    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: '2024-06-15', IncludeZeroBalances: false }));
+    const result = await run(action, inputs({ CompanyID: 'comp-1', IncludeZeroBalances: false }));
 
     const endpoint = String(spy.mock.calls[0][0]);
     expect(endpoint).toMatch(/^accounts\?/);
@@ -1322,6 +1463,8 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
     expect(select).toEqual(['id', 'number', 'displayName', 'netChange', 'category', 'accountType', 'blocked']);
     expect(select).not.toContain('balance');
     expect(result.Success).toBe(true);
+    expect(result.AIDirectives).toBeUndefined();
+    expect(result.Message).not.toContain('Warning:');
     const balances = outParam(result, 'AccountBalances') as Array<{
       accountId: string;
       accountCode: string;
@@ -1339,6 +1482,88 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
       currentBalance: 250,
       isActive: true,
     });
+  });
+
+  it('should warn and stamp current date when a non-current AsOfDate is requested', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'a-1',
+          number: '1010',
+          displayName: 'Cash',
+          netChange: 250,
+          category: 'Assets',
+          accountType: 'Posting',
+          blocked: false,
+        },
+      ],
+    } as never);
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: '2024-06-15' }));
+
+    expect(result.Success).toBe(true);
+    expect(result.Message).toContain('Warning:');
+    expect(result.Message).toContain('current balances');
+    expect(result.Message).toContain('2024-06-15');
+    expect(result.AIDirectives).toEqual([
+      expect.objectContaining({
+        Type: 'context',
+        Priority: 'high',
+        Message: expect.stringContaining('2024-06-15'),
+      }),
+    ]);
+    const balances = outParam(result, 'AccountBalances') as Array<{ asOfDate: Date }>;
+    expect(balances[0].asOfDate.toISOString().slice(0, 10)).toBe(todayIso);
+  });
+
+  it('should not emit a historical date warning when AsOfDate is today', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: todayIso }));
+
+    expect(result.Success).toBe(true);
+    expect(result.Message).not.toContain('Warning:');
+    expect(result.AIDirectives).toBeUndefined();
+  });
+
+  it('should return VALIDATION_ERROR when AsOfDate is not a valid date', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest');
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: 'not-a-date' }));
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('VALIDATION_ERROR');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('should page through accounts before applying MaxResults when IncludeZeroBalances is false', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skiptoken=2')) {
+        return {
+          value: [
+            { id: 'a-3', number: '1030', displayName: 'Savings', netChange: 500, category: 'Assets', accountType: 'Posting', blocked: false },
+            { id: 'a-4', number: '1040', displayName: 'Reserve', netChange: 900, category: 'Assets', accountType: 'Posting', blocked: false },
+            { id: 'a-5', number: '1050', displayName: 'Extra', netChange: 1200, category: 'Assets', accountType: 'Posting', blocked: false },
+          ],
+        };
+      }
+      return {
+        '@odata.nextLink': 'https://api.businesscentral.dynamics.com/v2.0/t/prod/api/v2.0/companies(c1)/accounts?$orderby=number&$skiptoken=2',
+        value: [
+          { id: 'a-1', number: '1010', displayName: 'Zero 1', netChange: 0, category: 'Assets', accountType: 'Posting', blocked: false },
+          { id: 'a-2', number: '1020', displayName: 'Zero 2', netChange: 0, category: 'Assets', accountType: 'Posting', blocked: false },
+        ],
+      };
+    }) as never);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', IncludeZeroBalances: false, MaxResults: 2 }));
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const balances = outParam(result, 'AccountBalances') as Array<{ accountId: string }>;
+    expect(balances.map((b) => b.accountId)).toEqual(['a-3', 'a-4']);
   });
 
   it('should map account number to accountCode', async () => {

@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BusinessCentralBaseAction } from '../business-central-base.action';
+import { BusinessCentralBaseAction, DEFAULT_BC_SCAN_PAGE_SIZE } from '../business-central-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
@@ -96,9 +96,11 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
 
             const filters = this.buildAccountFilters(params.Params);
             // Business Central API v2.0 `accounts` exposes `netChange` and has no `balance` property,
-            // so MinBalance / MaxBalance are applied after the read against the mapped balance.
-            const minBalance = this.getOptionalNumberParam(params.Params, 'MinBalance');
-            const maxBalance = this.getOptionalNumberParam(params.Params, 'MaxBalance');
+            // so MinBalance / MaxBalance are applied post-read while paging through `accounts` until
+            // MaxResults matching accounts are collected or the chart is exhausted.
+            const minBalance = this.GetOptionalNumberParam(params.Params, 'MinBalance');
+            const maxBalance = this.GetOptionalNumberParam(params.Params, 'MaxBalance');
+            const hasBalanceFilter = minBalance !== undefined || maxBalance !== undefined;
 
             // Select only fields exposed by Business Central API v2.0 `accounts` (Microsoft.NAV.account).
             const select = [
@@ -115,22 +117,22 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
             ];
 
             const orderBy = 'number';
-            const maxResults = this.getOptionalNumberParam(params.Params, 'MaxResults') || 1000;
+            const maxResults = this.ResolveMaxResults(params.Params, DEFAULT_BC_SCAN_PAGE_SIZE);
+            const pageSize = hasBalanceFilter ? Math.max(maxResults, DEFAULT_BC_SCAN_PAGE_SIZE) : maxResults;
 
-            const response = await this.queryBC<{ value?: BCAccountApiRecord[] }>(
-                'accounts',
-                filters,
-                select,
-                undefined,
-                orderBy,
-                maxResults,
-                contextUser
-            );
-
-            const bcAccounts = response.value || [];
-            const glAccounts: BCGLAccount[] = bcAccounts
-                .map(account => this.mapBCAccountToGLAccount(account))
-                .filter(account => this.isBalanceInRange(account.balance, minBalance, maxBalance));
+            const glAccounts = await this.QueryBCPages<BCAccountApiRecord, BCGLAccount>({
+                Resource: 'accounts',
+                Filters: filters,
+                Select: select,
+                OrderBy: orderBy,
+                MaxResults: maxResults,
+                PageSize: pageSize,
+                ContextUser: contextUser,
+                MapRecord: account => this.mapBCAccountToGLAccount(account),
+                Predicate: hasBalanceFilter
+                    ? account => this.isBalanceInRange(account.balance, minBalance, maxBalance)
+                    : undefined
+            });
             const chart: ChartOfAccount[] = glAccounts.map(a => ({
                 id: a.id,
                 code: a.number,
@@ -221,18 +223,6 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
             return false;
         }
         return true;
-    }
-
-    /**
-     * A param's value as a finite number, or `undefined` when it is absent, blank, or not numeric.
-     */
-    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
-        const text = this.getOptionalStringParam(params, name);
-        if (text === undefined) {
-            return undefined;
-        }
-        const value = Number(text);
-        return Number.isFinite(value) ? value : undefined;
     }
 
     /**

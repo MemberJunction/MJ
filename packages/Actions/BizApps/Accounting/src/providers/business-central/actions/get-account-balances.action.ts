@@ -1,6 +1,7 @@
+import { LogStatus } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BusinessCentralBaseAction } from '../business-central-base.action';
-import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { BusinessCentralBaseAction, DEFAULT_BC_SCAN_PAGE_SIZE } from '../business-central-base.action';
+import { ActionParam, ActionResultSimple, AIDirective, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
 import { AccountBalance } from '../../../types';
@@ -21,15 +22,28 @@ interface BCAccountBalanceRecord {
     blocked?: boolean;
 }
 
+interface ResolvedAsOfDate {
+    /** Actual snapshot timestamp of the current balances returned by Business Central `accounts`. */
+    EffectiveAsOfDate: Date;
+    /** Warning text when the caller supplied a non-current `AsOfDate` that BC `accounts` cannot filter on. */
+    HistoricalDateWarning?: string;
+    /** Validation error when `AsOfDate` is supplied but cannot be parsed as a valid date. */
+    ValidationError?: string;
+}
+
 /**
- * Account balances from Business Central `accounts`.
- * accountCode is the ERP account number (AM-4).
+ * Current account balances from Business Central API v2.0 `accounts`.
+ *
+ * Business Central API v2.0 `accounts` exposes current `netChange` balances only and has no
+ * historical date filter. When a caller passes a non-current `AsOfDate`, returned rows carry
+ * the current snapshot date and the result includes a warning in `Message` and `AIDirectives`.
+ * `accountCode` is the ERP account number (AM-4).
  */
 @RegisterClass(BaseAction, ErpPluginKey(ACCOUNTING_VERBS.GetAccountBalances, ERP_INTEGRATION.BusinessCentral))
 export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBaseAction {
 
     public get Description(): string {
-        return 'Retrieves account balances from Microsoft Dynamics 365 Business Central';
+        return 'Retrieves current account balances from Microsoft Dynamics 365 Business Central (API v2.0 accounts exposes current netChange only; historical AsOfDate filtering is not supported)';
     }
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -47,36 +61,60 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
             this.params = params.Params;
 
             const asOfDateRaw = this.getOptionalStringParam(params.Params, 'AsOfDate');
-            const asOfDate = asOfDateRaw ? new Date(asOfDateRaw) : new Date();
+            const resolvedDate = this.resolveAsOfDate(asOfDateRaw);
+            if (resolvedDate.ValidationError) {
+                return {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: resolvedDate.ValidationError,
+                    Params: params.Params
+                };
+            }
+
             const filters = this.buildAccountFilters(params.Params);
-            const maxResults = Number(this.getParamValue(params.Params, 'MaxResults')) || 1000;
-
-            // BC API v2.0 `accounts` exposes `netChange` (not `balance`).
-            const response = await this.queryBC<{ value?: BCAccountBalanceRecord[] }>(
-                'accounts',
-                filters,
-                ['id', 'number', 'displayName', 'netChange', 'category', 'accountType', 'blocked'],
-                undefined,
-                'number',
-                maxResults,
-                contextUser
-            );
-
             const includeZero = this.getParamValue(params.Params, 'IncludeZeroBalances') !== false;
-            const accountBalances: AccountBalance[] = (response.value || [])
-                .map(account => this.mapAccount(account, asOfDate))
-                .filter(b => includeZero || b.currentBalance !== 0);
+            const maxResults = this.ResolveMaxResults(params.Params, DEFAULT_BC_SCAN_PAGE_SIZE);
+            const pageSize = includeZero ? maxResults : Math.max(maxResults, DEFAULT_BC_SCAN_PAGE_SIZE);
+
+            // BC API v2.0 `accounts` exposes current `netChange` (not `balance`) and does not accept
+            // a historical date filter. Page before applying MaxResults when filtering out zero balances.
+            const accountBalances = await this.QueryBCPages<BCAccountBalanceRecord, AccountBalance>({
+                Resource: 'accounts',
+                Filters: filters,
+                Select: ['id', 'number', 'displayName', 'netChange', 'category', 'accountType', 'blocked'],
+                OrderBy: 'number',
+                MaxResults: maxResults,
+                PageSize: pageSize,
+                ContextUser: contextUser,
+                MapRecord: account => this.mapAccount(account, resolvedDate.EffectiveAsOfDate),
+                Predicate: includeZero ? undefined : balance => balance.currentBalance !== 0
+            });
 
             const outputParams: ActionParam[] = [
                 { Name: 'AccountBalances', Value: accountBalances, Type: 'Output' },
                 { Name: 'TotalAccounts', Value: accountBalances.length, Type: 'Output' }
             ];
 
+            let message = `Successfully retrieved ${accountBalances.length} account balances from Business Central`;
+            let aiDirectives: AIDirective[] | undefined;
+            if (resolvedDate.HistoricalDateWarning) {
+                LogStatus(`GetBusinessCentralAccountBalancesAction: ${resolvedDate.HistoricalDateWarning}`);
+                message = `${message}. Warning: ${resolvedDate.HistoricalDateWarning}`;
+                aiDirectives = [
+                    {
+                        Message: resolvedDate.HistoricalDateWarning,
+                        Type: 'context',
+                        Priority: 'high'
+                    }
+                ];
+            }
+
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
                 Params: [...params.Params, ...outputParams],
-                Message: `Successfully retrieved ${accountBalances.length} account balances from Business Central`
+                Message: message,
+                ...(aiDirectives ? { AIDirectives: aiDirectives } : {})
             };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
@@ -87,6 +125,37 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
                 Params: params.Params
             };
         }
+    }
+
+    /**
+     * Validates an optional `AsOfDate` input and emits a warning when it differs from today's
+     * UTC date, since Business Central API v2.0 `accounts` returns current balances only.
+     */
+    private resolveAsOfDate(asOfDateRaw: string | undefined): ResolvedAsOfDate {
+        const now = new Date();
+        if (!asOfDateRaw) {
+            return { EffectiveAsOfDate: now };
+        }
+
+        const parsed = new Date(asOfDateRaw);
+        if (Number.isNaN(parsed.getTime())) {
+            return {
+                EffectiveAsOfDate: now,
+                ValidationError: `Invalid AsOfDate '${asOfDateRaw}': expected an ISO date string (YYYY-MM-DD)`
+            };
+        }
+
+        const todayIso = this.formatBCDate(now);
+        const requestedIso = this.formatBCDate(parsed);
+        if (requestedIso !== todayIso) {
+            return {
+                EffectiveAsOfDate: now,
+                HistoricalDateWarning:
+                    `Business Central API v2.0 accounts returns current balances (netChange) only and does not support historical AsOfDate filtering. Returned balances reflect current balances as of ${todayIso}, not ${requestedIso}.`
+            };
+        }
+
+        return { EffectiveAsOfDate: now };
     }
 
     private buildAccountFilters(params: ActionParam[]): string[] {

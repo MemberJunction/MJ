@@ -141,8 +141,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
 
             // Business Central's generalLedgerEntry has no `amount` property, so MinAmount / MaxAmount
             // are applied after the read to the computed amount (debitAmount - creditAmount).
-            const minAmount = this.getOptionalNumberParam(params.Params, 'MinAmount');
-            const maxAmount = this.getOptionalNumberParam(params.Params, 'MaxAmount');
+            const minAmount = this.GetOptionalNumberParam(params.Params, 'MinAmount');
+            const maxAmount = this.GetOptionalNumberParam(params.Params, 'MaxAmount');
 
             // Select fields to retrieve
             const select = [
@@ -185,13 +185,14 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
 
             const bcEntries = response.value || [];
             const glEntries: BCGeneralLedgerEntry[] = [];
+            const accountNameCache = new Map<string, string>();
 
             // Map entries and get account names
             for (const entry of bcEntries) {
                 if (!this.isAmountInRange(this.computeEntryAmount(entry), minAmount, maxAmount)) {
                     continue;
                 }
-                const mappedEntry = await this.mapBCEntryToGLEntry(entry, contextUser);
+                const mappedEntry = await this.mapBCEntryToGLEntry(entry, contextUser, accountNameCache);
                 glEntries.push(mappedEntry);
             }
 
@@ -250,24 +251,10 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
      */
     private async mapBCEntryToGLEntry(
         bcEntry: BCGeneralLedgerEntryApiRecord,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        accountNameCache: Map<string, string>
     ): Promise<BCGeneralLedgerEntry> {
-        // Get account name if not included
-        let accountName = bcEntry.accountName || '';
-        if (!accountName && bcEntry.accountId) {
-            try {
-                const accountResponse = await this.makeBCRequest<BCAccountDisplayNameResponse | undefined>(
-                    `accounts(${encodeURIComponent(bcEntry.accountId)})`,
-                    'GET',
-                    undefined,
-                    contextUser
-                );
-                accountName = accountResponse?.displayName || '';
-            } catch {
-                // If we can't get the account name, just use the number
-                accountName = bcEntry.accountNumber;
-            }
-        }
+        const accountName = await this.resolveAccountName(bcEntry, contextUser, accountNameCache);
 
         return {
             id: bcEntry.id,
@@ -288,6 +275,44 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     }
 
     /**
+     * Resolves an entry's account display name via `accounts({id})`, caching lookups within the run.
+     */
+    private async resolveAccountName(
+        bcEntry: BCGeneralLedgerEntryApiRecord,
+        contextUser: UserInfo,
+        accountNameCache: Map<string, string>
+    ): Promise<string> {
+        if (bcEntry.accountName) {
+            return bcEntry.accountName;
+        }
+        if (!bcEntry.accountId) {
+            return '';
+        }
+
+        const cacheKey = bcEntry.accountId.toLowerCase();
+        const cached = accountNameCache.get(cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+
+        try {
+            const accountResponse = await this.makeBCRequest<BCAccountDisplayNameResponse | undefined>(
+                `accounts(${encodeURIComponent(bcEntry.accountId)})`,
+                'GET',
+                undefined,
+                contextUser
+            );
+            const resolvedName = accountResponse?.displayName || '';
+            accountNameCache.set(cacheKey, resolvedName);
+            return resolvedName;
+        } catch {
+            // If we can't get the account name, just use the number
+            accountNameCache.set(cacheKey, bcEntry.accountNumber);
+            return bcEntry.accountNumber;
+        }
+    }
+
+    /**
      * The entry's signed amount: debitAmount - creditAmount. Business Central API v2.0 returns
      * only the two sides, not a combined `amount`.
      */
@@ -304,18 +329,6 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             return false;
         }
         return true;
-    }
-
-    /**
-     * A param's value as a finite number, or `undefined` when it is absent, blank or not numeric.
-     */
-    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
-        const text = this.getOptionalStringParam(params, name);
-        if (text === undefined) {
-            return undefined;
-        }
-        const value = Number(text);
-        return Number.isFinite(value) ? value : undefined;
     }
 
     /**

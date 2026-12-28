@@ -1,3 +1,4 @@
+import { ActionParam } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseAccountingAction } from '../../base/base-accounting-action';
 import { LogError, UserInfo } from '@memberjunction/core';
@@ -16,6 +17,27 @@ import {
 
 /** Subsystem recorded on the credential access-audit row for Business Central actions. */
 const BC_CREDENTIAL_SUBSYSTEM = 'Accounting: Business Central';
+
+/** Default OData page size when scanning Business Central resources for post-read filtering, matching default MaxResults. */
+export const DEFAULT_BC_SCAN_PAGE_SIZE = 1000;
+
+interface BCODataPage<T> {
+    value?: T[];
+    '@odata.nextLink'?: string;
+}
+
+interface BCPagedQueryOptions<TRaw extends { id?: string; number?: string }, TMapped> {
+    Resource: string;
+    Filters?: string[];
+    Select?: string[];
+    Expand?: string[];
+    OrderBy?: string;
+    MaxResults: number;
+    PageSize: number;
+    ContextUser: UserInfo;
+    MapRecord: (raw: TRaw) => TMapped;
+    Predicate?: (mapped: TMapped) => boolean;
+}
 
 /**
  * Everything a Business Central API call needs, however the connection stores it.
@@ -269,7 +291,8 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         expand?: string[],
         orderBy?: string,
         top?: number,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        skip?: number
     ): Promise<T> {
         const queryParams: string[] = [];
         
@@ -293,8 +316,152 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
             queryParams.push(`$top=${top}`);
         }
 
+        if (skip && skip > 0) {
+            queryParams.push(`$skip=${skip}`);
+        }
+
         const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
         return this.makeBCRequest<T>(`${resource}${queryString}`, 'GET', undefined, contextUser);
+    }
+
+    /**
+     * Pages through a Business Central OData collection, mapping and optionally filtering records
+     * post-read, until `MaxResults` matching records are collected or the collection is exhausted.
+     *
+     * Follows `@odata.nextLink` when returned by Business Central, and falls back to `$skip`
+     * offsets when a full page is returned without a next link.
+     */
+    protected async QueryBCPages<TRaw extends { id?: string; number?: string }, TMapped>(
+        options: BCPagedQueryOptions<TRaw, TMapped>
+    ): Promise<TMapped[]> {
+        const results: TMapped[] = [];
+        const seenKeys = new Set<string>();
+        let nextEndpoint: string | undefined;
+        let skip = 0;
+
+        while (results.length < options.MaxResults) {
+            const response = nextEndpoint
+                ? await this.makeBCRequest<BCODataPage<TRaw>>(nextEndpoint, 'GET', undefined, options.ContextUser)
+                : await this.queryBC<BCODataPage<TRaw>>(
+                    options.Resource,
+                    options.Filters,
+                    options.Select,
+                    options.Expand,
+                    options.OrderBy,
+                    options.PageSize,
+                    options.ContextUser,
+                    skip > 0 ? skip : undefined
+                );
+
+            const page = response?.value || [];
+            if (page.length === 0) {
+                break;
+            }
+
+            const addedNewCount = this.collectMatchingPageRecords(page, seenKeys, results, options);
+            if (results.length >= options.MaxResults || addedNewCount === 0) {
+                break;
+            }
+
+            const nextPage = this.resolveNextPage(response?.['@odata.nextLink'], options.Resource, page.length, options.PageSize, skip);
+            if (!nextPage) {
+                break;
+            }
+            nextEndpoint = nextPage.NextEndpoint;
+            skip = nextPage.NextSkip;
+        }
+
+        return results;
+    }
+
+    /**
+     * Returns a param's value as a finite number, or `undefined` when it is absent, blank, or not numeric.
+     */
+    protected GetOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
+        const text = this.getOptionalStringParam(params, name);
+        if (text === undefined) {
+            return undefined;
+        }
+        const value = Number(text);
+        return Number.isFinite(value) ? value : undefined;
+    }
+
+    /**
+     * Returns a positive integer MaxResults limit, falling back to `defaultMax` when omitted or non-positive.
+     */
+    protected ResolveMaxResults(params: ActionParam[], defaultMax: number): number {
+        const value = this.GetOptionalNumberParam(params, 'MaxResults');
+        if (value === undefined || value <= 0) {
+            return defaultMax;
+        }
+        return Math.floor(value);
+    }
+
+    private collectMatchingPageRecords<TRaw extends { id?: string; number?: string }, TMapped>(
+        page: TRaw[],
+        seenKeys: Set<string>,
+        results: TMapped[],
+        options: BCPagedQueryOptions<TRaw, TMapped>
+    ): number {
+        let addedNewCount = 0;
+        for (const raw of page) {
+            const dedupKey = raw.id?.toLowerCase() ?? raw.number?.toLowerCase();
+            if (dedupKey) {
+                if (seenKeys.has(dedupKey)) {
+                    continue;
+                }
+                seenKeys.add(dedupKey);
+            }
+            addedNewCount++;
+
+            const mapped = options.MapRecord(raw);
+            if (!options.Predicate || options.Predicate(mapped)) {
+                results.push(mapped);
+                if (results.length >= options.MaxResults) {
+                    break;
+                }
+            }
+        }
+        return addedNewCount;
+    }
+
+    private resolveNextPage(
+        nextLink: string | undefined,
+        resource: string,
+        pageLength: number,
+        pageSize: number,
+        currentSkip: number
+    ): { NextEndpoint?: string; NextSkip: number } | null {
+        if (nextLink) {
+            const relativeEndpoint = this.extractRelativeBCEndpoint(nextLink, resource);
+            if (relativeEndpoint) {
+                return { NextEndpoint: relativeEndpoint, NextSkip: currentSkip + pageLength };
+            }
+            return { NextSkip: currentSkip + pageLength };
+        }
+        if (pageLength >= pageSize) {
+            return { NextSkip: currentSkip + pageLength };
+        }
+        return null;
+    }
+
+    private extractRelativeBCEndpoint(nextLink: string, resource: string): string | undefined {
+        let relative: string | undefined;
+        const companiesMarker = '/companies(';
+        const markerIndex = nextLink.indexOf(companiesMarker);
+        if (markerIndex !== -1) {
+            const endCompanyIndex = nextLink.indexOf(')/', markerIndex + companiesMarker.length);
+            if (endCompanyIndex !== -1) {
+                relative = nextLink.slice(endCompanyIndex + 2);
+            }
+        } else if (!nextLink.includes('://')) {
+            relative = nextLink.replace(/^\/+/, '');
+        }
+
+        if (relative && (relative === resource || relative.startsWith(`${resource}?`))) {
+            return relative;
+        }
+        return undefined;
     }
 
     /**

@@ -270,7 +270,7 @@ The dispatcher does not change. It already loads any company integration whose
 |---|---|
 | `JournalEntryLine` | `{ accountId?, accountNumber?, debit?, credit?, description?, dimensions? }` |
 | `ChartOfAccount` | `{ id, code, name, accountType, isActive }` — extra output `Accounts` |
-| `AccountBalance` | `accountCode` is the ERP account number; `asOfDate` from the param |
+| `AccountBalance` | `accountCode` is the ERP account number; `asOfDate` is the balance snapshot date (BC `accounts` returns current balances only) |
 | `Dimension` | `{ code, displayName, values: Array<{ code, displayName }> }` |
 
 QBO `GetDimensions`: there is no dimensions API. The plugin maps **Class** and
@@ -335,13 +335,15 @@ Common inputs on every action: `CompanyID` (required), `FiscalYear`,
 ### GetChartOfAccounts
 
 QBO also emits `GLCodes`; BC also emits `GLAccounts`. Both emit `Accounts`
-(`ChartOfAccount[]`) and `TotalCount`.
+(`ChartOfAccount[]`) and `TotalCount`. On Business Central, `MinBalance` and
+`MaxBalance` are applied post-read while paging through `accounts` (following
+`@odata.nextLink` / `$skip`) before enforcing `MaxResults`.
 
 ### GetAccountBalances
 
 | Parameter | Default | Description |
 |---|---|---|
-| `AsOfDate` | today | Snapshot date (BC returns current balance; date is stamped on the row) |
+| `AsOfDate` | today | Snapshot date (BC API v2.0 `accounts` returns current `netChange` balances only; non-current dates return current balances stamped with today's date and emit a warning in `Message` and `AIDirectives`) |
 | `AccountTypes` | — | QBO account types / BC categories |
 | `IncludeInactive` / `IncludeBlocked` | false | |
 | `IncludeZeroBalances` | true | |
