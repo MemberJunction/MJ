@@ -601,6 +601,51 @@ describe('ClassifyTargetIdentity', () => {
     });
 });
 
+describe('EntryUrlMatches app-root ancestor path (SPA default-tab redirect)', () => {
+    function namedClickStep(urlPattern: string): TraceStep {
+        const s = withTarget({ Method: 'click' }, '#not-now');
+        s.Action.Target!.Role = 'button';
+        s.Action.Target!.Name = 'Not now';
+        s.Precondition.UrlPattern = urlPattern;
+        return s;
+    }
+
+    it('accepts an app-root ancestor path when the step names its target element', () => {
+        const s = namedClickStep('http://localhost:4200/app/rubrics/Catalog');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(true);
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics/')).toBe(true);
+    });
+
+    it('rejects partial segment prefix collisions and sibling routes', () => {
+        const s = namedClickStep('http://localhost:4200/app/rubrics-v2/Catalog');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(false);
+        const s2 = namedClickStep('http://localhost:4200/app/data/Records');
+        expect(EntryUrlMatches(s2, 'http://localhost:4200/app/home')).toBe(false);
+    });
+
+    it('rejects single-segment shell roots (/app) and multi-segment deep descendants', () => {
+        const deepFromShell = namedClickStep('http://localhost:4200/app/data/Records');
+        expect(EntryUrlMatches(deepFromShell, 'http://localhost:4200/app')).toBe(false);
+        const childFromShell = namedClickStep('http://localhost:4200/app/home');
+        expect(EntryUrlMatches(childFromShell, 'http://localhost:4200/app')).toBe(false);
+        const multiSegmentChild = namedClickStep('http://localhost:4200/app/rubrics/Catalog/Edit/123');
+        expect(EntryUrlMatches(multiSegmentChild, 'http://localhost:4200/app/rubrics')).toBe(false);
+    });
+
+    it('rejects auth/error detour prefixes even with >=2 segments and single child segment', () => {
+        const s = namedClickStep('http://localhost:4200/auth/realms/callback');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/auth/realms')).toBe(false);
+        const s2 = namedClickStep('http://localhost:4200/login/sso/sso/sso/callback');
+        expect(EntryUrlMatches(s2, 'http://localhost:4200/login')).toBe(false);
+    });
+
+    it('rejects ancestor path when the target does not name a role and name', () => {
+        const s = withTarget({ Method: 'click' }, '#raw-selector');
+        s.Precondition.UrlPattern = 'http://localhost:4200/app/rubrics/Catalog';
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(false);
+    });
+});
+
 describe('DescribeReplayedStep', () => {
     it('states the completed click and its target as a fact, without the reasoning of the recording run', () => {
         const s = withTarget({ Method: 'click' }, '#t');

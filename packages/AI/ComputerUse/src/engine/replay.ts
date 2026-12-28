@@ -632,6 +632,29 @@ export function ExitUrlMatches(traceStep: TraceStep, liveUrl: string, volatilePa
     }
 }
 
+/** Path prefixes that represent auth/error detours rather than valid SPA app-root routes. */
+const ENTRY_URL_DISALLOWED_PREFIX_RE = /^\/(?:u\/login|login|logout|signin|sign-in|callback|auth|oauth|authorize|sso|mfa|consent|error|login-error|unauthorized|forbidden|not-found|401|403|404|500)(?:\/|$)/i;
+
+/**
+ * True when `livePath` is a non-auth app-root path (at least two segments, e.g.
+ * `/app/rubrics` — never bare `/` or `/app`) that is the immediate parent of
+ * `recordedPath` by a single default-tab segment (e.g. `/app/rubrics/Catalog`).
+ * Deeper multi-segment descendants, sibling routes (`/app/home` vs `/app/data`),
+ * and partial segment names (`/app/data` vs `/app/data-archive`) return false.
+ */
+function isAppRootAncestorPath(livePath: string, recordedPath: string): boolean {
+    const normalizedLive = livePath.length > 1 && livePath.endsWith('/') ? livePath.slice(0, -1) : livePath;
+    const liveSegments = normalizedLive.split('/').filter(Boolean);
+    if (liveSegments.length < 2 || ENTRY_URL_DISALLOWED_PREFIX_RE.test(normalizedLive)) {
+        return false;
+    }
+    if (!recordedPath.startsWith(`${normalizedLive}/`)) {
+        return false;
+    }
+    const remainder = recordedPath.slice(normalizedLive.length + 1).replace(/\/+$/, '');
+    return remainder.length > 0 && !remainder.includes('/');
+}
+
 /**
  * Decides whether the live page is an acceptable entry page for a recorded step.
  * A navigate step can start from any page. A step recorded on the site root accepts
@@ -640,7 +663,8 @@ export function ExitUrlMatches(traceStep: TraceStep, liveUrl: string, volatilePa
  * (role and name) can also start on the site root: an app sends a deep link there
  * when the user must log in, and the element identity check guards the action.
  * Such a step can also start on the page where it ends: a recording can read the
- * address before the app has updated it after the step before.
+ * address before the app has updated it after the step before, or on its immediate
+ * app-root parent (at least two segments) before the SPA appends a default-tab child segment.
  * All other steps must match the recorded pattern.
  */
 export function EntryUrlMatches(traceStep: TraceStep, liveUrl: string, volatileParams: string[] = []): boolean {
@@ -660,6 +684,9 @@ export function EntryUrlMatches(traceStep: TraceStep, liveUrl: string, volatileP
         const target = traceStep.Action.Target;
         const namesElement = Boolean(target?.Role && target?.Name);
         if (isSiteRoot(recorded) || (isSiteRoot(live) && namesElement)) {
+            return true;
+        }
+        if (namesElement && isAppRootAncestorPath(live.pathname, recorded.pathname)) {
             return true;
         }
         const endPattern = traceStep.Postcondition?.UrlPattern;
