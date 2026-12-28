@@ -18,7 +18,7 @@ import {
     NarrationWordTiming,
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
-import { StoreFile } from '../storage.js';
+import { IsTerminalStorageError, StoreFile, VerifyDurableStorageAvailable } from '../storage.js';
 import { BuildWebVtt } from './captions.js';
 import {
     FilmDurationBounds,
@@ -62,6 +62,8 @@ export interface NarrationOptions {
     AgentID?: string;
     /** Optional owning `AIAgentRun.ID` for prompt-run attribution. */
     AgentRunID?: string;
+    /** Optional project `MJ: Artifacts` ID for governed `MJ: File Entity Record Links` creation. */
+    ArtifactID?: string;
     /** Optional cancellation signal forwarded to each TTS runner invocation. */
     CancellationToken?: AbortSignal;
     /** Optional runtime API keys forwarded to `AITextToSpeechRunner`. */
@@ -73,6 +75,11 @@ export interface NarrationOptions {
      * every line before TTS on top of the built-in defaults; captions keep the original text.
      */
     PronunciationNotes?: string;
+    /**
+     * When `true`, verifies an active caller-accessible MJ File Storage account before invoking
+     * paid TTS synthesis and fails with `StorageUnavailable` if none is configured (R10-M8).
+     */
+    RequireDurableStorage?: boolean;
 }
 
 /**
@@ -249,7 +256,7 @@ async function synthesizeAndStoreLine(
     options: NarrationOptions,
     clips: NarrationClip[],
     issues: NarrationIssue[],
-): Promise<void> {
+): Promise<boolean> {
     const runResult = await runner.RunTextToSpeech({
         text: normalized.SpokenText,
         voice: voiceId,
@@ -272,7 +279,7 @@ async function synthesizeAndStoreLine(
             BeatKey: line.BeatKey,
             Message: runResult.ErrorMessage ?? `TTS synthesis failed for narration line "${line.Key}".`,
         });
-        return;
+        return false;
     }
 
     const speechResult = runResult.SpeechResult;
@@ -294,17 +301,42 @@ async function synthesizeAndStoreLine(
     }
 
     const durationSeconds = resolveClipDurationSeconds(speechResult, wordTimings, audioBuffer);
-    const fileId = await StoreFile({
-        Content: audioBuffer,
-        FileName: `narration-${line.Key}.mp3`,
-        MimeType: 'audio/mpeg',
-        Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
-        ContextUser: options.ContextUser,
-        StorageAccountID: options.StorageAccountID,
-        Provider: options.Provider,
-    });
+    let fileId: string | undefined;
+    try {
+        fileId = await StoreFile({
+            Content: audioBuffer,
+            FileName: `narration-${line.Key}.mp3`,
+            MimeType: 'audio/mpeg',
+            Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+            ContextUser: options.ContextUser,
+            StorageAccountID: options.StorageAccountID,
+            ArtifactID: options.ArtifactID,
+            AgentRunID: options.AgentRunID,
+            Provider: options.Provider,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        issues.push({
+            Code: 'ClipStoreFailed',
+            Severity: 'Error',
+            LineKey: line.Key,
+            BeatKey: line.BeatKey,
+            Message: `Narration clip for line "${line.Key}" failed to upload to MJ Storage: ${message}`,
+        });
+        return IsTerminalStorageError(message);
+    }
 
     if (!fileId) {
+        if (options.RequireDurableStorage) {
+            issues.push({
+                Code: 'ClipStoreFailed',
+                Severity: 'Error',
+                LineKey: line.Key,
+                BeatKey: line.BeatKey,
+                Message: `Narration clip for line "${line.Key}" could not be durably stored because no active MJ File Storage account resolved.`,
+            });
+            return true;
+        }
         issues.push({
             Code: 'ClipNotStored',
             Severity: 'Warning',
@@ -330,6 +362,7 @@ async function synthesizeAndStoreLine(
         FileID: fileId,
         PromptRunID: runResult.PromptRunID,
     });
+    return false;
 }
 
 /**
@@ -381,6 +414,30 @@ export async function RunNarrationPipeline(
     const issues: NarrationIssue[] = [];
     const clips: NarrationClip[] = [];
 
+    if (options.RequireDurableStorage) {
+        const storageStatus = await VerifyDurableStorageAvailable({
+            StorageAccountID: options.StorageAccountID,
+            ContextUser: options.ContextUser,
+            Provider: options.Provider,
+            ArtifactID: options.ArtifactID,
+            AgentRunID: options.AgentRunID,
+        });
+        if (!storageStatus.Available) {
+            issues.push({
+                Code: 'StorageUnavailable',
+                Severity: 'Error',
+                Message:
+                    storageStatus.Reason ??
+                    'Durable MJ File Storage is required for narrated Video Studio productions.',
+            });
+            return {
+                Spec: specCopy,
+                Clips: clips,
+                Issues: issues,
+            };
+        }
+    }
+
     const modelId = await resolvePinnedModelId(narration.Provider, options);
     if (!modelId) {
         issues.push({
@@ -419,7 +476,7 @@ export async function RunNarrationPipeline(
 
         spokenByLineKey.set(line.Key, spokenText);
 
-        await synthesizeAndStoreLine(
+        const terminalStorageFailure = await synthesizeAndStoreLine(
             line,
             NormalizeNarrationText(spokenText, pronunciationRules),
             narration.VoiceID,
@@ -429,6 +486,10 @@ export async function RunNarrationPipeline(
             clips,
             issues,
         );
+        if (terminalStorageFailure) {
+            // Stop paid TTS synthesis for subsequent lines after a definitive storage denial (R9-M8).
+            break;
+        }
     }
 
     const fitResult = FitTimelineToNarration({
@@ -454,15 +515,26 @@ export async function RunNarrationPipeline(
         captionsVtt = BuildWebVtt(
             fitResult.Lines.map((l) => ({ ...l, Text: spokenByLineKey.get(l.Key) ?? l.Text })),
         );
-        captionsFileId = await StoreFile({
-            Content: Buffer.from(captionsVtt, 'utf8'),
-            FileName: 'captions.vtt',
-            MimeType: 'text/vtt',
-            Description: 'AI-synthesized narration captions (WebVTT)',
-            ContextUser: options.ContextUser,
-            StorageAccountID: options.StorageAccountID,
-            Provider: options.Provider,
-        });
+        try {
+            captionsFileId = await StoreFile({
+                Content: Buffer.from(captionsVtt, 'utf8'),
+                FileName: 'captions.vtt',
+                MimeType: 'text/vtt',
+                Description: 'AI-synthesized narration captions (WebVTT)',
+                ContextUser: options.ContextUser,
+                StorageAccountID: options.StorageAccountID,
+                ArtifactID: options.ArtifactID,
+                AgentRunID: options.AgentRunID,
+                Provider: options.Provider,
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            issues.push({
+                Code: 'CaptionsStoreFailed',
+                Severity: 'Error',
+                Message: `Narration captions (captions.vtt) failed to upload to MJ Storage: ${message}`,
+            });
+        }
     }
 
     return {

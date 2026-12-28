@@ -46,7 +46,16 @@
  *
  * @module lib/dev-workspace/build
  */
-import { DeriveLockfilePins, IsResolvedVersion, MajorOf, type LockfilePinsResult } from './lockfile.js';
+import {
+  CompareResolvedVersions,
+  CompatKeyOf,
+  CompatKeyOfRange,
+  DeriveLockfilePins,
+  IsResolvedVersion,
+  SatisfiesSemverRange,
+  SelectorForCompatKey,
+  type LockfilePinsResult,
+} from './lockfile.js';
 import type {
   CandidateRepo,
   DevDepConflict,
@@ -932,6 +941,17 @@ function majorOf(versionOrRange: string): string | null {
   return /(\d+)/.exec(versionOrRange)?.[1] ?? null;
 }
 
+/** Picks the highest concrete resolved version among override entries, or the first entry if none are resolved. */
+function pickHighestPinnedValue(entries: ReadonlyArray<[string, string]>): string {
+  let best = entries[0][1];
+  for (const [, val] of entries.slice(1)) {
+    if (IsResolvedVersion(val) && (!IsResolvedVersion(best) || CompareResolvedVersions(val, best) > 0)) {
+      best = val;
+    }
+  }
+  return best;
+}
+
 /**
  * The exact version the parent's assembled overrides pin for a peer, or null when nothing does.
  *
@@ -939,17 +959,32 @@ function majorOf(versionOrRange: string): string | null {
  * when a package resolves to a single major across every member's graph; the moment two majors
  * exist anywhere it emits per-major selector keys instead (`chalk@^5` / `chalk@^4`). A bare lookup
  * misses those entirely and the command then reports "nothing in the parent pins it" for a peer the
- * parent does pin — inverting the one actionable fact the warning carries. When several majors are
- * pinned, the useful one is the major the client package actually asks for.
+ * parent does pin — inverting the one actionable fact the warning carries. When several pins
+ * exist, search for one that actually satisfies the requested peer range FIRST before falling back
+ * to compatibility-line or major matching.
  */
 function findPeerPin(overrides: Readonly<Record<string, string>>, peer: string, range: string): string | null {
   const exact = overrides[peer];
   if (exact !== undefined) return exact;
   const matches = Object.entries(overrides).filter(([key]) => overrideKeyName(key) === peer);
   if (matches.length === 0) return null;
+
+  // L1: Prefer a pinned resolution that actually satisfies the peer's requested range first.
+  const satisfying = matches.filter(([, pinnedVal]) => IsResolvedVersion(pinnedVal) && SatisfiesSemverRange(pinnedVal, range));
+  if (satisfying.length > 0) return pickHighestPinnedValue(satisfying);
+
+  // Fallback when no pinned version satisfies the range: match compatibility line, then major, then first entry.
+  const wantedCompat = CompatKeyOfRange(range);
+  if (wantedCompat !== null) {
+    const sameCompat = matches.filter(([key]) => CompatKeyOfRange(key.slice(peer.length + 1)) === wantedCompat);
+    if (sameCompat.length > 0) return pickHighestPinnedValue(sameCompat);
+  }
   const wantedMajor = majorOf(range);
-  const sameMajor = matches.find(([key]) => majorOf(key.slice(peer.length)) === wantedMajor);
-  return (sameMajor ?? matches[0])[1];
+  if (wantedMajor !== null) {
+    const sameMajor = matches.filter(([key]) => majorOf(key.slice(peer.length + 1)) === wantedMajor);
+    if (sameMajor.length > 0) return pickHighestPinnedValue(sameMajor);
+  }
+  return matches[0][1];
 }
 
 /** Removes every pin entry (plain or per-major selector) for a name; records what was displaced. */
@@ -962,34 +997,135 @@ function displacePinsForName(overrides: Record<string, string>, name: string, ne
 }
 
 /**
+ * Picks a scoped override selector for a patched version that does not match any existing scoped
+ * selector for the same package, avoiding overlap with other selectors on the same compat line.
+ */
+function chooseDisjointPatchSelector(
+  name: string,
+  version: string,
+  compatSelector: string,
+  sameCompatSelectors: readonly string[],
+  overrides: Readonly<Record<string, string>>
+): string {
+  if (sameCompatSelectors.length === 0) return compatSelector;
+  const caretRange = `^${version}`;
+  const overlapsExisting = sameCompatSelectors.some((key) => {
+    const pinnedVal = overrides[key];
+    return IsResolvedVersion(pinnedVal) && SatisfiesSemverRange(pinnedVal, caretRange);
+  });
+  return overlapsExisting ? `${name}@${version}` : `${name}@${caretRange}`;
+}
+
+/** Extracts the compatibility key of a bare global override value, or null if non-semver / cross-major union. */
+function bareOverrideCompatKey(value: string): string | null {
+  const trimmed = value.trim();
+  if (IsResolvedVersion(trimmed)) return CompatKeyOf(trimmed);
+  if (
+    trimmed.includes('||') ||
+    /^(?:npm:|workspace:|file:|link:|git\+|git:|github:|https?:)/i.test(trimmed)
+  ) {
+    return null;
+  }
+  return CompatKeyOfRange(trimmed);
+}
+
+/**
  * Pins a patched package to the exact version its patch is keyed to. A patch
  * `name@version` only ever applies to that version: letting a lockfile pin or a
  * member override resolve `name` elsewhere leaves the patch inert (pnpm merely
  * warns "patches were not used" — SaaS's committed
  * `type-graphql@2.0.0-rc.3` out-voted MJ's patched `2.0.0-beta.3`, and every
  * consumer of MJ's server then type-checked against the wrong type-graphql).
- * The pin takes the per-major selector shape when other majors of the name are
- * already pinned (never forcing another major), the plain name otherwise.
- * Returns the override key it wrote, or null when the patch key is not pinnable
+ * Preserves any existing scoped selector (even when the patched line is the only
+ * pinned line, e.g. `foo@^0.8` when `foo@0.9.8` exists at depth) rather than
+ * collapsing it to an unscoped global key, and preserves an existing bare pin on
+ * another compatibility line under its own scoped selector (Round 5 Low #21).
+ * Returns the override keys it wrote, or `[]` when the patch key is not pinnable
  * (a range or a bare name — pnpm allows those; there is nothing exact to pin).
  */
-function pinPatchedPackage(overrides: Record<string, string>, patchKey: string, superseded: Set<string>): string | null {
+function pinPatchedPackage(
+  overrides: Record<string, string>,
+  patchKey: string,
+  superseded: Set<string>,
+  forceScoped = false
+): string[] {
   const name = overrideKeyName(patchKey);
   const version = name === patchKey ? '' : patchKey.slice(name.length + 1);
-  if (!IsResolvedVersion(version)) return null;
-  const selector = `${name}@^${MajorOf(version)}`;
-  const otherSelectors = Object.keys(overrides).filter((key) => key !== name && overrideKeyName(key) === name);
-  const target = otherSelectors.length > 0 ? selector : name;
-  if (target === selector && name in overrides) {
-    // a plain-name entry and a selector must not fight: the plain entry gives way
-    if (overrides[name] !== version) superseded.add(name);
-    delete overrides[name];
-  } else if (target === name) {
+  if (!IsResolvedVersion(version)) return [];
+  const patchCompat = CompatKeyOf(version);
+  const selector = SelectorForCompatKey(name, patchCompat);
+  const existingForName = Object.keys(overrides).filter((key) => key === name || overrideKeyName(key) === name);
+  const existingScopedSelectors = existingForName.filter((key) => key !== name);
+  const existingGlobalValue = name in overrides ? overrides[name] : undefined;
+  const existingGlobalCompat = existingGlobalValue !== undefined ? bareOverrideCompatKey(existingGlobalValue) : null;
+  const existingGlobalDiffersCompat = existingGlobalCompat !== null && existingGlobalCompat !== patchCompat;
+
+  if (existingScopedSelectors.length === 0 && !forceScoped && !existingGlobalDiffersCompat) {
     displacePinsForName(overrides, name, version, superseded);
+    overrides[name] = version;
+    return [name];
   }
+
+  // M31 + Low #21: Never collapse an existing scoped selector (or multi-compat package) to a global key,
+  // and re-scope an existing bare pin belonging to a different compatibility line instead of dropping it.
+  if (existingGlobalValue !== undefined) {
+    delete overrides[name];
+    if (existingGlobalDiffersCompat) {
+      const preservedSelector = SelectorForCompatKey(name, existingGlobalCompat);
+      if (!(preservedSelector in overrides)) {
+        overrides[preservedSelector] = existingGlobalValue;
+        existingScopedSelectors.push(preservedSelector);
+      }
+    } else if (existingGlobalValue !== version) {
+      superseded.add(name);
+    }
+  }
+  if (existingScopedSelectors.includes(selector)) {
+    if (overrides[selector] !== version) superseded.add(selector);
+    overrides[selector] = version;
+    return [selector];
+  }
+  const matchingSelectors = existingScopedSelectors.filter((key) => SatisfiesSemverRange(version, key.slice(name.length + 1)));
+  if (matchingSelectors.length > 0) {
+    for (const key of matchingSelectors) {
+      if (overrides[key] !== version) superseded.add(key);
+      overrides[key] = version;
+    }
+    return matchingSelectors;
+  }
+  const sameCompatSelectors = existingScopedSelectors.filter((key) => CompatKeyOfRange(key.slice(name.length + 1)) === patchCompat);
+  const target = chooseDisjointPatchSelector(name, version, selector, sameCompatSelectors, overrides);
   if (target in overrides && overrides[target] !== version) superseded.add(target);
   overrides[target] = version;
-  return target;
+  return [target];
+}
+
+/** Collects patched package names that have multiple distinct compatibility lines across `patchedPackages` or member lockfiles. */
+function collectMultiCompatPatchedNames(
+  patchedPackages: readonly string[],
+  members: readonly CandidateRepo[] = []
+): Set<string> {
+  const compatByName = new Map<string, Set<string>>();
+  for (const patchKey of patchedPackages) {
+    const name = overrideKeyName(patchKey);
+    const version = name === patchKey ? '' : patchKey.slice(name.length + 1);
+    if (!IsResolvedVersion(version)) continue;
+    const set = compatByName.get(name) ?? new Set<string>();
+    set.add(CompatKeyOf(version));
+    compatByName.set(name, set);
+  }
+  for (const member of members) {
+    if (member.Lockfile === null || member.Lockfile.Kind === 'unsupported') continue;
+    for (const entry of [...member.Lockfile.Resolutions, ...member.Lockfile.Direct, ...member.Lockfile.Types]) {
+      const set = compatByName.get(entry.Name);
+      if (set !== undefined) set.add(CompatKeyOf(entry.Version));
+    }
+  }
+  const multi = new Set<string>();
+  for (const [name, compats] of compatByName) {
+    if (compats.size > 1) multi.add(name);
+  }
+  return multi;
 }
 
 /**
@@ -1060,7 +1196,8 @@ export function AssembleParentOverrides(
   lockfilePins: Record<string, string>,
   memberOverrides: Record<string, string>,
   familyNames: readonly string[],
-  patchedPackages: readonly string[] = []
+  patchedPackages: readonly string[] = [],
+  multiCompatPatchedNames: ReadonlySet<string> = new Set()
 ): AssembledOverrides {
   const overrides: Record<string, string> = { ...lockfilePins };
   const superseded = new Set<string>();
@@ -1074,9 +1211,13 @@ export function AssembleParentOverrides(
     overrides[key] = version;
   }
   const patchPins = new Set<string>();
+  const patchMultiCompat = collectMultiCompatPatchedNames(patchedPackages);
   for (const patchKey of [...patchedPackages].sort()) {
-    const written = pinPatchedPackage(overrides, patchKey, superseded);
-    if (written !== null) patchPins.add(written);
+    const patchName = overrideKeyName(patchKey);
+    const forceScoped = multiCompatPatchedNames.has(patchName) || patchMultiCompat.has(patchName);
+    for (const written of pinPatchedPackage(overrides, patchKey, superseded, forceScoped)) {
+      patchPins.add(written);
+    }
   }
   applyCompanionPins(overrides);
   for (const name of familyNames) {
@@ -1164,7 +1305,14 @@ export function BuildRootPackageJson(parentDirName: string, members: readonly Ca
     new Set(family.Names)
   );
   const blocks = ResolveMemberPnpmBlocks(members);
-  const assembled = AssembleParentOverrides(pins.Pins, blocks.Overrides, family.Names, Object.keys(blocks.PatchedDependencies));
+  const patchedKeys = Object.keys(blocks.PatchedDependencies);
+  const assembled = AssembleParentOverrides(
+    pins.Pins,
+    blocks.Overrides,
+    family.Names,
+    patchedKeys,
+    collectMultiCompatPatchedNames(patchedKeys, members)
+  );
   const duplicateLinks = ResolveDuplicateProviderLinks(members, family.Duplicates);
   const shellPeerGaps = ResolveShellPeerGaps(clientPackages, CollectWorkspaceShells(members), workspacePackages, assembled.Overrides);
   const { Pin, Source } = ResolvePnpmPin(members);

@@ -774,7 +774,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this._invalidationTargetRef = null;
         }
         this._lingerInvalidationWired = false;
-        this._entityMutationVersions.clear();
+        this._entityMutationVersions?.clear();
     }
 
     protected ensureInflightViewInvalidation(): void {
@@ -7886,6 +7886,25 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     
 
     /**
+     * Subscribes to authentication and current-user change notifications (`LoggedIn`, `LoggedOut`,
+     * and `RefreshCurrentUser` `CurrentUserChanged` events) and returns an unsubscribe function.
+     * Allows `OnPush` UI components to immediately invalidate principal-scoped state without
+     * polling or importing `@memberjunction/global` / `rxjs` directly (R12-H5).
+     */
+    public static OnCurrentUserChanged(callback: () => void): () => void {
+        const sub = MJGlobal.Instance.GetEventListener(false).subscribe((event: MJEvent) => {
+            if (
+                event.event === MJEventType.LoggedIn ||
+                event.event === MJEventType.LoggedOut ||
+                (event.event === MJEventType.ComponentEvent && event.eventCode === 'CurrentUserChanged')
+            ) {
+                callback();
+            }
+        });
+        return () => sub.unsubscribe();
+    }
+
+    /**
      * Refreshes the CurrentUser from the server and updates local metadata in place.
      * Useful on warm boot or when user roles/permissions change dynamically without
      * entity schema changes.
@@ -7903,6 +7922,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // SaveLocalMetadataToStorage avoids a multi-MB JSON.stringify + gzip + IDB
                 // write pass on the main thread during startup.
                 if (previousUserJson !== JSON.stringify(user)) {
+                    MJGlobal.Instance.RaiseEvent({
+                        component: this,
+                        event: MJEventType.ComponentEvent,
+                        eventCode: 'CurrentUserChanged',
+                        args: user,
+                    });
                     if (Object.prototype.hasOwnProperty.call(this, 'SaveLocalMetadataToStorage')) {
                         void this.SaveLocalMetadataToStorage();
                     } else {

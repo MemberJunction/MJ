@@ -1173,6 +1173,26 @@ describe('CastBooleanInsertValues — schema quoting tolerance (issue #7618)', (
       'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
     ].join('\n'));
   });
+
+  it('coerces every UNION/UNION ALL/EXCEPT/INTERSECT branch and DISTINCT projections for core boolean columns (Astra R4 M30)', () => {
+    const unionSql = 'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT 1 UNION SELECT 0;';
+    expect(CastBooleanInsertValues(unionSql, coreCols)).toBe(
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT TRUE UNION SELECT FALSE;',
+    );
+
+    const chainedSql =
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT DISTINCT 1 UNION ALL SELECT DISTINCT 0 EXCEPT SELECT 1 INTERSECT SELECT 0;';
+    expect(CastBooleanInsertValues(chainedSql, coreCols)).toBe(
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT DISTINCT TRUE UNION ALL SELECT DISTINCT FALSE EXCEPT SELECT TRUE INTERSECT SELECT FALSE;',
+    );
+
+    const distinctOnSql =
+      'INSERT INTO __mj."Entity" ("ID", "AllowCreateAPI") SELECT DISTINCT ON ("ID") \'a\', 1 FROM __mj."Other" WHERE EXISTS (SELECT 1 FROM app."Foo") UNION SELECT \'b\', 0 FROM __mj."Other";';
+    const distinctOnOut = CastBooleanInsertValues(distinctOnSql, coreCols);
+    expect(distinctOnOut).toContain(`SELECT DISTINCT ON ("ID") 'a', TRUE FROM`);
+    expect(distinctOnOut).toContain(`EXISTS (SELECT 1 FROM app."Foo")`);
+    expect(distinctOnOut).toContain(`UNION SELECT 'b', FALSE FROM`);
+  });
 });
 
 // ---------------------------------------------------------------------------

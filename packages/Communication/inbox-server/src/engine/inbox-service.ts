@@ -99,6 +99,7 @@ import {
   ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
+  InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
   IsUuidIdentifier,
@@ -123,7 +124,12 @@ import {
   type InboxOutboundValidationResult,
   type InboxThreadParticipantRecord,
 } from '../registries/base-channel-provider.js';
-import { BuildComposeTargetProviderThreadId } from '../registries/local-json-multisource-helpers.js';
+import {
+  BuildComposeTargetProviderThreadId,
+  ParseCalendarThreadProviderId,
+  ParseSlackThreadProviderId,
+  ParseTeamsThreadProviderId,
+} from '../registries/local-json-multisource-helpers.js';
 import {
   CollectResolverParticipants,
   DeterministicT0Resolver,
@@ -4299,6 +4305,7 @@ export class InboxService {
     ReanchoredLinks: ReanchoredInboxLink[];
     Tags: string[];
     AudienceHash: string | null;
+    AudienceRecipients?: InboxRecipient[] | null;
     FrontDoorContext?: InboxDeterministicFrontDoorContext | null;
     ErrorCode?: string;
     ErrorMessage?: string;
@@ -4430,26 +4437,6 @@ export class InboxService {
       ),
     );
 
-    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-      account?.AddressOrHandle,
-    );
-    const canonicalReply = BuildCanonicalReplyAudience(
-      rawMessages,
-      'Reply',
-      account?.AddressOrHandle ?? user.Email,
-      [],
-      effectiveInternalDomains,
-    );
-    const audienceHash = await this.resolveNonFatalThreadAudienceHash(
-      provider,
-      user,
-      account,
-      rawThread.ProviderThreadID,
-      canonicalReply,
-      effectiveInternalDomains,
-    );
-
     const thread = IsSharedGrant
       ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
       : rawThread;
@@ -4458,6 +4445,40 @@ export class InboxService {
           rawMessages.map((m) => this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m)),
         )
       : rawMessages;
+
+    // R4-H11: Compute GetThread AudienceHash + authoritative caller-visible AudienceRecipients
+    // AFTER shared-user FLS projection and ONLY when the caller can read message audience fields.
+    const canExposeThreadAudience =
+      canReadMessages &&
+      rawMessagesOutcome.Success &&
+      !deniedMsgFields.has('recipientsjson') &&
+      !deniedMsgFields.has('senderaddress');
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account?.AddressOrHandle,
+    );
+    const canonicalReply = canExposeThreadAudience
+      ? BuildCanonicalReplyAudience(
+          messages,
+          'Reply',
+          account?.AddressOrHandle ?? user.Email,
+          [],
+          effectiveInternalDomains,
+        )
+      : [];
+    const threadAudience = canExposeThreadAudience
+      ? await this.resolveNonFatalThreadAudience(
+          provider,
+          user,
+          account,
+          NormalizeThreadProviderTarget(rawThread.ProviderThreadID),
+          messages,
+          canonicalReply,
+          effectiveInternalDomains,
+        )
+      : { AudienceHash: null, AudienceRecipients: null };
+    const audienceHash = threadAudience.AudienceHash;
+    const audienceRecipients = threadAudience.AudienceRecipients;
 
     // Revalidate persisted draftSourceManifest AND triageProvenance.SourceManifest via unified verifier (R3-H1).
     const checkManifestRevoked = async (manifest: unknown): Promise<boolean> =>
@@ -4523,6 +4544,7 @@ export class InboxService {
       ReanchoredLinks: reanchoredLinks,
       Tags: tags,
       AudienceHash: audienceHash,
+      AudienceRecipients: audienceRecipients,
       FrontDoorContext: frontDoorContext,
     };
   }
@@ -5549,12 +5571,16 @@ export class InboxService {
     const rawKind = input.MessageKind ?? 'Reply';
     const finalKind: MJInboxMessageEntity['MessageKind'] =
       rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Original' ? rawKind : 'Reply';
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      policy.EffectivePolicy.InternalDomains,
+      account?.AddressOrHandle,
+    );
     const fallbackRecipients = BuildCanonicalReplyAudience(
       data.Messages,
       finalKind,
       account?.AddressOrHandle ?? user.Email,
       [],
-      policy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
     const canonicalRecipients =
       finalKind === 'Reply' || finalKind === 'Reply All'
@@ -5563,10 +5589,11 @@ export class InboxService {
             user,
             account,
             channelType,
-            data.Thread.ProviderThreadID,
+            NormalizeThreadProviderTarget(data.Thread.ProviderThreadID),
+            data.Messages,
             finalKind,
             fallbackRecipients,
-            policy.EffectivePolicy.InternalDomains,
+            effectiveInternalDomains,
           )
         : fallbackRecipients;
     const recipientEmails = canonicalRecipients
@@ -5620,6 +5647,13 @@ export class InboxService {
       msg.SenderAddress = account?.AddressOrHandle ?? user.Email;
       msg.AuthoredBy = 'Agent Draft Unedited';
       msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
+      msg.AudienceHash =
+        canonicalRecipients.length > 0 ? ComputeAudienceHash(canonicalRecipients, this.hmacSecret) : null;
+      if (msg.AudienceHash) {
+        msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
+          reviewedAudienceHash: msg.AudienceHash,
+        });
+      }
       msg.Subject = TruncateToEntityFieldMaxLength(
         provider,
         'MJ: Inbox Messages',
@@ -5771,6 +5805,8 @@ export class InboxService {
     input: {
       AccountID?: string;
       ThreadID?: string | null;
+      /** Optional caller-owned draft ID so preview preserves draft-stored explicit additions (R4-H7). */
+      DraftMessageID?: string | null;
       MessageKind: MJInboxMessageEntity['MessageKind'];
       Recipients?: unknown;
       ComposeTarget?: InboxComposeTarget | null;
@@ -5786,36 +5822,60 @@ export class InboxService {
     const isConversationCompose = Boolean(
       input.ComposeTarget && (input.ComposeTarget.Source === 'Slack' || input.ComposeTarget.Source === 'Teams'),
     );
-    const hasCallerRecipients =
-      input.Recipients !== undefined &&
-      input.Recipients !== null &&
-      !(Array.isArray(input.Recipients) && input.Recipients.length === 0);
+    const structuralErr = this.prevalidateCallerRecipientsStructure(
+      input.Recipients,
+      isReplyLike || isConversationCompose,
+    );
+    if (structuralErr) {
+      return {
+        Success: false,
+        Recipients: [],
+        HasExternalRecipient: false,
+        ErrorMessage: structuralErr,
+      };
+    }
 
-    let callerRecipients: InboxRecipient[] = [];
-    if ((!isReplyLike && !isConversationCompose) || hasCallerRecipients) {
-      try {
-        callerRecipients = ValidateAndNormalizeRecipients(input.Recipients);
-      } catch (err) {
+    let draftMsg: MJInboxMessageEntity | null = null;
+    if (input.DraftMessageID && input.DraftMessageID.trim()) {
+      draftMsg = await this.loadAccessibleOwnedMessage(provider, user, input.DraftMessageID.trim(), true);
+      if (!draftMsg) {
         return {
           Success: false,
           Recipients: [],
           HasExternalRecipient: false,
-          ErrorMessage: err instanceof Error ? err.message : String(err),
+          ErrorMessage: `Draft message '${input.DraftMessageID}' not found or not accessible to caller.`,
+        };
+      }
+      if (input.ThreadID && draftMsg.ThreadID && !UUIDsEqual(draftMsg.ThreadID, input.ThreadID)) {
+        return {
+          Success: false,
+          Recipients: [],
+          HasExternalRecipient: false,
+          ErrorMessage: `Draft message '${input.DraftMessageID}' does not belong to thread '${input.ThreadID}'.`,
+        };
+      }
+      if (input.AccountID && !UUIDsEqual(draftMsg.AccountID, input.AccountID)) {
+        return {
+          Success: false,
+          Recipients: [],
+          HasExternalRecipient: false,
+          ErrorMessage: `Draft message '${input.DraftMessageID}' does not belong to account '${input.AccountID}'.`,
         };
       }
     }
 
+    const effectiveThreadId = input.ThreadID ?? draftMsg?.ThreadID ?? null;
     let existingThread: MJInboxThreadEntity | null = null;
     let existingThreadIsShared = false;
     let threadMessages: MJInboxMessageEntity[] = [];
-    if (input.ThreadID) {
-      const access = await this.LoadAccessibleThread(provider, user, input.ThreadID, true);
+    if (effectiveThreadId) {
+      const access = await this.LoadAccessibleThread(provider, user, effectiveThreadId, true);
       if (!access) {
         return {
           Success: false,
           Recipients: [],
           HasExternalRecipient: false,
-          ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.`,
+          ErrorMessage: `Thread '${effectiveThreadId}' not found or not accessible to caller.`,
         };
       }
       existingThread = access.Thread;
@@ -5825,13 +5885,57 @@ export class InboxService {
           Success: false,
           Recipients: [],
           HasExternalRecipient: false,
-          ErrorMessage: `AccountID '${input.AccountID}' does not match thread '${input.ThreadID}' account.`,
+          ErrorMessage: `AccountID '${input.AccountID}' does not match thread '${effectiveThreadId}' account.`,
         };
       }
-      threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared, true);
+      const rawThreadMessagesRes = await this.loadThreadMessagesWithStatus(
+        provider,
+        user,
+        existingThread.ID,
+        existingThreadIsShared,
+        true,
+      );
+      if (!rawThreadMessagesRes.Success) {
+        return {
+          Success: false,
+          Recipients: [],
+          HasExternalRecipient: false,
+          ErrorMessage: 'Unable to load complete thread history for audience preview.',
+        };
+      }
+      // R5-H4: Enforce the exact same caller-visible FLS projection as GetThread before deriving
+      // any preview audience from shared-mailbox messages so denied SenderAddress/RecipientsJSON
+      // can NEVER leak through PreviewAudience!
+      const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+      const deniedMsgFields = canReadMessages
+        ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+        : new Set<string>();
+      const callerOmittedRecipients =
+        input.Recipients === undefined ||
+        (Array.isArray(input.Recipients) && input.Recipients.length === 0);
+      if (
+        callerOmittedRecipients &&
+        (!canReadMessages ||
+          deniedMsgFields.has('senderaddress') ||
+          deniedMsgFields.has('recipientsjson'))
+      ) {
+        return {
+          Success: false,
+          Recipients: [],
+          HasExternalRecipient: false,
+          ErrorMessage: 'Caller lacks read permission on message audience fields.',
+        };
+      }
+      threadMessages = existingThreadIsShared
+        ? await Promise.all(
+            rawThreadMessagesRes.Messages.map((m) =>
+              this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+            ),
+          )
+        : rawThreadMessagesRes.Messages;
     }
 
-    const accountId = input.AccountID ?? existingThread?.AccountID;
+    const accountId = input.AccountID ?? draftMsg?.AccountID ?? existingThread?.AccountID;
     if (!accountId) {
       return {
         Success: false,
@@ -5869,84 +5973,82 @@ export class InboxService {
 
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
-    const channelCtx = this.buildChannelContext(
+    const normalizedThreadTarget = NormalizeThreadProviderTarget(existingThread?.ProviderThreadID);
+    const isConversationTarget = isConversationTargetForDriver(
+      driver,
+      normalizedThreadTarget,
+      input.ComposeTarget,
+    );
+    if (existingThread && isConversationTarget) {
+      const canReadConvMsgs = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+      const deniedConvFields = canReadConvMsgs
+        ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+        : new Set<string>();
+      if (
+        !canReadConvMsgs ||
+        deniedConvFields.has('senderaddress') ||
+        deniedConvFields.has('recipientsjson')
+      ) {
+        return {
+          Success: false,
+          Recipients: [],
+          HasExternalRecipient: false,
+          ErrorMessage: 'Caller lacks read permission on message audience fields.',
+        };
+      }
+    }
+    const callerRecipRes = this.normalizeCallerRecipientsForDriver(
+      input.Recipients,
+      isReplyLike,
+      isConversationCompose || isConversationTarget,
+      driver,
+    );
+    if (callerRecipRes.Ok === false) {
+      return {
+        Success: false,
+        Recipients: [],
+        HasExternalRecipient: false,
+        ErrorMessage: callerRecipRes.ErrorMessage,
+      };
+    }
+
+    const draftExplicitAdditions =
+      draftMsg && callerRecipRes.Recipients.length === 0
+        ? parseExplicitAddedRecipientsFromMetadata(draftMsg.MetadataJSON)
+        : [];
+    const requestedOverrideRecipients =
+      callerRecipRes.Recipients.length > 0 ? callerRecipRes.Recipients : draftExplicitAdditions;
+
+    const audienceRes = await this.resolveAuthoritativeAudience({
       provider,
       user,
-      channelType,
       account,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-    );
-
-    const normalizedExistingThreadTarget = NormalizeThreadProviderTarget(existingThread?.ProviderThreadID);
-    let liveConversationAudience: InboxConversationAudienceResult | null = null;
-    try {
-      liveConversationAudience =
-        typeof driver.ResolveConversationReplyAudience === 'function'
-          ? await driver.ResolveConversationReplyAudience(channelCtx, {
-              ThreadProviderID: normalizedExistingThreadTarget,
-              MessageKind: input.MessageKind,
-              RequestedRecipients: callerRecipients,
-              ComposeTarget: input.ComposeTarget,
-            })
-          : null;
-    } catch (err) {
+      channelType,
+      driver,
+      orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      threadProviderId: normalizedThreadTarget,
+      messageKind: input.MessageKind,
+      threadMessages,
+      callerRecipients: callerRecipRes.Recipients,
+      requestedOverrideRecipients,
+      explicitAddedRecipients: draftExplicitAdditions.length > 0 ? draftExplicitAdditions : undefined,
+      useCanonicalReplyFallback: isReplyLike && Boolean(existingThread),
+      composeTarget: input.ComposeTarget,
+      mode: 'preview',
+    });
+    if (audienceRes.Ok === false) {
       return {
         Success: false,
         Recipients: [],
         HasExternalRecipient: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
+        ErrorMessage: audienceRes.ErrorMessage,
       };
     }
-    if (liveConversationAudience?.ErrorMessage) {
-      return {
-        Success: false,
-        Recipients: [],
-        HasExternalRecipient: false,
-        ErrorMessage: liveConversationAudience.ErrorMessage,
-      };
-    }
-
-    const rawAudience = liveConversationAudience?.Authoritative
-      ? liveConversationAudience.Recipients
-      : isReplyLike && existingThread
-        ? BuildCanonicalReplyAudience(
-            threadMessages,
-            input.MessageKind,
-            account.AddressOrHandle ?? user.Email,
-            callerRecipients,
-            resolvedPolicy.EffectivePolicy.InternalDomains,
-          )
-        : ClassifyRecipientsServerSide(callerRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
-
-    let finalValidated: InboxRecipient[];
-    const requireEmailAddr = driver.Capabilities?.Shape !== 'Conversation';
-    try {
-      finalValidated = ValidateAndNormalizeRecipients(rawAudience, {
-        RequireEmailAddress: requireEmailAddr,
-      });
-    } catch (err) {
-      return {
-        Success: false,
-        Recipients: [],
-        HasExternalRecipient: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-      account.AddressOrHandle,
-    );
-    const resolvedAudience = driver.ResolveReplyAudience(
-      finalValidated,
-      this.hmacSecret,
-      effectiveInternalDomains,
-    );
     return {
       Success: true,
-      Recipients: resolvedAudience.Recipients,
-      HasExternalRecipient: resolvedAudience.HasExternalRecipient,
-      AudienceHash: resolvedAudience.AudienceHash,
+      Recipients: audienceRes.Recipients,
+      HasExternalRecipient: audienceRes.HasExternalRecipient,
+      AudienceHash: audienceRes.AudienceHash,
     };
   }
 
@@ -6024,28 +6126,43 @@ export class InboxService {
       ForceAgentGovernance?: boolean;
     },
   ): Promise<InboxSendOutcome> {
+    const ackValidation = validateOptionalBooleanField(
+      input.ExternalAcknowledged,
+      'ExternalAcknowledged',
+    );
+    if (ackValidation.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: ackValidation.ErrorMessage,
+      };
+    }
+    const hashValidation = validateOptionalStringField(
+      input.ExpectedAudienceHash,
+      'ExpectedAudienceHash',
+    );
+    if (hashValidation.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: hashValidation.ErrorMessage,
+      };
+    }
+    const externalAcknowledged = ackValidation.Value;
     const isReplyLike = input.MessageKind === 'Reply' || input.MessageKind === 'Reply All';
     const isConversationCompose = Boolean(
       input.ComposeTarget && (input.ComposeTarget.Source === 'Slack' || input.ComposeTarget.Source === 'Teams'),
     );
-    const hasCallerRecipients =
-      input.Recipients !== undefined &&
-      input.Recipients !== null &&
-      !(Array.isArray(input.Recipients) && input.Recipients.length === 0);
-
-    // Validate caller-supplied recipients immediately only for Email Original / Forward or explicit lists.
-    // For Reply / Reply All or Slack/Teams compose with omitted/empty Recipients, resolve live audience first.
-    let callerRecipients: InboxRecipient[] = [];
-    if ((!isReplyLike && !isConversationCompose) || hasCallerRecipients) {
-      try {
-        callerRecipients = ValidateAndNormalizeRecipients(input.Recipients);
-      } catch (err) {
-        return {
-          Success: false,
-          OutboxState: 'None',
-          ErrorMessage: err instanceof Error ? err.message : String(err),
-        };
-      }
+    const structuralErr = this.prevalidateCallerRecipientsStructure(
+      input.Recipients,
+      isReplyLike || isConversationCompose,
+    );
+    if (structuralErr) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: structuralErr,
+      };
     }
 
     let normalizedAttachments: InboxOutboundAttachment[] = [];
@@ -6083,7 +6200,46 @@ export class InboxService {
           ErrorMessage: `AccountID '${input.AccountID}' does not match thread '${input.ThreadID}' account.`,
         };
       }
-      threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared, true);
+      const rawThreadMessagesRes = await this.loadThreadMessagesWithStatus(
+        provider,
+        user,
+        existingThread.ID,
+        existingThreadIsShared,
+        true,
+      );
+      if (!rawThreadMessagesRes.Success) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: 'Unable to load complete thread history for audience verification.',
+        };
+      }
+      const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+      const deniedMsgFields = canReadMessages
+        ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+        : new Set<string>();
+      const callerOmittedRecipients =
+        input.Recipients === undefined ||
+        (Array.isArray(input.Recipients) && input.Recipients.length === 0);
+      if (
+        callerOmittedRecipients &&
+        (!canReadMessages ||
+          deniedMsgFields.has('senderaddress') ||
+          deniedMsgFields.has('recipientsjson'))
+      ) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: 'Caller lacks read permission on message audience fields.',
+        };
+      }
+      threadMessages = existingThreadIsShared
+        ? await Promise.all(
+            rawThreadMessagesRes.Messages.map((m) =>
+              this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+            ),
+          )
+        : rawThreadMessagesRes.Messages;
     }
 
     const accountId = input.AccountID ?? existingThread?.AccountID;
@@ -6131,13 +6287,32 @@ export class InboxService {
 
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+    );
     const channelCtx = this.buildChannelContext(
       provider,
       user,
       channelType,
       account,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
+
+    const callerRecipRes = this.normalizeCallerRecipientsForDriver(
+      input.Recipients,
+      isReplyLike,
+      isConversationCompose,
+      driver,
+    );
+    if (callerRecipRes.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: callerRecipRes.ErrorMessage,
+      };
+    }
+    const callerRecipients = callerRecipRes.Recipients;
 
     // Reject unsupported non-Email ComposeTarget BEFORE looking up or creating any thread
     // so drivers without ComposeTarget support fail closed with zero DB lookups or writes.
@@ -6190,75 +6365,76 @@ export class InboxService {
       existingThread = await this.findThreadByProviderThreadId(provider, user, account, composeTargetProviderThreadId);
       if (existingThread) {
         existingThreadIsShared = account.AccountScope === 'Org Shared';
-        threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared, true);
+        const rawThreadMessagesRes = await this.loadThreadMessagesWithStatus(
+          provider,
+          user,
+          existingThread.ID,
+          existingThreadIsShared,
+          true,
+        );
+        if (!rawThreadMessagesRes.Success) {
+          return {
+            Success: false,
+            OutboxState: 'None',
+            ErrorMessage: 'Unable to load complete thread history for audience verification.',
+          };
+        }
+        const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+        const deniedMsgFields = canReadMessages
+          ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+          : new Set<string>();
+        const callerOmittedRecipients =
+          input.Recipients === undefined ||
+          (Array.isArray(input.Recipients) && input.Recipients.length === 0);
+        if (
+          callerOmittedRecipients &&
+          (!canReadMessages ||
+            deniedMsgFields.has('senderaddress') ||
+            deniedMsgFields.has('recipientsjson'))
+        ) {
+          return {
+            Success: false,
+            OutboxState: 'None',
+            ErrorMessage: 'Caller lacks read permission on message audience fields.',
+          };
+        }
+        threadMessages = existingThreadIsShared
+          ? await Promise.all(
+              rawThreadMessagesRes.Messages.map((m) =>
+                this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+              ),
+            )
+          : rawThreadMessagesRes.Messages;
       }
     }
 
     const normalizedExistingThreadTarget = NormalizeThreadProviderTarget(existingThread?.ProviderThreadID);
-    let liveConversationAudience: InboxConversationAudienceResult | null = null;
-    try {
-      liveConversationAudience =
-        typeof driver.ResolveConversationReplyAudience === 'function'
-          ? await driver.ResolveConversationReplyAudience(channelCtx, {
-              ThreadProviderID: normalizedExistingThreadTarget,
-              MessageKind: input.MessageKind,
-              RequestedRecipients: callerRecipients,
-              ComposeTarget: input.ComposeTarget,
-            })
-          : null;
-    } catch (err) {
+    const audienceRes = await this.resolveAuthoritativeAudience({
+      provider,
+      user,
+      account,
+      channelType,
+      driver,
+      orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      threadProviderId: normalizedExistingThreadTarget,
+      messageKind: input.MessageKind,
+      threadMessages,
+      callerRecipients,
+      hasExpectedAudienceHash: Boolean(input.ExpectedAudienceHash),
+      useCanonicalReplyFallback: isReplyLike && Boolean(existingThread),
+      composeTarget: input.ComposeTarget,
+      mode: 'queue',
+    });
+    if (audienceRes.Ok === false) {
       return {
         Success: false,
         OutboxState: 'None',
-        ErrorMessage: err instanceof Error ? err.message : String(err),
+        ErrorMessage: audienceRes.ErrorMessage,
       };
     }
-    if (liveConversationAudience?.ErrorMessage) {
-      return {
-        Success: false,
-        OutboxState: 'None',
-        ErrorMessage: liveConversationAudience.ErrorMessage,
-      };
-    }
-
-    const rawAudience = liveConversationAudience?.Authoritative
-      ? liveConversationAudience.Recipients
-      : isReplyLike && existingThread
-        ? BuildCanonicalReplyAudience(
-            threadMessages,
-            input.MessageKind,
-            account.AddressOrHandle ?? user.Email,
-            callerRecipients,
-            resolvedPolicy.EffectivePolicy.InternalDomains,
-          )
-        : ClassifyRecipientsServerSide(callerRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
-
-    let finalValidated: InboxRecipient[];
-    const requireEmailAddr = driver.Capabilities?.Shape !== 'Conversation';
-    try {
-      finalValidated = ValidateAndNormalizeRecipients(rawAudience, {
-        RequireEmailAddress: requireEmailAddr,
-      });
-    } catch (err) {
-      return {
-        Success: false,
-        OutboxState: 'None',
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-      account.AddressOrHandle,
-    );
-    const resolvedAudience = driver.ResolveReplyAudience(
-      finalValidated,
-      this.hmacSecret,
-      effectiveInternalDomains,
-    );
-    const recipients = resolvedAudience.Recipients;
-    const hasExternal = resolvedAudience.HasExternalRecipient;
-    const audienceHash = resolvedAudience.AudienceHash;
+    const recipients = audienceRes.Recipients;
+    const hasExternal = audienceRes.HasExternalRecipient;
+    const audienceHash = audienceRes.AudienceHash;
 
     let dispatchValidation: InboxOutboundValidationResult = { Valid: true };
     try {
@@ -6358,7 +6534,7 @@ export class InboxService {
             },
           };
         }
-        if (resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !input.ExternalAcknowledged) {
+        if (resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !externalAcknowledged) {
           return {
             EarlyReturn: {
               Success: false,
@@ -6368,6 +6544,35 @@ export class InboxService {
             },
           };
         }
+      }
+      // R5-H9 + R6-3: ANY human send targeting an existing live conversation thread (Reply, Reply All,
+      // or Original) whose live membership drifted from persisted thread history MUST carry a reviewed
+      // ExpectedAudienceHash instead of succeeding on a hashless retry!
+      const isCalendarReply =
+        Boolean(normalizedExistingThreadTarget && ParseCalendarThreadProviderId(normalizedExistingThreadTarget)) ||
+        threadMessages.some((m) => !m.IsDraft && m.SourceChannelKind === 'Calendar');
+      if (
+        !isAgentInitiated &&
+        !input.ExpectedAudienceHash &&
+        audienceRes.LiveConversationAuthoritative &&
+        Boolean(existingThread) &&
+        !isCalendarReply &&
+        !doesConversationMessageHistoryReflectAudience(
+          threadMessages,
+          recipients,
+          account.AddressOrHandle ?? user.Email,
+          audienceRes.EffectiveInternalDomains,
+        )
+      ) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            AudienceHash: audienceHash,
+            ErrorMessage:
+              'Conversation audience changed since last sync; ExpectedAudienceHash from preview is required.',
+          },
+        };
       }
 
       const activeThread =
@@ -6425,9 +6630,8 @@ export class InboxService {
       msg.ReceivedAt = new Date();
       msg.IsRead = true;
       msg.AudienceHash = audienceHash;
-      msg.ExternalAcknowledged =
-        Boolean(input.ExternalAcknowledged) ||
-        (!isAgentInitiated && !resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm);
+      // R4-H9 + R5-H11: Persist strictly validated boolean caller acknowledgement ONLY.
+      msg.ExternalAcknowledged = externalAcknowledged;
       msg.InitiatedByAgentRunID = input.TrustedAgentRunID ?? null;
       msg.SendAuthorizedByUserID = isAgentInitiated ? null : user.ID;
       msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
@@ -6449,9 +6653,13 @@ export class InboxService {
           },
         };
       }
+      const preservedExplicitAdditions = audienceRes.PreservedExplicitRecipients ?? [];
       msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
         boundThreadProviderId,
         boundReplySource: resolvedReplySource.BoundSource,
+        ...(preservedExplicitAdditions.length > 0
+          ? { explicitAddedRecipients: preservedExplicitAdditions }
+          : {}),
         ...(input.ComposeTarget ? { composeTarget: input.ComposeTarget } : {}),
         ...(input.CalendarResponse ? { calendarResponse: input.CalendarResponse } : {}),
         ...(normalizedAttachments.length > 0 ? { outboundAttachments: normalizedAttachments } : {}),
@@ -6532,7 +6740,7 @@ export class InboxService {
           ThreadID: activeThread.ID,
           MessageID: messageId,
           OutboxState: dispatchOutcome.OutboxState,
-          AudienceHash: audienceHash,
+          AudienceHash: dispatchOutcome.AudienceHash ?? audienceHash,
           ErrorMessage: dispatchOutcome.ErrorMessage,
         };
       }
@@ -6646,20 +6854,133 @@ export class InboxService {
 
       let normalizedRecipientsJson: string | undefined;
       let nextAudienceHash: string | undefined = msg.AudienceHash ?? undefined;
+      let nextExplicitAddedRecipients: InboxRecipient[] | null | undefined;
+      let nextAudienceRequiresReview: boolean | undefined;
+      let preservedReviewedAudienceHash: string | null | undefined;
       if (patch.Recipients !== undefined) {
-        let validated: InboxRecipient[];
-        try {
-          validated = ValidateAndNormalizeRecipients(patch.Recipients);
-        } catch (err) {
-          return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
-        }
-        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-        const classified = ClassifyRecipientsServerSide(
-          validated,
-          resolvedPolicy.EffectivePolicy.InternalDomains,
+        const isReplyLike = msg.MessageKind === 'Reply' || msg.MessageKind === 'Reply All';
+        const draftComposeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
+        const isConversationCompose = Boolean(
+          draftComposeTarget && (draftComposeTarget.Source === 'Slack' || draftComposeTarget.Source === 'Teams'),
         );
-        normalizedRecipientsJson = JSON.stringify(classified);
-        nextAudienceHash = ComputeAudienceHash(classified, this.hmacSecret);
+        const structuralErr = this.prevalidateCallerRecipientsStructure(
+          patch.Recipients,
+          isReplyLike || isConversationCompose,
+        );
+        if (structuralErr) {
+          return { Success: false, ErrorMessage: structuralErr };
+        }
+        const [account, resolvedPolicy, threadAccess] = await Promise.all([
+          this.loadAccount(provider, user, msg.AccountID),
+          LoadAndResolveEffectiveInboxPolicy(provider, user),
+          msg.ThreadID ? this.LoadAccessibleThread(provider, user, msg.ThreadID, true) : Promise.resolve(null),
+        ]);
+        const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+        const driver = channelType ? this.ChannelRegistry.ResolveDriver(channelType) : null;
+        if (account && channelType && driver) {
+          const draftThread = threadAccess?.Thread ?? null;
+          const draftThreadTarget = NormalizeThreadProviderTarget(draftThread?.ProviderThreadID);
+          const isConversationTarget = isConversationTargetForDriver(
+            driver,
+            draftThreadTarget,
+            draftComposeTarget,
+          );
+          if (
+            Array.isArray(patch.Recipients) &&
+            patch.Recipients.length === 0 &&
+            !isConversationTarget
+          ) {
+            return {
+              Success: false,
+              ErrorMessage: 'Recipients must be a non-empty array of recipient objects.',
+            };
+          }
+          const callerRecipRes = this.normalizeCallerRecipientsForDriver(
+            patch.Recipients,
+            isReplyLike,
+            isConversationCompose || isConversationTarget,
+            driver,
+          );
+          if (callerRecipRes.Ok === false) {
+            return { Success: false, ErrorMessage: callerRecipRes.ErrorMessage };
+          }
+          let draftThreadMessages: MJInboxMessageEntity[] = [];
+          if (draftThread) {
+            const draftMsgLoad = await this.loadThreadMessagesWithStatus(
+              provider,
+              user,
+              draftThread.ID,
+              Boolean(threadAccess?.IsSharedGrant),
+              true,
+            );
+            if (!draftMsgLoad.Success) {
+              return {
+                Success: false,
+                ErrorMessage: 'Unable to load complete thread history for draft audience update.',
+              };
+            }
+            draftThreadMessages = Boolean(threadAccess?.IsSharedGrant)
+              ? await Promise.all(
+                  draftMsgLoad.Messages.map((m) =>
+                    this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+                  ),
+                )
+              : draftMsgLoad.Messages;
+          }
+          const audienceRes = await this.resolveAuthoritativeAudience({
+            provider,
+            user,
+            account,
+            channelType,
+            driver,
+            orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+            threadProviderId: draftThreadTarget,
+            messageKind: msg.MessageKind,
+            threadMessages: draftThreadMessages,
+            callerRecipients: callerRecipRes.Recipients,
+            useCanonicalReplyFallback: isReplyLike && Boolean(draftThread) && callerRecipRes.Recipients.length === 0,
+            composeTarget: draftComposeTarget,
+            mode: 'queue',
+          });
+          if (audienceRes.Ok === false) {
+            return { Success: false, ErrorMessage: audienceRes.ErrorMessage };
+          }
+          normalizedRecipientsJson = JSON.stringify(audienceRes.Recipients);
+          nextAudienceHash = audienceRes.AudienceHash;
+          if (isConversationTarget) {
+            nextExplicitAddedRecipients =
+              audienceRes.PreservedExplicitRecipients && audienceRes.PreservedExplicitRecipients.length > 0
+                ? audienceRes.PreservedExplicitRecipients
+                : null;
+            // R5-H8: Never allow UpdateDraft to silently establish an unreviewed expanded
+            // conversation audience as the SendDraft baseline — preserve the prior reviewed
+            // baseline hash and flag `audienceRequiresReview: true` whenever live membership expanded!
+            const existingMeta = parseJsonObject(msg.MetadataJSON);
+            const priorReviewedHash =
+              typeof existingMeta['reviewedAudienceHash'] === 'string' &&
+              existingMeta['reviewedAudienceHash'].trim()
+                ? existingMeta['reviewedAudienceHash'].trim()
+                : msg.AudienceHash ?? null;
+            if (!priorReviewedHash || priorReviewedHash !== audienceRes.AudienceHash) {
+              preservedReviewedAudienceHash = priorReviewedHash;
+              nextAudienceRequiresReview = true;
+            }
+          }
+        } else {
+          let validated: InboxRecipient[];
+          try {
+            validated = ValidateAndNormalizeRecipients(patch.Recipients);
+          } catch (err) {
+            return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+          }
+          const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+            resolvedPolicy.EffectivePolicy.InternalDomains,
+            account?.AddressOrHandle,
+          );
+          const classified = ClassifyRecipientsServerSide(validated, effectiveInternalDomains);
+          normalizedRecipientsJson = JSON.stringify(classified);
+          nextAudienceHash = ComputeAudienceHash(classified, this.hmacSecret);
+        }
       }
 
       const normalizedBody =
@@ -6676,6 +6997,9 @@ export class InboxService {
       const postFieldsToCheck: string[] = [];
       if (shouldClearBodyHtml) {
         postFieldsToCheck.push('BodyHTML');
+      }
+      if (nextExplicitAddedRecipients !== undefined || nextAudienceRequiresReview !== undefined) {
+        postFieldsToCheck.push('MetadataJSON');
       }
       if (contentChanged && msg.AuthoredBy === 'Agent Draft Unedited') {
         postFieldsToCheck.push('AuthoredBy');
@@ -6704,6 +7028,19 @@ export class InboxService {
         if (normalizedRecipientsJson !== undefined) {
           record.RecipientsJSON = normalizedRecipientsJson;
           record.AudienceHash = nextAudienceHash ?? null;
+        }
+        if (nextExplicitAddedRecipients !== undefined || nextAudienceRequiresReview !== undefined) {
+          record.MetadataJSON = MergeInboxMetadataJson(record.MetadataJSON, {
+            ...(nextExplicitAddedRecipients !== undefined
+              ? { explicitAddedRecipients: nextExplicitAddedRecipients }
+              : {}),
+            ...(nextAudienceRequiresReview !== undefined
+              ? {
+                  audienceRequiresReview: nextAudienceRequiresReview,
+                  reviewedAudienceHash: preservedReviewedAudienceHash ?? null,
+                }
+              : {}),
+          });
         }
         if (contentChanged && record.AuthoredBy === 'Agent Draft Unedited') {
           record.AuthoredBy = 'Agent Draft Edited';
@@ -6783,6 +7120,29 @@ export class InboxService {
         ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.',
       };
     }
+    const draftAckValidation = validateOptionalBooleanField(
+      options?.ExternalAcknowledged,
+      'ExternalAcknowledged',
+    );
+    if (draftAckValidation.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: draftAckValidation.ErrorMessage,
+      };
+    }
+    const draftHashValidation = validateOptionalStringField(
+      options?.ExpectedAudienceHash,
+      'ExpectedAudienceHash',
+    );
+    if (draftHashValidation.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: draftHashValidation.ErrorMessage,
+      };
+    }
+    const externalAcknowledged = draftAckValidation.Value;
     if (
       options?.MessageKind !== undefined &&
       options.MessageKind !== 'Original' &&
@@ -6886,27 +7246,49 @@ export class InboxService {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft thread not found or not accessible.' };
       }
       const normalizedDraftThreadTarget = NormalizeThreadProviderTarget(draftThread.ProviderThreadID);
-      const draftThreadMessages = await this.loadThreadMessages(
+      const draftThreadMessagesRes = await this.loadThreadMessagesWithStatus(
         provider,
         user,
         draftThread.ID,
         Boolean(draftThreadAccess?.IsSharedGrant),
         true,
       );
+      if (!draftThreadMessagesRes.Success) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: 'Unable to load complete thread history for draft send verification.',
+        };
+      }
+      const draftThreadMessages = Boolean(draftThreadAccess?.IsSharedGrant)
+        ? await Promise.all(
+            draftThreadMessagesRes.Messages.map((m) =>
+              this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+            ),
+          )
+        : draftThreadMessagesRes.Messages;
       const draftComposeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
       const draftCalendarResponse = parseCalendarResponseFromMetadata(msg.MetadataJSON);
       const effectiveCalendarResponse = options?.CalendarResponse ?? draftCalendarResponse;
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+        resolvedPolicy.EffectivePolicy.InternalDomains,
+        account.AddressOrHandle,
+      );
       const channelCtx = this.buildChannelContext(
         provider,
         user,
         channelType,
         account,
-        resolvedPolicy.EffectivePolicy.InternalDomains,
+        effectiveInternalDomains,
       );
 
       const effectiveMessageKind: MJInboxMessageEntity['MessageKind'] =
         options?.MessageKind ?? msg.MessageKind;
+      const isReplyLike = effectiveMessageKind === 'Reply' || effectiveMessageKind === 'Reply All';
+      const isConversationCompose = Boolean(
+        draftComposeTarget && (draftComposeTarget.Source === 'Slack' || draftComposeTarget.Source === 'Teams'),
+      );
       const resolvedDraftAttachments = resolveDraftOutboundAttachments(
         msg.MetadataJSON,
         options?.Attachments,
@@ -6920,68 +7302,132 @@ export class InboxService {
       }
       const effectiveAttachments = resolvedDraftAttachments.Attachments;
 
-      const storedRecipients = parseRecipientsStrict(msg.RecipientsJSON);
-      const explicitOptionsRecipients =
-        options?.Recipients !== undefined && options?.Recipients !== null ? options.Recipients : null;
-      let explicitValidatedForConversation: InboxRecipient[] = [];
-      if (explicitOptionsRecipients !== null) {
-        try {
-          explicitValidatedForConversation = ValidateAndNormalizeRecipients(explicitOptionsRecipients);
-        } catch (err) {
-          return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
-        }
-      } else if (storedRecipients.length > 0) {
-        explicitValidatedForConversation = storedRecipients;
-      }
-
-      let liveConversationAudience: InboxConversationAudienceResult | null = null;
-      try {
-        liveConversationAudience =
-          typeof driver.ResolveConversationReplyAudience === 'function'
-            ? await driver.ResolveConversationReplyAudience(channelCtx, {
-                ThreadProviderID: normalizedDraftThreadTarget,
-                MessageKind: effectiveMessageKind,
-                RequestedRecipients: explicitValidatedForConversation,
-                ComposeTarget: draftComposeTarget,
-              })
-            : null;
-      } catch (err) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
-      }
-      if (liveConversationAudience?.ErrorMessage) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: liveConversationAudience.ErrorMessage };
-      }
-
-      let rawRecipients: unknown = liveConversationAudience?.Authoritative
-        ? liveConversationAudience.Recipients
-        : explicitOptionsRecipients ?? (storedRecipients.length > 0 ? storedRecipients : null);
-      if (
-        !liveConversationAudience?.Authoritative &&
-        (rawRecipients === null || (Array.isArray(rawRecipients) && rawRecipients.length === 0)) &&
-        (effectiveMessageKind === 'Reply' || effectiveMessageKind === 'Reply All')
-      ) {
-        rawRecipients = BuildCanonicalReplyAudience(
-          draftThreadMessages,
-          effectiveMessageKind,
-          account.AddressOrHandle ?? user.Email,
-          [],
-          resolvedPolicy.EffectivePolicy.InternalDomains,
-        );
-      }
-
-      let validatedRecipients: InboxRecipient[];
-      try {
-        validatedRecipients = ValidateAndNormalizeRecipients(rawRecipients);
-      } catch (err) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
-      }
-
-      const classified = ClassifyRecipientsServerSide(
-        validatedRecipients,
-        resolvedPolicy.EffectivePolicy.InternalDomains,
+      const isConversationTarget = isConversationTargetForDriver(
+        driver,
+        normalizedDraftThreadTarget,
+        draftComposeTarget,
       );
-      const hasExternal = classified.some((r) => r.IsExternal);
-      const audienceHash = ComputeAudienceHash(classified, this.hmacSecret);
+      // R4-H15: Reject explicit null or non-array Recipients on SendDraft before any fallback.
+      if (options?.Recipients !== undefined) {
+        const sendDraftStructErr = this.prevalidateCallerRecipientsStructure(
+          options.Recipients,
+          isConversationTarget,
+        );
+        if (sendDraftStructErr) {
+          return {
+            Success: false,
+            OutboxState: 'None',
+            ErrorMessage: sendDraftStructErr,
+          };
+        }
+      }
+      // R5-H10: Strictly distinguish missing, intentionally empty, valid, and corrupted stored
+      // RecipientsJSON so malformed persisted email drafts fail closed instead of redirecting to
+      // the canonical thread sender!
+      const persistedStored = parsePersistedRecipientsValidated(msg.RecipientsJSON);
+      const hasExplicitOptionsRecipients =
+        options?.Recipients !== undefined &&
+        options?.Recipients !== null &&
+        !(Array.isArray(options.Recipients) && options.Recipients.length === 0);
+      const callerPassedEmptyArray = Array.isArray(options?.Recipients) && options.Recipients.length === 0;
+
+      if (callerPassedEmptyArray && !isConversationTarget) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: 'Recipients must be a non-empty array of recipient objects.',
+        };
+      }
+      if (!hasExplicitOptionsRecipients && !isConversationTarget && persistedStored.State === 'corrupt') {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: persistedStored.ErrorMessage ?? 'Stored draft RecipientsJSON is corrupted.',
+        };
+      }
+      const rawStoredRecipients = persistedStored.Recipients;
+      // Normalize stale legacy same-domain email flags (previously persisted with IsExternal: true
+      // when org InternalDomains was empty) consistently across Preview, UpdateDraft, and SendDraft.
+      const storedRecipients = isConversationTarget
+        ? rawStoredRecipients
+        : normalizeStoredEmailDraftRecipients(rawStoredRecipients, effectiveInternalDomains);
+      const storedExplicitAdditions = parseExplicitAddedRecipientsFromMetadata(msg.MetadataJSON);
+
+      let callerRecipients: InboxRecipient[] = [];
+      if (hasExplicitOptionsRecipients) {
+        const normalizedExplicit = this.normalizeCallerRecipientsForDriver(
+          options?.Recipients,
+          isReplyLike,
+          isConversationCompose || isConversationTarget,
+          driver,
+        );
+        if (normalizedExplicit.Ok === false) {
+          return { Success: false, OutboxState: 'None', ErrorMessage: normalizedExplicit.ErrorMessage };
+        }
+        callerRecipients = normalizedExplicit.Recipients;
+      } else if (!callerPassedEmptyArray && storedRecipients.length > 0) {
+        callerRecipients = storedRecipients;
+      }
+
+      const canReadDraftMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+      const deniedDraftMsgFields = canReadDraftMessages
+        ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+        : new Set<string>();
+      if (
+        !hasExplicitOptionsRecipients &&
+        (isConversationTarget || (isReplyLike && callerRecipients.length === 0)) &&
+        (!canReadDraftMessages ||
+          deniedDraftMsgFields.has('senderaddress') ||
+          deniedDraftMsgFields.has('recipientsjson'))
+      ) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: 'Caller lacks read permission on message audience fields.',
+        };
+      }
+
+      // R5-M3 + R5-H5: For implicit-audience conversation targets, both omitted `Recipients` AND
+      // `Recipients: []` recover deliberately persisted `storedExplicitAdditions` (aligning with
+      // draft-aware `PreviewAudience`) while keeping them distinct from echoed preview rosters!
+      const requestedOverrideRecipients = hasExplicitOptionsRecipients
+        ? callerRecipients
+        : isConversationTarget
+          ? storedExplicitAdditions
+          : [];
+      const explicitAdditionsForDraft =
+        !hasExplicitOptionsRecipients && isConversationTarget && storedExplicitAdditions.length > 0
+          ? storedExplicitAdditions
+          : undefined;
+
+      const audienceRes = await this.resolveAuthoritativeAudience({
+        provider,
+        user,
+        account,
+        channelType,
+        driver,
+        orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+        threadProviderId: normalizedDraftThreadTarget,
+        messageKind: effectiveMessageKind,
+        threadMessages: draftThreadMessages,
+        callerRecipients,
+        requestedOverrideRecipients,
+        explicitAddedRecipients: explicitAdditionsForDraft,
+        hasExpectedAudienceHash: Boolean(options?.ExpectedAudienceHash),
+        useCanonicalReplyFallback:
+          isReplyLike &&
+          !callerPassedEmptyArray &&
+          callerRecipients.length === 0 &&
+          persistedStored.State !== 'corrupt',
+        composeTarget: draftComposeTarget,
+        mode: 'queue',
+      });
+      if (audienceRes.Ok === false) {
+        return { Success: false, OutboxState: 'None', ErrorMessage: audienceRes.ErrorMessage };
+      }
+      const classified = audienceRes.Recipients;
+      const hasExternal = audienceRes.HasExternalRecipient;
+      const audienceHash = audienceRes.AudienceHash;
 
       let draftValidation: InboxOutboundValidationResult = { Valid: true };
       try {
@@ -7020,6 +7466,39 @@ export class InboxService {
       if (options?.ExpectedAudienceHash && !VerifyAudienceHash(classified, options.ExpectedAudienceHash, this.hmacSecret)) {
         return { Success: false, OutboxState: 'None', AudienceHash: audienceHash, ErrorMessage: 'AudienceHash TOCTOU check failed.' };
       }
+      // R4-H8 + R5-H8: Require a reviewed ExpectedAudienceHash whenever an existing implicit-audience
+      // conversation draft's live membership differs from the last explicitly reviewed baseline
+      // (including wholly internal membership expansion or an unreviewed UpdateDraft rewrite).
+      const draftMeta = parseJsonObject(msg.MetadataJSON);
+      const draftAudienceRequiresReview = draftMeta['audienceRequiresReview'] === true;
+      const baselineReviewedHash =
+        typeof draftMeta['reviewedAudienceHash'] === 'string' &&
+        draftMeta['reviewedAudienceHash'].trim()
+          ? draftMeta['reviewedAudienceHash'].trim()
+          : msg.AudienceHash ?? null;
+      const persistedDraftMatchesLive =
+        !draftAudienceRequiresReview &&
+        (baselineReviewedHash
+          ? VerifyAudienceHash(classified, baselineReviewedHash, this.hmacSecret)
+          : storedRecipients.length > 0 &&
+            VerifyAudienceHash(
+              classified,
+              ComputeAudienceHash(storedRecipients, this.hmacSecret),
+              this.hmacSecret,
+            ));
+      if (
+        !options?.ExpectedAudienceHash &&
+        audienceRes.LiveConversationAuthoritative &&
+        !persistedDraftMatchesLive
+      ) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage:
+            'Conversation audience changed since draft was saved; ExpectedAudienceHash is required.',
+        };
+      }
       if (hasExternal && !options?.ExpectedAudienceHash) {
         return {
           Success: false,
@@ -7028,7 +7507,7 @@ export class InboxService {
           ErrorMessage: 'External draft send requires ExpectedAudienceHash.',
         };
       }
-      if (hasExternal && resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !options?.ExternalAcknowledged) {
+      if (hasExternal && resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm && !externalAcknowledged) {
         return {
           Success: false,
           OutboxState: 'None',
@@ -7123,9 +7602,8 @@ export class InboxService {
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
           record.RecipientsJSON = JSON.stringify(classified);
           record.AudienceHash = audienceHash;
-          record.ExternalAcknowledged =
-            Boolean(options?.ExternalAcknowledged) ||
-            !resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm;
+          // R4-H9 + R5-H11: Persist strictly validated boolean caller acknowledgement ONLY.
+          record.ExternalAcknowledged = externalAcknowledged;
           record.SourceChannelKind = resolvedDraftChannelKind;
           record.AuthoredBy = record.AuthoredBy === 'Agent Draft Unedited' ? 'Agent Draft Edited' : 'Human';
           // Record human authorization separately while preserving InitiatedByAgentRunID for authoring audit (N-7).
@@ -7140,9 +7618,20 @@ export class InboxService {
           const baseMetadata = resolvedDraftAttachments.Modified
             ? stripOutboundAttachmentsFromMetadata(record.MetadataJSON)
             : record.MetadataJSON;
+          const persistExplicitAdditions =
+            driver.Capabilities?.Shape === 'Conversation'
+              ? audienceRes.PreservedExplicitRecipients && audienceRes.PreservedExplicitRecipients.length > 0
+                ? audienceRes.PreservedExplicitRecipients
+                : null
+              : undefined;
           record.MetadataJSON = MergeInboxMetadataJson(baseMetadata, {
             boundThreadProviderId: normalizedDraftThreadTarget,
             boundReplySource: resolvedDraftReplySource.BoundSource,
+            reviewedAudienceHash: audienceHash,
+            audienceRequiresReview: null,
+            ...(persistExplicitAdditions !== undefined
+              ? { explicitAddedRecipients: persistExplicitAdditions }
+              : {}),
             ...(resolvedDraftAttachments.Modified && effectiveAttachments.length > 0
               ? { outboundAttachments: effectiveAttachments }
               : {}),
@@ -7164,7 +7653,7 @@ export class InboxService {
           MessageID: msg.ID,
           OutboxState: res.OutboxState,
           ProviderMessageID: res.ProviderMessageID,
-          AudienceHash: audienceHash,
+          AudienceHash: res.AudienceHash ?? audienceHash,
           ErrorMessage: res.ErrorMessage,
         };
       }
@@ -10606,22 +11095,27 @@ export class InboxService {
           LoadAndResolveEffectiveInboxPolicy(provider, user),
         ]);
         const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+        const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+          account?.AddressOrHandle,
+        );
         const fallbackAudience = BuildCanonicalReplyAudience(
           threadMessages,
           'Reply',
           account?.AddressOrHandle ?? user.Email,
           [],
-          resolvedPolicy.EffectivePolicy.InternalDomains,
+          effectiveInternalDomains,
         );
         const canonicalAudience = await this.resolveNonFatalDraftAudience(
           provider,
           user,
           account,
           channelType,
-          thread.ProviderThreadID,
+          NormalizeThreadProviderTarget(thread.ProviderThreadID),
+          threadMessages,
           'Reply',
           fallbackAudience,
-          resolvedPolicy.EffectivePolicy.InternalDomains,
+          effectiveInternalDomains,
         );
         const draft = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
         draft.ThreadID = thread.ID;
@@ -10699,7 +11193,7 @@ export class InboxService {
       liveThread: MJInboxThreadEntity,
       isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
-  ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
+  ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
     return withMessageLock(messageId, () =>
       this.claimAndDispatchMessageInner(provider, user, messageId, now, approvedByHuman, beforeDispatch),
     );
@@ -10716,7 +11210,7 @@ export class InboxService {
       liveThread: MJInboxThreadEntity,
       isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
-  ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
+  ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
     const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
     const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
     if (!msg) {
@@ -10774,7 +11268,23 @@ export class InboxService {
       };
     }
     const isSharedGrant = Boolean(threadAccess?.IsSharedGrant);
-    const threadMessages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant, true);
+    const threadMessagesRes = await this.loadThreadMessagesWithStatus(
+      provider,
+      user,
+      thread.ID,
+      isSharedGrant,
+      true,
+    );
+    if (!threadMessagesRes.Success) {
+      const reason = 'Dispatch blocked: unable to load complete thread history for audience verification.';
+      await this.cancelLoadedMessage(msg, reason);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: reason,
+      };
+    }
+    const threadMessages = threadMessagesRes.Messages;
     const threadProviderId = NormalizeThreadProviderTarget(thread.ProviderThreadID);
     const boundTarget = parseBoundThreadProviderIdFromMetadata(msg.MetadataJSON);
     if (!boundTarget.Valid) {
@@ -10827,47 +11337,49 @@ export class InboxService {
     }
     const pendingAttachments = parsedAttachments.Attachments;
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+    );
     const channelCtx = this.buildChannelContext(
       provider,
       user,
       channelType,
       account,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
 
     const rawRecipients = parseRecipientsStrict(msg.RecipientsJSON);
-    let classified = ClassifyRecipientsServerSide(rawRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
-    let liveConversationAudience: InboxConversationAudienceResult | null = null;
-    try {
-      liveConversationAudience =
-        typeof driver.ResolveConversationReplyAudience === 'function'
-          ? await driver.ResolveConversationReplyAudience(channelCtx, {
-              ThreadProviderID: threadProviderId,
-              MessageKind: msg.MessageKind,
-              RequestedRecipients: classified,
-              ComposeTarget: composeTarget,
-            })
-          : null;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
+    const storedExplicitAdditions = parseExplicitAddedRecipientsFromMetadata(msg.MetadataJSON);
+    const audienceRes = await this.resolveAuthoritativeAudience({
+      provider,
+      user,
+      account,
+      channelType,
+      driver,
+      orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      threadProviderId,
+      messageKind: msg.MessageKind,
+      threadMessages,
+      callerRecipients: rawRecipients,
+      requestedOverrideRecipients: storedExplicitAdditions,
+      explicitAddedRecipients: storedExplicitAdditions.length > 0 ? storedExplicitAdditions : undefined,
+      hasExpectedAudienceHash: true,
+      useCanonicalReplyFallback: false,
+      composeTarget,
+      mode: 'dispatch',
+    });
+    if (audienceRes.Ok === false) {
+      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${audienceRes.ErrorMessage}`);
       return {
         Dispatched: false,
         OutboxState: 'Cancelled',
-        ErrorMessage: `Dispatch blocked: ${reason}`,
+        ErrorMessage: `Dispatch blocked: ${audienceRes.ErrorMessage}`,
       };
     }
-    if (liveConversationAudience?.ErrorMessage) {
-      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${liveConversationAudience.ErrorMessage}`);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: `Dispatch blocked: ${liveConversationAudience.ErrorMessage}`,
-      };
-    }
-    if (liveConversationAudience?.Authoritative) {
-      classified = liveConversationAudience.Recipients;
-    }
+    const classified = audienceRes.Recipients;
+    const hasExternal = audienceRes.HasExternalRecipient;
+    const liveAudienceHash = audienceRes.AudienceHash;
 
     let dispatchValidation: InboxOutboundValidationResult = { Valid: true };
     try {
@@ -10887,6 +11399,7 @@ export class InboxService {
       return {
         Dispatched: false,
         OutboxState: 'Cancelled',
+        AudienceHash: liveAudienceHash,
         ErrorMessage: `Dispatch blocked: ${reason}`,
       };
     }
@@ -10896,17 +11409,17 @@ export class InboxService {
       return {
         Dispatched: false,
         OutboxState: 'Cancelled',
+        AudienceHash: liveAudienceHash,
         ErrorMessage: `Dispatch blocked: ${reason}`,
       };
     }
-
-    const hasExternal = classified.some((r) => r.IsExternal);
 
     if (!msg.AudienceHash || !VerifyAudienceHash(classified, msg.AudienceHash, this.hmacSecret)) {
       await this.cancelLoadedMessage(msg, 'Dispatch blocked: AudienceHash missing or does not match current recipients.');
       return {
         Dispatched: false,
         OutboxState: 'Cancelled',
+        AudienceHash: liveAudienceHash,
         ErrorMessage: 'Dispatch blocked: AudienceHash missing or does not match current recipients.',
       };
     }
@@ -11021,9 +11534,23 @@ export class InboxService {
         CalendarResponse: calendarResponse,
         CorrelationThreadID: msg.ThreadID,
         CorrelationMessageID: msg.ID,
+        ExpectedAudienceHash: msg.AudienceHash,
+        ExplicitAddedRecipients: storedExplicitAdditions,
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
+      // R5-M11: A last-moment provider write-boundary audience mismatch cancels cleanly and
+      // returns the fresh AudienceHash so the client enters immediate refusal-recovery instead of
+      // stranding the message as an unrecoverable Failed row.
+      if (err instanceof InboxAudienceMismatchError) {
+        await this.cancelLoadedMessage(msg, errorMessage);
+        return {
+          Dispatched: false,
+          OutboxState: 'Cancelled',
+          AudienceHash: err.CurrentAudienceHash ?? liveAudienceHash,
+          ErrorMessage: errorMessage,
+        };
+      }
       const failureKind: InboxDispatchFailureKind =
         err instanceof InboxChannelError
           ? err.FailureKind
@@ -11306,7 +11833,7 @@ export class InboxService {
       ChannelType: channelType,
       Account: account,
       HmacSecret: this.hmacSecret,
-      InternalDomains: internalDomains,
+      InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle),
     };
   }
 
@@ -12817,8 +13344,11 @@ export class InboxService {
     return threads.map((thread): InboxThreadSummary => {
       const msgs = sortMessagesByEffectiveTime(messagesByThread.Get(thread.ID) ?? []);
       const nonDrafts = msgs.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
-      const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
-      const latestAny = nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
+      const eligibleMsgs = nonDrafts.filter(
+        (m) => m.OutboxState === 'None' || m.OutboxState === 'Sent',
+      );
+      const latestInbound = [...eligibleMsgs].reverse().find((m) => m.Direction === 'Inbound');
+      const latestAny = eligibleMsgs[eligibleMsgs.length - 1] ?? nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
       const primary = latestInbound ?? latestAny;
 
       const participantsMap = new Map<string, InboxRecipient>();
@@ -12842,16 +13372,21 @@ export class InboxService {
         if (m.Direction === 'Outbound' && (m.OutboxState === 'None' || m.OutboxState === 'Sent' || m.OutboxState === 'Queued Undo' || m.OutboxState === 'Sending')) {
           hasSent = true;
         }
-        const chatParts = parseChatParticipantsFromMetadataJson(m.MetadataJSON);
-        for (const cp of chatParts) {
-          addParticipant(cp.Address || cp.Name, cp.Name, cp.Role ?? 'To', Boolean(cp.IsExternal));
-        }
-        if (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress)) {
-          addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
-        }
-        for (const rec of parseRecipientsStrict(m.RecipientsJSON)) {
-          if (!IsUuidIdentifier(rec.Address)) {
-            addParticipant(rec.Address, rec.Name, rec.Role ?? 'To', rec.IsExternal);
+        const isEligibleCorrespondent =
+          m.OutboxState === 'None' || m.OutboxState === 'Sent';
+        if (isEligibleCorrespondent) {
+          const chatParts = parseChatParticipantsFromMetadataJson(m.MetadataJSON);
+          for (const cp of chatParts) {
+            addParticipant(cp.Address || cp.Name, cp.Name, cp.Role ?? 'To', Boolean(cp.IsExternal));
+          }
+          if (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress)) {
+            addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
+          }
+          for (const rec of parseRecipientsStrict(m.RecipientsJSON)) {
+            if (rec.Role === 'BCC') continue;
+            if (!IsUuidIdentifier(rec.Address)) {
+              addParticipant(rec.Address, rec.Name, rec.Role ?? 'To', rec.IsExternal);
+            }
           }
         }
         const ts = m.ReceivedAt ?? m.SentAt;
@@ -14085,27 +14620,14 @@ export class InboxService {
     isSharedGrant: boolean = false,
     bypassCache: boolean = false,
   ): Promise<MJInboxMessageEntity[]> {
-    const readUser = isSharedGrant ? await this.resolveSystemUser(provider, user) : user;
-    const deniedMsgFields = isSharedGrant
-      ? new Set<string>()
-      : this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
-    const orderBy = buildMessageEffectiveTimeOrderBy(deniedMsgFields);
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxMessageEntity>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
-        OrderBy: orderBy,
-        BypassCache: bypassCache,
-        ResultType: 'entity_object',
-      },
-      readUser,
+    const res = await this.loadThreadMessagesWithStatus(
+      provider,
+      user,
+      threadId,
+      isSharedGrant,
+      bypassCache,
     );
-    if (!res.Success) return [];
-    const filtered = isSharedGrant
-      ? res.Results.filter((m) => !(m.IsDraft && (!m.OwnerUserID || !UUIDsEqual(m.OwnerUserID, user.ID))))
-      : res.Results;
-    return sortMessagesByEffectiveTime(filtered);
+    return res.Success ? res.Messages : [];
   }
 
   private async loadThreadMessagesWithStatus(
@@ -14115,6 +14637,7 @@ export class InboxService {
     isSharedGrant: boolean = false,
     bypassCache: boolean = false,
   ): Promise<{ Success: boolean; Messages: MJInboxMessageEntity[] }> {
+    const THREAD_MESSAGES_PAGE_SIZE = 200; // explicit positive MaxRows for complete paginated thread history (R4-M11)
     const readUser = isSharedGrant ? await this.resolveSystemUser(provider, user) : user;
     const deniedMsgFields = isSharedGrant
       ? new Set<string>()
@@ -14122,20 +14645,90 @@ export class InboxService {
     const orderBy = buildMessageEffectiveTimeOrderBy(deniedMsgFields);
     const rv = RunView.FromMetadataProvider(provider);
     try {
-      const res = await rv.RunView<MJInboxMessageEntity>(
-        {
-          EntityName: 'MJ: Inbox Messages',
-          ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
-          OrderBy: orderBy,
-          BypassCache: bypassCache,
-          ResultType: 'entity_object',
-        },
-        readUser,
-      );
-      if (!res.Success) return { Success: false, Messages: [] };
+      const allRows: MJInboxMessageEntity[] = [];
+      const seenIds = new UUIDSet();
+      let offset = 0;
+      let expectedTotal: number | null = null;
+
+      while (true) {
+        const res = await rv.RunView<MJInboxMessageEntity>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+            OrderBy: orderBy,
+            MaxRows: THREAD_MESSAGES_PAGE_SIZE,
+            StartRow: offset,
+            BypassCache: bypassCache,
+            ResultType: 'entity_object',
+          },
+          readUser,
+        );
+        if (!res.Success) {
+          return { Success: false, Messages: [] };
+        }
+        // R5-M9: Enforce strict completion & consistency invariants across pages (reject negative,
+        // non-integer, or shifting TotalRowCount, missing IDs, overlapping rows, and short pages
+        // when TotalRowCount is omitted).
+        const pageTotal =
+          typeof res.TotalRowCount === 'number' && Number.isFinite(res.TotalRowCount)
+            ? res.TotalRowCount
+            : res.TotalRowCount !== undefined && res.TotalRowCount !== null
+              ? Number.NaN
+              : null;
+        if (pageTotal !== null) {
+          if (!Number.isInteger(pageTotal) || pageTotal < 0) {
+            return { Success: false, Messages: [] };
+          }
+          if (expectedTotal === null) {
+            expectedTotal = pageTotal;
+          } else if (pageTotal !== expectedTotal) {
+            return { Success: false, Messages: [] };
+          }
+        }
+        if (res.Results.length === 0) {
+          if (expectedTotal !== null && allRows.length !== expectedTotal) {
+            return { Success: false, Messages: [] };
+          }
+          break;
+        }
+        let added = 0;
+        let duplicates = 0;
+        for (const row of res.Results) {
+          const rowId = typeof row.ID === 'string' ? row.ID.trim() : '';
+          if (!rowId) {
+            return { Success: false, Messages: [] };
+          }
+          if (seenIds.Has(rowId)) {
+            duplicates++;
+            continue;
+          }
+          seenIds.Add(rowId);
+          allRows.push(row);
+          added++;
+        }
+        if (duplicates > 0 || added === 0) {
+          return { Success: false, Messages: [] };
+        }
+        offset += res.Results.length;
+        if (expectedTotal !== null) {
+          if (allRows.length > expectedTotal) {
+            return { Success: false, Messages: [] };
+          }
+          if (allRows.length === expectedTotal) break;
+          if (offset >= expectedTotal) {
+            return { Success: false, Messages: [] };
+          }
+          continue;
+        }
+        // When TotalRowCount is omitted, keep paging until an empty page proves exhaustion.
+      }
+      if (expectedTotal !== null && allRows.length !== expectedTotal) {
+        return { Success: false, Messages: [] };
+      }
+
       const filtered = isSharedGrant
-        ? res.Results.filter((m) => !(m.IsDraft && (!m.OwnerUserID || !UUIDsEqual(m.OwnerUserID, user.ID))))
-        : res.Results;
+        ? allRows.filter((m) => !(m.IsDraft && (!m.OwnerUserID || !UUIDsEqual(m.OwnerUserID, user.ID))))
+        : allRows;
       return { Success: true, Messages: sortMessagesByEffectiveTime(filtered) };
     } catch {
       return { Success: false, Messages: [] };
@@ -14353,56 +14946,335 @@ export class InboxService {
   }
 
   /**
-   * Resolve a thread's preview `AudienceHash` for `GetThread` without ever throwing when the
-   * backing source is unavailable (inactive account, inactive channel type, or missing mock dir).
-   * Returns `null` when a live-audience lookup fails so stale stored recipients are never hashed
-   * as current; outbound sends still re-resolve fail-closed.
+   * Fail-fast structural check on untrusted `Recipients` before loading account/driver metadata.
+   * Full address-format checks run after driver resolution so conversation channels (Teams, Slack,
+   * MJ Collaboration) can accept non-email identifiers while mail channels still enforce valid emails.
    */
-  private async resolveNonFatalThreadAudienceHash(
+  private prevalidateCallerRecipientsStructure(
+    raw: unknown,
+    allowEmptyOrOmitted: boolean,
+  ): string | null {
+    if (raw === undefined) {
+      return allowEmptyOrOmitted ? null : 'Recipients must be a non-empty array of recipient objects.';
+    }
+    // R4-H15: Distinguish explicit null (always invalid) from omitted undefined.
+    if (raw === null) {
+      return 'Recipients must be an array of recipient objects (null is not allowed).';
+    }
+    if (!Array.isArray(raw)) {
+      return 'Recipients must be a non-empty array of recipient objects.';
+    }
+    if (raw.length === 0) {
+      return allowEmptyOrOmitted ? null : 'Recipients must be a non-empty array of recipient objects.';
+    }
+    for (let i = 0; i < raw.length; i++) {
+      const entry = raw[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return `Recipient at index ${i} must be an object.`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Normalize caller-supplied recipients using the resolved channel driver's shape contract.
+   * For conversation-shaped replies, strips blank-address UI placeholders (e.g. Entra GUIDs
+   * cleared in UI state) so live conversation audience resolution runs cleanly.
+   */
+  private normalizeCallerRecipientsForDriver(
+    raw: unknown,
+    isReplyLike: boolean,
+    isConversationCompose: boolean,
+    driver: BaseInboxChannelProvider,
+  ): { Ok: true; Recipients: InboxRecipient[] } | { Ok: false; ErrorMessage: string } {
+    if (raw === null) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Recipients must be an array of recipient objects (null is not allowed).',
+      };
+    }
+    const hasCallerRecipients =
+      raw !== undefined &&
+      !(Array.isArray(raw) && raw.length === 0);
+
+    if (!hasCallerRecipients) {
+      if (isReplyLike || isConversationCompose) {
+        return { Ok: true, Recipients: [] };
+      }
+      try {
+        return { Ok: true, Recipients: ValidateAndNormalizeRecipients(raw) };
+      } catch (err) {
+        return { Ok: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const isConversationDriver = driver.Capabilities?.Shape === 'Conversation';
+    let candidateList: unknown = raw;
+    if (isConversationDriver && isReplyLike && Array.isArray(raw)) {
+      const filtered: unknown[] = [];
+      for (const entry of raw) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          filtered.push(entry);
+          continue;
+        }
+        const rec = entry as Record<string, unknown>;
+        const rawAddress = rec['Address'];
+        // R4-H15 + R5-M4: Any explicit non-string Address (including `null`, numbers, objects) is
+        // malformed input and MUST fail validation, NEVER silently stripped as a UI chat placeholder!
+        if ('Address' in rec && rawAddress !== undefined && typeof rawAddress !== 'string') {
+          filtered.push(entry);
+          continue;
+        }
+        const addr = typeof rawAddress === 'string' ? rawAddress.trim() : '';
+        if (addr.length > 0) {
+          filtered.push(entry);
+          continue;
+        }
+        // Only strip explicit UI chat placeholders carrying a verified Name or ExternalUserID
+        // (e.g. Entra GUIDs masked in UI state); malformed empty objects `{}` MUST fail validation.
+        const hasPlaceholderIdentity =
+          (typeof rec['ExternalUserID'] === 'string' && rec['ExternalUserID'].trim().length > 0) ||
+          (typeof rec['Name'] === 'string' && rec['Name'].trim().length > 0);
+        if (!hasPlaceholderIdentity) {
+          filtered.push(entry);
+        }
+      }
+      if (filtered.length === 0) {
+        return { Ok: true, Recipients: [] };
+      }
+      candidateList = filtered;
+    }
+
+    try {
+      const normalized = ValidateAndNormalizeRecipients(candidateList, {
+        RequireEmailAddress: !isConversationDriver,
+      });
+      return { Ok: true, Recipients: normalized };
+    } catch (err) {
+      return { Ok: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * Canonical server-authoritative audience resolution and HMAC `AudienceHash` calculation.
+   * Shared identically across `GetThread`, `PreviewAudience`, `SendOrReply`, `SendDraft`, and
+   * `claimAndDispatchMessageInner` so preview, queue, and dispatch can never disagree on
+   * effective internal domains, driver-specific classification, or `AudienceHash`.
+   */
+  private async resolveAuthoritativeAudience(params: {
+    provider: IMetadataProvider;
+    user: UserInfo;
+    account: MJInboxAccountEntity;
+    channelType: MJInboxChannelTypeEntity;
+    driver: BaseInboxChannelProvider;
+    orgInternalDomains: ReadonlyArray<string>;
+    threadProviderId: string | null | undefined;
+    messageKind: MJInboxMessageEntity['MessageKind'];
+    threadMessages: ReadonlyArray<MJInboxMessageEntity>;
+    callerRecipients: ReadonlyArray<InboxRecipient>;
+    /** Explicit caller-supplied recipient override passed to conversation resolvers (defaults to `callerRecipients`). */
+    requestedOverrideRecipients?: ReadonlyArray<InboxRecipient>;
+    /** Deliberately approved member additions (e.g. from saved draft metadata) kept distinct from echoed rosters (R5-H5). */
+    explicitAddedRecipients?: ReadonlyArray<InboxRecipient>;
+    /** True when the caller supplied an ExpectedAudienceHash confirming a reviewed roster (R5-H5). */
+    hasExpectedAudienceHash?: boolean;
+    useCanonicalReplyFallback: boolean;
+    composeTarget?: InboxComposeTarget | null;
+    mode: 'preview' | 'queue' | 'dispatch';
+  }): Promise<
+    | {
+        Ok: true;
+        Recipients: InboxRecipient[];
+        HasExternalRecipient: boolean;
+        AudienceHash: string;
+        EffectiveInternalDomains: string[];
+        LiveConversationAuthoritative: boolean;
+        PreservedExplicitRecipients?: InboxRecipient[];
+      }
+    | { Ok: false; ErrorMessage: string }
+  > {
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      params.orgInternalDomains,
+      params.account.AddressOrHandle,
+    );
+    const channelCtx = this.buildChannelContext(
+      params.provider,
+      params.user,
+      params.channelType,
+      params.account,
+      effectiveInternalDomains,
+    );
+
+    const requestedForConversation =
+      params.requestedOverrideRecipients !== undefined
+        ? params.requestedOverrideRecipients
+        : params.callerRecipients;
+
+    let liveConversationAudience: InboxConversationAudienceResult | null = null;
+    try {
+      liveConversationAudience =
+        typeof params.driver.ResolveConversationReplyAudience === 'function'
+          ? await params.driver.ResolveConversationReplyAudience(channelCtx, {
+              ThreadProviderID: params.threadProviderId,
+              MessageKind: params.messageKind,
+              RequestedRecipients: requestedForConversation,
+              ExplicitAddedRecipients: params.explicitAddedRecipients,
+              HasExpectedAudienceHash: params.hasExpectedAudienceHash,
+              ComposeTarget: params.composeTarget,
+              ThreadMessages: params.threadMessages,
+              Mode: params.mode,
+            })
+          : null;
+    } catch (err) {
+      return { Ok: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+    if (liveConversationAudience?.ErrorMessage) {
+      return { Ok: false, ErrorMessage: liveConversationAudience.ErrorMessage };
+    }
+
+    const liveAuthoritative = Boolean(liveConversationAudience?.Authoritative);
+    const rawAudience = liveAuthoritative
+      ? liveConversationAudience!.Recipients
+      : params.useCanonicalReplyFallback
+        ? BuildCanonicalReplyAudience(
+            params.threadMessages,
+            params.messageKind,
+            params.account.AddressOrHandle ?? params.user.Email,
+            params.callerRecipients,
+            effectiveInternalDomains,
+          )
+        : params.callerRecipients;
+
+    const requireEmailAddr = params.driver.Capabilities?.Shape !== 'Conversation' && !liveAuthoritative;
+    let finalValidated: InboxRecipient[];
+    try {
+      finalValidated = ValidateAndNormalizeRecipients(rawAudience, {
+        RequireEmailAddress: requireEmailAddr,
+      });
+    } catch (err) {
+      return { Ok: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+
+    // R4-M3: On non-conversation Email drivers, normalize same-domain email IsExternal flags
+    // consistently BEFORE every AudienceHash calculation (Preview, UpdateDraft, SendOrReply,
+    // SendDraft, Dispatch) while preserving confirmed cross-tenant guest flags on Teams.
+    const isConversationTarget = isConversationTargetForDriver(
+      params.driver,
+      params.threadProviderId,
+      params.composeTarget,
+    );
+    const audienceForClassification =
+      !isConversationTarget && params.driver.DriverClass !== 'TeamsDelegatedChat'
+        ? normalizeStoredEmailDraftRecipients(finalValidated, effectiveInternalDomains)
+        : finalValidated;
+
+    const resolvedAudience =
+      typeof params.driver.ResolveReplyAudience === 'function'
+        ? params.driver.ResolveReplyAudience(
+            audienceForClassification,
+            this.hmacSecret,
+            effectiveInternalDomains,
+          )
+        : this.resolveDefaultReplyAudience(audienceForClassification, effectiveInternalDomains);
+    return {
+      Ok: true,
+      Recipients: resolvedAudience.Recipients,
+      HasExternalRecipient: resolvedAudience.HasExternalRecipient,
+      AudienceHash: resolvedAudience.AudienceHash,
+      EffectiveInternalDomains: effectiveInternalDomains,
+      LiveConversationAuthoritative: liveAuthoritative,
+      ...(liveConversationAudience?.PreservedExplicitRecipients
+        ? { PreservedExplicitRecipients: liveConversationAudience.PreservedExplicitRecipients }
+        : {}),
+    };
+  }
+
+  private resolveDefaultReplyAudience(
+    recipients: ReadonlyArray<InboxRecipient>,
+    effectiveInternalDomains: ReadonlyArray<string>,
+  ): { Recipients: InboxRecipient[]; HasExternalRecipient: boolean; AudienceHash: string } {
+    const classified = ClassifyRecipientsServerSide(recipients, effectiveInternalDomains);
+    return {
+      Recipients: classified,
+      HasExternalRecipient: classified.some((r) => r.IsExternal),
+      AudienceHash: ComputeAudienceHash(classified, this.hmacSecret),
+    };
+  }
+
+  /**
+   * Resolve a thread's preview `AudienceHash` and caller-visible authoritative recipient roster
+   * for `GetThread` without ever throwing when the backing source is unavailable.
+   * Returns `{ AudienceHash: null, AudienceRecipients: null }` when a live-audience lookup fails
+   * so stale stored recipients are never hashed as current; outbound sends remain fail-closed.
+   */
+  private async resolveNonFatalThreadAudience(
     provider: IMetadataProvider,
     user: UserInfo,
     account: MJInboxAccountEntity | null,
     threadProviderId: string | null | undefined,
+    threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     fallbackRecipients: InboxRecipient[],
     internalDomains: ReadonlyArray<string>,
-  ): Promise<string | null> {
-    let canonicalReply = fallbackRecipients;
-    let liveAudienceFailed = false;
-    let resolvedDriver: BaseInboxChannelProvider | null = null;
-
+  ): Promise<{ AudienceHash: string | null; AudienceRecipients: InboxRecipient[] | null }> {
     if (account) {
       const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (channelType) {
         try {
-          resolvedDriver = this.ChannelRegistry.ResolveDriver(channelType);
-          const channelCtx = this.buildChannelContext(provider, user, channelType, account, internalDomains);
-          const liveAudience =
-            typeof resolvedDriver.ResolveConversationReplyAudience === 'function'
-              ? await resolvedDriver.ResolveConversationReplyAudience(channelCtx, {
-                  ThreadProviderID: threadProviderId,
-                  MessageKind: 'Reply',
-                })
-              : null;
-          if (liveAudience?.Authoritative) {
-            if (!liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
-              canonicalReply = liveAudience.Recipients;
-            } else {
-              liveAudienceFailed = true;
-            }
+          const driver = this.ChannelRegistry.ResolveDriver(channelType);
+          const resolved = await this.resolveAuthoritativeAudience({
+            provider,
+            user,
+            account,
+            channelType,
+            driver,
+            orgInternalDomains: internalDomains,
+            threadProviderId,
+            messageKind: 'Reply',
+            threadMessages,
+            callerRecipients: [],
+            useCanonicalReplyFallback: true,
+            mode: 'preview',
+          });
+          if (!resolved.Ok) {
+            return { AudienceHash: null, AudienceRecipients: null };
           }
+          // R4-M12: Calendar RSVPs target the organizer (or attendees when owner is organizer),
+          // not the full invitee correspondent union — return the verified RSVP audience directly.
+          const isCalendarThread =
+            Boolean(threadProviderId && ParseCalendarThreadProviderId(threadProviderId)) ||
+            threadMessages.some((m) => !m.IsDraft && m.SourceChannelKind === 'Calendar');
+          // R3-H4 + R4-H11: Return the authoritative recipient roster alongside the hash so the
+          // client renders the exact same set bound to AudienceHash. Keep history parity check as
+          // an additional safeguard for legacy callers that only read thread.Messages/AudienceHash.
+          if (
+            resolved.LiveConversationAuthoritative &&
+            !isCalendarThread &&
+            !doesConversationMessageHistoryReflectAudience(
+              threadMessages,
+              resolved.Recipients,
+              account.AddressOrHandle ?? user.Email,
+              resolved.EffectiveInternalDomains,
+            )
+          ) {
+            return { AudienceHash: null, AudienceRecipients: null };
+          }
+          return {
+            AudienceHash: resolved.AudienceHash,
+            AudienceRecipients: resolved.Recipients,
+          };
         } catch {
-          liveAudienceFailed = true;
+          return { AudienceHash: null, AudienceRecipients: null };
         }
       }
     }
 
-    if (liveAudienceFailed || canonicalReply.length === 0) {
-      return null;
+    if (fallbackRecipients.length === 0) {
+      return { AudienceHash: null, AudienceRecipients: null };
     }
-    if (resolvedDriver) {
-      return resolvedDriver.ResolveReplyAudience(canonicalReply, this.hmacSecret, internalDomains).AudienceHash;
-    }
-    return ComputeAudienceHash(canonicalReply, this.hmacSecret);
+    return {
+      AudienceHash: ComputeAudienceHash(fallbackRecipients, this.hmacSecret),
+      AudienceRecipients: fallbackRecipients,
+    };
   }
 
   /**
@@ -14417,6 +15289,7 @@ export class InboxService {
     account: MJInboxAccountEntity | null,
     channelType: MJInboxChannelTypeEntity | null,
     threadProviderId: string | null | undefined,
+    threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     messageKind: MJInboxMessageEntity['MessageKind'],
     fallbackRecipients: InboxRecipient[],
     internalDomains: ReadonlyArray<string>,
@@ -14426,19 +15299,22 @@ export class InboxService {
     }
     try {
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
-      const channelCtx = this.buildChannelContext(provider, user, channelType, account, internalDomains);
-      const liveAudience =
-        typeof driver.ResolveConversationReplyAudience === 'function'
-          ? await driver.ResolveConversationReplyAudience(channelCtx, {
-              ThreadProviderID: threadProviderId,
-              MessageKind: messageKind,
-            })
-          : null;
-      if (!liveAudience?.Authoritative) {
-        return fallbackRecipients;
-      }
-      if (!liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
-        return liveAudience.Recipients;
+      const resolved = await this.resolveAuthoritativeAudience({
+        provider,
+        user,
+        account,
+        channelType,
+        driver,
+        orgInternalDomains: internalDomains,
+        threadProviderId,
+        messageKind,
+        threadMessages,
+        callerRecipients: [],
+        useCanonicalReplyFallback: true,
+        mode: 'preview',
+      });
+      if (resolved.Ok) {
+        return resolved.Recipients;
       }
       return [];
     } catch {
@@ -14608,6 +15484,274 @@ function parseJsonObject(raw: string | null | undefined): Record<string, unknown
   } catch {
     return {};
   }
+}
+
+function validateOptionalBooleanField(
+  value: unknown,
+  fieldName: string,
+): { Ok: true; Value: boolean } | { Ok: false; ErrorMessage: string } {
+  if (value === undefined) {
+    return { Ok: true, Value: false };
+  }
+  if (typeof value === 'boolean') {
+    return { Ok: true, Value: value };
+  }
+  return { Ok: false, ErrorMessage: `${fieldName} must be a boolean value.` };
+}
+
+function validateOptionalStringField(
+  value: unknown,
+  fieldName: string,
+): { Ok: true; Value: string | undefined } | { Ok: false; ErrorMessage: string } {
+  if (value === undefined || value === null) {
+    return { Ok: true, Value: undefined };
+  }
+  if (typeof value === 'string') {
+    return { Ok: true, Value: value };
+  }
+  return { Ok: false, ErrorMessage: `${fieldName} must be a string value.` };
+}
+
+function parsePersistedRecipientsValidated(
+  raw: string | null | undefined,
+): {
+  State: 'missing' | 'empty' | 'valid' | 'corrupt';
+  Recipients: InboxRecipient[];
+  ErrorMessage?: string;
+} {
+  if (raw === undefined || raw === null) {
+    return { State: 'missing', Recipients: [] };
+  }
+  // R6-9: A persisted whitespace-only/empty string is malformed JSON, NOT absent metadata!
+  if (!raw.trim()) {
+    return {
+      State: 'corrupt',
+      Recipients: [],
+      ErrorMessage: 'Stored draft RecipientsJSON is empty or whitespace.',
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {
+      State: 'corrupt',
+      Recipients: [],
+      ErrorMessage: 'Stored draft RecipientsJSON is corrupted or invalid JSON.',
+    };
+  }
+  if (!Array.isArray(parsed)) {
+    return {
+      State: 'corrupt',
+      Recipients: [],
+      ErrorMessage: 'Stored draft RecipientsJSON must be a JSON array.',
+    };
+  }
+  if (parsed.length === 0) {
+    return { State: 'empty', Recipients: [] };
+  }
+  const out: InboxRecipient[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return {
+        State: 'corrupt',
+        Recipients: [],
+        ErrorMessage: `Stored draft recipient at index ${i} is malformed.`,
+      };
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec['Address'] !== 'string' || !rec['Address'].trim()) {
+      return {
+        State: 'corrupt',
+        Recipients: [],
+        ErrorMessage: `Stored draft recipient at index ${i} is missing a valid Address.`,
+      };
+    }
+    const roleRaw = rec['Role'];
+    let role: InboxRecipient['Role'] = 'To';
+    if (roleRaw !== undefined) {
+      if (roleRaw !== 'To' && roleRaw !== 'CC' && roleRaw !== 'BCC') {
+        return {
+          State: 'corrupt',
+          Recipients: [],
+          ErrorMessage: `Stored draft recipient at index ${i} has an invalid Role.`,
+        };
+      }
+      role = roleRaw;
+    }
+    out.push({
+      Address: rec['Address'].trim(),
+      Name: typeof rec['Name'] === 'string' && rec['Name'].trim() ? rec['Name'].trim() : undefined,
+      ...(typeof rec['ExternalUserID'] === 'string' && rec['ExternalUserID'].trim()
+        ? { ExternalUserID: rec['ExternalUserID'].trim() }
+        : {}),
+      Role: role,
+      IsExternal: rec['IsExternal'] === true,
+    });
+  }
+  return { State: 'valid', Recipients: out };
+}
+
+function isConversationTargetForDriver(
+  driver: BaseInboxChannelProvider,
+  threadProviderId: string | null | undefined,
+  composeTarget: InboxComposeTarget | null | undefined,
+): boolean {
+  if (driver.Capabilities?.Shape === 'Conversation') {
+    return true;
+  }
+  if (composeTarget && (composeTarget.Source === 'Slack' || composeTarget.Source === 'Teams')) {
+    return true;
+  }
+  if (driver.DriverClass === 'LocalJsonMultiSource' && threadProviderId) {
+    return Boolean(
+      ParseSlackThreadProviderId(threadProviderId) ||
+        ParseTeamsThreadProviderId(threadProviderId) ||
+        ParseCalendarThreadProviderId(threadProviderId),
+    );
+  }
+  return false;
+}
+
+function normalizeStoredEmailDraftRecipients(
+  recipients: ReadonlyArray<InboxRecipient>,
+  effectiveInternalDomains: ReadonlyArray<string>,
+): InboxRecipient[] {
+  const domainSet = new Set(
+    effectiveInternalDomains.map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+  );
+  if (domainSet.size === 0) {
+    return [...recipients];
+  }
+  return recipients.map((r) => {
+    const addr = r.Address.trim();
+    const at = addr.lastIndexOf('@');
+    const domain = at >= 0 ? addr.slice(at + 1).trim().toLowerCase() : '';
+    if (domain.length > 0 && domainSet.has(domain)) {
+      return { ...r, IsExternal: false };
+    }
+    return { ...r };
+  });
+}
+
+function doesConversationMessageHistoryReflectAudience(
+  messages: ReadonlyArray<MJInboxMessageEntity>,
+  resolvedRecipients: ReadonlyArray<InboxRecipient>,
+  selfAddress: string | null | undefined,
+  effectiveInternalDomains: ReadonlyArray<string>,
+): boolean {
+  const selfLower = (selfAddress ?? '').trim().toLowerCase();
+  const domainSet = new Set(
+    effectiveInternalDomains.map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+  );
+  const extractDomain = (addr: string): string => {
+    const at = addr.lastIndexOf('@');
+    return at >= 0 ? addr.slice(at + 1).trim().toLowerCase() : '';
+  };
+
+  // Prefer the newest persisted chatParticipants snapshot from an eligible message (R4-M10).
+  let displayed: Array<{ Key: string; IsExternal: boolean }> = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msgRow = messages[i];
+    if (!msgRow) continue;
+    if (msgRow.IsDraft || msgRow.MessageKind === 'Draft') continue;
+    if (msgRow.OutboxState && msgRow.OutboxState !== 'None' && msgRow.OutboxState !== 'Sent') continue;
+    const chatParts = parseChatParticipantsFromMetadataJson(msgRow.MetadataJSON);
+    if (chatParts.length > 0) {
+      const others = chatParts.filter((p) => {
+        if (p.IsSelf) return false;
+        const addrLower = (p.Address ?? '').trim().toLowerCase();
+        return !(selfLower && addrLower && addrLower === selfLower);
+      });
+      const chosen = others.length > 0 ? others : chatParts;
+      const seen = new Set<string>();
+      for (const p of chosen) {
+        const addr = (p.Address || p.ExternalUserID || p.Name || '').trim();
+        if (!addr) continue;
+        const key = addr.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const isEmail = addr.includes('@') && !addr.toLowerCase().startsWith('teams-chat:') && !IsUuidIdentifier(addr);
+        const isExt = isEmail && domainSet.size > 0
+          ? Boolean(p.IsExternal) || !domainSet.has(extractDomain(addr))
+          : Boolean(p.IsExternal);
+        displayed.push({ Key: key, IsExternal: isExt });
+      }
+      break;
+    }
+  }
+
+  // Fallback for Slack / MJ Collaboration threads without chatParticipants metadata: compare
+  // against eligible message correspondents (matching inbox-remote-adapter.ts).
+  if (displayed.length === 0) {
+    const seen = new Set<string>();
+    for (const m of messages) {
+      if (m.IsDraft || m.MessageKind === 'Draft') continue;
+      if (m.OutboxState && m.OutboxState !== 'None' && m.OutboxState !== 'Sent') continue;
+      const candidates: Array<{ Addr: string; IsExternal: boolean }> = [];
+      if (m.SenderAddress?.trim()) {
+        candidates.push({ Addr: m.SenderAddress.trim(), IsExternal: false });
+      }
+      for (const r of parseRecipientsStrict(m.RecipientsJSON)) {
+        if (r.Role === 'BCC') continue;
+        if (r.Address.trim()) {
+          candidates.push({ Addr: r.Address.trim(), IsExternal: Boolean(r.IsExternal) });
+        }
+      }
+      for (const c of candidates) {
+        const key = c.Addr.toLowerCase();
+        if ((selfLower && key === selfLower) || seen.has(key)) continue;
+        seen.add(key);
+        const domain = extractDomain(c.Addr);
+        const isExt = c.Addr.includes('@') && domainSet.size > 0
+          ? c.IsExternal || !domainSet.has(domain)
+          : c.IsExternal;
+        displayed.push({ Key: key, IsExternal: isExt });
+      }
+    }
+  }
+
+  if (displayed.length !== resolvedRecipients.length) {
+    return false;
+  }
+  const displayedSig = displayed
+    .map((d) => `${d.Key}:${d.IsExternal ? '1' : '0'}`)
+    .sort()
+    .join('|');
+  const resolvedSig = resolvedRecipients
+    .map((r) => `${r.Address.trim().toLowerCase()}:${r.IsExternal ? '1' : '0'}`)
+    .sort()
+    .join('|');
+  return displayedSig === resolvedSig;
+}
+
+function parseExplicitAddedRecipientsFromMetadata(metadataJson: string | null | undefined): InboxRecipient[] {
+  const obj = parseJsonObject(metadataJson);
+  const raw = obj['explicitAddedRecipients'];
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [];
+  }
+  const out: InboxRecipient[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const addr = typeof rec['Address'] === 'string' ? rec['Address'].trim() : '';
+    if (!addr) continue;
+    const roleRaw = rec['Role'];
+    const role: InboxRecipient['Role'] =
+      roleRaw === 'CC' || roleRaw === 'BCC' || roleRaw === 'To' ? roleRaw : 'To';
+    out.push({
+      Address: addr,
+      Name: typeof rec['Name'] === 'string' && rec['Name'].trim() ? rec['Name'].trim() : undefined,
+      ...(typeof rec['ExternalUserID'] === 'string' && rec['ExternalUserID'].trim()
+        ? { ExternalUserID: rec['ExternalUserID'].trim() }
+        : {}),
+      Role: role,
+      IsExternal: Boolean(rec['IsExternal']),
+    });
+  }
+  return out;
 }
 
 function parseComposeTargetFromMetadata(metadataJson: string | null | undefined): InboxComposeTarget | null {
@@ -15228,15 +16372,15 @@ function buildMessageEffectiveTimeOrderBy(deniedFields: ReadonlySet<string>): st
   const canUseReceivedAt = !deniedFields.has('receivedat');
   const canUseSentAt = !deniedFields.has('sentat');
   if (canUseReceivedAt && canUseSentAt) {
-    return 'COALESCE(ReceivedAt, SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+    return 'COALESCE(ReceivedAt, SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC, ID ASC';
   }
   if (canUseReceivedAt) {
-    return 'COALESCE(ReceivedAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+    return 'COALESCE(ReceivedAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC, ID ASC';
   }
   if (canUseSentAt) {
-    return 'COALESCE(SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+    return 'COALESCE(SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC, ID ASC';
   }
-  return '__mj_CreatedAt ASC';
+  return '__mj_CreatedAt ASC, ID ASC';
 }
 
 function parseTimestampMs(value: Date | string | null | undefined): number | null {

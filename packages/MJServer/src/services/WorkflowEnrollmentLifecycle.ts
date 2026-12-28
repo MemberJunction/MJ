@@ -82,7 +82,7 @@ export interface WorkflowEnrollmentLifecycle {
 
 /** Reason recorded when this host's database cannot be dispatched (see the module doc). */
 export const ENROLLMENT_UNAVAILABLE_NO_DISPATCHER =
-    'no task-graph dispatcher can run against this database (the dispatcher supports SQL Server only today), ' +
+    'no task-graph dispatcher can run against this database (requires a SQL Server pool or a provider supporting independent instances), ' +
     'so enrolled journeys would never advance.';
 
 /**

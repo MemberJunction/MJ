@@ -2,7 +2,7 @@ import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, MarkClientSafeRefusal, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, EntityField, type EntityFieldState, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, ProviderType, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -483,6 +483,16 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * True only when the calling async scope is a member of an open transaction on this provider
+     * instance (`_affinity.IsCallerMember` in `GenericDatabaseProvider`). Unlike instance-wide
+     * {@link TransactionDepth}, returns `false` for unrelated concurrent requests executing on a
+     * shared provider while another request holds an open transaction (#4786).
+     */
+    public get IsCallerInTransaction(): boolean {
+        return this.IsCallerInAmbientTransaction() && (this.IsInTransaction || this.CurrentTransactionDepth > 0);
+    }
+
+    /**
      * Independent instance that **shares the connection pool and metadata cache**
      * but has its own transaction stack. Same pattern MJAPI uses for per-request
      * providers. Used by an entity directory that `mj sync push` writes with isolated
@@ -497,23 +507,37 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Drop this instance's transaction handle. Must not close the shared pool.
+     * Drains all nested transaction frames (falling back to a hard reset if a
+     * rollback throws or fails to reduce depth) so no outer transaction leaks.
      */
     public async ReleaseIndependentInstance(): Promise<void> {
         try {
-            if (this.TransactionDepth > 0) {
+            while (this.TransactionDepth > 0) {
+                const prevDepth = this.TransactionDepth;
                 try {
                     await this.RollbackTransaction();
                 } catch {
                     await this.ResetTransactionState();
+                    break;
+                }
+                if (this.TransactionDepth >= prevDepth) {
+                    await this.ResetTransactionState();
+                    break;
                 }
             }
         } finally {
             // Belt and braces: whatever route the rollback took — even a reset that threw on a dead
-            // connection — this instance is going away, so it must not leave an entity-event batch
-            // behind. A batch whose owner is collected is unreachable while its entities keep
-            // counting as pending, which makes every cached read of them miss for the life of the
-            // process. The reset's error still reaches the caller.
-            await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+            // connection — this instance is going away, so it must not leave an entity-event batch or
+            // invalidation-target WeakRef behind. A batch whose owner is collected is unreachable while
+            // its entities keep counting as pending, which makes every cached read of them miss for the
+            // life of the process. The reset's error still reaches the caller.
+            try {
+                await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+            } finally {
+                if (typeof this.DetachInvalidationListeners === 'function') {
+                    this.DetachInvalidationListeners();
+                }
+            }
         }
     }
 
@@ -2624,10 +2648,28 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (!options) options = new EntitySaveOptions();
             const bReplay = !!options.ReplayOnly;
 
-            if (!bReplay && !bNewRecord && !entity.EntityInfo.AllowUpdateAPI)
-                throw new Error(`UPDATE not allowed for entity ${entity.EntityInfo.Name}`);
-            if (!bReplay && bNewRecord && !entity.EntityInfo.AllowCreateAPI)
-                throw new Error(`CREATE not allowed for entity ${entity.EntityInfo.Name}`);
+            const isDatabaseProvider = this.ProviderType === ProviderType.Database;
+            const allowInternalDbUpdate =
+                !bNewRecord &&
+                options.AllowServerInternalUpdate === true &&
+                isDatabaseProvider &&
+                !entity.EntityInfo.VirtualEntity;
+            const allowInternalDbCreate =
+                bNewRecord &&
+                options.AllowServerInternalCreate === true &&
+                isDatabaseProvider &&
+                !entity.EntityInfo.VirtualEntity;
+
+            if (!bReplay && !bNewRecord && !entity.EntityInfo.AllowUpdateAPI) {
+                if (!allowInternalDbUpdate || !user || !entity.EntityInfo.GetUserRolePermissions(user).CanUpdate) {
+                    throw new Error(`UPDATE not allowed for entity ${entity.EntityInfo.Name}`);
+                }
+            }
+            if (!bReplay && bNewRecord && !entity.EntityInfo.AllowCreateAPI) {
+                if (!allowInternalDbCreate || !user || !entity.EntityInfo.GetUserRolePermissions(user).CanCreate) {
+                    throw new Error(`CREATE not allowed for entity ${entity.EntityInfo.Name}`);
+                }
+            }
 
             if (entity.Dirty || options.IgnoreDirtyState || options.ReplayOnly) {
                 entityResult.StartedAt = new Date();
@@ -2902,6 +2944,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             }
                         },
                     );
+                    txItem.OnCancel = (): void => {
+                        resumeRefresh();
+                        entityResult.EndedAt = new Date();
+                    };
                     txItem.OnAfterCommit = (): void => {
                         if (!saveCallbackSucceeded) {
                             return;
@@ -3347,6 +3393,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         user: UserInfo,
         type: EntityPermissionType
     ): Promise<boolean>;
+
+    /**
+     * Public wrapper around {@link CheckCreateRLS} for trusted server-side engines
+     * that must evaluate application-level Create row-level security before performing
+     * a controlled persistence write outside `BaseEntity.Save()`.
+     */
+    public async VerifyCreateRLS(
+        entity: BaseEntity,
+        user: UserInfo
+    ): Promise<boolean> {
+        return this.CheckCreateRLS(entity, user);
+    }
 
     /**
      * Checks whether a new record's field values pass the Create RLS filter.

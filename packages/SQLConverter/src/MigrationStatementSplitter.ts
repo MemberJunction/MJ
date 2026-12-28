@@ -136,8 +136,9 @@ function classifyBatch(batch: string, options: SplitByStatementOptions): Stateme
   }
 
   if (/^\s*(?:GRANT|REVOKE|DENY)\b/i.test(head)) return mk('grant', batch, 'GRANT/REVOKE');
-  // SQL Server allows `INSERT [table]` without INTO — metadata seeds use that form.
-  if (/^\s*(?:INSERT\b|UPDATE\s|DELETE\s+FROM)/i.test(head)) return mk('metadata-dml', batch, 'INSERT/UPDATE/DELETE');
+  // SQL Server allows `INSERT [table]` without INTO and `DELETE <alias|schema.table|TOP (...)> FROM ...`
+  // — recognize all standalone INSERT/UPDATE/DELETE forms at batch start (H8).
+  if (/^\s*(?:INSERT\b|UPDATE\s|DELETE\s)/i.test(head)) return mk('metadata-dml', batch, 'INSERT/UPDATE/DELETE');
   if (/^\s*(?:PRINT|SET|USE|IF\s+@@ERROR)\b/i.test(head) || head.length === 0) {
     return mk('noise', batch, 'batch-control');
   }

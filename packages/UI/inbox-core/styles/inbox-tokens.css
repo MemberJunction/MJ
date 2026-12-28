@@ -55,6 +55,15 @@
     --mj-inbox-agent-soft: color-mix(in srgb, var(--mj-agent-accent-violet) 12%, var(--mj-bg-surface));
     --mj-inbox-agent-border: color-mix(in srgb, var(--mj-agent-accent-violet) 32%, var(--mj-border-default));
 
+    /* Chat-stream bubble surfaces — 100% semantic tokens + color-mix(), crisp in Light & Dark */
+    --mj-inbox-chat-self-bg: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+    --mj-inbox-chat-self-border: color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+    --mj-inbox-chat-other-bg: var(--mj-bg-surface-card);
+    --mj-inbox-chat-other-border: var(--mj-border-default);
+    --mj-inbox-chat-quote-bg: color-mix(in srgb, var(--mj-bg-surface) 58%, transparent);
+    --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-default) 55%, transparent);
+    --mj-inbox-chat-unread-line: color-mix(in srgb, var(--mj-status-error) 55%, transparent);
+
     /* Channel micro-accents derived purely from semantic tokens */
     --mj-inbox-channel-outlook: var(--mj-status-info);
     --mj-inbox-channel-gmail: var(--mj-status-error);
@@ -84,6 +93,12 @@
     --mj-inbox-accent-border: color-mix(in srgb, var(--mj-brand-primary) 36%, var(--mj-border-default));
     --mj-inbox-agent-soft: color-mix(in srgb, var(--mj-agent-accent-violet) 18%, var(--mj-bg-surface));
     --mj-inbox-agent-border: color-mix(in srgb, var(--mj-agent-accent-violet) 38%, var(--mj-border-default));
+    --mj-inbox-chat-self-bg: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface));
+    --mj-inbox-chat-self-border: color-mix(in srgb, var(--mj-brand-primary) 34%, var(--mj-border-default));
+    --mj-inbox-chat-other-bg: var(--mj-bg-surface-card);
+    --mj-inbox-chat-other-border: var(--mj-border-default);
+    --mj-inbox-chat-quote-bg: color-mix(in srgb, var(--mj-bg-surface-elevated) 55%, transparent);
+    --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-strong) 45%, transparent);
   }
 
   @media (prefers-reduced-motion: reduce) {
