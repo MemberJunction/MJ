@@ -358,7 +358,7 @@ describe('Schema scope enforcement in ManageMetadataBase (#7579)', () => {
     it('getFixVirtualFieldNullabilitySQL scopes the UPDATE away from excluded schemas', () => {
         const provider = new PostgreSQLCodeGenProvider();
         const scopedSQL = provider.getFixVirtualFieldNullabilitySQL('__mj', ['__mj', 'dbo']);
-        expect(scopedSQL).toContain('e."SchemaName" NOT IN (\'__mj\',\'dbo\')');
+        expect(scopedSQL).toContain('LOWER(e."SchemaName") NOT IN (LOWER(\'__mj\'),LOWER(\'dbo\'))');
         expect(scopedSQL).toContain('e."ID" = vf."EntityID"');
 
         const unscopedSQL = provider.getFixVirtualFieldNullabilitySQL('__mj', []);

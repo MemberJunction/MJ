@@ -1122,49 +1122,119 @@ export class MJInboxThreadDetailController {
   }
 
   private collectUniqueParticipants(thread: InboxThreadModel): InboxParticipantModel[] {
-    const byKey = new Map<string, InboxParticipantModel>();
-    const keyByNameLower = new Map<string, string>();
-    const add = (p: InboxParticipantModel) => {
+    const entries: InboxParticipantModel[] = [];
+    const indexByAddr = new Map<string, number>();
+    const indexByUid = new Map<string, number>();
+
+    const findMatchingIndex = (
+      cleanAddrLower: string,
+      cleanExtIdLower: string,
+      cleanNameLower: string,
+      isExternal: boolean,
+      allowNameOnlyMerge: boolean,
+    ): number | null => {
+      if (cleanAddrLower && indexByAddr.has(cleanAddrLower)) {
+        return indexByAddr.get(cleanAddrLower)!;
+      }
+      if (cleanExtIdLower && indexByUid.has(cleanExtIdLower)) {
+        return indexByUid.get(cleanExtIdLower)!;
+      }
+      // R4-M9 + R5-M12: Never merge two independent participants from AudienceRecipients or
+      // Participants solely by display name (an email-only participant and a UID-only participant
+      // sharing a name must remain distinct). Only link a historical message sender's UID onto a
+      // unique, non-contradictory existing participant lacking that UID.
+      if (allowNameOnlyMerge && cleanNameLower) {
+        const compatible: number[] = [];
+        for (let i = 0; i < entries.length; i++) {
+          const existing = entries[i]!;
+          if ((existing.Name ?? '').trim().toLowerCase() !== cleanNameLower) continue;
+          const existingAddrLower = (existing.Address ?? '').trim().toLowerCase();
+          const existingUidLower = (existing.ExternalUserID ?? '').trim().toLowerCase();
+          const addrContradicts = Boolean(
+            cleanAddrLower && existingAddrLower && cleanAddrLower !== existingAddrLower,
+          );
+          const uidContradicts = Boolean(
+            cleanExtIdLower && existingUidLower && cleanExtIdLower !== existingUidLower,
+          );
+          const externalContradicts = Boolean(existing.IsExternal) !== isExternal;
+          if (!addrContradicts && !uidContradicts && !externalContradicts) {
+            compatible.push(i);
+          }
+        }
+        if (compatible.length === 1) {
+          return compatible[0]!;
+        }
+      }
+      return null;
+    };
+
+    const add = (p: InboxParticipantModel, allowNameOnlyMerge: boolean) => {
+      if (p.Role === 'BCC') return;
       const cleanAddr = p.Address && !IsUuidIdentifier(p.Address) ? p.Address.trim() : '';
+      const cleanExtId =
+        (p.ExternalUserID ?? '').trim() || (IsUuidIdentifier(p.Address) ? p.Address.trim() : '');
       const cleanName = (p.Name && !IsUuidIdentifier(p.Name) ? p.Name.trim() : '') || cleanAddr;
-      if (!cleanName && !cleanAddr) return;
-      const nameLower = cleanName.toLowerCase();
-      const existingByNameKey = nameLower ? keyByNameLower.get(nameLower) : undefined;
-      const key =
-        (cleanAddr ? cleanAddr.toLowerCase() : null) ??
-        existingByNameKey ??
-        (p.ExternalUserID ? p.ExternalUserID.toLowerCase() : null) ??
-        nameLower;
-      const prev = byKey.get(key) ?? (existingByNameKey ? byKey.get(existingByNameKey) : undefined);
-      if (!prev) {
-        byKey.set(key, {
+      if (!cleanName && !cleanAddr && !cleanExtId) return;
+
+      const cleanAddrLower = cleanAddr.toLowerCase();
+      const cleanExtIdLower = cleanExtId.toLowerCase();
+      const cleanNameLower = cleanName.toLowerCase();
+      const isExternal = Boolean(p.IsExternal);
+      const matchIdx = findMatchingIndex(
+        cleanAddrLower,
+        cleanExtIdLower,
+        cleanNameLower,
+        isExternal,
+        allowNameOnlyMerge,
+      );
+
+      if (matchIdx === null) {
+        const idx = entries.length;
+        entries.push({
           ...p,
-          Name: cleanName,
+          Name: cleanName || cleanAddr || 'Participant',
           Address: cleanAddr,
+          ExternalUserID: cleanExtId || null,
+          IsExternal: isExternal,
         });
-        if (nameLower) keyByNameLower.set(nameLower, key);
+        if (cleanAddrLower) indexByAddr.set(cleanAddrLower, idx);
+        if (cleanExtIdLower) indexByUid.set(cleanExtIdLower, idx);
       } else {
-        const targetKey = byKey.has(key) ? key : existingByNameKey!;
-        byKey.set(targetKey, {
+        const prev = entries[matchIdx]!;
+        const mergedAddr = prev.Address || cleanAddr;
+        const mergedExtId = prev.ExternalUserID || cleanExtId || null;
+        entries[matchIdx] = {
           ...prev,
-          Address: prev.Address || cleanAddr,
-          ExternalUserID: prev.ExternalUserID || p.ExternalUserID || null,
-        });
+          Name: prev.Name || cleanName || mergedAddr || 'Participant',
+          Address: mergedAddr,
+          ExternalUserID: mergedExtId,
+          IsExternal: Boolean(prev.IsExternal) || isExternal,
+        };
+        if (mergedAddr) indexByAddr.set(mergedAddr.toLowerCase(), matchIdx);
+        if (mergedExtId) indexByUid.set(mergedExtId.toLowerCase(), matchIdx);
       }
     };
-    for (const p of thread.Participants ?? []) add(p);
-    for (const m of thread.Messages ?? []) {
-      if (m.SenderName || (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress))) {
-        add({
-          Name: m.SenderName || m.SenderAddress,
-          Address: m.SenderAddress,
-          ExternalUserID: m.SenderExternalUserID ?? null,
-          IsExternal: Boolean(m.IsExternalAudience && m.SenderAddress && m.SenderAddress.includes('@')),
-        });
-      }
-      for (const r of m.Recipients ?? []) add(r);
+    if (Array.isArray(thread.AudienceRecipients) && thread.AudienceRecipients.length > 0) {
+      for (const p of thread.AudienceRecipients) add(p, false);
     }
-    return [...byKey.values()];
+    for (const p of thread.Participants ?? []) add(p, false);
+    for (const m of thread.Messages ?? []) {
+      if (m.IsDraft || m.MessageKind === 'Draft') continue;
+      if (m.OutboxState && m.OutboxState !== 'None' && m.OutboxState !== 'Sent') continue;
+      if (m.SenderName || (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress))) {
+        add(
+          {
+            Name: m.SenderName || m.SenderAddress,
+            Address: m.SenderAddress,
+            ExternalUserID: m.SenderExternalUserID ?? null,
+            IsExternal: Boolean(m.IsExternalAudience && m.SenderAddress && m.SenderAddress.includes('@')),
+          },
+          true,
+        );
+      }
+      for (const r of m.Recipients ?? []) add(r, false);
+    }
+    return entries;
   }
 
   private buildParticipantStack(doc: Document, thread: InboxThreadModel): HTMLElement | null {

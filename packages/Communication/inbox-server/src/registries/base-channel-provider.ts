@@ -7,6 +7,9 @@ import {
   WellKnownUserSource,
   type IEntityDataProvider,
   type IMetadataProvider,
+  type IRunViewProvider,
+  type RunViewParams,
+  type RunViewResult,
 } from '@memberjunction/core';
 import {
   BaseCommunicationProvider,
@@ -35,26 +38,30 @@ import {
   RenderInboxMarkdownToSafeHtml,
   RenderInboxMarkdownToSlackMrkdwn,
   SanitizeInboxChannelHtml,
-  StripHtmlBlockElement,
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
   ValidateSafeHttpsUrl,
   type InboxAttachmentKind,
 } from '@memberjunction/inbox-core';
-import type {
-  MJConversationDetailEntity,
-  MJConversationEntity,
-  MJInboxAccountEntity,
-  MJInboxChannelTypeEntity,
-  MJInboxMessageEntity,
-  MJInboxThreadEntity,
-  MJResourcePermissionEntity,
-  MJUserEntity,
+import {
+  BUILT_IN_CONVERSATION_TYPE_IDS,
+  IsInheritingFolderAccess,
+  type MJConversationDetailEntity,
+  type MJConversationEntity,
+  type MJInboxAccountEntity,
+  type MJInboxChannelTypeEntity,
+  type MJInboxMessageEntity,
+  type MJInboxThreadEntity,
+  type MJProjectEntity,
+  type MJResourcePermissionEntity,
+  type MJUserEntity,
+  type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import {
   ComputeAudienceHash,
   ComputeCanonicalDigest,
   NormalizeCanonicalText,
+  VerifyAudienceHash,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
 import {
@@ -81,6 +88,18 @@ import {
 
 /** `MJ: Resource Types.ID` for `MJ: Conversations`. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
+
+/** `MJ: Resource Types.ID` for `MJ: Projects` (matches ConversationReadSecurityHook). */
+const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
+
+/** Upper bound on Microsoft Graph `/members` continuation pages to guard against runaway pagination. */
+const MAX_GRAPH_MEMBER_PAGES = 200;
+
+/** Explicit positive page size for deterministic paginated `MJ: Resource Permissions` / `MJ: User Roles` / `MJ: Users` lookups. */
+const COLLAB_MEMBERSHIP_PAGE_SIZE = 200;
+
+/** Chunk size for SQL `IN (...)` lookups in MJ Collaboration readership resolution. */
+const COLLAB_USERS_CHUNK_SIZE = 200;
 
 /** Default page size for incremental mailbox sync calls. */
 const SYNC_PAGE_SIZE = 50; // Graph-friendly page size preventing oversized payloads
@@ -629,9 +648,34 @@ export interface InboxCalendarRsvpResult {
 }
 
 /** Live conversation audience resolved by a conversation-shaped channel driver. */
+/** Invocation phase passed to {@link BaseInboxChannelProvider.ResolveConversationReplyAudience}. */
+export type InboxConversationAudienceMode = 'preview' | 'queue' | 'dispatch';
+
+/** Shared input payload for {@link BaseInboxChannelProvider.ResolveConversationReplyAudience}. */
+export interface InboxConversationAudienceInput {
+  ThreadProviderID?: string | null;
+  MessageKind: MJInboxMessageEntity['MessageKind'];
+  RequestedRecipients?: ReadonlyArray<InboxRecipient>;
+  ComposeTarget?: InboxComposeTarget | null;
+  ThreadMessages?: ReadonlyArray<
+    Pick<
+      MJInboxMessageEntity,
+      'MetadataJSON' | 'IsDraft' | 'Direction' | 'OutboxState' | 'SenderAddress' | 'SenderName' | 'RecipientsJSON'
+    >
+  >;
+  /** `'dispatch'` skips explicit-override mismatch errors so dispatch TOCTOU runs cleanly via `VerifyAudienceHash`. Defaults conservatively to `'queue'` when omitted (R5-L3). */
+  Mode?: InboxConversationAudienceMode;
+  /** True when the caller supplied an `ExpectedAudienceHash` confirming a previously previewed roster (R5-H5). */
+  HasExpectedAudienceHash?: boolean;
+  /** Deliberately requested new member additions distinct from echoed preview rosters (e.g. saved draft metadata, R5-H5). */
+  ExplicitAddedRecipients?: ReadonlyArray<InboxRecipient>;
+}
+
 export interface InboxConversationAudienceResult {
   Authoritative: boolean;
   Recipients: InboxRecipient[];
+  /** Explicit caller-requested additions preserved alongside live conversation members (e.g. MJ Collaboration). */
+  PreservedExplicitRecipients?: InboxRecipient[];
   ErrorMessage?: string;
 }
 
@@ -678,6 +722,10 @@ export interface InboxDispatchInput {
   CorrelationThreadID?: string | null;
   /** Optional MJ Inbox Message ID stamped onto outbound headers (e.g., Gmail X-MJ-Message-ID). */
   CorrelationMessageID?: string | null;
+  /** Verified `AudienceHash` re-checked at the provider write boundary to minimize TOCTOU windows. */
+  ExpectedAudienceHash?: string | null;
+  /** Explicit caller-requested recipient additions kept distinct from existing conversation readers (e.g. MJ Collaboration). */
+  ExplicitAddedRecipients?: ReadonlyArray<InboxRecipient>;
 }
 
 /**
@@ -715,6 +763,21 @@ export class InboxChannelError extends Error {
     this.name = 'InboxChannelError';
     this.HealthStatus = healthStatus;
     this.FailureKind = failureKind;
+  }
+}
+
+/**
+ * Distinct recoverable error raised when a channel provider detects a live audience mismatch
+ * right at its outbound write boundary so `InboxService` cancels the outbox item cleanly and
+ * returns the fresh `CurrentAudienceHash` for immediate UI refresh/recovery (R5-M11).
+ */
+export class InboxAudienceMismatchError extends InboxChannelError {
+  public readonly CurrentAudienceHash?: string;
+
+  constructor(message: string, currentAudienceHash?: string) {
+    super(message, 'Healthy', 'Definite');
+    this.name = 'InboxAudienceMismatchError';
+    this.CurrentAudienceHash = currentAudienceHash;
   }
 }
 
@@ -909,6 +972,7 @@ export function BuildCanonicalReplyAudience(
 
   if (messageKind === 'Reply All' || latestInbound.Direction !== 'Inbound') {
     for (const r of parseStoredRecipients(latestInbound.RecipientsJSON)) {
+      if (r.Role === 'BCC') continue;
       addCandidate(r.Address, r.Name, r.Role ?? 'CC');
     }
   }
@@ -1068,12 +1132,7 @@ export abstract class BaseInboxChannelProvider {
    */
   public async ResolveConversationReplyAudience(
     _ctx: InboxChannelProviderContext,
-    _input: {
-      ThreadProviderID?: string | null;
-      MessageKind: MJInboxMessageEntity['MessageKind'];
-      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
-      ComposeTarget?: InboxComposeTarget | null;
-    },
+    _input: InboxConversationAudienceInput,
   ): Promise<InboxConversationAudienceResult | null> {
     return null;
   }
@@ -2176,33 +2235,71 @@ function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArra
   return ClassifyRecipientsServerSide(out, internalDomains);
 }
 
-const HTML_ENTITY_DECODE_MAP: Readonly<Record<string, string>> = {
-  '&nbsp;': ' ',
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&#39;': "'",
+const PLAIN_TEXT_HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'",
 };
 
+const BLOCK_CLOSING_TAGS = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 /**
  * Convert HTML explicitly declared as `contentType: 'html'` into plain text.
- * Callers MUST only invoke this when the provider explicitly declared HTML AND has not
- * already converted the body to plain text (F-20).
+ * Uses a single-pass tag scanner and single-pass entity decoder (no HTML-filtering regexes or
+ * double-unescaping). Callers MUST only invoke this when the provider explicitly declared HTML
+ * AND has not already converted the body to plain text (F-20).
  */
 export function StripHtmlToPlainText(html: string): string {
   if (!html) return '';
-  let stripped = StripTeamsAttachmentPlaceholders(html);
-  let prev: string;
-  do {
-    prev = stripped;
-    stripped = StripHtmlBlockElement(StripHtmlBlockElement(stripped, 'style', ' '), 'script', ' ')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
-      .replace(/<[^<>]+>/g, '');
-  } while (stripped !== prev);
-  return stripped
-    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, (ent) => HTML_ENTITY_DECODE_MAP[ent.toLowerCase()] ?? ent)
+  const sourceHtml = StripTeamsAttachmentPlaceholders(html);
+  const chunks: string[] = [];
+  let skipUntilTag: 'script' | 'style' | null = null;
+  let i = 0;
+
+  while (i < sourceHtml.length) {
+    if (sourceHtml[i] === '<') {
+      const closeIdx = sourceHtml.indexOf('>', i + 1);
+      if (closeIdx === -1) {
+        // Unterminated angle bracket: drop the remainder to avoid partial tag leakage.
+        break;
+      }
+      const rawTag = sourceHtml.slice(i + 1, closeIdx).trim();
+      const isClosing = rawTag.startsWith('/');
+      const nameBody = isClosing ? rawTag.slice(1).trim() : rawTag;
+      const nameMatch = /^([a-z][a-z0-9-]*)/i.exec(nameBody);
+      const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : '';
+
+      if (skipUntilTag) {
+        if (isClosing && tagName === skipUntilTag) {
+          skipUntilTag = null;
+          chunks.push(' ');
+        }
+      } else if (!isClosing && (tagName === 'script' || tagName === 'style')) {
+        if (!rawTag.endsWith('/')) {
+          skipUntilTag = tagName;
+        }
+      } else if (tagName === 'br' || (isClosing && BLOCK_CLOSING_TAGS.has(tagName))) {
+        chunks.push('\n');
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+
+    const nextTag = sourceHtml.indexOf('<', i);
+    const segmentEnd = nextTag === -1 ? sourceHtml.length : nextTag;
+    if (!skipUntilTag) {
+      chunks.push(sourceHtml.slice(i, segmentEnd));
+    }
+    i = segmentEnd;
+  }
+
+  return chunks
+    .join('')
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/gi, (match, key: string) => {
+      return PLAIN_TEXT_HTML_ENTITY_MAP[key.toLowerCase()] ?? match;
+    })
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -2638,13 +2735,12 @@ function buildProcessedMessage(
   input: InboxDispatchInput,
 ): ProcessedMessageServer {
   const toRecipients = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address.trim()).filter(Boolean);
-  const effectiveToList = toRecipients.length > 0 ? toRecipients : input.Recipients.map((r) => r.Address.trim()).filter(Boolean);
   const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address.trim()).filter(Boolean);
   const bcc = input.Recipients.filter((r) => r.Role === 'BCC').map((r) => r.Address.trim()).filter(Boolean);
   const msg = new ProcessedMessageServer();
   msg.From = from;
-  msg.To = effectiveToList[0] ?? '';
-  msg.ToRecipients = effectiveToList;
+  msg.To = toRecipients[0] ?? '';
+  msg.ToRecipients = toRecipients;
   msg.CCRecipients = cc.length > 0 ? cc : undefined;
   msg.BCCRecipients = bcc.length > 0 ? bcc : undefined;
   msg.Subject = input.Subject;
@@ -3822,6 +3918,7 @@ interface GraphTeamsChatMember {
   email?: string | null;
   userId?: string | null;
   tenantId?: string | null;
+  userIdentityType?: string | null;
   roles?: string[] | null;
 }
 
@@ -3978,11 +4075,253 @@ function extractEmailDomain(address: string | null | undefined): string {
  * Determine whether a Teams chat member is external to the user's tenant/organization.
  * Never treats a raw Entra GUID or missing email as an external email domain.
  */
+interface GraphTeamsChatMembersPage {
+  value?: unknown;
+  '@odata.nextLink'?: unknown;
+}
+
+function hasTeamsGuestRole(roles: ReadonlyArray<string> | null | undefined): boolean {
+  if (!Array.isArray(roles)) return false;
+  return roles.some((r) => typeof r === 'string' && r.trim().toLowerCase() === 'guest');
+}
+
+/**
+ * Strictly validate a Microsoft Graph `/members` entry (R5-H1):
+ * - Must be a plain object with valid property types when populated
+ * - Must carry at least one usable identity (`email`, `userId`, or `displayName`) so malformed
+ *   entries like `{}` or `{ id: 'membership-ID' }` NEVER disappear silently from the audience.
+ */
+function validateGraphTeamsChatMember(value: unknown): GraphTeamsChatMember | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  const checkOptionalString = (field: string): boolean => {
+    const v = rec[field];
+    return v === undefined || v === null || typeof v === 'string';
+  };
+  if (
+    !checkOptionalString('id') ||
+    !checkOptionalString('displayName') ||
+    !checkOptionalString('email') ||
+    !checkOptionalString('userId') ||
+    !checkOptionalString('tenantId') ||
+    !checkOptionalString('userIdentityType')
+  ) {
+    return null;
+  }
+  const rawRoles = rec['roles'];
+  if (rawRoles !== undefined && rawRoles !== null) {
+    if (!Array.isArray(rawRoles) || rawRoles.some((r) => typeof r !== 'string')) {
+      return null;
+    }
+  }
+  const email = typeof rec['email'] === 'string' ? rec['email'].trim() : '';
+  const userId = typeof rec['userId'] === 'string' ? rec['userId'].trim() : '';
+  const displayName = typeof rec['displayName'] === 'string' ? rec['displayName'].trim() : '';
+  if (!email && !userId && !displayName) {
+    return null;
+  }
+  return rec as GraphTeamsChatMember;
+}
+
+function isPermissionWindowActive(
+  perm: Pick<MJResourcePermissionEntity, 'Status' | 'StartSharingAt' | 'EndSharingAt'>,
+  now: Date,
+): boolean {
+  if (perm.Status !== 'Approved') return false;
+  if (perm.StartSharingAt && new Date(perm.StartSharingAt) > now) return false;
+  if (perm.EndSharingAt && new Date(perm.EndSharingAt) <= now) return false;
+  return true;
+}
+
+function buildCaseInsensitiveRecordIdClause(columnName: string, rawId: string): string {
+  const trimmed = rawId.trim();
+  const lower = trimmed.toLowerCase();
+  const variants = [...new Set([trimmed, lower, trimmed.toUpperCase()])].filter(Boolean);
+  const inList = variants.map((v) => `'${EscapeSQLString(v)}'`).join(', ');
+  // R5-M2: Combine canonical IN (...) with LOWER(...) so arbitrarily mixed-case UUIDs stored in
+  // NVARCHAR ResourceRecordID match on CS_AS SQL Server AND PostgreSQL.
+  return `(${columnName} IN (${inList}) OR LOWER(${columnName}) = '${EscapeSQLString(lower)}')`;
+}
+
+const collaborationConversationLocks = new Map<string, Promise<void>>();
+
+async function withCollaborationConversationLock<T>(
+  conversationId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = conversationId.trim().toLowerCase();
+  const prev = collaborationConversationLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next);
+  collaborationConversationLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (collaborationConversationLocks.get(key) === chained) {
+      collaborationConversationLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Deterministically read ALL pages of an entity query with strict completeness & consistency
+ * checks (R4-H5 + R5-H7):
+ * - Requires every row to carry a non-empty `ID` so overlapping pages cannot hide behind missing IDs.
+ * - Rejects query failures, negative/non-finite/shifting `TotalRowCount`, overlapping pages,
+ *   and final row counts not strictly equal to `TotalRowCount`.
+ * - When `TotalRowCount` is omitted (`null`), keeps paging until an empty page proves exhaustion
+ *   so finite entity-level `UserViewMaxRows` caps never silently truncate membership!
+ */
+async function runViewAllPagesComplete<T extends { ID?: string | null }>(
+  rv: RunView,
+  baseParams: Omit<RunViewParams, 'MaxRows' | 'StartRow' | 'OrderBy' | 'BypassCache' | 'ResultType'>,
+  user: InboxPrincipalContext['ContextUser'],
+  pageSize: number,
+  label: string,
+  initialFirstPage?: RunViewResult<T>,
+): Promise<{ Ok: true; Rows: T[] } | { Ok: false; ErrorMessage: string }> {
+  const allRows: T[] = [];
+  const seenIds = new UUIDSet();
+  let offset = 0;
+  let expectedTotal: number | null = null;
+  let pendingFirstPage = initialFirstPage;
+
+  while (true) {
+    const res: RunViewResult<T> =
+      pendingFirstPage !== undefined
+        ? pendingFirstPage
+        : await rv.RunView<T>(
+            {
+              ...baseParams,
+              OrderBy: 'ID ASC',
+              MaxRows: pageSize,
+              StartRow: offset,
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            user,
+          );
+    pendingFirstPage = undefined;
+    if (!res.Success) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify complete ${label}: ${res.ErrorMessage || 'query failed'}.`,
+      };
+    }
+
+    const pageTotal =
+      typeof res.TotalRowCount === 'number' && Number.isFinite(res.TotalRowCount)
+        ? res.TotalRowCount
+        : res.TotalRowCount !== undefined && res.TotalRowCount !== null
+          ? Number.NaN
+          : null;
+    if (pageTotal !== null) {
+      if (!Number.isInteger(pageTotal) || pageTotal < 0) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (invalid TotalRowCount).`,
+        };
+      }
+      if (expectedTotal === null) {
+        expectedTotal = pageTotal;
+      } else if (pageTotal !== expectedTotal) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (result set changed during pagination).`,
+        };
+      }
+    }
+
+    if (res.Results.length === 0) {
+      if (expectedTotal !== null && allRows.length !== expectedTotal) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (truncated result set: ${allRows.length}/${expectedTotal}).`,
+        };
+      }
+      break;
+    }
+
+    let added = 0;
+    let duplicates = 0;
+    for (const row of res.Results) {
+      const id = typeof row.ID === 'string' ? row.ID.trim() : '';
+      if (!id) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (row missing required ID).`,
+        };
+      }
+      if (seenIds.Has(id)) {
+        duplicates++;
+        continue;
+      }
+      seenIds.Add(id);
+      allRows.push(row);
+      added++;
+    }
+
+    if (duplicates > 0) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify complete ${label} (overlapping pages detected during pagination).`,
+      };
+    }
+    if (added === 0) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify complete ${label} (pagination stalled).`,
+      };
+    }
+
+    offset += res.Results.length;
+
+    if (expectedTotal !== null) {
+      if (allRows.length > expectedTotal) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (row count ${allRows.length} exceeded TotalRowCount ${expectedTotal}).`,
+        };
+      }
+      if (allRows.length === expectedTotal) {
+        break;
+      }
+      if (offset >= expectedTotal) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify complete ${label} (truncated result set: ${allRows.length}/${expectedTotal}).`,
+        };
+      }
+      continue;
+    }
+
+    // R5-H7: When TotalRowCount is omitted, NEVER stop on a short non-empty page (an entity
+    // UserViewMaxRows cap can return fewer rows than pageSize); continue until an empty page proves exhaustion!
+  }
+
+  if (expectedTotal !== null && allRows.length !== expectedTotal) {
+    return {
+      Ok: false,
+      ErrorMessage: `Unable to verify complete ${label} (incomplete result set: ${allRows.length}/${expectedTotal}).`,
+    };
+  }
+
+  return { Ok: true, Rows: allRows };
+}
+
 export function ClassifyTeamsMemberIsExternal(
   member: {
     Email?: string | null;
     TenantID?: string | null;
     UserIdentityType?: string | null;
+    Roles?: ReadonlyArray<string> | null;
     IsSelf?: boolean;
   },
   context: {
@@ -3992,6 +4331,21 @@ export function ClassifyTeamsMemberIsExternal(
   },
 ): boolean {
   if (member.IsSelf) return false;
+  // R4-H3: Confirmed guest role, federated identity, and cross-tenant identity MUST supersede
+  // email-domain inference so a different-tenant guest using an account-domain email is NEVER
+  // misclassified as internal.
+  if (hasTeamsGuestRole(member.Roles)) {
+    return true;
+  }
+  if ((member.UserIdentityType ?? '').trim().toLowerCase() === 'federateduser') {
+    return true;
+  }
+  const selfTenant = (context.SelfTenantID ?? '').trim().toLowerCase();
+  const memberTenant = (member.TenantID ?? '').trim().toLowerCase();
+  if (selfTenant && memberTenant && memberTenant !== selfTenant) {
+    return true;
+  }
+
   const internalSet = new Set(
     (context.InternalDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
   );
@@ -3999,13 +4353,9 @@ export function ClassifyTeamsMemberIsExternal(
   if (memberDomain && internalSet.has(memberDomain)) {
     return false;
   }
-  const selfTenant = (context.SelfTenantID ?? '').trim().toLowerCase();
-  const memberTenant = (member.TenantID ?? '').trim().toLowerCase();
   if (selfTenant && memberTenant) {
-    return memberTenant !== selfTenant;
-  }
-  if ((member.UserIdentityType ?? '').trim().toLowerCase() === 'federateduser') {
-    return true;
+    // Same tenant and not a guest/federated user.
+    return false;
   }
   if (memberDomain) {
     const selfDomain = (context.SelfEmailDomain ?? '').trim().toLowerCase();
@@ -4571,7 +4921,7 @@ async function readBoundedResponseBuffer(
 function buildTeamsChatParticipants(
   rawMembers: ReadonlyArray<GraphTeamsChatMember>,
   userEmail: string,
-  selfName: string,
+  _selfName: string,
   internalDomains: ReadonlyArray<string>,
   selfIdentity?: {
     UserId?: string | null;
@@ -4583,73 +4933,107 @@ function buildTeamsChatParticipants(
   ByUserId: Map<string, InboxThreadParticipantRecord>;
   ByNameLower: Map<string, InboxThreadParticipantRecord>;
   SelfUserId: string | null;
+  SelfIdentityResolved: boolean;
 } {
   const selfEmailSet = new Set<string>();
   for (const e of [userEmail, ...(selfIdentity?.Emails ?? [])]) {
     const cleaned = (e ?? '').trim().toLowerCase();
     if (cleaned) selfEmailSet.add(cleaned);
   }
-  const selfNameSet = new Set<string>();
-  for (const n of [selfName, ...(selfIdentity?.DisplayNames ?? [])]) {
-    const cleaned = (n ?? '').trim().toLowerCase();
-    if (cleaned) selfNameSet.add(cleaned);
-  }
   const selfEmailDomain = extractEmailDomain(userEmail || [...selfEmailSet][0] || '');
 
   let selfTenantId: string | null = null;
   let selfUserId: string | null = selfIdentity?.UserId?.trim() || null;
+  let selfIdentityResolved = Boolean(selfUserId);
 
-  // Resolve the signed-in user's roster entry by strongest identity first (Entra userId -> email -> name only if unambiguous),
-  // preventing a guest who shares the same display name from poisoning selfTenantId or selfUserId.
-  const matchedSelfMember =
-    (selfUserId
-      ? rawMembers.find((m) => (m.userId ?? '').trim().toLowerCase() === selfUserId!.toLowerCase())
-      : undefined) ??
-    rawMembers.find((m) => {
+  // Pass 1 (R4-H2 + R5-H3): Require a positively verified Entra userId (from /me) or email match
+  // (non-guest, non-federated) to identify self. Never identify an email-less participant solely by displayName!
+  const uidMatchedSelf = selfUserId
+    ? rawMembers.find((m) => {
+        const uidLower = (m.userId ?? '').trim().toLowerCase();
+        const isFed = (m.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+        return uidLower === selfUserId!.toLowerCase() && !hasTeamsGuestRole(m.roles) && !isFed;
+      })
+    : undefined;
+  if (uidMatchedSelf) {
+    selfIdentityResolved = true;
+    if (uidMatchedSelf.tenantId?.trim()) selfTenantId = uidMatchedSelf.tenantId.trim();
+  } else {
+    const emailMatchedSelfCandidates = rawMembers.filter((m) => {
       const emailLower = (m.email ?? '').trim().toLowerCase();
-      return emailLower.length > 0 && selfEmailSet.has(emailLower);
-    }) ??
-    (!selfUserId
-      ? rawMembers.find((m) => {
-          const emailLower = (m.email ?? '').trim().toLowerCase();
-          if (emailLower.length > 0 && selfEmailSet.size > 0 && !selfEmailSet.has(emailLower)) {
-            return false;
-          }
-          const nameLower = (m.displayName ?? '').trim().toLowerCase();
-          return nameLower.length > 0 && selfNameSet.has(nameLower);
-        })
-      : undefined);
-
-  if (matchedSelfMember) {
-    if (matchedSelfMember.tenantId?.trim()) selfTenantId = matchedSelfMember.tenantId.trim();
-    if (!selfUserId && matchedSelfMember.userId?.trim()) selfUserId = matchedSelfMember.userId.trim();
+      const isFed = (m.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+      return emailLower.length > 0 && selfEmailSet.has(emailLower) && !hasTeamsGuestRole(m.roles) && !isFed;
+    });
+    if (emailMatchedSelfCandidates.length === 1) {
+      const selfCandidate = emailMatchedSelfCandidates[0]!;
+      selfIdentityResolved = true;
+      if (selfCandidate.tenantId?.trim()) selfTenantId = selfCandidate.tenantId.trim();
+      if (!selfUserId && selfCandidate.userId?.trim()) selfUserId = selfCandidate.userId.trim();
+    } else if (emailMatchedSelfCandidates.length > 1) {
+      const distinctTenants = new Set(
+        emailMatchedSelfCandidates.map((m) => (m.tenantId ?? '').trim().toLowerCase()).filter(Boolean),
+      );
+      if (distinctTenants.size === 1) {
+        selfTenantId = [...distinctTenants][0]!;
+      }
+    }
   }
 
   const byKey = new Map<string, InboxThreadParticipantRecord>();
   const byUserId = new Map<string, InboxThreadParticipantRecord>();
   const byNameLower = new Map<string, InboxThreadParticipantRecord>();
+  const ambiguousNames = new Set<string>();
 
   for (const m of rawMembers) {
     const name = (m.displayName ?? '').trim();
     const email = (m.email ?? '').trim();
     const uid = (m.userId ?? '').trim();
     const tenantId = (m.tenantId ?? '').trim() || null;
+    const userIdentityType = (m.userIdentityType ?? '').trim() || null;
     if (!name && !email && !uid) continue;
 
+    // Never allow a display-name match, guest role, federated identity, or contradictory
+    // email / userId / tenantId to be misidentified as self (R4-H2 + R5-H3).
+    const emailLower = email.toLowerCase();
+    const hasEmail = emailLower.length > 0;
+    const hasUid = uid.length > 0;
+    const isGuestRole = hasTeamsGuestRole(m.roles);
+    const isFederated = (userIdentityType ?? '').toLowerCase() === 'federateduser';
+    const matchesEmail =
+      selfIdentityResolved && hasEmail && selfEmailSet.has(emailLower);
+    const contradictsEmail = hasEmail && selfEmailSet.size > 0 && !selfEmailSet.has(emailLower);
+    const matchesUid = hasUid && selfUserId !== null && uid.toLowerCase() === selfUserId.toLowerCase();
+    const contradictsUid = hasUid && selfUserId !== null && uid.toLowerCase() !== selfUserId.toLowerCase();
+    const contradictsTenant = Boolean(
+      selfTenantId && tenantId && tenantId.toLowerCase() !== selfTenantId.toLowerCase(),
+    );
     const isSelf =
-      selfUserId && uid
-        ? uid.toLowerCase() === selfUserId.toLowerCase()
-        : email.length > 0 && selfEmailSet.size > 0
-          ? selfEmailSet.has(email.toLowerCase())
-          : name.length > 0 && selfNameSet.has(name.toLowerCase());
+      !isGuestRole &&
+      !isFederated &&
+      !contradictsEmail &&
+      !contradictsUid &&
+      !contradictsTenant &&
+      (matchesEmail || matchesUid);
 
     const isExternal = ClassifyTeamsMemberIsExternal(
-      { Email: email, TenantID: tenantId, IsSelf: isSelf },
+      {
+        Email: email,
+        TenantID: tenantId,
+        UserIdentityType: userIdentityType,
+        Roles: m.roles ?? null,
+        IsSelf: isSelf,
+      },
       { SelfTenantID: selfTenantId, SelfEmailDomain: selfEmailDomain, InternalDomains: internalDomains },
     );
     const resolvedEmail = email || (isSelf ? userEmail.trim() : '');
     const resolvedName = name || resolvedEmail || 'Teams Participant';
-    const dedupeKey = (resolvedEmail || uid || resolvedName).toLowerCase();
+    // R5-H2: Key strictly by stable provider userId first so two distinct Teams identities
+    // sharing an email (e.g. internal user + cross-tenant guest) NEVER collapse into one entry!
+    const dedupeKey = uid
+      ? `uid:${uid.toLowerCase()}`
+      : resolvedEmail
+        ? `email:${resolvedEmail.toLowerCase()}::tenant:${(tenantId ?? '').toLowerCase()}::ext:${isExternal ? '1' : '0'}`
+        : `anon:${resolvedName.toLowerCase()}::tenant:${(tenantId ?? '').toLowerCase()}::${byKey.size}`;
 
     const record: InboxThreadParticipantRecord = {
       Name: resolvedName,
@@ -4660,14 +5044,28 @@ function buildTeamsChatParticipants(
       IsSelf: isSelf,
       Role: 'To',
     };
-    if (!byKey.has(dedupeKey)) {
+    const existing = byKey.get(dedupeKey);
+    if (!existing) {
       byKey.set(dedupeKey, record);
+    } else {
+      byKey.set(dedupeKey, {
+        ...existing,
+        IsExternal: Boolean(existing.IsExternal) || isExternal,
+        IsSelf: Boolean(existing.IsSelf) && isSelf,
+      });
     }
     if (uid) {
-      byUserId.set(uid.toLowerCase(), record);
+      byUserId.set(uid.toLowerCase(), byKey.get(dedupeKey)!);
     }
     if (resolvedName) {
-      byNameLower.set(resolvedName.toLowerCase(), record);
+      const nameKey = resolvedName.toLowerCase();
+      if (byNameLower.has(nameKey) || ambiguousNames.has(nameKey)) {
+        // Collision: remove from ByNameLower so SyncAccount never misattributes a guest's message!
+        byNameLower.delete(nameKey);
+        ambiguousNames.add(nameKey);
+      } else {
+        byNameLower.set(nameKey, byKey.get(dedupeKey)!);
+      }
     }
   }
 
@@ -4676,6 +5074,7 @@ function buildTeamsChatParticipants(
     ByUserId: byUserId,
     ByNameLower: byNameLower,
     SelfUserId: selfUserId,
+    SelfIdentityResolved: selfIdentityResolved,
   };
 }
 
@@ -4720,7 +5119,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsThreads: true,
     ReadState: { Granularity: 'Chat', ToSource: 'Unverified', FromSource: 'Poll' },
     SupportsDraftSync: false,
-    SupportsAttachments: true,
+    SupportsAttachments: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,
@@ -4749,7 +5148,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     );
     const classified = recipients.map((r) => {
       const addr = r.Address.trim();
-      if (IsUuidIdentifier(addr) || !addr.includes('@')) {
+      if (IsUuidIdentifier(addr) || !addr.includes('@') || addr.toLowerCase().startsWith('teams-chat:')) {
         return { ...r, IsExternal: Boolean(r.IsExternal) };
       }
       const domain = extractEmailDomain(addr);
@@ -4767,13 +5166,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
 
   public override async ResolveConversationReplyAudience(
     ctx: InboxChannelProviderContext,
-    input: {
-      ThreadProviderID?: string | null;
-      MessageKind: MJInboxMessageEntity['MessageKind'];
-      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
-      ComposeTarget?: InboxComposeTarget | null;
-    },
+    input: InboxConversationAudienceInput,
   ): Promise<InboxConversationAudienceResult | null> {
+    if (input.MessageKind === 'Forward') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: 'TeamsDelegatedChat does not support forwarding messages to another chat.',
+      };
+    }
     const rawThreadId = input.ThreadProviderID?.trim() ?? '';
     const chatId = rawThreadId.startsWith('teams-') ? rawThreadId.slice('teams-'.length) : rawThreadId;
     if (!chatId) {
@@ -4783,6 +5184,186 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const accountEmail = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
 
     let participants: InboxThreadParticipantRecord[] = [];
+    let liveGraphSucceededEmpty = false;
+    let liveGraphError: string | null = null;
+
+    // Always query complete live Graph membership (following @odata.nextLink) first so newly
+    // added external guests are never missed at preview, queue, or dispatch time.
+    try {
+      const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
+      const liveMembers = await this.fetchAllTeamsChatMembers(accessToken, chatId);
+      if (liveMembers.length > 0) {
+        const built = buildTeamsChatParticipants(
+          liveMembers,
+          userEmail || accountEmail,
+          selfName,
+          ctx.InternalDomains ?? [],
+        );
+        participants = built.Participants;
+      } else {
+        liveGraphSucceededEmpty = true;
+      }
+    } catch (err) {
+      liveGraphError = err instanceof Error ? err.message : String(err);
+    }
+
+    // Queue and dispatch MUST fail closed unless live Graph positively returned current chat members.
+    const effectiveMode = input.Mode ?? 'queue';
+    if (effectiveMode === 'queue' || effectiveMode === 'dispatch') {
+      if (participants.length === 0) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage: liveGraphError
+            ? `Unable to verify current Microsoft Teams chat membership: ${liveGraphError}`
+            : 'Unable to verify current Microsoft Teams chat membership (Graph returned no chat members).',
+        };
+      }
+    } else if (participants.length === 0 && !liveGraphSucceededEmpty) {
+      // Offline preview fallback: read persisted chatParticipants newest-first with explicit
+      // positive MaxRows + deterministic ID tie-breaker so entity UserViewMaxRows caps never
+      // mask a newer roster.
+      participants = await this.loadLatestChatParticipantsFromStore(ctx, chatId);
+      if (participants.length === 0) {
+        participants = this.extractLatestChatParticipantsFromMessages(input.ThreadMessages);
+      }
+    }
+
+    const recipients = this.buildRecipientsFromChatParticipants(participants, accountEmail);
+    if (recipients.length === 0) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: liveGraphError
+          ? `Unable to verify Microsoft Teams chat participants: ${liveGraphError}`
+          : 'Unable to verify Microsoft Teams chat participants (no chat members available).',
+      };
+    }
+
+    return {
+      Authoritative: true,
+      Recipients: recipients,
+    };
+  }
+
+  private async fetchAllTeamsChatMembers(
+    accessToken: string,
+    chatId: string,
+  ): Promise<GraphTeamsChatMember[]> {
+    const members: GraphTeamsChatMember[] = [];
+    const visited = new Set<string>();
+    let nextUrl: string | null = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/members`;
+    let pageCount = 0;
+
+    while (nextUrl !== null) {
+      if (visited.has(nextUrl)) {
+        throw new Error('Microsoft Graph /members pagination encountered a cyclic @odata.nextLink.');
+      }
+      if (pageCount >= MAX_GRAPH_MEMBER_PAGES) {
+        throw new Error('Microsoft Graph /members pagination exceeded maximum page limit.');
+      }
+      visited.add(nextUrl);
+      pageCount++;
+
+      const page: GraphTeamsChatMembersPage = await fetchTeamsGraphJson<GraphTeamsChatMembersPage>(
+        nextUrl,
+        accessToken,
+        'Chat.Read',
+      );
+      // R4-H1 + R5-H1: Reject malformed pages without a valid `value` array or with unidentifiable
+      // member objects (e.g. `{}` or `{ id: 'membership-ID' }`) instead of silently skipping them.
+      if (!Array.isArray(page.value)) {
+        throw new Error('Microsoft Graph /members response omitted a valid value array.');
+      }
+      for (const item of page.value) {
+        const validatedMember = validateGraphTeamsChatMember(item);
+        if (!validatedMember) {
+          throw new Error('Microsoft Graph /members response contained a malformed or unidentifiable member entry.');
+        }
+        members.push(validatedMember);
+      }
+
+      const hasNextLinkProp = Object.prototype.hasOwnProperty.call(page, '@odata.nextLink');
+      const rawNext: unknown = page['@odata.nextLink'];
+      if (!hasNextLinkProp || rawNext === undefined) {
+        nextUrl = null;
+      } else if (typeof rawNext !== 'string') {
+        throw new Error('Microsoft Graph /members returned a non-string @odata.nextLink.');
+      } else {
+        const trimmedNext = rawNext.trim();
+        if (!trimmedNext || !trimmedNext.startsWith(`${GRAPH_V1_BASE_URL}/`)) {
+          throw new Error('Microsoft Graph /members returned an invalid or off-host @odata.nextLink.');
+        }
+        if (visited.has(trimmedNext)) {
+          throw new Error('Microsoft Graph /members returned a cyclic @odata.nextLink.');
+        }
+        nextUrl = trimmedNext;
+      }
+    }
+    return members;
+  }
+
+  public override async ValidateOutboundDispatch(
+    ctx: InboxChannelProviderContext,
+    input: InboxOutboundValidationInput,
+  ): Promise<InboxOutboundValidationResult> {
+    const base = await super.ValidateOutboundDispatch(ctx, input);
+    if (!base.Valid) {
+      return base;
+    }
+    if (input.MessageKind === 'Forward') {
+      return {
+        Valid: false,
+        ErrorMessage: 'TeamsDelegatedChat does not support forwarding messages to another chat.',
+      };
+    }
+    if (input.Attachments && input.Attachments.length > 0) {
+      return {
+        Valid: false,
+        ErrorMessage: 'TeamsDelegatedChat does not support outbound file attachments.',
+      };
+    }
+    const rawThreadId = input.ThreadProviderID?.trim() ?? '';
+    const chatId = rawThreadId.startsWith('teams-') ? rawThreadId.slice('teams-'.length) : rawThreadId;
+    if (!chatId) {
+      return {
+        Valid: false,
+        ErrorMessage: 'TeamsDelegatedChat requires an existing Teams chat ThreadProviderID to send a reply.',
+      };
+    }
+    return { Valid: true };
+  }
+
+  private extractLatestChatParticipantsFromMessages(
+    messages:
+      | ReadonlyArray<
+          Pick<MJInboxMessageEntity, 'MetadataJSON'> &
+            Partial<Pick<MJInboxMessageEntity, 'IsDraft' | 'OutboxState'>>
+        >
+      | undefined,
+  ): InboxThreadParticipantRecord[] {
+    if (!messages || messages.length === 0) {
+      return [];
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m) continue;
+      // R4-M10: Only read persisted chatParticipants from eligible non-draft/sent rows.
+      if (m.IsDraft) continue;
+      if (m.OutboxState && m.OutboxState !== 'None' && m.OutboxState !== 'Sent') continue;
+      const parsed = this.parseChatParticipantsFromMetadata(m.MetadataJSON);
+      if (parsed.length > 0) {
+        return parsed;
+      }
+    }
+    return [];
+  }
+
+  private async loadLatestChatParticipantsFromStore(
+    ctx: InboxChannelProviderContext,
+    chatId: string,
+  ): Promise<InboxThreadParticipantRecord[]> {
+    const TEAMS_PARTICIPANT_LOOKUP_PAGE_SIZE = 50; // explicit positive MaxRows required by GenericDatabaseProvider for OFFSET/StartRow pagination
     try {
       const rv = RunView.FromMetadataProvider(ctx.Provider);
       const threadRes = await rv.RunView<{ ID: string }>(
@@ -4791,87 +5372,149 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           Fields: ['ID'],
           ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(`teams-${chatId}`)}'`,
           MaxRows: 1,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
       );
       const threadId = threadRes.Success ? threadRes.Results[0]?.ID : undefined;
-      if (threadId) {
-        const msgRes = await rv.RunView<{ MetadataJSON?: string | null }>(
+      if (!threadId) {
+        return [];
+      }
+      let offset = 0;
+      const seenMessageIds = new UUIDSet();
+      while (true) {
+        const msgRes = await rv.RunView<{
+          ID?: string;
+          IsDraft?: boolean;
+          OutboxState?: MJInboxMessageEntity['OutboxState'];
+          MetadataJSON?: string | null;
+        }>(
           {
             EntityName: 'MJ: Inbox Messages',
-            Fields: ['MetadataJSON'],
-            ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
-            OrderBy: '__mj_CreatedAt DESC',
-            MaxRows: 5,
+            Fields: ['ID', 'IsDraft', 'OutboxState', 'MetadataJSON'],
+            ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}' AND IsDraft = 0 AND OutboxState IN ('None', 'Sent')`,
+            OrderBy: 'ReceivedAt DESC, __mj_CreatedAt DESC, ID DESC',
+            MaxRows: TEAMS_PARTICIPANT_LOOKUP_PAGE_SIZE,
+            StartRow: offset,
+            BypassCache: true,
             ResultType: 'simple',
           },
           ctx.Principal.ContextUser,
         );
-        if (msgRes.Success) {
-          for (const row of msgRes.Results) {
-            if (!row.MetadataJSON) continue;
-            try {
-              const parsed = JSON.parse(row.MetadataJSON) as { chatParticipants?: InboxThreadParticipantRecord[] };
-              if (Array.isArray(parsed.chatParticipants) && parsed.chatParticipants.length > 0) {
-                participants = parsed.chatParticipants;
-                break;
-              }
-            } catch {
-              // ignore malformed JSON
-            }
+        if (!msgRes.Success || msgRes.Results.length === 0) {
+          break;
+        }
+        let sawNewRow = false;
+        for (const row of msgRes.Results) {
+          const rowId = row.ID?.trim();
+          if (rowId) {
+            if (seenMessageIds.Has(rowId)) continue;
+            seenMessageIds.Add(rowId);
           }
+          sawNewRow = true;
+          if (row.IsDraft) continue;
+          if (row.OutboxState && row.OutboxState !== 'None' && row.OutboxState !== 'Sent') continue;
+          const parsed = this.parseChatParticipantsFromMetadata(row.MetadataJSON);
+          if (parsed.length > 0) {
+            return parsed;
+          }
+        }
+        if (!sawNewRow) {
+          break;
+        }
+        offset += msgRes.Results.length;
+        const totalRowCount = typeof msgRes.TotalRowCount === 'number' ? msgRes.TotalRowCount : 0;
+        if (totalRowCount > 0 && offset >= totalRowCount) {
+          break;
+        }
+        if (totalRowCount <= 0 && msgRes.Results.length < TEAMS_PARTICIPANT_LOOKUP_PAGE_SIZE) {
+          break;
         }
       }
     } catch {
-      // Fall through to Graph members lookup.
+      // Fail closed in caller when no participants are found.
     }
+    return [];
+  }
 
+  private parseChatParticipantsFromMetadata(
+    metadataJson: string | null | undefined,
+  ): InboxThreadParticipantRecord[] {
+    if (!metadataJson) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(metadataJson) as { chatParticipants?: InboxThreadParticipantRecord[] };
+      return Array.isArray(parsed.chatParticipants) && parsed.chatParticipants.length > 0
+        ? parsed.chatParticipants
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private buildRecipientsFromChatParticipants(
+    participants: ReadonlyArray<InboxThreadParticipantRecord>,
+    accountEmail: string,
+  ): InboxRecipient[] {
     if (participants.length === 0) {
-      try {
-        const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
-        const membersUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/members`;
-        const membersResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMember[] }>(
-          membersUrl,
-          accessToken,
-          'Chat.Read',
-        );
-        const built = buildTeamsChatParticipants(
-          Array.isArray(membersResp.value) ? membersResp.value : [],
-          userEmail || accountEmail,
-          selfName,
-          ctx.InternalDomains ?? [],
-        );
-        participants = built.Participants;
-      } catch {
-        // Non-fatal fallback below.
+      return [];
+    }
+    const accountEmailLower = accountEmail.toLowerCase();
+    // R5-H2: NEVER discard a confirmed non-self participant (`p.IsSelf === false`, e.g. a
+    // cross-tenant guest sharing the sender's email) solely because its email matches accountEmail!
+    const others = participants.filter((p) => {
+      if (p.IsSelf === true) return false;
+      if (p.IsSelf === false) return true;
+      if (p.IsExternal) return true;
+      const addrLower = (p.Address ?? '').trim().toLowerCase();
+      return !(accountEmailLower && addrLower && addrLower === accountEmailLower);
+    });
+    // Allow self-only chats ONLY when positively established by a non-empty participants list.
+    const chosen = others.length > 0 ? others : participants;
+    // Detect email address collisions across distinct Teams identities (e.g. internal user and
+    // external guest with different userIds sharing one email) and disambiguate via ExternalUserID
+    // so both identities survive distinctly into AudienceHash and external classification!
+    const emailCounts = new Map<string, number>();
+    for (const p of chosen) {
+      const emailLower = (p.Address ?? '').trim().toLowerCase();
+      if (emailLower) {
+        emailCounts.set(emailLower, (emailCounts.get(emailLower) ?? 0) + 1);
       }
     }
-
-    const others = participants.filter((p) => !p.IsSelf);
-    const chosen = others.length > 0 ? others : participants;
-    const recipients: InboxRecipient[] = chosen
-      .map((p): InboxRecipient => ({
-        Name: p.Name,
-        Address: p.Address || p.ExternalUserID || p.Name,
+    const seenIdentity = new Set<string>();
+    const recipients: InboxRecipient[] = [];
+    for (let idx = 0; idx < chosen.length; idx++) {
+      const p = chosen[idx]!;
+      const rawEmail = (p.Address ?? '').trim();
+      const rawUid = (p.ExternalUserID ?? '').trim();
+      const rawName = (p.Name ?? '').trim();
+      const emailCollides = Boolean(rawEmail && (emailCounts.get(rawEmail.toLowerCase()) ?? 0) > 1);
+      const address =
+        emailCollides && rawUid
+          ? rawUid
+          : rawEmail || rawUid || rawName;
+      if (!address) continue;
+      // R6-1 + R6-2: Preserve stable ExternalUserID on every recipient so replacing a member's
+      // Entra userId (even with the same email!) invalidates AudienceHash, and NEVER collapse
+      // two anonymous display-name-only members sharing a name!
+      const identityKey = rawUid
+        ? `uid:${rawUid.toLowerCase()}`
+        : rawEmail
+          ? `addr:${rawEmail.toLowerCase()}:ext:${p.IsExternal ? '1' : '0'}:tenant:${(p.TenantID ?? '').toLowerCase()}`
+          : `anon:${idx}:${rawName.toLowerCase()}:ext:${p.IsExternal ? '1' : '0'}`;
+      if (seenIdentity.has(identityKey)) continue;
+      seenIdentity.add(identityKey);
+      recipients.push({
+        Name: rawName || undefined,
+        Address: address,
+        ...(rawUid ? { ExternalUserID: rawUid } : {}),
         Role: 'To',
         IsExternal: Boolean(p.IsExternal),
-      }))
-      .filter((r) => Boolean(r.Address.trim()));
-
-    if (recipients.length === 0) {
-      recipients.push({
-        Name: selfName || 'Teams Chat',
-        Address: accountEmail || `teams-chat:${chatId}`,
-        Role: 'To',
-        IsExternal: false,
       });
     }
-
-    return {
-      Authoritative: true,
-      Recipients: recipients,
-    };
+    return recipients;
   }
 
   public async SyncAccount(
@@ -4925,13 +5568,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
 
       let rawMembers: GraphTeamsChatMember[] = [];
       try {
-        const membersUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/members`;
-        const membersResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMember[] }>(
-          membersUrl,
-          accessToken,
-          'Chat.Read',
-        );
-        rawMembers = Array.isArray(membersResp.value) ? membersResp.value : [];
+        // R4-M10: Fetch ALL membership pages (following @odata.nextLink) during sync too.
+        rawMembers = await this.fetchAllTeamsChatMembers(accessToken, chatId);
       } catch {
         // Non-fatal: continue syncing messages even if /members is unavailable on a specific chat.
       }
@@ -5002,45 +5640,54 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         if (!plainText && !cleanedHtml.trim() && parsedAttachments.length === 0 && !hasRawAttachments) continue;
 
         const senderId = m.from?.user?.id?.trim() || '';
+        const rawSenderDisplayName = m.from?.user?.displayName?.trim() || '';
+        // R4-H2: Never match by display name when senderId is present, and rely only on
+        // unambiguous ByNameLower entries when senderId is absent.
         const matchedMember = senderId
           ? memberRoster.ByUserId.get(senderId.toLowerCase())
-          : m.from?.user?.displayName?.trim()
-            ? memberRoster.ByNameLower.get(m.from.user.displayName.trim().toLowerCase())
+          : rawSenderDisplayName
+            ? memberRoster.ByNameLower.get(rawSenderDisplayName.toLowerCase())
             : undefined;
 
         const senderName =
-          m.from?.user?.displayName?.trim() ||
+          rawSenderDisplayName ||
           matchedMember?.Name ||
           m.from?.application?.displayName?.trim() ||
           'Teams Participant';
         const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
-        const matchedAddressLower = (matchedMember?.Address ?? '').trim().toLowerCase();
-        // Use strongest available identity (Entra userId -> verified email -> display name fallback only when ID/email absent),
-        // so an external guest sharing the user's display name is never misclassified as self/Outbound.
+        const isFederatedSender =
+          (m.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+        // R5-H3: Never infer self from displayName alone, and never let a matched member overwrite
+        // positive federatedUser evidence on the message sender.
         const isSelf =
-          senderId && effectiveSelfUserId
-            ? senderId.toLowerCase() === effectiveSelfUserId.toLowerCase()
-            : matchedAddressLower.length > 0 && selfEmails.size > 0
-              ? selfEmails.has(matchedAddressLower)
-              : Boolean(matchedMember?.IsSelf) || (senderName.length > 0 && selfNames.has(senderName.toLowerCase()));
+          !isFederatedSender &&
+          (matchedMember
+            ? Boolean(matchedMember.IsSelf)
+            : Boolean(
+                effectiveSelfUserId !== null &&
+                  senderId.length > 0 &&
+                  senderId.toLowerCase() === effectiveSelfUserId.toLowerCase(),
+              ));
 
         const senderAddress = isSelf
           ? primarySelfEmail || matchedMember?.Address || ''
           : matchedMember?.Address || '';
 
-        const senderExternal = matchedMember
-          ? matchedMember.IsExternal
-          : ClassifyTeamsMemberIsExternal(
-              {
-                Email: senderAddress,
-                UserIdentityType: m.from?.user?.userIdentityType ?? null,
-                IsSelf: isSelf,
-              },
-              {
-                SelfEmailDomain: selfEmailDomain,
-                InternalDomains: ctx.InternalDomains ?? [],
-              },
-            );
+        const senderExternal =
+          isFederatedSender ||
+          (matchedMember
+            ? matchedMember.IsExternal
+            : ClassifyTeamsMemberIsExternal(
+                {
+                  Email: senderAddress,
+                  UserIdentityType: m.from?.user?.userIdentityType ?? null,
+                  IsSelf: isSelf,
+                },
+                {
+                  SelfEmailDomain: selfEmailDomain,
+                  InternalDomains: ctx.InternalDomains ?? [],
+                },
+              ));
 
         const eventDate = Number.isFinite(createdMs) ? new Date(createdMs) : new Date();
 
@@ -5318,7 +5965,21 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
-    const { accessToken } = await resolveTeamsDelegatedToken(ctx);
+    if (input.MessageKind === 'Forward') {
+      throw new InboxChannelError(
+        'TeamsDelegatedChat does not support forwarding messages to another chat.',
+        'Healthy',
+        'Definite',
+      );
+    }
+    if (input.Attachments && input.Attachments.length > 0) {
+      throw new InboxChannelError(
+        'TeamsDelegatedChat does not support outbound file attachments.',
+        'Healthy',
+        'Definite',
+      );
+    }
+    const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
     const rawThreadId = input.ThreadProviderID?.trim() ?? '';
     const chatId = rawThreadId.startsWith('teams-') ? rawThreadId.slice('teams-'.length) : rawThreadId;
     if (!chatId) {
@@ -5327,6 +5988,34 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         'Healthy',
         'Definite',
       );
+    }
+    // R4-H6: Re-verify live chat membership immediately before POST using the same already-resolved
+    // accessToken to minimize the residual TOCTOU window between service claim and Graph POST.
+    if (input.ExpectedAudienceHash) {
+      let liveMembers: GraphTeamsChatMember[];
+      try {
+        liveMembers = await this.fetchAllTeamsChatMembers(accessToken, chatId);
+      } catch (err) {
+        throw new InboxChannelError(
+          `Dispatch blocked: unable to verify live Teams chat membership before send: ${err instanceof Error ? err.message : String(err)}`,
+          'Healthy',
+          'Definite',
+        );
+      }
+      const selfName = (ctx.Principal.ContextUser.Name ?? '').trim();
+      const accountEmail = (userEmail || ctx.Account.AddressOrHandle || ctx.Principal.ContextUser.Email || '').trim();
+      const built = buildTeamsChatParticipants(liveMembers, accountEmail, selfName, ctx.InternalDomains ?? []);
+      const liveRecipients = this.buildRecipientsFromChatParticipants(built.Participants, accountEmail);
+      const resolved = this.ResolveReplyAudience(liveRecipients, ctx.HmacSecret, ctx.InternalDomains ?? []);
+      if (
+        resolved.Recipients.length === 0 ||
+        !VerifyAudienceHash(resolved.Recipients, input.ExpectedAudienceHash, ctx.HmacSecret)
+      ) {
+        throw new InboxAudienceMismatchError(
+          'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+          resolved.AudienceHash,
+        );
+      }
     }
     const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages`;
     const renderedHtml = input.BodyHTML?.trim()
@@ -5538,6 +6227,679 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     _input: InboxToggleReactionInput,
   ): Promise<InboxToggleReactionResult> {
     return { Success: true, PropagatedToSource: true };
+  }
+
+  public override async ResolveConversationReplyAudience(
+    ctx: InboxChannelProviderContext,
+    input: InboxConversationAudienceInput,
+  ): Promise<InboxConversationAudienceResult | null> {
+    if (input.MessageKind === 'Forward') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: 'MJ Collaboration does not support forwarding messages to another conversation.',
+      };
+    }
+    const conversationId = input.ThreadProviderID?.trim();
+    if (!conversationId) {
+      // Brand-new Original conversation compose: no existing conversation readership yet.
+      return null;
+    }
+
+    const selfEmailLower = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '')
+      .trim()
+      .toLowerCase();
+    const internalDomains = ctx.InternalDomains ?? [];
+
+    const membershipRes = await this.loadCompleteEffectiveReadership(ctx, conversationId);
+    if (membershipRes.Ok === false) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: membershipRes.ErrorMessage,
+      };
+    }
+    if (membershipRes.EffectiveUserIds.length === 0) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: `MJ Collaboration conversation '${conversationId}' has no resolvable members.`,
+      };
+    }
+    const usersRes = await this.loadUsersByIdsComplete(ctx, membershipRes.EffectiveUserIds);
+    if (usersRes.Ok === false) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: usersRes.ErrorMessage,
+      };
+    }
+    const liveRecipRes = this.buildRecipientsFromCollaborationUsers(
+      usersRes.Users,
+      ctx,
+      selfEmailLower,
+      internalDomains,
+    );
+    if (liveRecipRes.Ok === false) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: liveRecipRes.ErrorMessage,
+      };
+    }
+    const liveRecipients = liveRecipRes.Recipients;
+
+    // R5-H5 + R6-6: Separate deliberate member additions (`ExplicitAddedRecipients`, or a pure
+    // non-overlapping invitee list) from an echoed preview roster submitted after a reader was
+    // revoked! Never treat an echoed roster overlapping live members OR any previously seen
+    // thread participant (revoked reader!) as an authorization to re-grant Edit permission.
+    const effectiveMode = input.Mode ?? 'queue';
+    const isAgentChannel = Boolean(
+      membershipRes.Conversation.TypeID &&
+        UUIDsEqual(membershipRes.Conversation.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL),
+    );
+    const isConversationOwner = Boolean(
+      membershipRes.Conversation.UserID &&
+        UUIDsEqual(membershipRes.Conversation.UserID, ctx.Principal.UserID),
+    );
+    const liveKeys = new Set(liveRecipients.map((r) => r.Address.trim().toLowerCase()));
+    const historicalThreadEmails = new Set<string>();
+    for (const m of input.ThreadMessages ?? []) {
+      if (m.IsDraft) continue;
+      const sender = (m.SenderAddress ?? '').trim().toLowerCase();
+      if (sender) historicalThreadEmails.add(sender);
+      if (m.RecipientsJSON && m.RecipientsJSON.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(m.RecipientsJSON);
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed) {
+              if (entry && typeof entry === 'object') {
+                const a = (entry as Record<string, unknown>)['Address'];
+                if (typeof a === 'string' && a.trim()) {
+                  historicalThreadEmails.add(a.trim().toLowerCase());
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore unparseable historical recipient metadata.
+        }
+      }
+    }
+    const combined: InboxRecipient[] = [...liveRecipients];
+    const preservedAdditions: InboxRecipient[] = [];
+    const seenCombined = new Set(liveKeys);
+
+    let additionCandidates: ReadonlyArray<InboxRecipient> = [];
+    if (input.ExplicitAddedRecipients && input.ExplicitAddedRecipients.length > 0) {
+      additionCandidates = input.ExplicitAddedRecipients;
+    } else if (effectiveMode !== 'dispatch' && input.RequestedRecipients && input.RequestedRecipients.length > 0) {
+      const requestedKeys = input.RequestedRecipients
+        .map((r) => r.Address.trim().toLowerCase())
+        .filter((k) => Boolean(k) && (!selfEmailLower || k !== selfEmailLower));
+      const overlapsLive = requestedKeys.some((k) => liveKeys.has(k));
+      if (input.HasExpectedAudienceHash && overlapsLive) {
+        // An ExpectedAudienceHash call whose RequestedRecipients includes live members is echoing a
+        // previously reviewed roster — NEVER treat missing (revoked!) members as new additions!
+        additionCandidates = [];
+      } else {
+        // Otherwise exclude any revoked historical thread participant so echoing a stale roster into
+        // UpdateDraft/SendOrReply can never silently restore a revoked reader's permission.
+        additionCandidates = input.RequestedRecipients.filter((r) => {
+          const k = r.Address.trim().toLowerCase();
+          return !(!liveKeys.has(k) && historicalThreadEmails.has(k));
+        });
+      }
+    }
+
+    if (additionCandidates.length > 0) {
+      const classifiedCandidates = ClassifyRecipientsServerSide(additionCandidates, internalDomains);
+      const pendingNewEmails = classifiedCandidates
+        .map((r) => r.Address.trim().toLowerCase())
+        .filter((k) => Boolean(k) && (!selfEmailLower || k !== selfEmailLower) && !seenCombined.has(k));
+      const resolvedAdditions =
+        pendingNewEmails.length > 0
+          ? await this.loadUsersByEmailsComplete(ctx, pendingNewEmails)
+          : { Ok: true as const, ActiveByEmail: new Map<string, Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>() };
+      if (resolvedAdditions.Ok === false) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage: resolvedAdditions.ErrorMessage,
+        };
+      }
+      for (const req of classifiedCandidates) {
+        const addr = req.Address.trim();
+        const key = addr.toLowerCase();
+        if (!addr || (selfEmailLower && key === selfEmailLower)) continue;
+        if (!seenCombined.has(key)) {
+          if (isAgentChannel) {
+            return {
+              Authoritative: false,
+              Recipients: [],
+              ErrorMessage: `Cannot add recipient '${addr}' to an Agent Channel conversation via resource permissions; enroll them as an Agent Channel Participant instead.`,
+            };
+          }
+          if (!isConversationOwner) {
+            return {
+              Authoritative: false,
+              Recipients: [],
+              ErrorMessage: `Only the conversation owner can add new recipient '${addr}' to this MJ Collaboration conversation.`,
+            };
+          }
+          const matchedUser = resolvedAdditions.ActiveByEmail.get(key);
+          seenCombined.add(key);
+          const normalizedAddition: InboxRecipient = {
+            Name: req.Name?.trim() || undefined,
+            Address: addr,
+            ...(matchedUser?.ID ? { ExternalUserID: matchedUser.ID } : {}),
+            Role: 'To',
+            IsExternal: req.IsExternal,
+          };
+          combined.push(normalizedAddition);
+          preservedAdditions.push(normalizedAddition);
+        }
+      }
+    }
+
+    // If non-self readers exist, strip self; otherwise retain live self-only readership.
+    const nonSelf = combined.filter(
+      (r) => !selfEmailLower || r.Address.trim().toLowerCase() !== selfEmailLower,
+    );
+    const finalRecipients = nonSelf.length > 0 ? nonSelf : combined;
+    if (finalRecipients.length === 0) {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: `Unable to resolve active recipients for MJ Collaboration conversation '${conversationId}'.`,
+      };
+    }
+
+    return {
+      Authoritative: true,
+      Recipients: finalRecipients,
+      ...(preservedAdditions.length > 0 ? { PreservedExplicitRecipients: preservedAdditions } : {}),
+    };
+  }
+
+  private async loadCompleteEffectiveReadership(
+    ctx: InboxChannelProviderContext,
+    conversationId: string,
+  ): Promise<
+    | {
+        Ok: true;
+        Conversation: Pick<
+          MJConversationEntity,
+          | 'ID'
+          | 'UserID'
+          | 'ParentID'
+          | 'ProjectID'
+          | 'AdditionalData'
+          | 'TypeID'
+          | 'AnchorType'
+          | 'LinkedEntityID'
+          | 'LinkedRecordID'
+          | 'ExternalID'
+        >;
+        EffectiveUserIds: string[];
+        EffectiveUserIdSet: UUIDSet;
+      }
+    | { Ok: false; NotFound?: boolean; ErrorMessage: string }
+  > {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    type ConvSecurityRow = Pick<
+      MJConversationEntity,
+      | 'ID'
+      | 'UserID'
+      | 'ParentID'
+      | 'ProjectID'
+      | 'AdditionalData'
+      | 'TypeID'
+      | 'AnchorType'
+      | 'LinkedEntityID'
+      | 'LinkedRecordID'
+      | 'ExternalID'
+    >;
+    type PermSecurityRow = Pick<
+      MJResourcePermissionEntity,
+      'ID' | 'Type' | 'UserID' | 'RoleID' | 'Status' | 'StartSharingAt' | 'EndSharingAt'
+    >;
+
+    const convParams: RunViewParams = {
+      EntityName: 'MJ: Conversations',
+      Fields: [
+        'ID',
+        'UserID',
+        'ParentID',
+        'ProjectID',
+        'AdditionalData',
+        'TypeID',
+        'AnchorType',
+        'LinkedEntityID',
+        'LinkedRecordID',
+        'ExternalID',
+      ],
+      ExtraFilter: `ID = '${EscapeSQLString(conversationId)}'`,
+      MaxRows: 1,
+      BypassCache: true,
+      ResultType: 'simple',
+    };
+    // Case-insensitive ResourceRecordID lookup for CS_AS SQL Server / PostgreSQL parity (R4-H4 + R5-M2).
+    const convRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', conversationId);
+    const convPermBaseParams = {
+      EntityName: 'MJ: Resource Permissions',
+      Fields: ['ID', 'Type', 'UserID', 'RoleID', 'Status', 'StartSharingAt', 'EndSharingAt'],
+      ExtraFilter:
+        `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+        `${convRecordClause} AND ` +
+        `Status = 'Approved'`,
+    };
+    const firstPermParams: RunViewParams = {
+      ...convPermBaseParams,
+      OrderBy: 'ID ASC',
+      MaxRows: COLLAB_MEMBERSHIP_PAGE_SIZE,
+      StartRow: 0,
+      BypassCache: true,
+      ResultType: 'simple',
+    };
+
+    const batchProvider = ctx.Provider as Partial<IRunViewProvider>;
+    let convRes: RunViewResult<ConvSecurityRow>;
+    let firstPermRes: RunViewResult<PermSecurityRow>;
+    if (typeof batchProvider.RunViews === 'function') {
+      const [cRes, pRes] = await rv.RunViews([convParams, firstPermParams], ctx.Principal.ContextUser);
+      convRes = cRes as RunViewResult<ConvSecurityRow>;
+      firstPermRes = pRes as RunViewResult<PermSecurityRow>;
+    } else {
+      const [cRes, pRes] = await Promise.all([
+        rv.RunView<ConvSecurityRow>(convParams, ctx.Principal.ContextUser),
+        rv.RunView<PermSecurityRow>(firstPermParams, ctx.Principal.ContextUser),
+      ]);
+      convRes = cRes;
+      firstPermRes = pRes;
+    }
+
+    if (!convRes.Success) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to load MJ Collaboration conversation '${conversationId}': ${convRes.ErrorMessage || 'query failed'}.`,
+      };
+    }
+    if (convRes.Results.length === 0) {
+      return {
+        Ok: false,
+        NotFound: true,
+        ErrorMessage: `MJ Collaboration conversation '${conversationId}' was not found or is not accessible to the caller.`,
+      };
+    }
+
+    const conv = convRes.Results[0]!;
+    // R4-H4: Match ConversationReadSecurityHook semantics strictly — fail closed on anchored or
+    // anonymous-scoped conversations whose readership cannot be bounded to a finite user list.
+    if (conv.AnchorType && conv.LinkedEntityID && conv.LinkedRecordID) {
+      return {
+        Ok: false,
+        ErrorMessage:
+          'Unable to verify complete readership for an anchored MJ Collaboration conversation.',
+      };
+    }
+    if (conv.ExternalID) {
+      return {
+        Ok: false,
+        ErrorMessage:
+          'Unable to verify complete readership for an externally scoped MJ Collaboration conversation.',
+      };
+    }
+
+    const effectiveUserIdSet = new UUIDSet();
+    const effectiveUserIds: string[] = [];
+    const addUserId = (id: string | null | undefined): void => {
+      if (!id || !id.trim() || effectiveUserIdSet.Has(id)) return;
+      effectiveUserIdSet.Add(id);
+      effectiveUserIds.push(id.trim());
+    };
+    const roleIdSet = new UUIDSet();
+    const roleIds: string[] = [];
+    const addRoleId = (id: string | null | undefined): void => {
+      if (!id || !id.trim() || roleIdSet.Has(id)) return;
+      roleIdSet.Add(id);
+      roleIds.push(id.trim());
+    };
+
+    addUserId(conv.UserID);
+
+    const now = new Date();
+    const processPermissions = (
+      perms: ReadonlyArray<PermSecurityRow>,
+      scopeLabel: string,
+    ): { Ok: true } | { Ok: false; ErrorMessage: string } => {
+      for (const perm of perms) {
+        if (!isPermissionWindowActive(perm, now)) continue;
+        if (perm.Type === 'User') {
+          if (!perm.UserID || !perm.UserID.trim()) {
+            return {
+              Ok: false,
+              ErrorMessage: `Unable to verify ${scopeLabel} user permission '${perm.ID}' (missing UserID).`,
+            };
+          }
+          addUserId(perm.UserID);
+        } else if (perm.Type === 'Role') {
+          if (!perm.RoleID || !perm.RoleID.trim()) {
+            return {
+              Ok: false,
+              ErrorMessage: `Unable to verify ${scopeLabel} role permission '${perm.ID}' (missing RoleID).`,
+            };
+          }
+          addRoleId(perm.RoleID);
+        } else {
+          return {
+            Ok: false,
+            ErrorMessage: `Unable to verify ${scopeLabel} permission type '${String(perm.Type)}'.`,
+          };
+        }
+      }
+      return { Ok: true };
+    };
+
+    // R5-M1: Match ConversationReadSecurityHook.ts lines 673–678 strictly: Agent Channel
+    // conversations derive readership EXCLUSIVELY from owner + MJ: Agent Channel Participants
+    // (NOT ordinary MJ: Resource Permissions or inherited MJ: Projects).
+    if (conv.TypeID && UUIDsEqual(conv.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
+      const channelPartsRes = await runViewAllPagesComplete<{ ID?: string; UserID?: string | null }>(
+        rv,
+        {
+          EntityName: 'MJ: Agent Channel Participants',
+          Fields: ['ID', 'UserID'],
+          ExtraFilter: `AgentChannelID = '${EscapeSQLString(conv.ID)}'`,
+        },
+        ctx.Principal.ContextUser,
+        COLLAB_MEMBERSHIP_PAGE_SIZE,
+        'MJ Agent Channel participants',
+      );
+      if (channelPartsRes.Ok === false) {
+        return channelPartsRes;
+      }
+      for (const row of channelPartsRes.Rows) {
+        addUserId(row.UserID);
+      }
+      return {
+        Ok: true,
+        Conversation: conv,
+        EffectiveUserIds: effectiveUserIds,
+        EffectiveUserIdSet: effectiveUserIdSet,
+      };
+    }
+
+    const convPermsRes = await runViewAllPagesComplete<PermSecurityRow>(
+      rv,
+      convPermBaseParams,
+      ctx.Principal.ContextUser,
+      COLLAB_MEMBERSHIP_PAGE_SIZE,
+      'MJ Collaboration conversation permissions',
+      firstPermRes,
+    );
+    if (convPermsRes.Ok === false) {
+      return convPermsRes;
+    }
+    const convPermProc = processPermissions(convPermsRes.Rows, 'MJ Collaboration conversation');
+    if (convPermProc.Ok === false) {
+      return convPermProc;
+    }
+
+    // Inherited Project / Folder visibility (matches ConversationReadSecurityHook lines 681–687).
+    if (!conv.ParentID && conv.ProjectID && IsInheritingFolderAccess(conv)) {
+      const projRes = await rv.RunView<Pick<MJProjectEntity, 'ID' | 'OwnerUserID'>>(
+        {
+          EntityName: 'MJ: Projects',
+          Fields: ['ID', 'OwnerUserID'],
+          ExtraFilter: `ID = '${EscapeSQLString(conv.ProjectID)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!projRes.Success || projRes.Results.length === 0) {
+        return {
+          Ok: false,
+          ErrorMessage: `Unable to verify inherited MJ Project '${conv.ProjectID}' visibility for conversation '${conv.ID}'.`,
+        };
+      }
+      const proj = projRes.Results[0]!;
+      if (!proj.OwnerUserID) {
+        // Public project is readable by every authenticated user — fail closed.
+        return {
+          Ok: false,
+          ErrorMessage:
+            'Unable to verify bounded readership for an MJ Collaboration conversation inheriting public project visibility.',
+        };
+      }
+      addUserId(proj.OwnerUserID);
+
+      const projRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', proj.ID);
+      const projPermsRes = await runViewAllPagesComplete<
+        Pick<
+          MJResourcePermissionEntity,
+          'ID' | 'Type' | 'UserID' | 'RoleID' | 'Status' | 'StartSharingAt' | 'EndSharingAt'
+        >
+      >(
+        rv,
+        {
+          EntityName: 'MJ: Resource Permissions',
+          Fields: ['ID', 'Type', 'UserID', 'RoleID', 'Status', 'StartSharingAt', 'EndSharingAt'],
+          ExtraFilter:
+            `ResourceTypeID = '${PROJECTS_RESOURCE_TYPE_ID}' AND ` +
+            `${projRecordClause} AND ` +
+            `Status = 'Approved'`,
+        },
+        ctx.Principal.ContextUser,
+        COLLAB_MEMBERSHIP_PAGE_SIZE,
+        'MJ Collaboration inherited project permissions',
+      );
+      if (projPermsRes.Ok === false) {
+        return projPermsRes;
+      }
+      const projPermProc = processPermissions(projPermsRes.Rows, 'MJ Collaboration inherited project');
+      if (projPermProc.Ok === false) {
+        return projPermProc;
+      }
+    }
+
+    // Resolve all users belonging to any active role-based grants (R4-H4).
+    if (roleIds.length > 0) {
+      for (let start = 0; start < roleIds.length; start += COLLAB_USERS_CHUNK_SIZE) {
+        const chunk = roleIds.slice(start, start + COLLAB_USERS_CHUNK_SIZE);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const userRolesRes = await runViewAllPagesComplete<Pick<MJUserRoleEntity, 'ID' | 'UserID' | 'RoleID'>>(
+          rv,
+          {
+            EntityName: 'MJ: User Roles',
+            Fields: ['ID', 'UserID', 'RoleID'],
+            ExtraFilter: `RoleID IN (${inList})`,
+          },
+          ctx.Principal.ContextUser,
+          COLLAB_MEMBERSHIP_PAGE_SIZE,
+          'MJ Collaboration role members',
+        );
+        if (userRolesRes.Ok === false) {
+          return userRolesRes;
+        }
+        for (const ur of userRolesRes.Rows) {
+          addUserId(ur.UserID);
+        }
+      }
+    }
+
+    return {
+      Ok: true,
+      Conversation: conv,
+      EffectiveUserIds: effectiveUserIds,
+      EffectiveUserIdSet: effectiveUserIdSet,
+    };
+  }
+
+  private async loadUsersByIdsComplete(
+    ctx: InboxChannelProviderContext,
+    userIds: ReadonlyArray<string>,
+  ): Promise<
+    | { Ok: true; Users: Array<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'IsActive'>> }
+    | { Ok: false; ErrorMessage: string }
+  > {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const loadedUsers: Array<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'IsActive'>> = [];
+    const seenUserIds = new UUIDSet();
+
+    for (let start = 0; start < userIds.length; start += COLLAB_USERS_CHUNK_SIZE) {
+      const chunk = userIds.slice(start, start + COLLAB_USERS_CHUNK_SIZE);
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const chunkRes = await runViewAllPagesComplete<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'IsActive'>>(
+        rv,
+        {
+          EntityName: 'MJ: Users',
+          Fields: ['ID', 'Name', 'Email', 'IsActive'],
+          ExtraFilter: `ID IN (${inList})`,
+        },
+        ctx.Principal.ContextUser,
+        chunk.length,
+        'MJ Collaboration member user records',
+      );
+      if (chunkRes.Ok === false) {
+        return chunkRes;
+      }
+      for (const u of chunkRes.Rows) {
+        if (seenUserIds.Has(u.ID)) continue;
+        seenUserIds.Add(u.ID);
+        loadedUsers.push(u);
+      }
+    }
+
+    if (loadedUsers.length < userIds.length) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify all MJ Collaboration conversation members (${loadedUsers.length}/${userIds.length} resolved).`,
+      };
+    }
+
+    return { Ok: true, Users: loadedUsers };
+  }
+
+  private async loadUsersByEmailsComplete(
+    ctx: InboxChannelProviderContext,
+    emails: ReadonlyArray<string>,
+  ): Promise<
+    | { Ok: true; ActiveByEmail: Map<string, Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> }
+    | { Ok: false; ErrorMessage: string }
+  > {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const uniqueEmails = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+    const activeByEmail = new Map<string, Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>();
+
+    for (let start = 0; start < uniqueEmails.length; start += COLLAB_USERS_CHUNK_SIZE) {
+      const chunk = uniqueEmails.slice(start, start + COLLAB_USERS_CHUNK_SIZE);
+      // R6-8: Case-insensitive Email lookup via LOWER(Email) for CS_AS SQL Server / PostgreSQL parity!
+      const emailFilters = chunk.map((email) => {
+        const escaped = EscapeSQLString(email);
+        return `(Email = '${escaped}' OR LOWER(Email) = '${escaped}')`;
+      });
+      const chunkRes = await runViewAllPagesComplete<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>(
+        rv,
+        {
+          EntityName: 'MJ: Users',
+          Fields: ['ID', 'Email', 'IsActive'],
+          ExtraFilter: `(${emailFilters.join(' OR ')})`,
+        },
+        ctx.Principal.ContextUser,
+        COLLAB_MEMBERSHIP_PAGE_SIZE,
+        'MJ Collaboration recipient user lookup',
+      );
+      if (chunkRes.Ok === false) {
+        return chunkRes;
+      }
+      for (const u of chunkRes.Rows) {
+        if (u.IsActive !== false && u.Email) {
+          activeByEmail.set(u.Email.trim().toLowerCase(), u);
+        }
+      }
+    }
+
+    return { Ok: true, ActiveByEmail: activeByEmail };
+  }
+
+  private buildRecipientsFromCollaborationUsers(
+    loadedUsers: ReadonlyArray<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'IsActive'>>,
+    ctx: InboxChannelProviderContext,
+    selfEmailLower: string,
+    internalDomains: ReadonlyArray<string>,
+  ): { Ok: true; Recipients: InboxRecipient[] } | { Ok: false; ErrorMessage: string } {
+    const activeUsers = loadedUsers.filter((u) => u.IsActive !== false);
+    // R6-5: Never silently drop an active MJ Collaboration reader with an empty/missing Email!
+    const missingEmailReader = activeUsers.find((u) => !u.Email || !u.Email.trim());
+    if (missingEmailReader) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify MJ Collaboration reader '${missingEmailReader.ID}': user record is missing an email address.`,
+      };
+    }
+    const nonSelf = activeUsers.filter(
+      (u) =>
+        !UUIDsEqual(u.ID, ctx.Principal.UserID) &&
+        (!selfEmailLower || u.Email!.trim().toLowerCase() !== selfEmailLower),
+    );
+    const chosen = nonSelf.length > 0 ? nonSelf : activeUsers;
+    const seen = new Set<string>();
+    const raw: InboxRecipient[] = [];
+    for (const u of chosen) {
+      const email = u.Email!.trim();
+      const key = `${email.toLowerCase()}::${u.ID.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      raw.push({
+        Name: u.Name?.trim() || undefined,
+        Address: email,
+        ExternalUserID: u.ID,
+        Role: 'To',
+        IsExternal: false,
+      });
+    }
+    return {
+      Ok: true,
+      Recipients: ClassifyRecipientsServerSide(raw, internalDomains),
+    };
+  }
+
+  private async loadCollaborationMemberRecipients(
+    ctx: InboxChannelProviderContext,
+    conversationId: string,
+    selfEmailLower: string,
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<{ Ok: true; Recipients: InboxRecipient[] } | { Ok: false; ErrorMessage: string }> {
+    try {
+      const membership = await this.loadCompleteEffectiveReadership(ctx, conversationId);
+      if (membership.Ok === false) {
+        return membership;
+      }
+      if (membership.EffectiveUserIds.length === 0) {
+        return {
+          Ok: false,
+          ErrorMessage: `MJ Collaboration conversation '${conversationId}' has no resolvable members.`,
+        };
+      }
+      const usersRes = await this.loadUsersByIdsComplete(ctx, membership.EffectiveUserIds);
+      if (usersRes.Ok === false) {
+        return usersRes;
+      }
+      return this.buildRecipientsFromCollaborationUsers(
+        usersRes.Users,
+        ctx,
+        selfEmailLower,
+        internalDomains,
+      );
+    } catch (err) {
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to verify MJ Collaboration conversation membership: ${err instanceof Error ? err.message : String(err)}.`,
+      };
+    }
   }
 
   public async SyncAccount(
@@ -5891,6 +7253,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     if (!base.Valid) {
       return base;
     }
+    if (input.MessageKind === 'Forward') {
+      return {
+        Valid: false,
+        ErrorMessage: 'MJ Collaboration does not support forwarding messages to another conversation.',
+      };
+    }
     if (input.Attachments && input.Attachments.length > 0) {
       return {
         Valid: false,
@@ -5904,6 +7272,13 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
+    if (input.MessageKind === 'Forward') {
+      throw new InboxChannelError(
+        'MJ Collaboration does not support forwarding messages to another conversation.',
+        'Disconnected',
+        'Definite',
+      );
+    }
     if (input.Attachments && input.Attachments.length > 0) {
       throw new InboxChannelError(
         'MJ Collaboration does not support outbound file attachments.',
@@ -5911,172 +7286,292 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         'Definite',
       );
     }
-    // Resolve and validate all recipients as active MJ users (reject unreachable/external recipients).
-    const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
-    const rv = RunView.FromMetadataProvider(ctx.Provider);
-    if (input.Recipients.length > 0) {
-      const emailFilters = input.Recipients.map((r) => `Email = '${EscapeSQLString(r.Address.trim().toLowerCase())}'`);
-      const userRes = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>(
-        {
-          EntityName: 'MJ: Users',
-          Fields: ['ID', 'Email', 'IsActive'],
-          ExtraFilter: `(${emailFilters.join(' OR ')})`,
-          ResultType: 'simple',
-        },
-        ctx.Principal.ContextUser,
-      );
-      if (!userRes.Success) {
-        throw new InboxChannelError(
-          `Unable to verify MJ Collaboration recipients: ${userRes.ErrorMessage ?? 'query failed'}`,
-          'Disconnected',
-          'Definite',
-        );
-      }
-      const activeByEmail = new Map<string, Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>();
-      for (const u of userRes.Results) {
-        if (u.IsActive !== false && u.Email) {
-          activeByEmail.set(u.Email.trim().toLowerCase(), u);
+    const executeWriteBoundary = async (): Promise<InboxDispatchReceipt> => {
+      // R5-H6 + R4-M1: Perform recipient-user resolution INSIDE the transaction/write boundary!
+      const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
+      const requestedEmailsToResolve = [
+        ...input.Recipients.map((r) => r.Address.trim()),
+        ...(input.ExplicitAddedRecipients ?? []).map((r) => r.Address.trim()),
+      ].filter(Boolean);
+      if (requestedEmailsToResolve.length > 0) {
+        const lookupRes = await this.loadUsersByEmailsComplete(ctx, requestedEmailsToResolve);
+        if (lookupRes.Ok === false) {
+          throw new InboxChannelError(lookupRes.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        const unreachable: string[] = [];
+        for (const r of input.Recipients) {
+          const match = lookupRes.ActiveByEmail.get(r.Address.trim().toLowerCase());
+          if (!match) {
+            unreachable.push(r.Address.trim());
+          } else {
+            recipientUsers.push(match);
+          }
+        }
+        if (unreachable.length > 0) {
+          throw new InboxChannelError(
+            `MJ Collaboration cannot deliver to non-MJ or inactive recipient(s): ${unreachable.join(', ')}.`,
+            'Disconnected',
+            'Definite',
+          );
         }
       }
-      const unreachable: string[] = [];
-      for (const r of input.Recipients) {
-        const match = activeByEmail.get(r.Address.trim().toLowerCase());
-        if (!match) {
-          unreachable.push(r.Address.trim());
-        } else {
-          recipientUsers.push(match);
+
+      const selfEmailLower = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '')
+        .trim()
+        .toLowerCase();
+      const internalDomains = ctx.InternalDomains ?? [];
+
+      const computeBoundaryAudience = async (
+        convId: string,
+      ): Promise<{
+        Conversation: Pick<MJConversationEntity, 'ID' | 'UserID' | 'TypeID'>;
+        EffectiveUserIdSet: UUIDSet;
+        Audience: InboxRecipient[];
+        AudienceHash: string;
+      }> => {
+        const membership = await this.loadCompleteEffectiveReadership(ctx, convId);
+        if (membership.Ok === false) {
+          throw new InboxChannelError(membership.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        const liveUsersRes = await this.loadUsersByIdsComplete(ctx, membership.EffectiveUserIds);
+        if (liveUsersRes.Ok === false) {
+          throw new InboxChannelError(liveUsersRes.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        const liveRecipRes = this.buildRecipientsFromCollaborationUsers(
+          liveUsersRes.Users,
+          ctx,
+          selfEmailLower,
+          internalDomains,
+        );
+        if (liveRecipRes.Ok === false) {
+          throw new InboxChannelError(liveRecipRes.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        const liveRecipients = liveRecipRes.Recipients;
+        const explicitAdditions = input.ExplicitAddedRecipients ?? [];
+        const combined = [...liveRecipients];
+        const seenCombined = new Set(liveRecipients.map((r) => r.Address.trim().toLowerCase()));
+        for (const addRecip of ClassifyRecipientsServerSide(explicitAdditions, internalDomains)) {
+          const key = addRecip.Address.trim().toLowerCase();
+          if (!key || (selfEmailLower && key === selfEmailLower) || seenCombined.has(key)) continue;
+          seenCombined.add(key);
+          combined.push({
+            Name: addRecip.Name?.trim() || undefined,
+            Address: addRecip.Address.trim(),
+            ...(addRecip.ExternalUserID ? { ExternalUserID: addRecip.ExternalUserID } : {}),
+            Role: 'To',
+            IsExternal: addRecip.IsExternal,
+          });
+        }
+        const nonSelf = combined.filter(
+          (r) => !selfEmailLower || r.Address.trim().toLowerCase() !== selfEmailLower,
+        );
+        const boundaryAudience = nonSelf.length > 0 ? nonSelf : combined;
+        return {
+          Conversation: membership.Conversation,
+          EffectiveUserIdSet: membership.EffectiveUserIdSet,
+          Audience: boundaryAudience,
+          AudienceHash: ComputeAudienceHash(boundaryAudience, ctx.HmacSecret),
+        };
+      };
+
+      let conversationId = input.ThreadProviderID ?? null;
+      let convOwnerId: string | null = null;
+      let isAgentChannel = false;
+      let existingMemberIds = new UUIDSet();
+
+      if (conversationId) {
+        const boundary = await computeBoundaryAudience(conversationId);
+        conversationId = boundary.Conversation.ID;
+        convOwnerId = boundary.Conversation.UserID ?? null;
+        isAgentChannel = Boolean(
+          boundary.Conversation.TypeID &&
+            UUIDsEqual(boundary.Conversation.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL),
+        );
+        existingMemberIds = boundary.EffectiveUserIdSet;
+
+        if (
+          input.ExpectedAudienceHash &&
+          !VerifyAudienceHash(boundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)
+        ) {
+          throw new InboxAudienceMismatchError(
+            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+            boundary.AudienceHash,
+          );
         }
       }
-      if (unreachable.length > 0) {
-        throw new InboxChannelError(
-          `MJ Collaboration cannot deliver to non-MJ or inactive recipient(s): ${unreachable.join(', ')}.`,
-          'Disconnected',
-          'Definite',
-        );
+
+      // N-3 + R4-H6 + R5-M1: On an existing conversation when ExplicitAddedRecipients was supplied,
+      // ONLY users explicitly requested as new additions may be shared — never silently re-sharing
+      // a revoked reader or granting ordinary permissions on an Agent Channel!
+      const isConversationOwner =
+        !conversationId || Boolean(convOwnerId && UUIDsEqual(convOwnerId, ctx.Principal.UserID));
+      const explicitAdditionEmails =
+        conversationId && (input.ExplicitAddedRecipients !== undefined || Boolean(input.ExpectedAudienceHash))
+          ? new Set((input.ExplicitAddedRecipients ?? []).map((r) => r.Address.trim().toLowerCase()))
+          : null;
+      const recipientsToShare: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
+      for (const recipient of recipientUsers) {
+        if (UUIDsEqual(recipient.ID, ctx.Principal.UserID)) continue;
+        if (convOwnerId && UUIDsEqual(recipient.ID, convOwnerId)) continue;
+        if (existingMemberIds.Has(recipient.ID)) continue;
+        if (
+          explicitAdditionEmails !== null &&
+          !explicitAdditionEmails.has((recipient.Email ?? '').trim().toLowerCase())
+        ) {
+          throw new InboxAudienceMismatchError(
+            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+          );
+        }
+        if (isAgentChannel) {
+          throw new InboxChannelError(
+            `Cannot add new recipient '${recipient.Email}' to an Agent Channel conversation via resource permissions.`,
+            'Disconnected',
+            'Definite',
+          );
+        }
+        if (!isConversationOwner) {
+          throw new InboxChannelError(
+            `Only the conversation owner can add new recipient '${recipient.Email}' to this MJ Collaboration conversation.`,
+            'Disconnected',
+            'Definite',
+          );
+        }
+        recipientsToShare.push(recipient);
       }
-    }
 
-    let conversationId = input.ThreadProviderID ?? null;
-    let convOwnerId: string | null = null;
-    const existingMemberIds = new UUIDSet();
+      if (!conversationId) {
+        const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.Principal.ContextUser);
+        conv.UserID = ctx.Principal.UserID;
+        conv.Name = input.Subject || 'Inbox Collaboration';
+        conv.IsArchived = false;
+        if (!(await conv.Save())) {
+          throw new InboxChannelError(
+            `Failed to create MJ Collaboration conversation: ${conv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            'Disconnected',
+            'Definite',
+          );
+        }
+        conversationId = conv.ID;
+        convOwnerId = ctx.Principal.UserID;
+      }
 
-    if (conversationId) {
-      const [convRes, permRes] = await Promise.all([
-        rv.RunView<Pick<MJConversationEntity, 'ID' | 'UserID'>>(
-          {
-            EntityName: 'MJ: Conversations',
-            Fields: ['ID', 'UserID'],
-            ExtraFilter: `ID = '${EscapeSQLString(conversationId)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-          },
+      // R5-H6: Pre-allocate entity objects BEFORE final membership re-verification so any
+      // concurrent permission mutation during entity acquisition is caught with ZERO writes!
+      const permEntitiesToSave: Array<{ Entity: MJResourcePermissionEntity; Recipient: Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'> }> = [];
+      for (const recipient of recipientsToShare) {
+        const perm = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>(
+          'MJ: Resource Permissions',
           ctx.Principal.ContextUser,
-        ),
-        rv.RunView<Pick<MJResourcePermissionEntity, 'UserID'>>(
-          {
-            EntityName: 'MJ: Resource Permissions',
-            Fields: ['UserID'],
-            ExtraFilter:
-              `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
-              `ResourceRecordID = '${EscapeSQLString(conversationId)}' AND ` +
-              `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
-            ResultType: 'simple',
-          },
-          ctx.Principal.ContextUser,
-        ),
-      ]);
-      if (!convRes.Success || convRes.Results.length === 0) {
-        throw new InboxChannelError(
-          `MJ Collaboration conversation '${conversationId}' was not found or is not accessible to the caller.`,
-          'Disconnected',
-          'Definite',
         );
+        perm.ResourceTypeID = CONVERSATIONS_RESOURCE_TYPE_ID;
+        perm.ResourceRecordID = conversationId;
+        perm.Type = 'User';
+        perm.UserID = recipient.ID;
+        perm.PermissionLevel = 'Edit';
+        perm.Status = 'Approved';
+        perm.SharedByUserID = ctx.Principal.UserID;
+        permEntitiesToSave.push({ Entity: perm, Recipient: recipient });
       }
-      conversationId = convRes.Results[0].ID;
-      convOwnerId = convRes.Results[0].UserID ?? null;
-      if (convOwnerId) existingMemberIds.Add(convOwnerId);
-      for (const p of permRes.Success ? permRes.Results : []) {
-        if (p.UserID) existingMemberIds.Add(p.UserID);
-      }
-    }
 
-    // N-3: Verify before creating any conversation or share row that a non-owner is not adding new recipients.
-    const isConversationOwner = !conversationId || Boolean(convOwnerId && UUIDsEqual(convOwnerId, ctx.Principal.UserID));
-    const recipientsToShare: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
-    for (const recipient of recipientUsers) {
-      if (UUIDsEqual(recipient.ID, ctx.Principal.UserID)) continue;
-      if (convOwnerId && UUIDsEqual(recipient.ID, convOwnerId)) continue;
-      if (existingMemberIds.Has(recipient.ID)) continue;
-      if (!isConversationOwner) {
-        throw new InboxChannelError(
-          `Only the conversation owner can add new recipient '${recipient.Email}' to this MJ Collaboration conversation.`,
-          'Disconnected',
-          'Definite',
-        );
-      }
-      recipientsToShare.push(recipient);
-    }
-
-    if (!conversationId) {
-      const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.Principal.ContextUser);
-      conv.UserID = ctx.Principal.UserID;
-      conv.Name = input.Subject || 'Inbox Collaboration';
-      conv.IsArchived = false;
-      if (!(await conv.Save())) {
-        throw new InboxChannelError(
-          `Failed to create MJ Collaboration conversation: ${conv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-          'Disconnected',
-          'Definite',
-        );
-      }
-      conversationId = conv.ID;
-      convOwnerId = ctx.Principal.UserID;
-    }
-
-    for (const recipient of recipientsToShare) {
-      const perm = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>(
-        'MJ: Resource Permissions',
+      const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>(
+        'MJ: Conversation Details',
         ctx.Principal.ContextUser,
       );
-      perm.ResourceTypeID = CONVERSATIONS_RESOURCE_TYPE_ID;
-      perm.ResourceRecordID = conversationId;
-      perm.Type = 'User';
-      perm.UserID = recipient.ID;
-      perm.PermissionLevel = 'Edit';
-      perm.Status = 'Approved';
-      perm.SharedByUserID = ctx.Principal.UserID;
-      if (!(await perm.Save())) {
+      detail.ConversationID = conversationId;
+      detail.UserID = ctx.Principal.UserID;
+      detail.Role = 'User';
+      detail.Message = NormalizeCanonicalText(input.BodyPlainText);
+      detail.HiddenToUser = false;
+
+      // Final pre-save membership & added-recipient identity verification immediately before any write (R5-H6 + R6-7)!
+      if (input.ThreadProviderID && input.ExpectedAudienceHash) {
+        if (recipientsToShare.length > 0) {
+          const recheckAdded = await this.loadUsersByIdsComplete(
+            ctx,
+            recipientsToShare.map((r) => r.ID),
+          );
+          if (recheckAdded.Ok === false) {
+            throw new InboxChannelError(recheckAdded.ErrorMessage, 'Disconnected', 'Definite');
+          }
+          const recheckedById = new UUIDMap<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'IsActive'>>();
+          for (const u of recheckAdded.Users) {
+            recheckedById.Set(u.ID, u);
+          }
+          for (const target of recipientsToShare) {
+            const liveUser = recheckedById.Get(target.ID);
+            if (
+              !liveUser ||
+              liveUser.IsActive === false ||
+              (liveUser.Email ?? '').trim().toLowerCase() !== (target.Email ?? '').trim().toLowerCase()
+            ) {
+              throw new InboxAudienceMismatchError(
+                'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+              );
+            }
+          }
+        }
+        const finalBoundary = await computeBoundaryAudience(conversationId);
+        if (!VerifyAudienceHash(finalBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
+          throw new InboxAudienceMismatchError(
+            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+            finalBoundary.AudienceHash,
+          );
+        }
+      }
+
+      for (const { Entity: perm, Recipient: recipient } of permEntitiesToSave) {
+        if (!(await perm.Save())) {
+          throw new InboxChannelError(
+            `Failed to share MJ Collaboration conversation with '${recipient.Email}': ${perm.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            'Disconnected',
+            'Definite',
+          );
+        }
+        existingMemberIds.Add(recipient.ID);
+      }
+
+      if (!(await detail.Save())) {
         throw new InboxChannelError(
-          `Failed to share MJ Collaboration conversation with '${recipient.Email}': ${perm.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          `Failed to dispatch MJ Collaboration message: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`,
           'Disconnected',
           'Definite',
         );
       }
-      existingMemberIds.Add(recipient.ID);
-    }
 
-    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>(
-      'MJ: Conversation Details',
-      ctx.Principal.ContextUser,
-    );
-    detail.ConversationID = conversationId;
-    detail.UserID = ctx.Principal.UserID;
-    detail.Role = 'User';
-    detail.Message = NormalizeCanonicalText(input.BodyPlainText);
-    detail.HiddenToUser = false;
-    if (!(await detail.Save())) {
-      throw new InboxChannelError(
-        `Failed to dispatch MJ Collaboration message: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        'Disconnected',
-        'Definite',
-      );
-    }
+      // Inside a real DB transaction, perform a post-save verification before commit so any
+      // concurrent permission write rolls back the entire transaction atomically (R5-H6).
+      if (isTransactional && input.ThreadProviderID && input.ExpectedAudienceHash) {
+        const postSaveBoundary = await computeBoundaryAudience(conversationId);
+        if (!VerifyAudienceHash(postSaveBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
+          throw new InboxAudienceMismatchError(
+            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+            postSaveBoundary.AudienceHash,
+          );
+        }
+      }
 
-    return {
-      ProviderMessageID: normalizeCollaborationProviderId(detail.ID),
-      ProviderThreadID: normalizeCollaborationProviderId(conversationId),
-      SentAt: new Date().toISOString(),
+      return {
+        ProviderMessageID: normalizeCollaborationProviderId(detail.ID),
+        ProviderThreadID: normalizeCollaborationProviderId(conversationId),
+        SentAt: new Date().toISOString(),
+      };
     };
+
+    const txProvider = ctx.Provider as Partial<Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>>;
+    const isTransactional = Boolean(
+      txProvider.SupportsEntityTransactions && typeof txProvider.BeginEntityTransaction === 'function',
+    );
+    const runLocked = async (): Promise<InboxDispatchReceipt> =>
+      isTransactional
+        ? RunInEntityTransaction(
+            ctx.Provider as IMetadataProvider & Required<Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>>,
+            executeWriteBoundary,
+          )
+        : executeWriteBoundary();
+
+    return input.ThreadProviderID
+      ? withCollaborationConversationLock(input.ThreadProviderID, runLocked)
+      : runLocked();
   }
 }
 
@@ -6692,12 +8187,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
 
   public override async ResolveConversationReplyAudience(
     ctx: InboxChannelProviderContext,
-    input: {
-      ThreadProviderID?: string | null;
-      MessageKind: MJInboxMessageEntity['MessageKind'];
-      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
-      ComposeTarget?: InboxComposeTarget | null;
-    },
+    input: InboxConversationAudienceInput,
   ): Promise<InboxConversationAudienceResult | null> {
     const target = this.resolveConversationScope(input.ThreadProviderID, input.ComposeTarget, input.MessageKind);
     if (!target) {
@@ -6735,7 +8225,11 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
 
     const requested = input.RequestedRecipients ?? [];
-    if (requested.length > 0 && !RecipientAddressSetsEqual(requested, live.Recipients)) {
+    if (
+      input.Mode !== 'dispatch' &&
+      requested.length > 0 &&
+      !RecipientAddressSetsEqual(requested, live.Recipients)
+    ) {
       const liveSummary = live.Recipients.map((r) => r.Address).join(', ');
       const detail =
         target.Source === 'Calendar'
@@ -7994,7 +9488,7 @@ async function dispatchViaCommunicationProvider(
         Message: normalizedForwardPlain,
         HTMLMessage: resolvedForwardHtml,
         Subject: input.Subject || undefined,
-        ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
+        ToRecipients: to,
         CCRecipients: cc.length > 0 ? cc : undefined,
         BCCRecipients: bcc.length > 0 ? bcc : undefined,
         Attachments:

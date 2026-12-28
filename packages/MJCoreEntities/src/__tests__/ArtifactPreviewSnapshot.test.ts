@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BuildArtifactPreviewSnapshot,
   BuildArtifactVersionConfigurationWithPreview,
+  GetPosterFileIdFromConfig,
   IsValidThumbnailDataUrl,
   ParseArtifactVersionConfiguration,
   ResolveArtifactTypeThumbnailPolicy,
@@ -172,4 +173,12 @@ it('summarizes ICF workflows without exposing step content', () => {
   expect(card).toEqual({Kind: 'doc', Heading: 'ICF', Excerpt: '1 step · Schedule', Callout: 'Draft'});
   expect(BuildArtifactPreviewSnapshot(content)).toEqual(card);
   expect(BuildArtifactPreviewSnapshot('{', 'WorkflowArtifactViewerPlugin')).toBeNull();
+});
+
+it('extracts only valid UUID posterFileId values via GetPosterFileIdFromConfig', () => {
+  const validId = '11111111-1111-4111-8111-111111111111';
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: validId }))).toBe(validId);
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: `inline:${validId}` }))).toBeNull();
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: 'not-a-uuid' }))).toBeNull();
+  expect(GetPosterFileIdFromConfig(null)).toBeNull();
 });

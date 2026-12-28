@@ -39,7 +39,7 @@ function stubChild(selector: string, inputs: string[], outputs: string[]): Type<
 /** Every child component the chat-area template renders, stubbed (generated from its bindings). */
 const CHILD_STUBS: Type<object>[] = [
   stubChild('mj-artifact-collection-picker-modal', ['artifactName', 'artifactVersionId', 'artifactVersionNumber', 'currentUser', 'environmentId', 'excludeCollectionIds', 'isOpen'], ['cancelled', 'completed']),
-  stubChild('mj-artifact-share-modal', ['artifact', 'currentUser', 'isOpen'], ['cancelled', 'saved']),
+  stubChild('mj-artifact-share-modal', ['artifact', 'currentUser', 'isOpen', 'Provider'], ['cancelled', 'saved']),
   stubChild('mj-artifact-viewer-panel', ['Scope', 'artifactId', 'canEdit', 'canShare', 'currentUser', 'environmentId', 'isMaximized', 'refreshTrigger', 'versionNumber', 'viewContext'], ['analyzeRequested', 'applyFormRequested', 'closed', 'maximizeToggled', 'navigateToLink', 'navigationRequest', 'openEntityRecord', 'saveToCollectionRequested', 'shareRequested']),
   stubChild('mj-chat-agent-presence-default', ['AgentName', 'AvatarUrl', 'Mode', 'State'], []),
   stubChild('mj-conversation-agent-picker', ['ActiveAgentID', 'ActiveAgentName', 'AllowedAgentIDs', 'Conversation', 'CurrentUser', 'Disabled'], ['AgentChanged']),

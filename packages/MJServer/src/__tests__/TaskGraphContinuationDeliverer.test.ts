@@ -445,13 +445,26 @@ describe("Reinvoke — under the graph's security envelope (B1)", () => {
         expect(SUBMITTER).not.toHaveProperty('APIKeyRowFilters');
     });
 
-    it('posts the outcome instead of starting a turn when the submitter cannot be resolved', async () => {
+    it('posts the outcome instead of starting a turn when a non-tenant-scoped envelope cannot resolve its submitter, and refuses delivery outright when CallerTenantContext is required', async () => {
+        const nonTenantEnvelope = {
+            Version: 1 as const,
+            IsRunTainted: true,
+            RunScope: ENVELOPE.RunScope,
+            Audience: ENVELOPE.Audience,
+            BoundActionParams: ENVELOPE.BoundActionParams,
+        };
         const h = envelopeHarness();
-        await h.deliverer.Reinvoke(params({ SecurityEnvelope: ENVELOPE, SubmittedByUserID: 'someone-not-cached' }));
+        await h.deliverer.Reinvoke(params({ SecurityEnvelope: nonTenantEnvelope, SubmittedByUserID: 'someone-not-cached' }));
 
         expect(runAgent).not.toHaveBeenCalled();
         const posted = h.details.find((d) => d.Role === 'AI' && d.Message.includes('Weekly digest'));
         expect(posted).toBeDefined();
+
+        // When CallerTenantContext is present, falling back to the unscoped system user would bypass tenant filters (H5).
+        const hScoped = envelopeHarness();
+        await hScoped.deliverer.Reinvoke(params({ SecurityEnvelope: ENVELOPE, SubmittedByUserID: 'someone-not-cached' }));
+        expect(runAgent).not.toHaveBeenCalled();
+        expect(hScoped.details).toHaveLength(0);
     });
 
     it('adds nothing for a graph that carries no envelope', async () => {
@@ -959,5 +972,92 @@ describe('Reinvoke — on the fork of the message that started the graph', () =>
         const sent = runAgent.mock.calls[0][0].conversationMessages[0].content as string;
         expect(sent).toContain('Original user request:\nBuild the Q4 dashboard');
         expect(sent).not.toContain('What is the weather?');
+    });
+});
+describe('H5: tenant context preservation across continuation delivery', () => {
+    it('carries tenant context into continuation writes (Astra Round 4 H5)', async () => {
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: false, Results: [] });
+        fromMetadataProvider.mockReturnValue({ RunView: runViewSpy });
+
+        const h = harness();
+        await h.deliverer.PostMessage(params({
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'A' },
+            },
+        }));
+
+        expect(h.provider.GetEntityObject.mock.calls[0][1].TenantContext?.TenantID).toBe('A');
+        expect(h.provider.GetEntityObject.mock.calls[1][1].TenantContext?.TenantID).toBe('A');
+        // All RunView lookups (isLatestConversationMessage, enrichTasksWithOutputs) carry TenantContext too
+        expect(runViewSpy).toHaveBeenCalled();
+        for (const call of runViewSpy.mock.calls) {
+            expect(call[1]?.TenantContext?.TenantID).toBe('A');
+        }
+        // Never mutates the shared UserCache entry
+        expect(SUBMITTER).not.toHaveProperty('TenantContext');
+    });
+
+    it('carries tenant context through resolveOrigin, latest-message check, and output enrichment in Reinvoke', async () => {
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: false, Results: [] });
+        fromMetadataProvider.mockReturnValue({ RunView: runViewSpy });
+
+        const detailUsers: Array<UserInfo | undefined> = [];
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (name: string, user?: UserInfo) => {
+                if (name === 'MJ: AI Agent Runs') return { AgentID: 'agent-1', UserID: 'owner-1', Load: vi.fn().mockResolvedValue(true) };
+                if (name === 'MJ: AI Agents') return { ID: 'agent-1', Load: vi.fn().mockResolvedValue(true) };
+                detailUsers.push(user);
+                return detailRow();
+            }),
+        };
+        const deliverer = new TaskGraphContinuationDeliverer(
+            { CreateProvider: vi.fn().mockResolvedValue(provider) } as never,
+            { ID: 'user-1' } as UserInfo,
+        );
+
+        await deliverer.Reinvoke(params({
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'tenant-reinvoke' },
+            },
+        }));
+
+        expect(detailUsers.length).toBeGreaterThanOrEqual(2);
+        for (const user of detailUsers) {
+            expect(user?.TenantContext?.TenantID).toBe('tenant-reinvoke');
+        }
+        expect(runViewSpy).toHaveBeenCalled();
+        for (const call of runViewSpy.mock.calls) {
+            expect(call[1]?.TenantContext?.TenantID).toBe('tenant-reinvoke');
+        }
+    });
+
+    it('refuses tenant-scoped PostMessage and Reinvoke delivery when the submitter cannot be resolved', async () => {
+        const h = harness();
+        await h.deliverer.PostMessage(params({
+            SubmittedByUserID: 'someone-not-cached',
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'A' },
+            },
+        }));
+
+        expect(h.provider.GetEntityObject).not.toHaveBeenCalled();
+        expect(h.rows).toHaveLength(0);
+
+        const h2 = harness();
+        await h2.deliverer.PostMessage(params({
+            SubmittedByUserID: SUBMITTER.ID,
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: '   ' },
+            },
+        }));
+        expect(h2.provider.GetEntityObject).not.toHaveBeenCalled();
     });
 });

@@ -337,6 +337,7 @@ describe('Channel-Native Rich Formatting Dispatch (Teams, Outlook, Gmail, Slack,
       const audienceRes = await driver.ResolveConversationReplyAudience(ctx, {
         ThreadProviderID: 'slack-ch-pavilion',
         MessageKind: 'Reply',
+        Mode: 'preview',
       });
       expect(audienceRes?.Authoritative).toBe(true);
 
@@ -491,7 +492,7 @@ describe('Channel-Native Rich Formatting Dispatch (Teams, Outlook, Gmail, Slack,
           const filtered = idMatch
             ? allMsgs.filter((m) => String(m['ID'] ?? '').toLowerCase() === idMatch[1]!.toLowerCase())
             : allMsgs;
-          return { Success: true, Results: filtered };
+          return { Success: true, Results: filtered, TotalRowCount: filtered.length };
         }
         return { Success: true, Results: [] };
       },

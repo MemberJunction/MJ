@@ -1286,6 +1286,7 @@ export class MJInboxConnectedWorkspaceComponent
                 RecordLinks: existing.RecordLinks,
                 EntityReferences: existing.EntityReferences,
                 AudienceHash: existing.AudienceHash,
+                AudienceRecipients: existing.AudienceRecipients ?? null,
                 FrontDoorContext: existing.FrontDoorContext ?? null,
                 IsHydrated: true,
                 HydrationError: null,
@@ -1298,6 +1299,7 @@ export class MJInboxConnectedWorkspaceComponent
                 RecordLinks: existing.RecordLinks,
                 EntityReferences: existing.EntityReferences,
                 AudienceHash: null,
+                AudienceRecipients: null,
                 IsHydrated: false,
                 HydrationError: null,
               };
@@ -2042,6 +2044,7 @@ export class MJInboxConnectedWorkspaceComponent
           RecordLinks: prev.RecordLinks,
           EntityReferences: prev.EntityReferences,
           AudienceHash: prev.AudienceHash,
+          AudienceRecipients: prev.AudienceRecipients ?? null,
           FrontDoorContext: prev.FrontDoorContext ?? null,
           IsHydrated: true,
         };
