@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="mjd" viewBox="0 0 1028 828" width="1028" height="828" data-mj-diagram="1" data-mj-kind="sequence" role="group" aria-label="How does abstract review work for the annual conference?">
+<style>
+.mjd{--bg:var(--mj-bg-surface,#fff);--ink:var(--mj-text-primary,#1f2328);--muted:var(--mj-text-muted,#59636e);--line:var(--mj-border-strong,#8c959f);--grid:var(--mj-border-default,#d1d9e0);--node:var(--mj-bg-surface,#fff);--stroke:var(--mj-border-strong,#8c959f);--lane:var(--mj-bg-surface-card,#f6f8fa);--lane-alt:var(--mj-bg-surface-sunken,#eff2f5);--lane-exc:var(--mj-status-error-bg,#fff5f4);--lane-wait:var(--mj-status-warning-bg,#fffbeb);--accent:var(--mj-brand-primary,#0969da);--accent-tint:color-mix(in srgb,var(--accent) 12%,var(--bg));--success:var(--mj-status-success,#1a7f37);--success-tint:var(--mj-status-success-bg,#dafbe1);--warn:var(--mj-status-warning,#9a6700);--warn-tint:var(--mj-status-warning-bg,#fff8c5);--error:var(--mj-status-error,#cf222e);--error-tint:var(--mj-status-error-bg,#ffebe9);font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+.mjd .bg{fill:var(--bg)}
+.mjd .title{fill:var(--ink);font-size:18px;font-weight:650}
+.mjd .subtitle{fill:var(--muted);font-size:13px}
+.mjd .lane rect{fill:var(--lane);stroke:var(--grid)}
+.mjd .lane.alt rect{fill:var(--lane-alt)}
+.mjd .lane[data-lane-role=exceptions] rect,.mjd .lane[data-lane-role=terminal] rect{fill:var(--lane-exc)}
+.mjd .lane[data-lane-role=waiting] rect{fill:var(--lane-wait)}
+.mjd .lane line{stroke:var(--grid)}
+.mjd .lane text{fill:var(--muted);font-size:11.5px;font-weight:650;letter-spacing:.05em;text-transform:uppercase}
+.mjd .lifeline{stroke:var(--grid);stroke-width:1.5;stroke-dasharray:5 5}
+.mjd .seq-dot{fill:var(--accent);stroke:var(--bg);stroke-width:1.5}
+.mjd .node rect,.mjd .node polygon{fill:var(--node);stroke:var(--stroke);stroke-width:1.25}
+.mjd .node[data-main-path] rect,.mjd .node[data-main-path] polygon{fill:var(--accent-tint);stroke:var(--accent);stroke-width:2}
+.mjd .node[data-node-kind=success] rect{fill:var(--success-tint);stroke:var(--success);stroke-width:1.75}
+.mjd .node[data-node-kind=waiting] rect{fill:var(--warn-tint);stroke:var(--warn);stroke-width:1.75}
+.mjd .node[data-node-kind=error] rect{fill:var(--error-tint);stroke:var(--error);stroke-width:1.75}
+.mjd .node rect.step-pill,.mjd .node[data-main-path] rect.step-pill,.mjd .node[data-node-kind] rect.step-pill{fill:var(--accent);stroke:none}
+.mjd .node .step-txt{fill:var(--bg);font-size:10px;font-weight:700}
+.mjd .node .lbl{fill:var(--ink);font-size:13.5px;font-weight:600}
+.mjd .node .sub{fill:var(--muted);font-size:11.5px}
+.mjd .edge path{fill:none;stroke:var(--line);stroke-width:1.5}
+.mjd .edge[data-edge-role=error] path{stroke:var(--error);stroke-dasharray:5 4}
+.mjd .edge[data-edge-role=return] path,.mjd .edge[data-edge-role=conditional] path{stroke:var(--line);stroke-dasharray:5 4}
+.mjd .edge[data-main-path] path{stroke:var(--accent);stroke-width:2.5}
+.mjd .edge[data-edge-role=return][data-main-path] path{stroke:var(--line);stroke-width:1.75;stroke-dasharray:5 4}
+.mjd .edge text{fill:var(--muted);font-size:11.5px;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.mjd .mk-line{fill:var(--line)} .mjd .mk-accent{fill:var(--accent)} .mjd .mk-error{fill:var(--error)}
+.mjd .card rect{fill:var(--node);stroke:var(--grid)}
+.mjd .card .bar{fill:var(--accent);stroke:none}
+.mjd .card[data-card-tone=success] .bar{fill:var(--success)}
+.mjd .card[data-card-tone=warning] .bar{fill:var(--warn)}
+.mjd .card[data-card-tone=error] .bar{fill:var(--error)}
+.mjd .card .ct{fill:var(--ink);font-size:13px;font-weight:600}
+.mjd .card .cb{fill:var(--muted);font-size:12px}
+.mjd .legend text{fill:var(--muted);font-size:11.5px}
+</style><defs><marker id="icf-claire-mk-line" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="mk-line" d="M0 0L10 5L0 10z"/></marker><marker id="icf-claire-mk-accent" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="mk-accent" d="M0 0L10 5L0 10z"/></marker><marker id="icf-claire-mk-error" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="mk-error" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" x="0" y="0" width="1028" height="828" fill="#ffffff"/>
+<text class="title" x="24" y="38">How does abstract review work for the annual conference?</text>
+<text class="subtitle" x="24" y="58">Claire Dubois &amp; ICF &lt;Coffee&gt; “2026”</text>
+<g class="lane" data-lane-id="submit"><rect x="24" y="144" width="980" height="148" rx="6" fill="#f6f8fa" stroke="#d1d9e0"/><text x="38" y="222">Submit</text><line x1="144" y1="144" x2="144" y2="292" stroke="#d1d9e0"/></g>
+<g class="lane alt" data-lane-id="review"><rect x="24" y="300" width="980" height="200" rx="6" fill="#f6f8fa" stroke="#d1d9e0"/><text x="38" y="404">Blind review</text><line x1="144" y1="300" x2="144" y2="500" stroke="#d1d9e0"/></g>
+<g class="lane" data-lane-id="decision"><rect x="24" y="508" width="980" height="148" rx="6" fill="#f6f8fa" stroke="#d1d9e0"/><text x="38" y="586">Decision</text><line x1="144" y1="508" x2="144" y2="656" stroke="#d1d9e0"/></g>
+<line class="lifeline" x1="269" y1="124" x2="269" y2="672"/>
+<line class="lifeline" x1="479" y1="124" x2="479" y2="672"/>
+<line class="lifeline" x1="689" y1="124" x2="689" y2="672"/>
+<line class="lifeline" x1="899" y1="124" x2="899" y2="672"/>
+<g class="edge" data-edge-id="m1" data-edge-from="author" data-edge-to="portal" data-edge-role="emphasis" data-main-path="true" data-edge-order="0" tabindex="0" role="button" aria-label="Author to Abstract portal, 1. submit abstract by Mar 15"><path d="M275 168H473" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-accent)"/><text x="374" y="160" text-anchor="middle">1. submit abstract by Mar 15</text></g>
+<g class="edge" data-edge-id="m2" data-edge-from="portal" data-edge-to="author" data-edge-role="return" data-main-path="true" data-edge-order="1" tabindex="-1" role="button" aria-label="Abstract portal to Author, 2. confirmation and ID"><path d="M473 220H275" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-line)"/><text x="374" y="212" text-anchor="middle">2. confirmation and ID</text></g>
+<g class="edge" data-edge-id="m3" data-edge-from="portal" data-edge-to="committee" data-edge-role="default" data-main-path="true" data-edge-order="2" tabindex="-1" role="button" aria-label="Abstract portal to Program committee, 3. new submission"><path d="M485 272H683" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-accent)"/><text x="584" y="264" text-anchor="middle">3. new submission</text></g>
+<g class="edge" data-edge-id="m4" data-edge-from="committee" data-edge-to="reviewers" data-edge-role="emphasis" data-main-path="true" data-edge-order="3" tabindex="-1" role="button" aria-label="Program committee to Reviewers, 4. assign, author names removed"><path d="M695 324H893" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-accent)"/><text x="794" y="316" text-anchor="middle">4. assign, author names removed</text></g>
+<g class="edge" data-edge-id="m5" data-edge-from="reviewers" data-edge-to="committee" data-edge-role="return" data-main-path="true" data-edge-order="4" tabindex="-1" role="button" aria-label="Reviewers to Program committee, 5. scores within 3 weeks"><path d="M893 376H695" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-line)"/><text x="794" y="368" text-anchor="middle">5. scores within 3 weeks</text></g>
+<g class="edge" data-edge-id="m6" data-edge-from="committee" data-edge-to="reviewers" data-edge-role="conditional" data-edge-order="5" tabindex="-1" role="button" aria-label="Program committee to Reviewers, 6. tie: fourth review"><path d="M695 428H893" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-line)"/><text x="794" y="420" text-anchor="middle">6. tie: fourth review</text></g>
+<g class="edge" data-edge-id="m7" data-edge-from="reviewers" data-edge-to="committee" data-edge-role="return" data-main-path="true" data-edge-order="6" tabindex="-1" role="button" aria-label="Reviewers to Program committee, 7. tiebreak score"><path d="M893 480H695" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-line)"/><text x="794" y="472" text-anchor="middle">7. tiebreak score</text></g>
+<g class="edge" data-edge-id="m8" data-edge-from="committee" data-edge-to="portal" data-edge-role="emphasis" data-main-path="true" data-edge-order="7" tabindex="-1" role="button" aria-label="Program committee to Abstract portal, 8. accept, revise or decline"><path d="M683 532H485" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-accent)"/><text x="584" y="524" text-anchor="middle">8. accept, revise or decline</text></g>
+<g class="edge" data-edge-id="m9" data-edge-from="portal" data-edge-to="author" data-edge-role="return" data-main-path="true" data-edge-order="8" tabindex="-1" role="button" aria-label="Abstract portal to Author, 9. decision email by May 1"><path d="M473 584H275" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-line)"/><text x="374" y="576" text-anchor="middle">9. decision email by May 1</text></g>
+<g class="edge" data-edge-id="m10" data-edge-from="author" data-edge-to="portal" data-edge-role="default" data-main-path="true" data-edge-order="9" tabindex="-1" role="button" aria-label="Author to Abstract portal, 10. confirm session slot"><path d="M275 636H473" fill="none" stroke="#8c959f" marker-end="url(#icf-claire-mk-accent)"/><text x="374" y="628" text-anchor="middle">10. confirm session slot</text></g>
+<g class="node" data-node-id="author" data-node-kind="participant" data-lane="author" data-label="Author" data-main-path="true" tabindex="0" role="button" aria-label="Author, participant, Author"><desc>member</desc><rect x="191" y="68" width="156" height="56" rx="8" fill="#ffffff" stroke="#8c959f"/><text class="lbl" x="269" y="93" text-anchor="middle">Author</text><text class="sub" x="269" y="110" text-anchor="middle">member</text></g>
+<g class="node" data-node-id="portal" data-node-kind="participant" data-lane="portal" data-label="Abstract portal" data-main-path="true" tabindex="0" role="button" aria-label="Abstract portal, participant, Abstract portal"><desc>submissions</desc><rect x="401" y="68" width="156" height="56" rx="8" fill="#ffffff" stroke="#8c959f"/><text class="lbl" x="479" y="93" text-anchor="middle">Abstract portal</text><text class="sub" x="479" y="110" text-anchor="middle">submissions</text></g>
+<g class="node" data-node-id="committee" data-node-kind="participant" data-lane="committee" data-label="Program committee" data-main-path="true" tabindex="0" role="button" aria-label="Program committee, participant, Program committee"><desc>assigns and decides</desc><rect x="608" y="68" width="162" height="56" rx="8" fill="#ffffff" stroke="#8c959f"/><text class="lbl" x="689" y="93" text-anchor="middle">Program committee</text><text class="sub" x="689" y="110" text-anchor="middle">assigns and decides</text></g>
+<g class="node" data-node-id="reviewers" data-node-kind="participant" data-lane="reviewers" data-label="Reviewers" data-main-path="true" tabindex="0" role="button" aria-label="Reviewers, participant, Reviewers"><desc>three per abstract</desc><rect x="821" y="68" width="156" height="56" rx="8" fill="#ffffff" stroke="#8c959f"/><text class="lbl" x="899" y="93" text-anchor="middle">Reviewers</text><text class="sub" x="899" y="110" text-anchor="middle">three per abstract</text></g>
+<circle class="seq-dot" cx="269" cy="168" r="4"/>
+<circle class="seq-dot" cx="479" cy="168" r="4"/>
+<circle class="seq-dot" cx="479" cy="220" r="4"/>
+<circle class="seq-dot" cx="269" cy="220" r="4"/>
+<circle class="seq-dot" cx="479" cy="272" r="4"/>
+<circle class="seq-dot" cx="689" cy="272" r="4"/>
+<circle class="seq-dot" cx="689" cy="324" r="4"/>
+<circle class="seq-dot" cx="899" cy="324" r="4"/>
+<circle class="seq-dot" cx="899" cy="376" r="4"/>
+<circle class="seq-dot" cx="689" cy="376" r="4"/>
+<circle class="seq-dot" cx="689" cy="428" r="4"/>
+<circle class="seq-dot" cx="899" cy="428" r="4"/>
+<circle class="seq-dot" cx="899" cy="480" r="4"/>
+<circle class="seq-dot" cx="689" cy="480" r="4"/>
+<circle class="seq-dot" cx="689" cy="532" r="4"/>
+<circle class="seq-dot" cx="479" cy="532" r="4"/>
+<circle class="seq-dot" cx="479" cy="584" r="4"/>
+<circle class="seq-dot" cx="269" cy="584" r="4"/>
+<circle class="seq-dot" cx="269" cy="636" r="4"/>
+<circle class="seq-dot" cx="479" cy="636" r="4"/>
+<g class="card" data-card-id="timeline" data-card-nodes="author portal committee" data-card-tone="success" tabindex="0" role="button" aria-label="Key dates"><desc>Submit abstracts by March 15; decision emails go out by May 1.</desc><rect x="24" y="700" width="310" height="74" rx="8" fill="#ffffff" stroke="#d1d9e0"/><rect class="bar" x="24" y="700" width="4" height="74" rx="2" fill="#0969da"/><text class="ct" x="42" y="724">Key dates</text><text class="cb" x="42" y="744">Submit abstracts by March 15; decision</text><text class="cb" x="42" y="760">emails go out by May 1.</text></g>
+<g class="card" data-card-id="blind-review" data-card-nodes="committee reviewers" data-card-tone="warning" tabindex="0" role="button" aria-label="Double-blind scoring"><desc>Three reviewers score each abstract without author names; a tie triggers a fourth reviewer.</desc><rect x="350" y="700" width="310" height="74" rx="8" fill="#ffffff" stroke="#d1d9e0"/><rect class="bar" x="350" y="700" width="4" height="74" rx="2" fill="#0969da"/><text class="ct" x="368" y="724">Double-blind scoring</text><text class="cb" x="368" y="744">Three reviewers score each abstract</text><text class="cb" x="368" y="760">without author names; a tie triggers a…</text></g>
+<g class="legend" transform="translate(24 804)"><path d="M0 0H28" stroke="var(--accent)" stroke-width="2.5"/><text x="36" y="4">request / action</text><path d="M150 0H178" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="186" y="4">reply / conditional</text></g>
+</svg>
