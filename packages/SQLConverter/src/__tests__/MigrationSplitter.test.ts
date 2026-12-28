@@ -293,4 +293,42 @@ describe('extractAffectedEntities', () => {
     const handOnly = 'CREATE TABLE __mj.Foo (ID INT);\nALTER TABLE __mj.Foo ADD Name NVARCHAR(50);';
     expect(SplitMigration(handOnly).affectedEntities).toEqual([]);
   });
+
+  it('recognizes standalone joined DELETE alias, qualified DELETE, and DELETE TOP forms as data-dml without false-matching ON DELETE CASCADE or REVOKE DELETE ON (Astra R4 H8)', () => {
+    for (const dml of [
+      'DELETE i FROM app.Item i JOIN app.Q q ON q.ID = i.ID;',
+      'DELETE i\nFROM app.Item i\nJOIN app.Q q ON q.ID = i.ID;',
+      'DELETE [app].[Item] FROM [app].[Item] i JOIN [app].[Q] q ON q.ID = i.ID;',
+      'DELETE ${flyway:defaultSchema}.Item FROM ${flyway:defaultSchema}.Item i WHERE i.ID = 1;',
+      'DELETE TOP (100) FROM app.Item WHERE Old = 1;',
+      'DELETE TOP 50 i FROM app.Item i WHERE i.Old = 1;',
+    ]) {
+      const split = SplitMigration(dml, 'V1__Delete.sql');
+      expect(split.handAuthoredRegions.map((r) => r.kind)).toContain('data-dml');
+    }
+
+    const fkOnly = [
+      'CREATE TABLE app.Child (',
+      '  ID INT PRIMARY KEY,',
+      '  ParentID INT REFERENCES app.Parent(ID)',
+      '  ON DELETE CASCADE',
+      ');',
+    ].join('\n');
+    expect(SplitMigration(fkOnly, 'V2__FK.sql').handAuthoredRegions.map((r) => r.kind)).not.toContain('data-dml');
+
+    const grantOnly = 'REVOKE DELETE ON app.Item FROM PUBLIC;\nGRANT SELECT, DELETE ON app.Item TO cdp_UI;';
+    expect(SplitMigration(grantOnly, 'V3__DCL.sql').handAuthoredRegions.map((r) => r.kind)).not.toContain('data-dml');
+  });
+
+  it('recognizes conditional DELETE and single-line CTE DELETE as data-dml (Opus R5 Med #12)', () => {
+    for (const dml of [
+      'IF EXISTS (SELECT 1 FROM dbo.Foo WHERE ID = 1) DELETE dbo.Foo WHERE ID = 1;',
+      'IF NOT EXISTS (SELECT 1 FROM dbo.Bar) DELETE [app].[Foo] WHERE ID = 2;',
+      'WITH cte AS (SELECT ID FROM dbo.Foo) DELETE FROM dbo.Foo WHERE ID IN (SELECT ID FROM cte);',
+      'WITH cte AS (SELECT ID FROM dbo.Foo) DELETE cte;',
+    ]) {
+      const split = SplitMigration(dml, 'V1__CondDelete.sql');
+      expect(split.handAuthoredRegions.map((r) => r.kind)).toContain('data-dml');
+    }
+  });
 });

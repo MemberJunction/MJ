@@ -1,4 +1,5 @@
 import { CodeGenConnection, BaseViewExclusionsPermitted } from '../Database/codeGenDatabaseProvider';
+import { IsSchemaExcludedByConfig } from '../Database/exclude-tables';
 import { logError, logStatus, logWarning } from "./status_logging";
 import { configInfo, DbPlatform, MjCoreSchema } from "../Config/config";
 
@@ -224,8 +225,7 @@ export class SystemIntegrityBase {
      */
     protected static IsSchemaInScope(schemaName: string | null | undefined): boolean {
         const target = String(schemaName ?? '').trim().toLowerCase();
-        const excluded = (configInfo.excludeSchemas ?? []).map(s => s.trim().toLowerCase());
-        if (excluded.includes(target)) {
+        if (IsSchemaExcludedByConfig(target, configInfo.excludeSchemas)) {
             return false;
         }
         const included = (configInfo.includeSchemas ?? []).map(s => s.trim().toLowerCase());
@@ -236,8 +236,10 @@ export class SystemIntegrityBase {
     }
 
     /**
-     * Reads the column order of every view and table in the given schemas from
-     * INFORMATION_SCHEMA.COLUMNS, which both SQL Server and PostgreSQL provide.
+     * Reads the column order of every view, materialized view, and table in the given schemas.
+     * On PostgreSQL queries `pg_catalog.pg_class` (`relkind IN ('r', 'p', 'v', 'm')`) +
+     * `pg_catalog.pg_attribute` because `INFORMATION_SCHEMA.COLUMNS` omits materialized views.
+     * On SQL Server queries `INFORMATION_SCHEMA.COLUMNS`.
      * @returns `schema.object` (lower case) → column names in ordinal order
      */
     protected static async LoadCatalogColumns(pool: CodeGenConnection, schemas: string[]): Promise<Map<string, string[]>> {
@@ -245,11 +247,20 @@ export class SystemIntegrityBase {
         if (schemas.length === 0) {
             return columns;
         }
-        const schemaList = schemas.map(s => `'${escapeLiteral(s)}'`).join(', ');
-        const sql = `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName", COLUMN_NAME AS "ColumnName", ORDINAL_POSITION AS "Ordinal"
-                     FROM INFORMATION_SCHEMA.COLUMNS
-                     WHERE TABLE_SCHEMA IN (${schemaList})
-                     ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`;
+        const sql = DbPlatform() === 'postgresql'
+            ? `SELECT n.nspname AS "TableSchema", c.relname AS "TableName", a.attname AS "ColumnName", a.attnum AS "Ordinal"
+               FROM pg_catalog.pg_class c
+               INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+               WHERE LOWER(n.nspname) IN (${schemas.map(s => `LOWER('${escapeLiteral(s)}')`).join(', ')})
+                 AND c.relkind IN ('r', 'p', 'v', 'm')
+                 AND a.attnum > 0
+                 AND NOT a.attisdropped
+               ORDER BY n.nspname, c.relname, a.attnum`
+            : `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName", COLUMN_NAME AS "ColumnName", ORDINAL_POSITION AS "Ordinal"
+               FROM INFORMATION_SCHEMA.COLUMNS
+               WHERE TABLE_SCHEMA IN (${schemas.map(s => `'${escapeLiteral(s)}'`).join(', ')})
+               ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`;
         const rows = ((await pool.query(sql)).recordset ?? []) as CatalogColumnRow[];
         const ordered = [...rows].sort((a, b) => Number(a.Ordinal) - Number(b.Ordinal));
         for (const row of ordered) {

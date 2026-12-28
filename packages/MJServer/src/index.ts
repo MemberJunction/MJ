@@ -147,6 +147,11 @@ import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
+import {
+  IsIndependentInstanceProvider,
+  IsSQLServerConnectionPool,
+  IsTaskGraphDispatcherSupported,
+} from './services/TaskGraphProviderFactory.js';
 import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
 import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
@@ -2624,6 +2629,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // a release cycle to trace back to here. The suite still needs MJAPI up for its client-transport
   // members, so "stop the server" is not the remedy; this is.
   const taskGraphPool = dataSources[0]?.dataSource;
+  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — background hosts run on the server's own provider
+  const taskGraphDispatcherSupported = IsTaskGraphDispatcherSupported(taskGraphPool, workQueueProvider);
   const taskGraphDispatcherDisabled = process.env.MJ_DISABLE_TASK_GRAPH_DISPATCHER === '1';
   if (taskGraphDispatcherDisabled) {
     // AND REFUSE SUBMISSIONS, not just execution (R3-11). The durable submitter registers through
@@ -2635,9 +2642,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     // StartTaskGraphDispatcher); this gives the agent seam the same.
     SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
     LogStatus('[TaskGraphDispatcher] Disabled by MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 — this process will neither accept nor execute task graphs.');
-  } else if (runBackgroundWorkers && resumeUser && taskGraphPool instanceof sql.ConnectionPool) {
-    StartTaskGraphDispatcher(taskGraphPool, resumeUser, undefined, configInfo.taskGraphDispatcher)
-      .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+  } else if (runBackgroundWorkers && resumeUser && taskGraphDispatcherSupported) {
+    const dispatcherSource = IsSQLServerConnectionPool(taskGraphPool)
+      ? taskGraphPool
+      : IsIndependentInstanceProvider(workQueueProvider)
+        ? workQueueProvider
+        : null;
+    if (dispatcherSource) {
+      StartTaskGraphDispatcher(dispatcherSource, resumeUser, undefined, configInfo.taskGraphDispatcher)
+        .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+    }
   }
 
   // Start the durable work-queue host where enabled. It plans which subscriptions this instance runs,
@@ -2648,28 +2662,25 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
   ConfigureEngagementWorkQueue(Boolean(configInfo.workQueue?.enabled));
 
-  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
-
-  // Workflow enrollment on EVERY node — API-only replicas and PostgreSQL hosts included, not only
-  // where the SQL-Server-only task-graph dispatcher boots: the WorkQueue publisher bridge (so
-  // EnrollAudience can publish here), the `workflow.enroll` handler, and the EngagementEvent
-  // goal-exit listener (events are saved on whichever node took the request). Background-worker
-  // nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
+  // Workflow enrollment on EVERY node — API-only replicas, SQL Server, and PostgreSQL hosts included:
+  // the WorkQueue publisher bridge (so EnrollAudience can publish here), the `workflow.enroll` handler,
+  // and the EngagementEvent goal-exit listener (events are saved on whichever node took the request).
+  // Background-worker nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
   if (resumeUser && workQueueProvider instanceof DatabaseProviderBase) {
     const enrollmentPool = dataSources[0]?.dataSource;
     StartWorkflowEnrollmentLifecycle(
-      new MJServerWorkQueueProviderSource(enrollmentPool instanceof sql.ConnectionPool ? enrollmentPool : null, workQueueProvider),
+      new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(enrollmentPool) ? enrollmentPool : null, workQueueProvider),
       resumeUser,
       {
         RunReconciler: runBackgroundWorkers && !taskGraphDispatcherDisabled,
-        DispatcherSupported: taskGraphPool instanceof sql.ConnectionPool,
+        DispatcherSupported: taskGraphDispatcherSupported,
       },
     );
   }
 
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
-    const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
+    const providerSource = new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(workQueuePool) ? workQueuePool : null, workQueueProvider);
     StartWorkQueueHost(configInfo.workQueue, workQueueProvider, providerSource)
       .catch(error => console.error('❌ Failed to start the work queue host:', error));
     if (resumeUser) {

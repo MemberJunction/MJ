@@ -19,6 +19,7 @@ import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '.
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
 import * as fs from 'fs';
@@ -222,7 +223,8 @@ WHERE (${tableFilter})
         const baseTableSelect = this.baseTableSelectList(
             entity,
             alias,
-            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
+            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
         );
 
         return `
@@ -2412,9 +2414,9 @@ WHERE EXISTS (
         // includeSchemas is compiled into excludeSchemas before this query runs. Without this
         // filter, Pass 1 (unscoped entityIDs) inserts pending fields for EVERY schema in the
         // database — e.g. a Forms CodeGen run emitted Common Activity Files EntityField rows.
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e.SchemaName NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // M9: Use the shared dialect-aware predicate so wildcard patterns (e.g. `APP_%`) and
+        // literal `_` / `[` escaping match every other CodeGen phase.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e.SchemaName', excludeSchemas, false).trimStart();
         return `WITH MaxSequences AS (
    SELECT
       EntityID,
@@ -2503,11 +2505,11 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
 
     /** @inheritdoc */
     getCheckConstraintsSchemaFilter(excludeSchemas: string[]): string {
-        if (!excludeSchemas || excludeSchemas.length === 0) {
+        const predicate = BuildExcludeSchemasSQLPredicate('SchemaName', excludeSchemas, false);
+        if (!predicate) {
             return '';
         }
-        const quotedSchemas = excludeSchemas.map(s => `'${s}'`).join(',');
-        return ` WHERE SchemaName NOT IN (${quotedSchemas})`;
+        return ` WHERE ${predicate.replace(/^\s*AND\s+/i, '')}`;
     }
 
     /** @inheritdoc */
