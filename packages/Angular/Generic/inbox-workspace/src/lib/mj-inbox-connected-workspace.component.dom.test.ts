@@ -2004,4 +2004,250 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
 
     fixture.destroy();
   });
+
+  it('selecting an unread thread invokes Inbox.MarkRead optimistically and prevents racing Inbox.GetThread from flickering unread back on', async () => {
+    const CH_ID = 'ch-read-sync';
+    const ACCT_ID = 'acct-read-sync';
+    const THR_1 = '73000000-0000-4000-8000-000000000001';
+    const THR_2 = '73000000-0000-4000-8000-000000000002';
+    const markReadCalls: Array<{ ThreadID: string; IsRead: boolean }> = [];
+    let resolveMarkRead!: (res: RemoteOpResult<unknown>) => void;
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: '33000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+        if (key === 'Inbox.ListChannels') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([{ ID: CH_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true }]),
+              AccountsJSON: JSON.stringify([{ ID: ACCT_ID, ChannelTypeID: CH_ID, DisplayLabel: 'Claire Teams', AddressOrHandle: 'claire@cheese-federation.org', IsActive: true }]),
+            },
+          };
+        }
+        if (key === 'Inbox.ListThreads') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                { ID: THR_1, AccountID: ACCT_ID, Subject: 'ICF Standards', Snippet: 'First thread', Status: 'Open', IsRead: true, UnreadCount: 0, LastMessageAt: '2026-12-28T11:00:00.000Z', MessageCount: 1 },
+                { ID: THR_2, AccountID: ACCT_ID, Subject: 'ICF Tasting Board', Snippet: 'Unread Teams thread', Status: 'Open', IsRead: false, UnreadCount: 1, LastMessageAt: '2026-12-28T10:00:00.000Z', MessageCount: 1 },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([]),
+              TotalCount: 2,
+            },
+          };
+        }
+        if (key === 'Inbox.GetThread') {
+          const tid = String(input?.['ThreadID'] ?? '');
+          // Simulate stale DB hydration returning IsRead: false while Inbox.MarkRead is still in flight!
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: tid,
+                AccountID: ACCT_ID,
+                Subject: tid === THR_1 ? 'ICF Standards' : 'ICF Tasting Board',
+                Snippet: tid === THR_1 ? 'First thread' : 'Unread Teams thread',
+                Status: 'Open',
+                IsRead: tid === THR_1,
+                UnreadCount: tid === THR_1 ? 0 : 1,
+                LastMessageAt: '2026-12-28T10:00:00.000Z',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                { ID: `m-${tid}`, ThreadID: tid, Direction: 'Inbound', MessageKind: 'Original', SenderName: 'Marco Bellini', SenderAddress: 'marco@cheese-federation.org', BodyPlainText: 'Ready for review.', IsRead: tid === THR_1, OutboxState: 'None' },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'h-read-sync',
+            },
+          };
+        }
+        if (key === 'Inbox.MarkRead') {
+          markReadCalls.push({
+            ThreadID: String(input?.['ThreadID'] ?? ''),
+            IsRead: Boolean(input?.['IsRead']),
+          });
+          return new Promise<RemoteOpResult<unknown>>((res) => {
+            resolveMarkRead = res;
+          });
+        }
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.ngOnInit();
+    fixture.detectChanges();
+    await flushMicrotasks();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const row2 = hostEl.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${THR_2}"]`);
+    expect(row2).not.toBeNull();
+    expect(row2?.dataset['unread']).toBe('true');
+
+    // Click unread thread 2 -> optimistically marked read, Inbox.MarkRead fires, AND racing GetThread does NOT flicker unread back on!
+    row2!.click();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(markReadCalls).toEqual([{ ThreadID: THR_2, IsRead: true }]);
+    const thr2WhilePending = comp.WorkspaceData.Threads.find((t) => t.ID === THR_2);
+    expect(thr2WhilePending?.IsRead).toBe(true);
+    expect(thr2WhilePending?.UnreadCount).toBe(0);
+    expect(hostEl.querySelector<HTMLElement>(`[data-testid="inbox-thread-row-${THR_2}"]`)?.dataset['unread']).toBe('false');
+
+    // Resolve server MarkRead -> remains read cleanly.
+    resolveMarkRead({ Success: true, ResultCode: 'SUCCESS', Output: { Success: true } });
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(comp.WorkspaceData.Threads.find((t) => t.ID === THR_2)?.IsRead).toBe(true);
+
+    fixture.destroy();
+  });
+
+  it('R1-M4: prevents stale Inbox.GetThread resolving AFTER Inbox.MarkRead already settled from flickering thread back to unread', async () => {
+    const CH_ID = 'ch-read-race';
+    const ACCT_ID = 'acct-read-race';
+    const THR_1 = '73000000-0000-4000-8000-000000000011';
+    const THR_2 = '73000000-0000-4000-8000-000000000012';
+    let resolveDelayedGetThread: ((res: RemoteOpResult<unknown>) => void) | null = null;
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: '33000000-0000-4000-8000-000000000011', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+        if (key === 'Inbox.ListChannels') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([{ ID: CH_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }]),
+              AccountsJSON: JSON.stringify([{ ID: ACCT_ID, ChannelTypeID: CH_ID, DisplayLabel: 'Claire Outlook', AddressOrHandle: 'claire@cheese-federation.org', IsActive: true }]),
+            },
+          };
+        }
+        if (key === 'Inbox.ListThreads') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                { ID: THR_1, AccountID: ACCT_ID, Subject: 'ICF Standards', Snippet: 'First thread', Status: 'Open', IsRead: true, UnreadCount: 0, LastMessageAt: '2026-12-28T11:00:00.000Z', MessageCount: 1 },
+                { ID: THR_2, AccountID: ACCT_ID, Subject: 'ICF Audit', Snippet: 'Unread mail', Status: 'Open', IsRead: false, UnreadCount: 1, LastMessageAt: '2026-12-28T10:00:00.000Z', MessageCount: 1 },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([]),
+              TotalCount: 2,
+            },
+          };
+        }
+        if (key === 'Inbox.GetThread') {
+          const tid = String(input?.['ThreadID'] ?? '');
+          if (tid === THR_2) {
+            // Delayed GetThread that resolves AFTER MarkRead finishes, carrying stale pre-write IsRead=false!
+            return new Promise<RemoteOpResult<unknown>>((res) => {
+              resolveDelayedGetThread = res;
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: tid,
+                AccountID: ACCT_ID,
+                Subject: 'ICF Standards',
+                Snippet: 'First thread',
+                Status: 'Open',
+                IsRead: true,
+                UnreadCount: 0,
+                LastMessageAt: '2026-12-28T11:00:00.000Z',
+                MessageCount: 1,
+              }),
+              MessagesJSON: '[]',
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'h-race',
+            },
+          };
+        }
+        if (key === 'Inbox.MarkRead') {
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        }
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.ngOnInit();
+    fixture.detectChanges();
+    await flushMicrotasks();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const row2 = hostEl.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${THR_2}"]`)!;
+    row2.click();
+    fixture.detectChanges();
+    // MarkRead settles immediately while GetThread is still pending!
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(comp.WorkspaceData.Threads.find((t) => t.ID === THR_2)?.IsRead).toBe(true);
+    expect(resolveDelayedGetThread).not.toBeNull();
+
+    // Now delayed GetThread returns stale IsRead=false, UnreadCount=1 -> guard MUST keep IsRead=true!
+    resolveDelayedGetThread!({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        Found: true,
+        ThreadJSON: JSON.stringify({
+          ID: THR_2,
+          AccountID: ACCT_ID,
+          Subject: 'ICF Audit',
+          Snippet: 'Unread mail',
+          Status: 'Open',
+          IsRead: false,
+          UnreadCount: 1,
+          LastMessageAt: '2026-12-28T10:00:00.000Z',
+          MessageCount: 1,
+        }),
+        MessagesJSON: '[]',
+        LinksJSON: '[]',
+        ReanchoredLinksJSON: '[]',
+        TagsJSON: '[]',
+        AudienceHash: 'h-race-2',
+      },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const finalThr2 = comp.WorkspaceData.Threads.find((t) => t.ID === THR_2);
+    expect(finalThr2?.IsRead).toBe(true);
+    expect(finalThr2?.UnreadCount).toBe(0);
+
+    fixture.destroy();
+  });
 });

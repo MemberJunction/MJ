@@ -101,7 +101,7 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     Placeholder: options.Placeholder,
     AriaLabel: options.AriaLabel,
     MinHeight: options.MinHeight ?? '5.5rem',
-    MaxHeight: options.MaxHeight ?? '18rem',
+    MaxHeight: options.MaxHeight === undefined ? '18rem' : (options.MaxHeight ?? undefined),
     Disabled: Boolean(options.Disabled),
     OnContentChange: (event) => {
       if (!event.IsUserChange) {
