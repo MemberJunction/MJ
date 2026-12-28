@@ -437,8 +437,13 @@ export class DiagramDocumentStore {
         );
     }
 
+    /** Return a detached, page-scoped proposal without publishing changes or advancing history. */
+    public PreviewAutoLayout(options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
+        return this.prepareMutation(layoutPages(this.document, options));
+    }
+
     public ApplyAutoLayout(options?: DiagramHierarchicalLayoutOptions): void {
-        this.mutate((doc) => layoutPages(doc, options), 'auto-layout');
+        this.commitMutation(this.PreviewAutoLayout(options), 'auto-layout');
     }
 
     public AlignSelected(alignment: DiagramAlignment): void {
@@ -591,8 +596,16 @@ export class DiagramDocumentStore {
     }
 
     private mutate(updater: (doc: DiagramDocument) => DiagramDocument, reason: string): void {
-        const next = NormalizeDiagramDocument(updater(this.document), false, undefined, this.document);
+        this.commitMutation(this.prepareMutation(updater(this.document)), reason);
+    }
+
+    private prepareMutation(candidate: DiagramDocument): DiagramDocument {
+        const next = NormalizeDiagramDocument(candidate, false, undefined, this.document);
         checkLockedLayers(this.document, next);
+        return next;
+    }
+
+    private commitMutation(next: DiagramDocument, reason: string): void {
         if (this.transactionBase === null) {
             this.history.Push(this.document);
         } else {
@@ -822,7 +835,10 @@ function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): vo
 function layoutPages(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
     const pages = new DiagramIdMap<DiagramDocument>();
     const editable = EditableDiagramLayers(doc);
-    for (const p of doc.Pages ?? []) pages.Set(p.ID, { ...doc, Nodes: [], Edges: [], Groups: [] });
+    // The layout engine clones its input. Keep document-wide metadata out of each page's graph.
+    for (const p of doc.Pages ?? []) {
+        pages.Set(p.ID, { ID: doc.ID, SchemaVersion: doc.SchemaVersion, Direction: doc.Direction, Nodes: [], Edges: [], Groups: [] });
+    }
     for (const n of doc.Nodes) if (editable.Has(n.LayerID)) pages.Get(n.PageID)!.Nodes.push(n);
     for (const g of doc.Groups) if (editable.Has(g.LayerID)) pages.Get(g.PageID)!.Groups.push(g);
     for (const e of doc.Edges) if (editable.Has(e.LayerID)) pages.Get(e.PageID)!.Edges.push(e);

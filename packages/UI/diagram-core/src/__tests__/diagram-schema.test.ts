@@ -193,6 +193,47 @@ describe('extended graph', () => {
         expect(store.Document.Nodes.find((n) => n.ID === 'a')).toEqual(extended.Nodes[2]);
     });
 
+    it('previews the same independent page layouts as a commit without sharing state or recording history', () => {
+        const store = new DiagramDocumentStore({
+            ...extended,
+            Layers: [
+                ...extended.Layers!.map(layer => ({ ...layer, Locked: false })),
+                { ...extended.Layers![0]!, ID: 'fixed', Locked: true },
+                { ...extended.Layers![0]!, ID: 'second', PageID: 'other' },
+            ],
+            Nodes: [
+                ...extended.Nodes,
+                { ...node, ID: 'locked', LayerID: 'fixed' },
+                { ...node, ID: 'copy', LayerID: 'second' },
+                { ...node, ID: 'peer', LayerID: 'second' },
+            ],
+            Edges: [...extended.Edges, { ID: 'parallel', SourceNodeID: 'copy', TargetNodeID: 'peer' }],
+        });
+        const before = CloneDiagramValue(store.Document);
+        const reasons: string[] = [];
+        store.Subscribe(({ Reason }) => reasons.push(Reason));
+        const proposed = store.PreviewAutoLayout({ Direction: 'horizontal' });
+        const byID = (id: string) => proposed.Nodes.find(n => n.ID === id)!;
+        expect(byID('locked').Position).toEqual(box.Position);
+        expect(byID('a').Position).toEqual(box.Position);
+        expect(byID('A').Position).not.toEqual(extended.Nodes[1]!.Position);
+        expect(byID('copy').Position).toEqual(byID('A').Position);
+        expect(byID('peer').Position).toEqual(byID('page').Position);
+        const expected = CloneDiagramValue(proposed);
+        byID('locked').Position.X++;
+        proposed.Annotations![0]!.Text = 'discarded';
+        proposed.Layers![0]!.Name = 'discarded';
+        expect(store.Document).toEqual(before);
+        expect(store.CanUndo).toBe(false);
+        expect(reasons).toEqual([]);
+        store.ApplyAutoLayout({ Direction: 'horizontal' });
+        expect(store.Document).toEqual(expected);
+        expect(reasons).toEqual(['auto-layout']);
+        expect(store.Undo()).toBe(true);
+        expect(store.Document).toEqual(before);
+        expect(store.CanUndo).toBe(false);
+    });
+
     it.each([
         { Kind: 'er', Entities: { A: [{ Name: 'id', Type: 'int', PK: true }] } },
         { Kind: 'class', Classes: { A: [{ Name: 'Get', Method: true, Visibility: '+' }] }, Relationships: { e: 'inheritance' } },

@@ -66,6 +66,34 @@ function createFixtureDocument(): DiagramDocument {
 }
 
 describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
+    it('accepts a host-provided layout preview in controlled mode without moving a locked layer', () => {
+        const doc = createFixtureDocument();
+        doc.Pages = [{ ID: 'p', Name: 'Main', Order: 0 }];
+        doc.Layers = ['fixed', 'open'].map((ID, Order) => ({
+            ID, Order, PageID: 'p', Name: ID, Locked: ID === 'fixed', Visible: true,
+        }));
+        doc.Groups[0]!.LayerID = 'fixed';
+        const store = new DiagramDocumentStore(doc);
+        const ctrl = new MJDiagramCanvasController(document.createElement('div'), { Controlled: true, Document: doc });
+        try {
+            const original = ctrl.ExportJson();
+            const preview = store.PreviewAutoLayout({ Direction: 'vertical' });
+            expect(ctrl.CanUndo).toBe(false);
+            ctrl.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(preview)), { PreserveHistory: true });
+            expect(ctrl.Document.Groups).toEqual(store.Document.Groups);
+            expect(ctrl.Document.Nodes.slice(0, 2)).toEqual(store.Document.Nodes.slice(0, 2));
+            expect(ctrl.Document.Nodes[2]!.Position).not.toEqual(store.Document.Nodes[2]!.Position);
+            expect(ctrl.CanUndo).toBe(true);
+            ctrl.On('BeforeDocumentMutation', e => ctrl.SetDocument(e.ProposedDocument, { PreserveHistory: true }));
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document).toEqual(store.Document);
+            expect(ctrl.ExportJson()).toBe(original);
+            expect(ctrl.CanUndo).toBe(false);
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
     it('keeps hidden and locked layers intact on Ctrl+A followed by Delete', () => {
         const doc = createFixtureDocument();
         doc.Pages = [{ ID: 'p', Name: 'Main', Order: 0 }];
