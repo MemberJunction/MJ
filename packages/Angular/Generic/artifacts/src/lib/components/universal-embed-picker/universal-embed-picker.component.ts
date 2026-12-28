@@ -36,6 +36,8 @@ export interface UniversalEmbedCatalogItem {
   Id: string;
   Tab: UniversalEmbedPickerTab;
   SourceKind: EmbedSourceKind;
+  DashboardID?: string;
+  DashboardPartID?: string;
   Title: string;
   Subtitle: string;
   Description?: string;
@@ -274,6 +276,24 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     this.cdr.markForCheck();
   }
 
+  private sourceBinding(item: UniversalEmbedCatalogItem): Pick<EmbedContractSpec, 'SourceKind' | 'TargetId' | 'DashboardID' | 'DashboardPartID'> {
+    switch (item.SourceKind) {
+      case 'dashboard_part':
+        return { SourceKind: item.SourceKind, TargetId: item.DashboardID || item.Id,
+          DashboardID: item.DashboardID || item.Id, DashboardPartID: item.DashboardPartID };
+      case 'artifact':
+      case 'component_spec':
+      case 'entity_records':
+      case 'user_view':
+      case 'saved_query':
+        return { SourceKind: item.SourceKind, TargetId: item.Id };
+      default: {
+        const exhaustive: never = item.SourceKind;
+        throw new Error(`Unsupported embed source ${exhaustive}`);
+      }
+    }
+  }
+
   public OnConfirm(): void {
     if (!this.SelectedItem) {
       return;
@@ -285,8 +305,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
         : null;
 
     const spec: EmbedContractSpec = {
-      SourceKind: item.SourceKind,
-      TargetId: item.Id,
+      ...this.sourceBinding(item),
       VersionId: null,
       DisplayMode: this.SelectedDisplayMode,
       ViewTypeOverride: override,

@@ -500,9 +500,9 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         // Master <f t="shared" ref="H2:H5" si="0">G2*2</f> and followers MUST be preserved verbatim, with <v>200</v> updated!
         expect(xmlA).toContain('<f t="shared" ref="H2:H5" si="0">G2*2</f><v>200</v>');
         expect(xmlA).toContain('<f t="shared" si="0"/><v>40</v>');
-        // Array metadata cm="1", t="array" ref="A1:A3", and _xlfn.SEQUENCE(B1) preserved!
+        // Preserve the formula and update its footprint after B1 grows from 3 to 4.
         expect(xmlA).toContain('cm="1"');
-        expect(xmlA).toContain('<f t="array" ref="A1:A3">_xlfn.SEQUENCE(B1)</f>');
+        expect(xmlA).toContain('<f t="array" ref="A1:A4">_xlfn.SEQUENCE(B1)</f>');
 
         // Case B: Explicitly overwrite shared master H2 with a literal (999) AND edit A1 to a new dynamic-array formula + add XLOOKUP in C2
         const importedB = engine.ImportFromXlsxBytes(seededXlsx);
@@ -519,9 +519,9 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(xmlB).toContain('<f>G3*2</f><v>40</v>');
         expect(xmlB).toContain('<f>G4*2</f><v>60</v>');
         expect(xmlB).toContain('<f>G5*2</f><v>80</v>');
-        // Newly edited future functions get _xlfn. prefix in both PatchXlsxBytes and ExportToXlsxBytes, and A1 keeps cm="1" + t="array" with updated non-stale ref="A1" while omitting <v>#NAME?</v>!
+        // Newly edited future functions get _xlfn. prefix in both PatchXlsxBytes and ExportToXlsxBytes, and A1 keeps cm="1" + t="array" with updated ref="A1:A5" while omitting <v>#NAME?</v>!
         expect(xmlB).toContain('cm="1"');
-        expect(xmlB).toContain('<f t="array" ref="A1">_xlfn.SEQUENCE(5, 1, 10)</f><v>10</v></c>');
+        expect(xmlB).toContain('<f t="array" ref="A1:A5">_xlfn.SEQUENCE(5, 1, 10)</f><v>10</v></c>');
         expect(xmlB).not.toContain('#NAME?');
         expect(xmlB).toContain('<f>_xlfn.XLOOKUP(20, G2:G5, H2:H5)</f><v>40</v>');
 
@@ -692,8 +692,8 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(sheetXml).toContain('<f>_xlfn.IFNA(VLOOKUP(999, A1:B3, 2, FALSE), 42)</f><v>42</v>');
         expect(sheetXml).toContain('<f>_xlfn.DAYS(DATE(2026, 1, 15), DATE(2026, 1, 5))</f><v>10</v>');
         expect(sheetXml).toContain('<c r="D3" cm="1"><f t="array" ref="D3">_xlfn.RANDARRAY(2)</f></c>');
-        expect(sheetXml).toContain('<c r="G1" cm="1" t="n"><f t="array" ref="G1">_xlfn._xlws.SORT(A1:A3, 1, -1)</f><v>30</v></c>');
-        expect(sheetXml).toContain('<c r="H1" cm="1" t="n"><f t="array" ref="H1">_xlfn._xlws.FILTER(A1:A3, B1:B3=1)</f><v>30</v></c>');
+        expect(sheetXml).toContain('<c r="G1" cm="1" t="n"><f t="array" ref="G1:G3">_xlfn._xlws.SORT(A1:A3, 1, -1)</f><v>30</v></c>');
+        expect(sheetXml).toContain('<c r="H1" cm="1" t="n"><f t="array" ref="H1:H2">_xlfn._xlws.FILTER(A1:A3, B1:B3=1)</f><v>30</v></c>');
         expect(sheetXml).not.toContain('#NAME?');
         expect(exportedFiles.has('xl/metadata.xml')).toBe(true);
 
@@ -722,7 +722,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const csePatchedBytes = engine.PatchXlsxBytes(cseSeedBytes, cseWb);
         const csePatchedXml = decoder.decode(engine.ExtractZipArchive(csePatchedBytes).get('xl/worksheets/sheet1.xml')!);
         expect(csePatchedXml).toContain('<c r="E9" t="n"><f t="array" ref="E9:E10">SUM(A1:A3)</f><v>60</v></c>');
-        expect(csePatchedXml).toContain('<c r="F9" cm="1" t="n"><f t="array" ref="F9">_xlfn.SEQUENCE(4)</f><v>1</v></c>');
+        expect(csePatchedXml).toContain('<c r="F9" cm="1" t="n"><f t="array" ref="F9:F12">_xlfn.SEQUENCE(4)</f><v>1</v></c>');
         expect(csePatchedXml).not.toContain('#NAME?');
     });
 
@@ -1071,7 +1071,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(metaXml1).toContain('name="XLDAPR"');
         expect(metaXml1).toContain('<futureMetadata name="XLDAPR"');
         expect(metaXml1).toContain('<cellMetadata count="1"><bk><rc t="2" v="0"/></bk></cellMetadata>');
-        expect(sheetXml1).toContain('<c r="C1" cm="1" t="n"><f t="array" ref="C1">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>');
+        expect(sheetXml1).toContain('<c r="C1" cm="1" t="n"><f t="array" ref="C1:C2">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>');
         expect(sheetXml1).toContain('<f>_xlfn.LET(_xlpm.x, 1, _xlpm.y, 2, _xlpm.x+_xlpm.y)</f>');
         expect(sheetXml1).toContain(
             '<f>_xlfn.LET(_xlpm.rate, 5, IF(_xlpm.rate&gt;0, &quot;rate&quot;, Sheet1!A1 + SUM(_xlpm.rate)))</f>'
@@ -1104,7 +1104,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
             '<cellMetadata count="2"><bk><rc t="1" v="0"/></bk><bk><rc t="2" v="0"/></bk></cellMetadata>'
         );
         expect(decoder.decode(patchedFiles2.get('xl/worksheets/sheet1.xml')!)).toContain(
-            '<c r="B1" cm="2" t="n"><f t="array" ref="B1">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>'
+            '<c r="B1" cm="2" t="n"><f t="array" ref="B1:B2">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>'
         );
 
         // 2. Item 5.2: Sparse COUNTIF / SUMIF on A:A with A1000000 = 42 runs in < 50ms
@@ -1275,7 +1275,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const patchedBytes = engine.PatchXlsxBytes(seedXlsx, imported);
         const patchedSheetXml = decoder.decode(engine.ExtractZipArchive(patchedBytes).get('xl/worksheets/sheet1.xml')!);
 
-        expect(patchedSheetXml).toContain('<c r="I6" cm="1" t="n"><f t="array" ref="I6">_xlfn.SEQUENCE(5)</f><v>1</v></c>');
+        expect(patchedSheetXml).toContain('<c r="I6" cm="1" t="n"><f t="array" ref="I6:I10">_xlfn.SEQUENCE(5)</f><v>1</v></c>');
         expect(patchedSheetXml).not.toContain('<v>2</v>');
         expect(patchedSheetXml).not.toContain('<v>3</v>');
     });
@@ -2920,7 +2920,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(ds!.Rows[0][seriesNames[0]]).toBe(10);
         expect(ds!.Rows[0][seriesNames[1]]).toBe(20);
         expect(ds!.Rows[0][seriesNames[2]]).toBe(30);
-        expect(ds!.Rows[1][seriesNames[2]]).toBe(0);
+        expect(ds!.Rows[1][seriesNames[2]]).toBeNull();
     });
 
     it('ShiftFormulaReferences shifts relative refs cleanly while preserving anchors, strings, sheet prefixes, and functions', () => {

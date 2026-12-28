@@ -15,8 +15,9 @@ import {
   inject,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, LogError, RunView, UserInfo, type DataSnapshot, type IMetadataProvider } from '@memberjunction/core';
+import { BlockRowsEqual, IdentifyCalculatedColumns, StripViewerExecutionStateFromLiveTable, type RefreshLiveTablesOptions } from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
@@ -215,8 +216,11 @@ export interface SpreadsheetLiveTableDriftSummary {
   TableID: string;
   Title: string;
   FrozenRowCount: number;
-  LiveRowCount: number;
-  RowDelta: number;
+  Status: 'verified' | 'drifted' | 'partial' | 'failed';
+  LiveRowCount: number | null;
+  RowDelta: number | null;
+  ContentDrifted?: boolean;
+  ErrorMessage?: string;
   SummaryText: string;
 }
 
@@ -229,7 +233,7 @@ export interface SpreadsheetChartDomain {
 export interface ActiveChartSeriesItem {
   Index: number;
   Name: string;
-  Values: number[];
+  Values: Array<number | null>;
   Color: string;
 }
 
@@ -777,7 +781,7 @@ export interface ResolvedSheetsToolbarItem {
                 @for (d of FrozenDriftComparisonResults; track d.TableID) {
                   <div class="mj-sheets-drift-row" [attr.data-testid]="'sheets-drift-row-' + d.TableID">
                     <strong>{{ d.Title }}</strong>
-                    <span>{{ d.SummaryText }}</span>
+                    <span [class.mj-sheets-drift-error]="d.Status === 'failed'">{{ d.SummaryText }}</span>
                   </div>
                 }
               </div>
@@ -2365,9 +2369,13 @@ export interface ResolvedSheetsToolbarItem {
         <svg viewBox="0 0 380 180" class="mj-sheets-chart-svg">
           @if (chart.ChartType === 'pie') {
             @let pieSlices = GetChartPieSlices(chart, dataset, activeSeries);
-            @if (pieSlices.length === 0) {
+            @if (HasNegativeChartValues(activeSeries)) {
+              <text x="190" y="92" text-anchor="middle" font-size="11" fill="var(--mj-status-warning-text)">
+                Pie charts cannot show negative values. Choose a bar chart.
+              </text>
+            } @else if (pieSlices.length === 0) {
               <text x="190" y="92" text-anchor="middle" font-size="11" fill="var(--mj-text-secondary)">
-                All values are 0 or non-positive in this series.
+                No positive values in this series.
               </text>
             } @else {
               @for (slice of pieSlices; track slice.Index) {
@@ -2425,7 +2433,7 @@ export interface ResolvedSheetsToolbarItem {
 
             @if (chart.ChartType === 'line' || chart.ChartType === 'area') {
               @let lineSeries = GetChartLineSeries(dataset, activeSeries, maxVal, chart, chartDomain);
-              @for (ls of lineSeries; track ls.SeriesIndex) {
+              @for (ls of lineSeries; track $index) {
                 <g>
                   @if (chart.ChartType === 'area' && ls.AreaPath) {
                     <path [attr.d]="ls.AreaPath" [attr.fill]="ls.Color" fill-opacity="0.2" />
@@ -2604,10 +2612,16 @@ export interface ResolvedSheetsToolbarItem {
                       {{ previewDataset.Categories.length }} categories · {{ previewDataset.Series.length }} active series
                     </span>
                   } @else {
-                    <span class="mj-sheets-range-status invalid" data-testid="chart-editor-range-status">
+                    <span class="mj-sheets-range-status invalid" data-testid="chart-editor-range-status" role="alert">
                       <i class="fa-solid fa-triangle-exclamation"></i>
-                      Enter a valid range containing categories and numeric values.
+                      {{ ChartEditorError || 'Enter a valid range containing categories and numeric values.' }}
                     </span>
+                    @if (EditingChartDraft.IncludedSeriesIndices || EditingChartDraft.CategoryColumnIndex != null) {
+                      <button mjButton type="button" variant="secondary" size="sm"
+                        data-testid="chart-editor-reset-series" (click)="ResetChartEditorSelectors()">
+                        Auto-detect categories and series
+                      </button>
+                    }
                   }
                 </div>
 
@@ -5358,6 +5372,11 @@ export interface ResolvedSheetsToolbarItem {
         font-size: 12px;
       }
 
+      .mj-sheets-drift-error {
+        color: var(--mj-status-error-text);
+        font-weight: 600;
+      }
+
       .mj-sheets-drift-row {
         display: flex;
         justify-content: space-between;
@@ -5799,6 +5818,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public ShowAddLiveTableModal = false;
   public EditingLiveTableID: string | null = null;
+  private editingCalculatedColumns: SpreadsheetCalculatedColumnSpec[] = [];
   public NewLiveTableTitle = 'Active AI Agents';
   public NewLiveTableViewID = '';
   public NewLiveTableViewName = '';
@@ -9429,6 +9449,7 @@ export class SpreadsheetArtifactViewerComponent
   // ---------------------------------------------------------------------------
 
   public OpenAddLiveTableModal(): void {
+    this.editingCalculatedColumns = [];
     this.EditingLiveTableID = null;
     this.NewLiveTableAnchorCell = this.ActiveCellAddress;
     this.NewLiveTableViewID = '';
@@ -9489,7 +9510,11 @@ export class SpreadsheetArtifactViewerComponent
   public async ConfirmAddLiveTable(): Promise<void> {
     if (!this.CanEdit) return;
     const anchorStr = this.NewLiveTableAnchorCell.trim() || 'A1';
-    const anchorParsed = ParseCellAddress(anchorStr) ?? { row: 1, col: 1 };
+    const anchorParsed = ParseCellAddress(anchorStr);
+    if (!anchorParsed) {
+      this.notifyError('Enter a valid A1 anchor cell.');
+      return;
+    }
     const anchorReason = this.findProtectedReasonInRange(
       this.ActiveSheet,
       anchorParsed.row,
@@ -9504,7 +9529,7 @@ export class SpreadsheetArtifactViewerComponent
 
     const editingId = this.EditingLiveTableID;
     const existingIdx = editingId
-      ? (this.ActiveSheet.LiveTables ?? []).findIndex((t) => t.TableID === editingId)
+      ? (this.ActiveSheet.LiveTables ?? []).findIndex((t) => UUIDsEqual(t.TableID, editingId))
       : -1;
     const existingTable = existingIdx >= 0 ? this.ActiveSheet.LiveTables?.[existingIdx] : undefined;
     if (existingTable) {
@@ -9524,12 +9549,13 @@ export class SpreadsheetArtifactViewerComponent
       }
     }
 
-    const calcCols: SpreadsheetCalculatedColumnSpec[] = [];
+    const [first, ...remaining] = existingTable ? this.editingCalculatedColumns : [];
+    const calcCols: SpreadsheetCalculatedColumnSpec[] = remaining;
     if (this.NewLiveTableCalcHeader.trim() && this.NewLiveTableCalcFormula.trim()) {
-      calcCols.push({
+      calcCols.unshift({
+        ...(first ?? { FormatType: 'currency' }),
         Header: this.NewLiveTableCalcHeader.trim(),
         FormulaTemplate: this.NewLiveTableCalcFormula.trim(),
-        FormatType: 'currency',
       });
     }
 
@@ -9537,8 +9563,11 @@ export class SpreadsheetArtifactViewerComponent
       this.ActiveSheet.LiveTables = [];
     }
 
+    const queryName = this.NewLiveTableSourceType === 'SavedQuery' ? this.NewLiveTableQueryName.trim() || undefined : undefined;
+    const sameQuery = this.NewLiveTableSourceType === 'SavedQuery' && existingTable?.SourceType === 'SavedQuery' &&
+      (existingTable.QueryName?.trim() || undefined) === queryName;
     const tableSpec: SpreadsheetLiveTableSpec = {
-      ...(existingTable ?? {}),
+      ...(existingTable ? StripViewerExecutionStateFromLiveTable(existingTable) : {}),
       TableID: existingTable?.TableID ?? `tbl-${Date.now()}`,
       Title: this.NewLiveTableTitle.trim() || 'MJ Live Table',
       SourceType: this.NewLiveTableSourceType,
@@ -9558,26 +9587,38 @@ export class SpreadsheetArtifactViewerComponent
         this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableExtraFilter.trim()
           ? this.NewLiveTableExtraFilter.trim()
           : undefined,
-      QueryName:
-        this.NewLiveTableSourceType === 'SavedQuery'
-          ? this.NewLiveTableQueryName.trim()
-          : undefined,
+      QueryName: queryName,
+      QueryID: sameQuery ? existingTable.QueryID : undefined,
+      QueryParameters: sameQuery ? existingTable.QueryParameters : undefined,
       AnchorCell: anchorStr,
       IncludeHeaders: existingTable?.IncludeHeaders ?? true,
       Mode: existingTable?.Mode ?? 'Live',
       CalculatedColumns: calcCols,
     };
 
-    if (existingIdx >= 0) {
-      this.ActiveSheet.LiveTables[existingIdx] = tableSpec;
+    const workbook = this.Workbook;
+    const sheet = this.ActiveSheet;
+    if (editingId && !existingTable) {
+      this.notifyError('This live table was deleted. Reopen the configuration.');
+      return;
+    }
+    // A title-only edit needs no provider request or new materialization.
+    const engine = SpreadsheetEngine.Instance;
+    const titleOnly = existingTable && engine.LiveTableExecutionKey(tableSpec) === engine.LiveTableExecutionKey(existingTable);
+    if (titleOnly) {
+      existingTable.Title = tableSpec.Title;
     } else {
-      this.ActiveSheet.LiveTables.push(tableSpec);
+      try {
+        await this.enqueueLiveRefresh(true, { Sheet: sheet, Previous: existingTable, Proposed: tableSpec });
+      } catch (err) {
+        this.notifyError(err instanceof Error ? err.message : 'Unable to update the live table.');
+        return;
+      }
+      if (this.isComponentDestroyed || this.Workbook !== workbook || !sheet.LiveTables.includes(tableSpec)) return;
     }
     this.EditingLiveTableID = null;
     this.ShowAddLiveTableModal = false;
-
-    await this.RefreshAllLiveData(true);
-    this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
+    this.withLocalSessionSync(() => this.CollaborationSession?.UpdateWorkbookMetadata(workbook));
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
   }
@@ -9676,67 +9717,124 @@ export class SpreadsheetArtifactViewerComponent
         }
       }
 
-      if (updates.length > 0 || deletes.length > 0) {
-        this.CollaborationSession.BatchUpdateSpreadsheetCells(
-          ws.SheetID,
-          updates,
-          deletes,
-          this.Workbook,
-        );
+      if (!updates.length && !deletes.length) continue;
+      const projected = SpreadsheetEngine.Instance.SanitizeCellsForCollaborativeSync(this.Workbook, ws.SheetID, updates);
+      const safeUpdates: SpreadsheetCellSpec[] = [];
+      for (const cell of updates) {
+        const safe = projected[cell.Address];
+        if (safe) safeUpdates.push(safe);
+        else deletes.push({ rowId: cell.RowID, colId: cell.ColumnID });
       }
-      if (syncStructure && (updates.length > 0 || deletes.length > 0)) {
-        this.CollaborationSession.UpdateWorksheetStructure(ws, this.Workbook);
-      }
+      this.withLocalSessionSync(() => {
+        this.CollaborationSession?.BatchUpdateSpreadsheetCells(ws.SheetID, safeUpdates, deletes, this.Workbook);
+        if (syncStructure) this.CollaborationSession?.UpdateWorksheetStructure(ws, this.Workbook);
+      });
     }
   }
 
-  public async RefreshAllLiveData(bypassCache = false): Promise<void> {
-    if (this.isGuestSnapshotMode) {
-      return;
+  private refreshingWorkbook?: WorkbookSpec;
+  private refreshPromise?: Promise<void>;
+  private refreshGeneration = 0;
+  private refreshingAllTables = false;
+  private pendingFullRefreshRequested = false;
+  private pendingBypassCache = false;
+  private readonly pendingReplacements = new UUIDMap<NonNullable<RefreshLiveTablesOptions['Replacement']>>();
+
+  public RefreshAllLiveData(bypassCache = false): Promise<void> {
+    return this.enqueueLiveRefresh(bypassCache);
+  }
+
+  private enqueueLiveRefresh(bypassCache: boolean, replacement?: RefreshLiveTablesOptions['Replacement']): Promise<void> {
+    const workbook = this.Workbook;
+    if (this.isGuestSnapshotMode || !this.resolveCurrentUser()) return Promise.resolve();
+    const active = this.refreshingWorkbook === workbook;
+    if (!active) {
+      this.pendingReplacements.Clear();
+      this.refreshingAllTables = this.pendingFullRefreshRequested = false;
+      this.pendingBypassCache = false;
     }
-    const user = this.resolveCurrentUser();
-    if (!user) return;
+    // Concurrent ordinary reads share a full pass. A replacement supersedes only its own table.
+    if (replacement) {
+      this.refreshGeneration++;
+      this.pendingReplacements.Set(replacement.Proposed.TableID, replacement);
+    } else if (!this.refreshingAllTables || bypassCache) {
+      this.refreshGeneration++;
+      this.pendingFullRefreshRequested = true;
+      this.pendingBypassCache ||= bypassCache;
+    }
+    if (active && this.refreshPromise) return this.refreshPromise;
+    this.refreshingWorkbook = workbook;
     this.IsRefreshingData = true;
-    this.cdr.markForCheck();
-    const beforeSnapshots = this.snapshotWorkbookCells();
+    // Publish the promise before calling the provider, which may synchronously request a refresh.
+    let complete!: () => void;
+    let fail!: (reason: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
+    this.refreshPromise = promise;
+    void this.drainLiveRefreshes(workbook).then(complete, fail);
+    return promise;
+  }
+
+  private async drainLiveRefreshes(workbook: WorkbookSpec): Promise<void> {
     try {
-      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
-        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
-        if (this.isComponentDestroyed) {
-          return;
+      while ((this.pendingFullRefreshRequested || this.pendingReplacements.Size) &&
+          this.Workbook === workbook && !this.isComponentDestroyed) {
+        const [replacement] = this.pendingFullRefreshRequested ? [] : this.pendingReplacements.Values();
+        if (replacement) this.pendingReplacements.Delete(replacement.Proposed.TableID);
+        this.refreshingAllTables = !replacement;
+        const bypass = !!replacement || this.pendingBypassCache;
+        this.pendingFullRefreshRequested = this.pendingBypassCache = false;
+        const user = this.resolveCurrentUser();
+        if (!user) return;
+        const provider = this.ProviderToUse;
+        const current = () => !this.isComponentDestroyed && this.Workbook === workbook &&
+          this.refreshingWorkbook === workbook && provider === this.ProviderToUse &&
+          (!!replacement || !this.pendingFullRefreshRequested) &&
+          UUIDsEqual(user.ID, this.resolveCurrentUser()?.ID);
+        try {
+          this.cdr.markForCheck();
+          if (this.workbookHasFrozenLiveTablesWithSnapshot(workbook)) {
+            await this.verifyFrozenLiveTablesOnServer(workbook);
+            if (!current()) continue;
+          }
+          const results = await SpreadsheetEngine.Instance.RefreshLiveTables(workbook, user, provider, {
+            HostArtifactID: this.artifactVersion?.ArtifactID ?? null,
+            VerifiedFrozenSnapshotKeys: this.collectVerifiedFrozenSnapshotKeys(workbook),
+            Replacement: replacement, EditContext: this.buildCellEditContext(), IsCurrent: current,
+            ShouldRefreshTable: table => !this.pendingReplacements.Has(table.TableID),
+          });
+          if (!current()) continue;
+          this.lastTableResults = replacement ? { ...this.lastTableResults, ...results } : results;
+          if (this.pendingFullRefreshRequested || this.pendingReplacements.Size) continue;
+          await SpreadsheetEngine.Instance.EvaluateMjCustomFunctions(workbook, user, provider, { BypassCache: bypass });
+          if (!current()) continue;
+          // A refresh belongs to this viewer. Publishing it also echoes ContentChanged$ back into refresh.
+          this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(workbook);
+          this.syncFormulaBarFromActiveCell();
+        } catch (err) {
+          if (current()) throw err;
         }
       }
-      const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
-      const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
-      const tableResults = await SpreadsheetEngine.Instance.RefreshLiveTables(
-        this.Workbook,
-        user,
-        this.ProviderToUse,
-        {
-          HostArtifactID: hostArtifactId,
-          VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
-        },
-      );
-      this.lastTableResults = { ...this.lastTableResults, ...tableResults };
-      await SpreadsheetEngine.Instance.EvaluateMjCustomFunctions(
-        this.Workbook,
-        user,
-        this.ProviderToUse,
-        {
-          BypassCache: bypassCache,
-        },
-      );
-      this.syncWorkbookCellDiffsToSession(beforeSnapshots, true);
-      this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
-      this.syncFormulaBarFromActiveCell();
     } finally {
-      this.IsRefreshingData = false;
-      this.cdr.markForCheck();
+      if (this.refreshingWorkbook === workbook) {
+        this.refreshingWorkbook = undefined;
+        this.refreshingAllTables = false;
+        this.refreshPromise = undefined;
+        this.IsRefreshingData = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
+  private pendingAiCache?: { Workbook: WorkbookSpec; Revision: number; Count: number };
+
   public get PendingAiFormulaCount(): number {
-    return SpreadsheetEngine.Instance.CountPendingAiFormulaCells(this.Workbook).PendingOrStaleCount;
+    const workbook = this.Workbook;
+    const revision = SpreadsheetEngine.Instance.GetWorkbookMutationRevision(workbook);
+    if (this.pendingAiCache?.Workbook !== workbook || this.pendingAiCache.Revision !== revision) {
+      const count = SpreadsheetEngine.Instance.CountPendingAiFormulaCells(workbook).PendingOrStaleCount;
+      this.pendingAiCache = { Workbook: workbook, Revision: revision, Count: count };
+    }
+    return this.pendingAiCache.Count;
   }
 
   public get IsSelectedRangeProtected(): boolean {
@@ -9822,26 +9920,30 @@ export class SpreadsheetArtifactViewerComponent
     this.IsEvaluatingAiFormulas = true;
     this.cdr.markForCheck();
     const beforeSnapshots = this.snapshotWorkbookCells();
+    const workbook = this.Workbook;
+    const provider = this.ProviderToUse;
+    const session = this.CollaborationSession;
+    const version = this.artifactVersion;
+    const generation = this.refreshGeneration;
+    const current = () => !this.isComponentDestroyed && this.Workbook === workbook && this.artifactVersion === version &&
+      session === this.CollaborationSession && this.ProviderToUse === provider && generation === this.refreshGeneration &&
+      UUIDsEqual(user.ID, this.resolveCurrentUser()?.ID);
     try {
-      const result = await SpreadsheetEngine.Instance.EvaluateAiFormulas(
-        this.Workbook,
-        user,
-        this.ProviderToUse,
-        {
-          ArtifactID: this.artifactVersion?.ArtifactID ?? null,
-        },
-      );
+      const result = await SpreadsheetEngine.Instance.EvaluateAiFormulas(workbook, user, provider, {
+        ArtifactID: version?.ArtifactID ?? null, IsCurrent: current,
+      });
+      if (!current() || result.Discarded) return;
       this.syncWorkbookCellDiffsToSession(beforeSnapshots);
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
       this.syncFormulaBarFromActiveCell();
-      if (result.ErrorCount > 0) {
-        this.StatusBannerMessage = `Evaluated ${result.EvaluatedCount} AI formula(s); ${result.ErrorCount} failed.`;
-      } else {
-        this.StatusBannerMessage = `Evaluated ${result.EvaluatedCount} AI formula cell(s) (${result.CacheHitCount} cached).`;
-      }
+      const messages = [`Evaluated ${result.EvaluatedCount} AI formula cell(s) (${result.CacheHitCount} cached).`];
+      if (result.ErrorCount) messages.push(`${result.ErrorCount} failed.`);
+      if (result.SkippedOverCapCount) messages.push(`${result.SkippedOverCapCount} skipped over the batch limit. Run again to continue.`);
+      if (result.AccessDeniedCount) messages.push(`${result.AccessDeniedCount} denied access.`);
+      if (result.TruncatedContextCount) messages.push(`${result.TruncatedContextCount} with truncated context.`);
+      this.StatusBannerMessage = messages.join(' ');
     } catch (err) {
-      this.StatusBannerMessage =
-        err instanceof Error ? err.message : 'Failed to evaluate AI formulas.';
+      if (current()) this.StatusBannerMessage = err instanceof Error ? err.message : 'Failed to evaluate AI formulas.';
     } finally {
       this.IsEvaluatingAiFormulas = false;
       this.cdr.markForCheck();
@@ -10297,6 +10399,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public SelectedChartSeriesByChartID: Record<string, number | 'all'> = {};
   public EditingChartDraft: SpreadsheetChartSpec | null = null;
+  public ChartEditorError = '';
   private editingChartTargetId: string | null = null;
 
   public get DockedCharts(): SpreadsheetChartSpec[] {
@@ -10507,6 +10610,7 @@ export class SpreadsheetArtifactViewerComponent
     event?.stopPropagation();
     if (!this.CanEdit) return;
     this.editingChartTargetId = chart.ChartID;
+    this.ChartEditorError = '';
     this.EditingChartDraft = {
       ...chart,
       Placement: chart.Placement ?? 'dock',
@@ -10538,6 +10642,12 @@ export class SpreadsheetArtifactViewerComponent
       ? this.SelectedRange
       : this.detectContiguousRangeForChart(this.ActiveCellAddress || 'A1');
     this.EditingChartDraft.SourceRange = range;
+    this.ResetChartEditorSelectors();
+  }
+
+  public ResetChartEditorSelectors(): void {
+    if (!this.EditingChartDraft) return;
+    this.ChartEditorError = '';
     this.EditingChartDraft.IncludedSeriesIndices = undefined;
     this.EditingChartDraft.CategoryColumnIndex = undefined;
     this.cdr.markForCheck();
@@ -10545,8 +10655,7 @@ export class SpreadsheetArtifactViewerComponent
 
   public OnChartEditorRangeInputChanged(): void {
     if (!this.EditingChartDraft) return;
-    this.EditingChartDraft.IncludedSeriesIndices = undefined;
-    this.EditingChartDraft.CategoryColumnIndex = undefined;
+    this.ChartEditorError = '';
     this.cdr.markForCheck();
   }
 
@@ -10566,9 +10675,7 @@ export class SpreadsheetArtifactViewerComponent
   public OnChartEditorOrientationChanged(orientation: string): void {
     if (!this.EditingChartDraft) return;
     this.EditingChartDraft.SeriesOrientation = orientation === 'rows' ? 'rows' : 'columns';
-    this.EditingChartDraft.CategoryColumnIndex = undefined;
-    this.EditingChartDraft.IncludedSeriesIndices = undefined;
-    this.cdr.markForCheck();
+    this.ResetChartEditorSelectors();
   }
 
   public GetChartEditorCategoryIndexValue(dataset: SpreadsheetChartDataset): number {
@@ -10642,8 +10749,9 @@ export class SpreadsheetArtifactViewerComponent
     return SpreadsheetEngine.Instance.ExtractChartDataset(
       this.Workbook,
       draft.SheetID || this.ActiveSheet.SheetID,
-      draft.ChartID || draft.SourceRange,
       draft,
+      undefined,
+      { SkipEvaluate: true, SkipRevisionHash: true },
     );
   }
 
@@ -10652,7 +10760,8 @@ export class SpreadsheetArtifactViewerComponent
     if (!this.CanEdit || !draft) return;
     const trimmedRange = (draft.SourceRange ?? '').trim();
     if (!trimmedRange) {
-      this.notifyError('Chart source range cannot be empty.');
+      this.ChartEditorError = 'Chart source range cannot be empty.';
+      this.notifyError(this.ChartEditorError);
       return;
     }
 
@@ -10706,6 +10815,18 @@ export class SpreadsheetArtifactViewerComponent
       ShowDataLabels: draft.ShowDataLabels,
     };
 
+    const engine = SpreadsheetEngine.Instance;
+    const source = engine.GetWorksheet(this.Workbook, updatedChart.SheetID || this.ActiveSheet.SheetID);
+    this.ChartEditorError = source
+      ? engine.ValidateChartSource(this.Workbook, source, updatedChart) ?? ''
+      : 'Missing chart source worksheet.';
+    if (!source || this.ChartEditorError || !engine.ExtractChartDataset(
+      this.Workbook, source.SheetID, updatedChart, undefined,
+      { SkipRevisionHash: true, OnError: message => { this.ChartEditorError = message; } },
+    )) {
+      this.notifyError(this.ChartEditorError);
+      return;
+    }
     charts[targetIdx] = updatedChart;
     delete this.SelectedChartSeriesByChartID[updatedChart.ChartID];
     this.EditingChartDraft = null;
@@ -10834,11 +10955,13 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public GetChartDataset(chart: SpreadsheetChartSpec): SpreadsheetChartDataset | null {
+    // Data edits already recalculate the workbook. Rendering must not start a new revision.
     return SpreadsheetEngine.Instance.ExtractChartDataset(
       this.Workbook,
       chart.SheetID || this.ActiveSheet.SheetID,
-      chart.ChartID || chart.SourceRange,
       chart,
+      undefined,
+      { SkipEvaluate: true, SkipRevisionHash: true },
     );
   }
 
@@ -10869,7 +10992,7 @@ export class SpreadsheetArtifactViewerComponent
     // When series differ by >20x in magnitude (e.g., Revenue ~1.3M vs Units ~850),
     // default to the primary series so the chart stays readable; user can click pills to switch/compare.
     const seriesMaxes = dataset.Series.map((s) =>
-      s.Values.reduce((acc, v) => (Math.abs(v) > acc ? Math.abs(v) : acc), 0),
+      s.Values.reduce<number>((acc, v) => (v != null && Math.abs(v) > acc ? Math.abs(v) : acc), 0),
     ).filter((m) => m > 0);
     if (seriesMaxes.length >= 2) {
       const biggest = Math.max(...seriesMaxes);
@@ -10934,7 +11057,7 @@ export class SpreadsheetArtifactViewerComponent
     let max = 0;
     for (const s of dataset.Series) {
       for (const v of s.Values) {
-        if (Number.isFinite(v) && v > max) max = v;
+        if (v != null && Number.isFinite(v) && v > max) max = v;
       }
     }
     return max > 0 ? max : 1;
@@ -10944,7 +11067,7 @@ export class SpreadsheetArtifactViewerComponent
     let max = 0;
     for (const s of seriesList) {
       for (const v of s.Values) {
-        if (Number.isFinite(v) && v > max) max = v;
+        if (v != null && Number.isFinite(v) && v > max) max = v;
       }
     }
     return max > 0 ? max : 1;
@@ -10958,7 +11081,7 @@ export class SpreadsheetArtifactViewerComponent
     let maxVal = 0;
     for (const s of seriesList) {
       for (const v of s.Values) {
-        if (!Number.isFinite(v)) continue;
+        if (v == null || !Number.isFinite(v)) continue;
         if (v < minVal) minVal = v;
         if (v > maxVal) maxVal = v;
       }
@@ -11048,8 +11171,8 @@ export class SpreadsheetArtifactViewerComponent
       const groupStartX = plotLeft + cIdx * groupWidth + groupPadding;
       for (let sIdx = 0; sIdx < seriesCount; sIdx++) {
         const s = activeSeries[sIdx];
-        const raw = s.Values[cIdx] ?? 0;
-        const val = Number.isFinite(raw) ? raw : 0;
+        const val = s.Values[cIdx];
+        if (val == null || !Number.isFinite(val)) continue;
         const x = groupStartX + sIdx * (barWidth + barGap);
         let y: number;
         let height: number;
@@ -11100,55 +11223,43 @@ export class SpreadsheetArtifactViewerComponent
     const plotHeight = plotBottom - plotTop;
     const slotWidth = plotWidth / catCount;
 
-    return activeSeries.map((s, sIdx) => {
-      const points: ChartLinePoint[] = categories.map((cat, idx) => {
-        const raw = s.Values[idx] ?? 0;
-        const val = Number.isFinite(raw) ? raw : 0;
-        const ratio = (resolvedDomain.MaxValue - val) / span;
-        const x = plotLeft + slotWidth * idx + slotWidth / 2;
-        const y = plotTop + ratio * plotHeight;
-        const labelY = val < 0
-          ? (y + 12 <= 156 ? y + 12 : y - 7)
-          : (y - 7 >= 12 ? y - 7 : y + 12);
-        return {
-          Index: idx,
-          X: Math.round(x * 10) / 10,
-          Y: Math.round(y * 10) / 10,
-          LabelY: Math.round(labelY * 10) / 10,
-          Category: cat,
-          Value: val,
-          FormattedValue: this.FormatChartValue(val),
-        };
+    const showLabels = chart?.ShowDataLabels ?? (activeSeries.length === 1 && catCount <= 10);
+    return activeSeries.flatMap((series, seriesIndex) => {
+      const segments: ChartLinePoint[][] = [];
+      let points: ChartLinePoint[] = [];
+      series.Values.forEach((value, index) => {
+        if (value == null || !Number.isFinite(value)) {
+          points = [];
+          return;
+        }
+        if (!points.length) segments.push(points);
+        const x = plotLeft + slotWidth * (index + 0.5);
+        const y = plotTop + (resolvedDomain.MaxValue - value) / span * plotHeight;
+        points.push({
+          Index: index, X: Math.round(x * 10) / 10, Y: Math.round(y * 10) / 10,
+          LabelY: Math.round((value < 0 || y < 19 ? y + 12 : y - 7) * 10) / 10,
+          Category: categories[index], Value: value, FormattedValue: this.FormatChartValue(value),
+        });
       });
-
-      const polylinePoints = points.map((p) => `${p.X},${p.Y}`).join(' ');
-      let areaPath = '';
-      if (points.length >= 2) {
-        const first = points[0];
-        const last = points[points.length - 1];
-        areaPath = `M ${first.X} ${resolvedDomain.ZeroY} ` +
-          points.map((p) => `L ${p.X} ${p.Y}`).join(' ') +
-          ` L ${last.X} ${resolvedDomain.ZeroY} Z`;
-      } else if (points.length === 1) {
-        const p = points[0];
-        areaPath = `M ${p.X - 12} ${resolvedDomain.ZeroY} L ${p.X - 12} ${p.Y} L ${p.X + 12} ${p.Y} L ${p.X + 12} ${resolvedDomain.ZeroY} Z`;
-      }
-
-      return {
-        SeriesIndex: sIdx,
-        Name: s.Name,
-        Color: s.Color,
-        PolylinePoints: polylinePoints,
-        AreaPath: areaPath,
-        ShowPointLabels:
-          chart?.ShowDataLabels === true
-            ? true
-            : chart?.ShowDataLabels === false
-              ? false
-              : activeSeries.length === 1 && catCount <= 10,
-        Points: points,
-      };
+      return segments.map(segment => this.chartSegment(series, seriesIndex, segment, resolvedDomain.ZeroY, showLabels));
     });
+  }
+
+  private chartSegment(
+    series: ActiveChartSeriesItem, index: number, points: ChartLinePoint[], zeroY: number, labels: boolean,
+  ): ChartLineSeriesItem {
+    const area = points.length < 2 ? '' :
+      `M ${points[0].X} ${zeroY} ` + points.map(p => `L ${p.X} ${p.Y}`).join(' ') +
+      ` L ${points[points.length - 1].X} ${zeroY} Z`;
+    return {
+      SeriesIndex: index, Name: series.Name, Color: series.Color,
+      PolylinePoints: points.map(p => `${p.X},${p.Y}`).join(' '),
+      AreaPath: area, ShowPointLabels: labels, Points: points,
+    };
+  }
+
+  public HasNegativeChartValues(series: ActiveChartSeriesItem[]): boolean {
+    return series.some(s => s.Values.some(value => value != null && value < 0));
   }
 
   public GetChartPieSlices(
@@ -11159,18 +11270,15 @@ export class SpreadsheetArtifactViewerComponent
     const targetSeries = activeSeries[0];
     if (!targetSeries || dataset.Categories.length === 0) return [];
 
-    const positiveValues = dataset.Categories.map((cat, idx) => {
-      const raw = targetSeries.Values[idx] ?? 0;
-      const safe = Number.isFinite(raw) ? raw : 0;
-      return {
-        Category: cat,
-        Value: Math.max(0, safe),
-      };
+    if (this.HasNegativeChartValues(activeSeries)) return [];
+    const positiveValues = dataset.Categories.flatMap((category, index) => {
+      const value = targetSeries.Values[index];
+      return value != null && Number.isFinite(value) && value > 0 ? [{ Category: category, Value: value }] : [];
     });
     const total = positiveValues.reduce((sum, item) => sum + item.Value, 0);
     if (!Number.isFinite(total) || total <= 0) return [];
 
-    const nonZeroCount = positiveValues.filter((item) => item.Value > 0).length;
+    const nonZeroCount = positiveValues.length;
     const cx = 96;
     const cy = 90;
     const r = 62;
@@ -11285,6 +11393,10 @@ export class SpreadsheetArtifactViewerComponent
     this.ShowUniversalEmbedPicker = false;
     if (!this.CanEdit) return;
     const spec = event.Spec;
+    if (spec.SourceKind === 'dashboard_part') {
+      this.notifyError('Sheets cannot embed dashboard parts.');
+      return;
+    }
     const embedId = `emb-${Date.now()}-${(this.ActiveSheet.EmbeddedArtifacts?.length ?? 0) + 1}`;
     const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
     const embedSpec: SpreadsheetEmbeddedArtifactSpec = {
@@ -11292,15 +11404,13 @@ export class SpreadsheetArtifactViewerComponent
       Title: event.Label,
       ArtifactID: spec.SourceKind === 'artifact' ? spec.TargetId : '',
       ArtifactVersionID: spec.VersionId ?? null,
-      ArtifactTypeName:
-        event.ArtifactTypeName ||
-        (spec.SourceKind === 'user_view'
-          ? event.ViewTypeName || 'User View'
-          : spec.SourceKind === 'saved_query'
-            ? 'Saved Query'
-            : spec.SourceKind === 'component_spec'
-              ? 'Component'
-              : 'Artifact'),
+      ArtifactTypeName: event.ArtifactTypeName || {
+        user_view: event.ViewTypeName || 'User View',
+        saved_query: 'Saved Query',
+        component_spec: 'Component',
+        entity_records: 'Entity Records',
+        artifact: 'Artifact',
+      }[spec.SourceKind],
       AnchorCell: this.ActiveCellAddress,
       WidthPx: 560,
       HeightPx: 380,
@@ -11561,12 +11671,18 @@ export class SpreadsheetArtifactViewerComponent
         navItemName: 'Queries',
         queryParams: { queryId: event.TargetId },
       });
-    } else {
+    } else if (event.SourceKind === 'dashboard_part' || event.SourceKind === 'component_spec') {
+      this.StatusBannerMessage = 'Opening this embed in a separate tab is unsupported.';
+      this.cdr.markForCheck();
+    } else if (event.SourceKind === 'artifact') {
       this.navigationRequest?.emit({
         navItemName: 'Artifacts',
         ArtifactID: event.TargetId,
         ArtifactName: event.ArtifactTypeName,
       });
+    } else {
+      const exhaustive: never = event.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
     }
   }
 
@@ -13335,58 +13451,70 @@ export class SpreadsheetArtifactViewerComponent
     }
     const user = this.resolveCurrentUser();
     if (!user) return;
+    const sheet = this.ActiveSheet;
+    const signatures = JSON.stringify(frozenTables);
     const provider = this.getSafeProvider();
     const summaries: SpreadsheetLiveTableDriftSummary[] = [];
-
     for (const table of frozenTables) {
-      const frozenRowCount =
-        table.FrozenSnapshot?.TotalRowCount ??
-        table.FrozenSnapshot?.Rows?.length ??
-        table.LastRowCount ??
-        0;
-      let liveRowCount = frozenRowCount;
-      try {
-        const tableClone: SpreadsheetLiveTableSpec = {
-          ...(JSON.parse(JSON.stringify(table)) as SpreadsheetLiveTableSpec),
-          Mode: 'Live',
-        };
-        const tempWorkbook = SpreadsheetEngine.Instance.CreateEmptyWorkbook(this.Workbook.Title);
-        tempWorkbook.Worksheets[0].LiveTables = [tableClone];
-        const liveResults = await SpreadsheetEngine.Instance.RefreshLiveTables(
-          tempWorkbook,
-          user,
-          provider ?? undefined,
-          {
-            TableID: table.TableID,
-            ForceRefreshFrozen: true,
-          },
-        );
-        const res = liveResults[table.TableID];
-        if (res?.Success) {
-          liveRowCount = res.TotalRowCount ?? res.Rows?.length ?? frozenRowCount;
-        }
-      } catch {
-        // Fallback to cached count when live query cannot execute
-      }
-      const delta = liveRowCount - frozenRowCount;
-      const summaryText =
-        delta === 0
-          ? `No row drift (${frozenRowCount} rows match live query).`
-          : delta > 0
-            ? `+${delta} new live row(s) (${frozenRowCount} frozen -> ${liveRowCount} live).`
-            : `${delta} row(s) (${frozenRowCount} frozen -> ${liveRowCount} live).`;
-      summaries.push({
-        TableID: table.TableID,
-        Title: table.Title,
-        FrozenRowCount: frozenRowCount,
-        LiveRowCount: liveRowCount,
-        RowDelta: delta,
-        SummaryText: summaryText,
-      });
+      summaries.push(await this.compareFrozenTable(table, user));
     }
-
+    if (this.ActiveSheet !== sheet || this.isComponentDestroyed || this.getSafeProvider() !== provider ||
+        !UUIDsEqual(user.ID, this.resolveCurrentUser()?.ID) || signatures !== JSON.stringify(this.FrozenLiveTablesOnActiveSheet)) return;
     this.FrozenDriftComparisonResults = summaries;
     this.cdr.markForCheck();
+  }
+
+  private async compareFrozenTable(table: SpreadsheetLiveTableSpec, user: UserInfo): Promise<SpreadsheetLiveTableDriftSummary> {
+    const snapshot = table.FrozenSnapshot;
+    const base = { TableID: table.TableID, Title: table.Title, FrozenRowCount: 0 };
+    try {
+      if (!snapshot) throw new Error('Frozen data unavailable.');
+      const provider = this.getSafeProvider();
+      const engine = SpreadsheetEngine.Instance;
+      const temp = engine.CreateEmptyWorkbook(this.Workbook.Title);
+      temp.Worksheets[0].LiveTables = [{ ...table }];
+      // Re-verify and project now, even if a previous viewer or binding populated lastTableResults.
+      const host = this.artifactVersion?.ArtifactID;
+      const verified = new Set<string>();
+      if (host) {
+        const key = BuildLiveTableFrozenSnapshotCacheKey(table, host);
+        if (key && await this.collaborationService.VerifyFrozenSnapshotOnServer(this.liveTableToBlockSpec(table), host, provider)) {
+          verified.add(key);
+        }
+      }
+      const checked = await engine.RefreshLiveTables(temp, user, provider, {
+        HostArtifactID: host, VerifiedFrozenSnapshotKeys: verified,
+      });
+      const projected = checked[table.TableID];
+      if (!projected?.Success || projected.AccessDenied || !projected.FrozenSnapshot?.SnapshotVerified) {
+        throw new Error('Frozen data unavailable, unverified or denied.');
+      }
+      const frozenCount = base.FrozenRowCount = projected.TotalRowCount;
+      const liveBook = engine.CreateEmptyWorkbook(this.Workbook.Title);
+      liveBook.Worksheets[0].LiveTables = [{ ...table, Mode: 'Live', FrozenSnapshot: undefined }];
+      const results = await engine.RefreshLiveTables(liveBook, user, provider);
+      const live = results[table.TableID];
+      if (!live?.Success || live.AccessDenied) throw new Error(live?.ErrorMessage || 'Live data unavailable or denied.');
+      const rows = projected.Rows;
+      const count = live.TotalRowCount ?? live.Rows.length;
+      const delta = count - frozenCount;
+      const schema = (result: DocumentBlockExecutionResult) => result.Columns.map(col => [col.Name, col.Type ?? '']);
+      const schemaChanged = JSON.stringify(schema(projected)) !== JSON.stringify(schema(live));
+      const compared = Math.min(rows.length, live.Rows.length);
+      const partial = rows.length !== frozenCount || live.Rows.length !== count;
+      const changed = schemaChanged || !BlockRowsEqual(rows.slice(0, compared), live.Rows.slice(0, compared));
+      const summary = delta ? `${delta > 0 ? '+' : ''}${delta} row(s) (${frozenCount} frozen, ${count} live).`
+        : schemaChanged ? 'Column names or types changed.'
+        : changed ? `Content drift detected with unchanged row count (${count}).`
+        : partial ? 'No difference in the sample.' : `No row drift (${rows.length} of ${count} rows compared).`;
+      return { ...base, Status: delta || changed ? 'drifted' : partial ? 'partial' : 'verified', LiveRowCount: count,
+        RowDelta: delta, ContentDrifted: changed,
+        SummaryText: partial ? `${summary} Partial comparison (${compared} rows compared).` : summary };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Live query failed.';
+      return { ...base, Status: 'failed', LiveRowCount: null, RowDelta: null, ErrorMessage: message,
+        SummaryText: `Drift verification failed: ${message}` };
+    }
   }
 
   public async RefreezeAllFrozenTables(): Promise<void> {
@@ -15638,6 +15766,14 @@ export class SpreadsheetArtifactViewerComponent
       ...(JSON.parse(JSON.stringify(table)) as SpreadsheetLiveTableSpec),
       TableID: `tbl-${cloneIdPrefix}-${idx + 1}`,
     }));
+    const clonedTableIDs = new Map(source.LiveTables.map((table, idx) => [table.TableID, created.LiveTables[idx].TableID]));
+    for (const cell of Object.values(created.Cells)) {
+      const owner = cell.LiveTableID ?? cell.LiveOrigin?.TableID;
+      const newOwner = owner ? clonedTableIDs.get(owner) : undefined;
+      if (!newOwner) continue;
+      cell.LiveTableID = newOwner;
+      if (cell.LiveOrigin) cell.LiveOrigin.TableID = newOwner;
+    }
     created.EmbeddedArtifacts = (source.EmbeddedArtifacts ?? []).map((emb, idx) => ({
       ...(JSON.parse(JSON.stringify(emb)) as SpreadsheetEmbeddedArtifactSpec),
       EmbedID: `emb-${cloneIdPrefix}-${idx + 1}`,
@@ -15729,6 +15865,7 @@ export class SpreadsheetArtifactViewerComponent
       return;
     }
     this.Workbook.Worksheets = this.Workbook.Worksheets.filter((w) => w.SheetID !== sheetId);
+    this.pendingAiCache = undefined;
     if (this.Workbook.ActiveSheetID === sheetId) {
       this.Workbook.ActiveSheetID = this.Workbook.Worksheets[0].SheetID;
     }
@@ -15814,9 +15951,10 @@ export class SpreadsheetArtifactViewerComponent
     this.NewLiveTableViewID = table.ViewID ?? '';
     this.NewLiveTableViewName = table.ViewName ?? '';
     this.NewLiveTableExtraFilter = table.ExtraFilter ?? '';
-    this.NewLiveTableQueryName = table.QueryName ?? 'Renewals by Month';
+    this.NewLiveTableQueryName = table.QueryName ?? '';
     this.NewLiveTableAnchorCell = table.AnchorCell || 'A1';
-    const firstCalc = table.CalculatedColumns?.[0];
+    this.editingCalculatedColumns = IdentifyCalculatedColumns(table.CalculatedColumns ?? []);
+    const firstCalc = this.editingCalculatedColumns[0];
     this.NewLiveTableCalcHeader = firstCalc?.Header ?? '';
     this.NewLiveTableCalcFormula = firstCalc?.FormulaTemplate ?? '';
     this.ShowAddLiveTableModal = true;
@@ -15837,8 +15975,16 @@ export class SpreadsheetArtifactViewerComponent
 
   private deleteLiveTable(tableId: string): void {
     if (!this.CanEdit || !this.ActiveSheet.LiveTables) return;
-    this.ActiveSheet.LiveTables = this.ActiveSheet.LiveTables.filter((t) => t.TableID !== tableId);
-    this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
+    try {
+      SpreadsheetEngine.Instance.RemoveLiveTable(this.Workbook, this.ActiveSheet.SheetID, tableId, this.buildCellEditContext());
+    } catch (err) {
+      this.notifyError(err instanceof Error ? err.message : 'Unable to remove live table.');
+      return;
+    }
+    delete this.lastTableResults[tableId];
+    this.FrozenDriftComparisonResults = this.FrozenDriftComparisonResults.filter(row => !UUIDsEqual(row.TableID, tableId));
+    SpreadsheetEngine.Instance.EvaluateWorkbook(this.Workbook);
+    this.withLocalSessionSync(() => this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook));
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
   }
@@ -16467,7 +16613,11 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public get WorkbookNamedRanges(): SpreadsheetNamedRangeSpec[] {
-    return this.Workbook?.NamedRanges ?? [];
+    const names = this.Workbook?.NamedRanges ?? [];
+    if (!names.some(name => name.ScopeSheetID)) return names;
+    const local = names.filter(name => name.ScopeSheetID && UUIDsEqual(name.ScopeSheetID, this.ActiveSheet.SheetID));
+    const shadowed = new Set(local.map(name => name.Name.toLowerCase()));
+    return [...local, ...names.filter(name => !name.ScopeSheetID && !shadowed.has(name.Name.toLowerCase()))];
   }
 
   public OnNamedRangeSelected(name: string): void {
@@ -16475,7 +16625,7 @@ export class SpreadsheetArtifactViewerComponent
     if (!name) return;
     const found = this.WorkbookNamedRanges.find((nr) => nr.Name === name);
     if (!found) return;
-    if (found.SheetID && this.Workbook.Worksheets.some((w) => w.SheetID === found.SheetID)) {
+    if (found.SheetID && this.Workbook.Worksheets.some((w) => UUIDsEqual(w.SheetID, found.SheetID))) {
       this.Workbook.ActiveSheetID = found.SheetID;
     }
     this.selectRangeString(found.Range);
@@ -16506,16 +16656,14 @@ export class SpreadsheetArtifactViewerComponent
       SheetID: this.ActiveSheet.SheetID,
       Range: rawRef.toUpperCase(),
     };
-    const existing = this.Workbook.NamedRanges ?? [];
-    const idx = existing.findIndex((nr) => nr.Name.toLowerCase() === rawName.toLowerCase());
-    if (idx >= 0) {
-      existing[idx] = spec;
-      this.Workbook.NamedRanges = [...existing];
-    } else {
-      this.Workbook.NamedRanges = [...existing, spec];
+    spec.ScopeSheetID = this.WorkbookNamedRanges.find(nr => nr.Name.toLowerCase() === rawName.toLowerCase())?.ScopeSheetID;
+    try {
+      SpreadsheetEngine.Instance.SetNamedRange(this.Workbook, spec);
+    } catch (error) {
+      this.notifyError(error instanceof Error ? error.message : String(error));
+      return;
     }
     this.ActiveNamedRangeSelection = rawName;
-    SpreadsheetEngine.Instance.EvaluateWorkbook(this.Workbook);
     this.withLocalSessionSync(() => {
       this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
     });
@@ -16527,13 +16675,11 @@ export class SpreadsheetArtifactViewerComponent
 
   public DeleteNamedRange(name: string): void {
     if (!this.CanEdit || !this.Workbook.NamedRanges) return;
-    this.Workbook.NamedRanges = this.Workbook.NamedRanges.filter(
-      (nr) => nr.Name.toLowerCase() !== name.toLowerCase(),
-    );
+    const selected = this.WorkbookNamedRanges.find(nr => nr.Name.toLowerCase() === name.toLowerCase());
+    if (!selected || !SpreadsheetEngine.Instance.RemoveNamedRange(this.Workbook, name, true, selected.ScopeSheetID)) return;
     if (this.ActiveNamedRangeSelection === name) {
       this.ActiveNamedRangeSelection = '';
     }
-    SpreadsheetEngine.Instance.EvaluateWorkbook(this.Workbook);
     this.withLocalSessionSync(() => {
       this.CollaborationSession?.UpdateWorkbookMetadata(this.Workbook);
     });

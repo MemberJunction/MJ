@@ -1635,6 +1635,46 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     expect(printableHtml).not.toContain('<script>alert(1)</script>');
   });
 
+  it.each(['owner', 'editor'])('polishes metrics as %s with lock context and preserves qualifications', actor => {
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+        { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+        { provide: SlideDeckExportService, useValue: exportService },
+        { provide: DocumentCollaborationService, useValue: collabService },
+      ],
+    });
+    const viewer = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+    viewer.Provider = makeSlideMockProvider({
+      CurrentUser: new UserInfo(undefined, { ID: actor, Name: actor, Email: actor + '@example.com' }),
+      Entities: [], RunView: vi.fn(), GetEntityObject: vi.fn(),
+    });
+    viewer['artifactOwnerUserId'] = 'owner';
+    viewer.readonly = false;
+    viewer.WorkspaceMode = 'edit';
+    const engine = SlideDeckEngine.Instance;
+    const slide = engine.CreateSlide('TitleAndBody');
+    slide.Regions[0].MarkdownContent = 'Before\n- Revenue: 10\nBetween\n- Cost: 2\n- Net: 8\nAfter';
+    Object.assign(slide.Regions[0], { Locked: true, LockedByUserID: 'owner' });
+    viewer.Deck = { ...engine.CreateDefaultDeck(), Slides: [slide] };
+    viewer.ActiveSlideID = slide.SlideID;
+    const original = structuredClone(slide);
+    const polish = vi.spyOn(engine, 'BeautifySlide');
+    try {
+      viewer.OnPolishActiveSlide();
+      expect(viewer.ActiveSlide).toEqual(original);
+      slide.Regions[0].Locked = false;
+      viewer.OnPolishActiveSlide();
+      expect(polish).toHaveBeenCalledWith(expect.anything(), slide.SlideID, {
+        ActorUserID: actor, OwnerUserID: 'owner', IsEditor: true,
+      });
+      expect(viewer.ActiveSlide.Layout).toBe('KpiStrip');
+      expect(viewer.ActiveSlide.Regions.map(r => r.MarkdownContent).join(' ')).toMatch(/Before[\s\S]*Between[\s\S]*After/);
+    } finally {
+      polish.mockRestore();
+    }
+  });
+
   it('supports #1 Full-Screen Present Mode (fullscreenchange, B/W blackout/whiteout, L laser, RevealStep, numeric jump, BroadcastChannel sync) and #2 OnPolishActiveSlide', async () => {
     const injector = Injector.create({
       providers: [

@@ -305,6 +305,19 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.detectChanges();
     expect(query(f, '[data-testid="sheets-chart-editor-modal"]')).not.toBeNull();
 
+    // A typed range must not silently change the selected metric or commit a broken selector.
+    f.componentInstance.EditingChartDraft!.IncludedSeriesIndices = [2];
+    const source = query(f, '[data-testid="chart-editor-range"]') as HTMLInputElement;
+    source.value = 'A1:B3';
+    source.dispatchEvent(new Event('input', { bubbles: true }));
+    (query(f, '[data-testid="chart-editor-save"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(query(f, '[data-testid="chart-editor-range-status"]')?.textContent).toMatch(/selected series|IncludedSeriesIndices/i);
+    expect(f.componentInstance.ActiveSheet.Charts[0].SourceRange).toBe('A1:C3');
+    (query(f, '[data-testid="chart-editor-reset-series"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(f.componentInstance.GetChartEditorPreviewDataset()?.Series[0].Name).toBe('Revenue');
+
     f.componentInstance.EditingChartDraft!.Title = 'Costs Trend Only';
     f.componentInstance.EditingChartDraft!.SourceRange = 'A1:A3,C1:C3';
     f.componentInstance.SetChartEditorType('line');
@@ -757,6 +770,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.componentInstance.CollaborationSession = session;
 
     const source = f.componentInstance.Workbook.Worksheets[0];
+    SpreadsheetEngine.Instance.SetCell(f.componentInstance.Workbook, source.SheetID, 'A2',
+      { Value: 'private', LiveTableID: 'tbl-orig' });
     f.componentInstance.OnContextMenuCommand({ Type: 'duplicate-sheet', SheetID: source.SheetID });
 
     expect(f.componentInstance.Workbook.Worksheets.length).toBe(2);
@@ -774,6 +789,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(copy.Charts[0].ChartID).not.toBe('chart-orig');
     expect(copy.Charts[0].SheetID).toBe(copy.SheetID);
     expect(copy.LiveTables[0].TableID).not.toBe('tbl-orig');
+    expect(copy.Cells.A2.LiveTableID).toBe(copy.LiveTables[0].TableID);
     expect(copy.EmbeddedArtifacts[0].EmbedID).not.toBe('emb-orig');
     expect(copy.ProtectedRanges?.[0].RangeID).not.toBe('prot-orig');
     expect(metaSpy).toHaveBeenCalledWith(f.componentInstance.Workbook);
@@ -859,6 +875,47 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(f.componentInstance.ActiveSheet.LiveTables.length).toBe(1);
     expect(f.componentInstance.ActiveSheet.LiveTables[0].TableID).toBe('tbl-edit-1');
     expect(f.componentInstance.ActiveSheet.LiveTables[0].Title).toBe('Updated Agents');
+  });
+
+  it('keeps the modal open when a destination row below the anchor is protected', async () => {
+    const engine = SpreadsheetEngine.Instance;
+    const original = engine.GetHostAdapter();
+    const f = createEditableWorkbookFixture('Protected destination', wb => {
+      wb.Worksheets[0].LiveTables.push({ TableID: 'table', Title: 'Sales', SourceType: 'SavedQuery',
+        QueryName: 'Sales', AnchorCell: 'A1', Mode: 'Live' });
+      wb.Worksheets[0].ProtectedRanges = [{ RangeID: 'lock', Range: 'D2', LockedByUserID: 'owner' }];
+    });
+    const viewer = f.componentInstance;
+    const provider: Partial<IMetadataProvider> = {
+      Entities: [], CurrentUser: { ID: 'editor', Name: 'Editor' } as IMetadataProvider['CurrentUser'],
+    };
+    viewer.Provider = Object.assign(Object.create(null) as IMetadataProvider, provider, {
+      RunView: async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
+    });
+    viewer.Permissions = { ArtifactID: 'document', CanEdit: true, CanRead: true, CanShare: false,
+      CanDelete: false, Source: 'ArtifactPermission', Reason: 'Shared editor' };
+    try {
+      engine.SetHostAdapter({ ExecuteDocumentBlock: async spec => ({
+        BlockID: spec.BlockID, Kind: spec.Kind, Mode: 'Live', Success: true,
+        Columns: [{ Name: 'Total', DisplayName: 'Total' }], Rows: [{ Total: 99 }], TotalRowCount: 1,
+      }) });
+      await viewer.RefreshAllLiveData();
+      viewer.OnContextMenuCommand({ Type: 'open-live-table-editor', TableID: 'table' });
+      f.detectChanges();
+      const anchor = query(f, '[data-testid="sheet-new-table-anchor"]') as HTMLInputElement;
+      anchor.value = 'D1';
+      anchor.dispatchEvent(new Event('input'));
+      const save = vi.spyOn(viewer, 'ConfirmAddLiveTable');
+      (query(f, '[data-testid="sheet-confirm-add-table-btn"]') as HTMLButtonElement).click();
+      await save.mock.results[0].value;
+      f.detectChanges();
+      expect(viewer.StatusBannerMessage).toContain('protected');
+      expect(viewer.ActiveSheet.Cells.A2.RawValue).toBe(99);
+      expect(viewer.ActiveSheet.Cells.D1).toBeUndefined();
+      expect(query(f, '[data-testid="sheet-new-table-anchor"]')).toBeTruthy();
+    } finally {
+      engine.SetHostAdapter(original);
+    }
   });
 
   it('surfaces inline error card for invalid-UUID embedded artifact and opens inline dimension dialog instead of window.prompt', async () => {
@@ -997,7 +1054,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       { MinValue: -25, MaxValue: 25, ZeroY: 79 },
     );
     expect(line[0].Points[0].Y).toBeGreaterThan(79);
-    expect(Number.isFinite(line[0].Points[1].Y)).toBe(true);
+    expect(line[0].Points).toHaveLength(1); // NaN is a gap, not a fabricated point.
   });
 
   it('closes lock bypasses on AddLiveTable, ToggleProtection, Freeze/Unfreeze, Source JSON, and Paste', async () => {

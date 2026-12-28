@@ -35,6 +35,7 @@ import {
   ReadSharedSuggestionsFromYDoc,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
+  SanitizeSpreadsheetContent,
   SyncContentTextFromSlideCrdt, SlideIdentityErrors,
   UpdateDeckMetaInYDoc,
   UpdateSlideInYDoc,
@@ -1276,7 +1277,7 @@ export class DocumentCollaborationSession {
     this.canEdit = canEdit;
     this.transport = deferInitialSeedForRemoteSync ? 'websocket' : 'local-only';
     this.hasCompletedInitialSync = this.transport === 'local-only';
-    this.initialSeedContent = initialContent ?? '';
+    this.initialSeedContent = SanitizeSpreadsheetContent(initialContent ?? '');
     this.lastSyncedRemoteContent = this.initialSeedContent;
     this.endpointResolver = endpointResolver;
     this.onMergeConflict = onMergeConflict;
@@ -1284,9 +1285,9 @@ export class DocumentCollaborationSession {
     this.Doc = new Y.Doc();
     if (initialContent && this.transport === 'local-only') {
       this.Doc.transact(() => {
-        PopulateSlideDeckCrdt(this.Doc, initialContent);
-        this.Doc.getText('content').insert(0, initialContent);
-        PopulateSpreadsheetCrdt(this.Doc, initialContent);
+        PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
+        this.Doc.getText('content').insert(0, this.initialSeedContent);
+        PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
       }, 'init');
       this.seededInDoc = true;
     }
@@ -1772,6 +1773,7 @@ export class DocumentCollaborationSession {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
+    newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
     if (this.ContentText.toString() === newMarkdown) {
       return;
     }

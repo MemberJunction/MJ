@@ -1,6 +1,10 @@
 import { LogError } from '@memberjunction/core';
 import {
     AnalyzeDeckComposition,
+    BuildSynthesizedWorkbook,
+    FinalizeSynthesizedWorkbook,
+    ParseDocumentFrontmatter,
+    ParseDocumentBlocks,
     GetSlideDensityBudget,
     IsSlideLayoutKind,
     NormalizeSlideRegionVisual,
@@ -22,7 +26,7 @@ import {
     SlideRegionSpec,
     SlideSpec,
 } from './SlideDeckEngine.js';
-import { SpreadsheetCellValue, SpreadsheetEngine } from './SpreadsheetEngine.js';
+import { SpreadsheetEngine } from './SpreadsheetEngine.js';
 
 /**
  * Supported target artifact formats produced by {@link ArtifactSynthesisEngine}.
@@ -164,8 +168,8 @@ interface SynthesisBlockScope {
     AllowedIds: readonly string[];
     Warnings: string[];
     UsedBlockIds: Set<string>;
-    /** Presentations require a complete catalog match. Documents retain their existing link policy. */
-    ChartRefs?: readonly ArtifactSynthesisChartRef[];
+    /** Both Docs and Slides require a complete catalog match. */
+    ChartRefs: readonly ArtifactSynthesisChartRef[];
 }
 
 const VALID_REGION_KINDS = new Set<SlideRegionKind>([
@@ -201,18 +205,13 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
      */
     public NormalizeTargetKind(rawKind: string | null | undefined): ArtifactSynthesisTargetKind {
         const norm = (rawKind ?? '').trim().toLowerCase();
-        if (norm === 'document' || norm === 'doc' || norm === 'markdown' || norm === 'markdown document') {
+        if (['document', 'doc', 'docs', 'mj docs', 'docx', 'word', 'md', 'markdown', 'markdown document'].includes(norm)) {
             return 'document';
         }
-        if (
-            norm === 'spreadsheet' ||
-            norm === 'sheet' ||
-            norm === 'sheets' ||
-            norm === 'excel' ||
-            norm === 'excel spreadsheet'
-        ) {
+        if (['spreadsheet', 'sheet', 'sheets', 'excel', 'excel spreadsheet', 'xlsx', 'csv', 'workbook', 'mj sheets'].includes(norm)) {
             return 'spreadsheet';
         }
+        // Presentation aliases (slides, mj slides, deck, pptx) and legacy unknown targets default to presentation.
         return 'presentation';
     }
 
@@ -417,8 +416,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             stripped,
             fallbackTitle,
             targetTypeName,
-            allowedSet,
-            warnings,
+            { AllowedIds: allowedSet, Warnings: warnings, UsedBlockIds: new Set(), ChartRefs: options.AvailableChartRefs ?? [] },
         );
     }
 
@@ -469,6 +467,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             );
             if (workbook) {
                 await SpreadsheetEngine.Instance.EvaluateWorkbookIsolated(workbook);
+                warnings.push(...FinalizeSynthesizedWorkbook(workbook, SpreadsheetEngine.Instance));
                 artifact.Content = SpreadsheetEngine.Instance.SerializeWorkbook(workbook);
             }
             return artifact;
@@ -479,8 +478,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             stripped,
             fallbackTitle,
             targetTypeName,
-            allowedSet,
-            warnings,
+            { AllowedIds: allowedSet, Warnings: warnings, UsedBlockIds: new Set(), ChartRefs: options.AvailableChartRefs ?? [] },
         );
     }
 
@@ -937,7 +935,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         if (!parsedObj && strippedRaw && !strippedRaw.startsWith('{') && !strippedRaw.startsWith('[')) {
             const clean = this.stripUnauthorizedMarkdownArtifactBlocks(strippedRaw, scope);
             deck = SlideDeckEngine.Instance.ConvertMarkdownToSlideDeck(clean.Markdown.trim() || `# ${title}`, title);
-            linked = clean.VerifiedArtifactBlockCount;
+            linked = clean.VerifiedChartCount;
         } else {
             const slides: SlideSpec[] = [];
             for (const raw of rawSlides) {
@@ -1008,12 +1006,12 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             ? raw.BlockSpec as DocumentBlockSpec : undefined;
         if (structured) {
             block = this.sanitizeArtifactBlockSpec(structured, scope) ?? undefined;
-            if (block) linked++;
+            if (block?.SheetChartID) linked++;
         }
         if (markdown) {
             const sanitized = this.stripUnauthorizedMarkdownArtifactBlocks(markdown, scope, structured?.BlockID, block);
             markdown = sanitized.Markdown;
-            linked += sanitized.VerifiedArtifactBlockCount;
+            linked += sanitized.VerifiedChartCount;
         } else if (block) {
             markdown = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block);
         }
@@ -1050,80 +1048,10 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         const description =
             this.readStringField(parsedObj, 'description', 'Description') || 'AI-synthesized spreadsheet';
 
-        const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook(title);
-        const rawSheets = this.readArrayField(parsedObj, 'worksheets', 'Worksheets');
-
-        if (rawSheets.length === 0) {
-            warnings.push('Model output contained no worksheets array; initialized blank workbook.');
-            return {
-                artifact: {
-                    TargetKind: 'spreadsheet',
-                    ArtifactTypeName: targetTypeName,
-                    Title: title,
-                    Description: description,
-                    Content: SpreadsheetEngine.Instance.SerializeWorkbook(wb),
-                    LinkedChartCount: 0,
-                    Warnings: warnings,
-                },
-            };
-        }
-
-        rawSheets.forEach((rawSheet, idx) => {
-            if (!rawSheet || typeof rawSheet !== 'object') return;
-            const sh = rawSheet as JsonRecord;
-            const rawName = typeof sh['Name'] === 'string' ? sh['Name'].trim() : `Sheet ${idx + 1}`;
-            const safeName = rawName.slice(0, 31) || `Sheet ${idx + 1}`;
-
-            const targetSheet =
-                idx === 0
-                    ? wb.Worksheets[0]
-                    : SpreadsheetEngine.Instance.AddWorksheet(wb, safeName);
-            if (idx === 0) {
-                SpreadsheetEngine.Instance.RenameWorksheet(wb, targetSheet.SheetID, safeName, !skipEvaluate);
-            }
-
-            const headers = Array.isArray(sh['Headers']) ? (sh['Headers'] as SynthesisJsonValue[]) : [];
-            headers.forEach((h, cIdx) => {
-                const addr = `${this.numberToColLetters(cIdx + 1)}1`;
-                SpreadsheetEngine.Instance.SetCell(wb, targetSheet.SheetID, addr, {
-                    Value: h != null ? String(h) : '',
-                    Formula: null,
-                }, false);
-            });
-
-            const rows = Array.isArray(sh['Rows']) ? (sh['Rows'] as SynthesisJsonValue[]) : [];
-            const rowStart = headers.length > 0 ? 2 : 1;
-            rows.forEach((rawRow, rIdx) => {
-                if (!Array.isArray(rawRow)) return;
-                (rawRow as SynthesisJsonValue[]).forEach((cellVal, cIdx) => {
-                    const addr = `${this.numberToColLetters(cIdx + 1)}${rowStart + rIdx}`;
-                    if (typeof cellVal === 'string' && this.containsDisallowedMjFormula(cellVal)) {
-                        warnings.push(
-                            `Blocked disallowed MJ.* live formula in synthesized cell ${safeName}!${addr}.`,
-                        );
-                        const strippedBody = cellVal.trim().replace(/^[=+\-@\s]+/, '');
-                        SpreadsheetEngine.Instance.SetCell(wb, targetSheet.SheetID, addr, {
-                            Value: `[Blocked formula] ${strippedBody}`,
-                            Formula: null,
-                            Literal: true,
-                        }, false);
-                    } else if (typeof cellVal === 'string' && cellVal.trim().startsWith('=')) {
-                        SpreadsheetEngine.Instance.SetCell(wb, targetSheet.SheetID, addr, {
-                            Formula: cellVal.trim(),
-                        }, false);
-                    } else {
-                        const normalizedCell = this.toSpreadsheetCellValue(cellVal);
-                        SpreadsheetEngine.Instance.SetCell(wb, targetSheet.SheetID, addr, {
-                            Value: normalizedCell,
-                            Formula: null,
-                        }, false);
-                    }
-                });
-            });
-        });
-
+        const wb = BuildSynthesizedWorkbook(SpreadsheetEngine.Instance, title, parsedObj ?? {}, warnings);
         if (!skipEvaluate) {
             SpreadsheetEngine.Instance.EvaluateWorkbook(wb);
+            warnings.push(...FinalizeSynthesizedWorkbook(wb, SpreadsheetEngine.Instance));
         }
 
         return {
@@ -1145,9 +1073,9 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         strippedRaw: string,
         fallbackTitle: string,
         targetTypeName: string,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
+        scope: SynthesisBlockScope,
     ): NormalizedSynthesizedArtifact {
+        const warnings = scope.Warnings;
         const title = this.readStringField(parsedObj, 'title', 'Title') || fallbackTitle;
         const description =
             this.readStringField(parsedObj, 'description', 'Description') || 'AI-synthesized document';
@@ -1155,20 +1083,21 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         let rawMarkdown = this.readRawStringField(parsedObj, 'markdown', 'Markdown', 'content', 'Content');
         if (!rawMarkdown) {
             if (!parsedObj && strippedRaw) {
+                warnings.push('Expected JSON document output. Treated the response as Markdown.');
                 rawMarkdown = strippedRaw;
             } else {
                 rawMarkdown = `# ${title}\n\n`;
             }
         }
 
-        const sanitized = this.stripUnauthorizedMarkdownArtifactBlocks(
-            rawMarkdown,
-            { AllowedIds: allowedSourceArtifactIds, Warnings: warnings, UsedBlockIds: new Set() },
-        );
-
+        const sanitized = this.stripUnauthorizedMarkdownArtifactBlocks(rawMarkdown, scope);
         let finalMarkdown = sanitized.Markdown.trim();
-        if (!finalMarkdown.startsWith('#')) {
-            finalMarkdown = `# ${title}\n\n${finalMarkdown}`;
+        const { EndLine, Body } = ParseDocumentFrontmatter(finalMarkdown);
+        let hasTitle = false;
+        ParseDocumentBlocks(Body, level => { if (level === 1) hasTitle = true; });
+        if (!hasTitle) {
+            const frontmatter = EndLine ? finalMarkdown.split(/\r?\n/).slice(0, EndLine).join('\n') + '\n' : '';
+            finalMarkdown = `${frontmatter}# ${title}\n\n${Body.trimStart()}`;
         }
 
         return {
@@ -1177,7 +1106,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             Title: title,
             Description: description,
             Content: finalMarkdown,
-            LinkedChartCount: sanitized.VerifiedArtifactBlockCount,
+            LinkedChartCount: sanitized.VerifiedChartCount,
             Warnings: warnings,
         };
     }
@@ -1196,17 +1125,6 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         return generated;
     }
 
-    private containsDisallowedMjFormula(rawCell: string): boolean {
-        const trimmed = rawCell.trim();
-        if (!trimmed || !/^[=+\-@]/.test(trimmed)) {
-            return false;
-        }
-        // Strip quoted string literals (including Excel "" escapes) so unquoted MJ.* calls anywhere
-        // in the formula expression (direct, +MJ.*, @MJ.*, _xll.MJ.*, or nested in IF/CONCAT) are detected.
-        const unquoted = trimmed.replace(/"(?:[^"]|"")*"/g, '""');
-        return /\b(?:_xll\s*\.\s*)?MJ\s*\.\s*(?:VIEW|QUERY|AI|IMPORTRANGE)\b/i.test(unquoted);
-    }
-
     private sanitizeArtifactBlockSpec(raw: DocumentBlockSpec, scope: SynthesisBlockScope): DocumentBlockSpec | null {
         if (raw.Kind !== 'Artifact') {
             scope.Warnings.push(
@@ -1221,7 +1139,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         }
         const candidateId = typeof raw.BlockID === 'string' ? raw.BlockID : undefined;
         const blockId = this.mintUniqueBlockId('synth-blk', candidateId, scope.UsedBlockIds);
-        if (scope.ChartRefs && (raw.SheetID != null || raw.SheetRange != null || raw.SheetChartID != null)) {
+        if (raw.SheetID != null || raw.SheetRange != null || raw.SheetChartID != null) {
             const chart = FindVerifiedSlideChart(raw, scope.ChartRefs);
             if (!chart) {
                 scope.Warnings.push(`Removed an unverified chart or range for "${targetId}". Use one complete worksheet, chart and range from the chart catalog.`);
@@ -1290,7 +1208,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         scope: SynthesisBlockScope,
         originalBlockId?: string,
         replacement?: DocumentBlockSpec,
-    ): { Markdown: string; VerifiedArtifactBlockCount: number } {
+    ): { Markdown: string; VerifiedChartCount: number } {
         const normalizedMarkdown = this.normalizeBacktickMjBlockFences(markdown, scope);
         const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalizedMarkdown);
         let verifiedCount = 0;
@@ -1310,12 +1228,12 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             if (!verified) {
                 continue;
             }
-            if (verified.Kind === 'Artifact') {
+            if (verified.SheetChartID) {
                 verifiedCount++;
             }
             rebuilt.push(DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(verified));
         }
-        return { Markdown: rebuilt.join('\n'), VerifiedArtifactBlockCount: verifiedCount };
+        return { Markdown: rebuilt.join('\n'), VerifiedChartCount: verifiedCount };
     }
 
     private readStringField(
@@ -1380,14 +1298,6 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         return lines.map((l) => (l.startsWith('- ') || l.startsWith('* ') ? l : `- ${l}`)).join('\n');
     }
 
-    private toSpreadsheetCellValue(value: SynthesisJsonValue): SpreadsheetCellValue {
-        if (value === null || value === undefined) return null;
-        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-            return value;
-        }
-        return String(value);
-    }
-
     private colLettersToNumber(letters: string): number {
         let num = 0;
         const upper = letters.toUpperCase();
@@ -1395,16 +1305,5 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             num = num * 26 + (upper.charCodeAt(i) - 64);
         }
         return num;
-    }
-
-    private numberToColLetters(colNum: number): string {
-        let n = colNum;
-        let out = '';
-        while (n > 0) {
-            const rem = (n - 1) % 26;
-            out = String.fromCharCode(65 + rem) + out;
-            n = Math.floor((n - 1) / 26);
-        }
-        return out || 'A';
     }
 }

@@ -372,6 +372,97 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     return f;
   }
 
+  it('validates chart choices against the saved pin until the operator switches to latest', async () => {
+    const { provider } = createDocsMockProvider();
+    const content = [
+      ':::mj-block', JSON.stringify({
+        BlockID: 'picker', Kind: 'Artifact', ArtifactID: 'book', ArtifactType: 'Excel Spreadsheet',
+        Mode: 'Live', EmbedMode: 'Inline', VersionID: 'v1', SheetID: 'Data', SheetChartID: 'original',
+      }), ':::',
+    ].join('\n');
+    const f = await renderDocsViewer(content, false, provider);
+    const originalRunView = provider.RunView.bind(provider);
+    provider.RunView = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+      if (params.EntityName !== 'MJ: Artifact Versions') return originalRunView<T>(params);
+      const pinned = /\bID='v1'/.test(String(params.ExtraFilter));
+      const ID = pinned ? 'v1' : 'v2';
+      const ChartID = pinned ? 'original' : 'addedInV2';
+      const Content = JSON.stringify({ Worksheets: [{ SheetID: 'Data', Name: 'Data',
+        Charts: [{ ChartID, SheetID: 'Data', SourceRange: 'A1:B2', ChartType: 'bar' }] }] });
+      return { Success: true, Results: [{ ID, ArtifactID: 'book', Content }], RowCount: 1, TotalRowCount: 1,
+        ExecutionTime: 0, ErrorMessage: '' } as RunViewResult<T>;
+    };
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    await vi.waitFor(() => expect(viewer.SelectedWorkbookSheets).toHaveLength(1));
+    viewer.NewBlockSheetChartID = 'addedInV2';
+    expect(viewer.CanConfirmBlockInsert).toBe(false);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.SelectedArtifactLatestVersionID).toBe('v1');
+    f.detectChanges();
+    await f.whenStable();
+    const pin = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="sheet-embed-pin-version-checkbox"]')!;
+    pin.click();
+    await vi.waitFor(() => expect(viewer.SelectedArtifactLatestVersionID).toBe('v2'));
+    expect(viewer.CanConfirmBlockInsert).toBe(true);
+    await viewer.ConfirmBlockInsertModal();
+    const updated = viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!;
+    expect(updated.VersionID).toBeUndefined();
+    expect(updated.SheetChartID).toBe('addedInV2');
+  });
+
+  it('clears a previous workbook pin and chart immediately and ignores stale requests after a rapid A/B/A switch', async () => {
+    const { provider } = createDocsMockProvider();
+    const content = [
+      ':::mj-block', JSON.stringify({
+        BlockID: 'picker', Kind: 'Artifact', ArtifactID: 'a', ArtifactType: 'Excel Spreadsheet',
+        Mode: 'Live', EmbedMode: 'Inline', VersionID: 'v1', SheetID: 'old', SheetChartID: 'chart-old',
+      }), ':::',
+    ].join('\n');
+    const f = await renderDocsViewer(content, false, provider);
+    const pending: Array<(version: string) => void> = [];
+    const originalRunView = provider.RunView.bind(provider);
+    provider.RunView = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+      if (params.EntityName !== 'MJ: Artifact Versions') return originalRunView<T>(params);
+      const id = /ArtifactID='([^']+)'/.exec(String(params.ExtraFilter ?? ''))?.[1];
+      const version = await new Promise<string>(resolve => pending.push(resolve));
+      const Content = JSON.stringify({ Worksheets: [{ SheetID: version, Name: version,
+        Charts: [{ ChartID: 'chart-' + version, SheetID: version, SourceRange: 'A1:B2', ChartType: 'bar' }] }] });
+      return { Success: true, Results: [{ ID: version, ArtifactID: id, Content }], RowCount: 1, TotalRowCount: 1,
+        ExecutionTime: 0, ErrorMessage: '' } as RunViewResult<T>;
+    };
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    const select = (id: string) => viewer.SelectArtifactOption({ ID: id, Name: id, Type: 'Excel Spreadsheet' });
+    select('b');
+    f.detectChanges();
+    expect(viewer.SelectedWorkbookSheets).toHaveLength(0);
+    expect([viewer.NewBlockSheetName, viewer.NewBlockSheetChartID, viewer.NewBlockSheetRange,
+      viewer.SelectedArtifactLatestVersionID]).toEqual(['', '', '', '']);
+    const button = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="confirm-insert-block-btn"]')!;
+    expect(button.disabled).toBe(true);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    select('a');
+    select('b');
+    expect(pending).toHaveLength(4);
+    pending[3]('new-b');
+    await vi.waitFor(() => expect(viewer.SelectedArtifactLatestVersionID).toBe('new-b'));
+    pending[0]('stale-a');
+    pending[1]('stale-b');
+    pending[2]('second-a');
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.SelectedArtifactLatestVersionID).toBe('new-b');
+    expect(viewer.NewBlockSheetChartID).toBe('chart-new-b');
+    expect(button.disabled).toBe(false);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor).toMatchObject({
+      ArtifactID: 'b', VersionID: 'new-b', SheetID: 'new-b', SheetChartID: 'chart-new-b',
+    });
+  });
+
   it('checks permissions for a historical version without joining the live room, even when the endpoint changes', async () => {
     const service = DocumentCollaborationService.prototype;
     const create = vi.spyOn(service, 'CreateSession');
@@ -759,6 +850,97 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(f.componentInstance.MarkdownContent).toContain('"ViewName": "Active Production Models"');
   });
 
+  async function configureOrdersView() {
+    const content = [':::mj-block', JSON.stringify({
+      BlockID: 'orders', Kind: 'EntityView', Mode: 'Live', EntityName: 'Orders',
+      ViewID: 'channel', ViewName: 'Orders by Channel',
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(content);
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    f.detectChanges();
+    await f.whenStable();
+    viewer.AvailableEntityViews = [
+      { ID: 'channel', Name: 'Orders by Channel', Description: '' },
+      { ID: 'region', Name: 'Orders by Region', Description: '' },
+    ];
+    f.detectChanges();
+    const input = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="new-block-view-name-input"]')!;
+    return { viewer, content, input };
+  }
+
+  it.each([
+    ['Orders by Region', 'region'],
+    ['Orders by Product', undefined],
+  ] as const)('replaces the old view identity when typing %s in Configure', async (name, id) => {
+    const { viewer, input } = await configureOrdersView();
+    input.value = name;
+    input.dispatchEvent(new Event('input'));
+    expect(viewer.NewBlockViewID).toBe(id ?? '');
+    await viewer.ConfirmBlockInsertModal();
+    const updated = viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!;
+    expect(updated.ViewName).toBe(name);
+    expect(updated.ViewID).toBe(id);
+  });
+
+  it('rejects a mismatched saved view ID and name in Configure', async () => {
+    const { viewer, content } = await configureOrdersView();
+    viewer.NewBlockViewID = 'region';
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('orders');
+    expect(viewer.StatusBannerMessage).toMatch(/view/i);
+  });
+
+  it('resolves a changed view name at confirmation when the options arrive after typing', async () => {
+    const { viewer, input } = await configureOrdersView();
+    const options = viewer.AvailableEntityViews;
+    viewer.AvailableEntityViews = [];
+    input.value = 'Orders by Region';
+    input.dispatchEvent(new Event('input'));
+    viewer.AvailableEntityViews = options;
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.ViewID).toBe('region');
+  });
+
+  it('requires a picker selection when two saved views match the typed name', async () => {
+    const { viewer, content, input } = await configureOrdersView();
+    const shared = { ID: 'shared-region', Name: 'Orders by Region', Description: 'Shared' };
+    viewer.AvailableEntityViews.push(shared);
+    input.value = shared.Name;
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('orders');
+    viewer.SelectSavedViewOption(shared);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.ViewID).toBe(shared.ID);
+  });
+
+  it('keeps Configure open when clearing a saved query would remove both its name and ID', async () => {
+    const content = [':::mj-block', JSON.stringify({
+      BlockID: 'sales', Kind: 'SavedQuery', Mode: 'Live', QueryID: 'sales-query',
+      QueryName: 'Sales', Parameters: { Year: 2026 },
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(content);
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    f.detectChanges();
+    await f.whenStable();
+    const input = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="new-block-query-input"]')!;
+    input.value = '  ';
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('sales');
+    expect(viewer.StatusBannerMessage).toMatch(/query/i);
+    input.value = 'Margin';
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.EditingBlockID).toBeNull();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.QueryName).toBe('Margin');
+  });
+
   it('supports Progressive Disclosure ribbon, reconfiguring existing Views, collapsible blocks/headings, bounded pagination, clickable PK/FK links, and Share modal', async () => {
     const mock = createDocsMockProvider();
     const f = await renderDocsViewer(INITIAL_DOC_CONTENT, false, mock.provider);
@@ -942,6 +1124,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(warningBanner).not.toBeNull();
     expect(warningBanner?.textContent).toContain('Unverified Snapshot — signature missing or invalid');
     expect(warningBanner?.textContent).not.toContain('Spoofed CFO');
+    expect(root.textContent).not.toContain('Tampered Row');
     expect(root.querySelector('[data-testid="frozen-provenance-banner"]')).toBeNull();
 
     // Verify DispatchAgentCommentMention modes ('comment' | 'suggest' | 'edit')
@@ -1824,6 +2007,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         Title: 'Revenue Table',
         EntityName: 'MJ: Artifacts',
         FrozenSnapshot: {
+          EntityName: 'MJ: Artifacts',
           FrozenAt: '2026-11-10T00:00:00Z',
           FrozenByUserID: '11111111-1111-4111-8111-111111111111',
           FrozenByUserName: 'Alex Author',
@@ -1869,6 +2053,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
 
       const frozenSeg = comp.DocumentSegments.find((s) => s.Kind === 'mj-block' && s.Descriptor?.BlockID === 'blk-drift-1')!;
       expect(frozenSeg).toBeDefined();
+      vi.spyOn(comp, 'IsSnapshotVerified').mockReturnValue(true);
       await comp.CompareFrozenBlockWithLive(frozenSeg.Descriptor!);
       f.detectChanges();
 
@@ -2509,6 +2694,9 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     const f = await renderDocsViewer(md, false, mock.provider);
     const comp = f.componentInstance;
 
+    expect(comp.GetBlockExecutionResult(frozenSpec).Rows).toEqual([]);
+    expect(comp.GetFrozenSnapshotForBlock(frozenSpec)).toBeNull();
+    vi.spyOn(comp, 'IsSnapshotVerified').mockReturnValue(true);
     const execResult = comp.GetBlockExecutionResult(frozenSpec);
     expect(execResult.Success).toBe(true);
     expect(execResult.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);

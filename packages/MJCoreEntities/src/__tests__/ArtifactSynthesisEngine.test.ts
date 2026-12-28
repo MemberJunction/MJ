@@ -1,4 +1,4 @@
-import { GetSlideDensityBudget, SLIDE_LAYOUT_CATALOG } from '@memberjunction/artifacts-core';
+import { DOCUMENT_DESIGN_PRESETS, ExtractDocumentDesignConfig, GetSlideDensityBudget, SLIDE_LAYOUT_CATALOG } from '@memberjunction/artifacts-core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -250,7 +250,7 @@ describe('ArtifactSynthesisEngine', () => {
             Kind: 'Artifact',
             Mode: 'Live',
             ArtifactID: allowedId,
-            SheetChartID: 'chart-arr-1',
+            SheetID: 'ARR', SheetChartID: 'chart-arr-1', SheetRange: 'A1:B4',
             Title: 'ARR Chart',
         });
         const spoofedDirective = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective({
@@ -262,6 +262,10 @@ describe('ArtifactSynthesisEngine', () => {
         });
 
         const normalizedDoc = engine.NormalizeSynthesizedOutput({
+            AvailableChartRefs: [{
+                ArtifactID: allowedId, ArtifactName: 'Revenue', WorksheetName: 'ARR', ChartID: 'chart-arr-1',
+                ChartTitle: 'ARR Chart', RangeAddress: 'A1:B4',
+            }],
             TargetKind: 'document',
             RawOutput: JSON.stringify({
                 Title: 'Board Memo',
@@ -431,7 +435,7 @@ describe('presentation synthesis contracts', () => {
         expect(slide.Title).toBe('');
         expect(slide.Regions[0].MarkdownContent).toContain('Totals exclude returns.');
         expect(slide.Regions[1].MarkdownContent).toMatch(/Before[\s\S]*:::mj-block[\s\S]*After/);
-        expect(output.LinkedChartCount).toBe(2);
+        expect(output.LinkedChartCount).toBe(0);
     });
 
     it('retains all layouts and uses the same budgets for model instructions and density analysis', () => {
@@ -507,6 +511,156 @@ describe('presentation synthesis contracts', () => {
             const result = engine.NormalizeSynthesizedOutput({ TargetKind: 'presentation', RawOutput, AllowedSourceArtifactIds: [] });
             expect(SlideDeckEngine.Instance.ParseDeckSpec(result.Content).Slides).toHaveLength(1);
             expect(result.Warnings.join(' ')).toContain('neutral title');
+        }
+    });
+});
+
+describe('governed document and spreadsheet synthesis', () => {
+    const engine = ArtifactSynthesisEngine.Instance;
+    const source = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const chart = {
+        ArtifactID: source, ArtifactName: 'Report', WorksheetName: 'Summary',
+        ChartID: 'net', ChartTitle: 'Net', RangeAddress: 'A1:B2',
+    };
+
+    it.each([
+        ['document', ['docs', 'mj docs', 'docx', 'word', 'md']],
+        ['spreadsheet', ['xlsx', 'csv', 'workbook', 'mj sheets']],
+        ['presentation', ['presentation', 'slides', 'mj slides', 'deck', 'pptx']],
+    ] as const)('recognizes %s aliases', (kind, aliases) => {
+        for (const alias of aliases) expect(engine.NormalizeTargetKind(alias)).toBe(kind);
+    });
+
+    it.each(['~~~', String.fromCharCode(96).repeat(3)])('finds the authored H1 after introductory prose, excluding %s examples and directives', fence => {
+        const normalize = (markdown: string) => engine.NormalizeSynthesizedOutput({
+            TargetKind: 'document', AllowedSourceArtifactIds: [],
+            RawOutput: JSON.stringify({ title: 'Generated', markdown }),
+        }).Content;
+        const lead = ['---', 'title: Test', '---', 'Intro', fence + 'md', '# Example', fence,
+            ':::mj-block', '# Not a heading', ':::'].join('\n');
+        expect(normalize(lead)).toContain('---\n# Generated');
+        const authored = normalize(lead + '\n\n# Authored');
+        expect(authored).toContain('# Authored');
+        expect(authored).not.toContain('# Generated');
+    });
+
+    it.each(DOCUMENT_DESIGN_PRESETS)('preserves $ID when adding the heading', ({ ID }) => {
+        const result = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'document', AllowedSourceArtifactIds: [],
+            RawOutput: JSON.stringify({ title: 'Report', markdown: '---\ndesignPreset: ' + ID + '\n---\nBody' }),
+        });
+        expect(ExtractDocumentDesignConfig(result.Content).PresetID).toBe(ID);
+        expect(result.Content).toContain('---\n# Report\n\nBody');
+    });
+
+    it('rejects fake tuples and malformed IDs, counting only verified chart links', async () => {
+        const valid = { SheetID: 'Summary', SheetRange: 'A1:B2', SheetChartID: 'net' };
+        const embeds = [valid, {}, { ArtifactID: 42 }, { ...valid, SheetID: 'fake-sheet' },
+            { ...valid, SheetChartID: 'fake-chart' }, { ...valid, SheetRange: 'Z3:Z5' }];
+        const markdown = embeds.map((patch, i) => ':::mj-block\n' + JSON.stringify({
+            Kind: 'Artifact', ArtifactID: source, Mode: 'Live', BlockID: 'block-' + i, ...patch,
+        }) + '\n:::').join('\n');
+        const options = { TargetKind: 'document' as const, AllowedSourceArtifactIds: [source],
+            AvailableChartRefs: [chart], RawOutput: JSON.stringify({ markdown }) };
+        for (const result of [engine.NormalizeSynthesizedOutput(options), await engine.NormalizeSynthesizedOutputIsolated(options)]) {
+            expect(result.LinkedChartCount).toBe(1);
+            expect(result.Content).toContain('block-1');
+            expect(result.Content).not.toMatch(/block-[2345]|fake|Z3:Z5/);
+            expect(result.Warnings).toHaveLength(4);
+        }
+        expect(engine.NormalizeSynthesizedOutput({ ...options, AvailableChartRefs: [] }).LinkedChartCount).toBe(0);
+        expect(engine.NormalizeSynthesizedOutput({ ...options, RawOutput: '{"broken"' }).Warnings.join(' ')).toMatch(/JSON/);
+    });
+
+    it('round-trips canonical workbook cells, axes, merges and metadata', () => {
+        const spreadsheet = SpreadsheetEngine.Instance;
+        const workbook = spreadsheet.CreateEmptyWorkbook('Report', ['Data']);
+        const sheet = workbook.Worksheets[0];
+        spreadsheet.SetCell(workbook, 'Data', 'B2', { Value: 25, Style: { Bold: true } }, false);
+        spreadsheet.SetCell(workbook, 'Data', 'B3', { Formula: '=SUM(SalesRange)' }, false);
+        sheet.Columns[1].Width = 35;
+        sheet.Rows[1].Height = 30;
+        sheet.MergeRanges = ['A1:B1'];
+        sheet.FrozenRows = 2;
+        sheet.FrozenColumns = 1;
+        sheet.ConditionalFormats = [{ RuleID: 'cf', Range: 'B2', Operator: 'gt', Value1: 0, HighlightTone: 'success' }];
+        sheet.ValidationRules = [{ RuleID: 'v', Range: 'B2', RuleType: 'notEmpty' }];
+        sheet.ProtectedRanges = [{ RangeID: 'lock', Range: 'B2', LockedByUserID: source }];
+        workbook.NamedRanges = [{ Name: 'SalesRange', Range: 'B2', SheetID: sheet.SheetID }];
+        sheet.Charts = (['bar', 'line', 'pie', 'area'] as const).map(ChartType => ({
+            ChartType, SheetID: sheet.SheetID, ChartID: ChartType, Title: 'Sales', SourceRange: 'A1:B2', PositionCell: 'D2',
+        }));
+        const result = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'spreadsheet', AllowedSourceArtifactIds: [], RawOutput: spreadsheet.SerializeWorkbook(workbook),
+        });
+        expect(result.Warnings).toEqual([]);
+        const parsed = spreadsheet.ParseWorkbook(result.Content);
+        expect(parsed.NamedRanges).toEqual(workbook.NamedRanges);
+        const rebuilt = parsed.Worksheets[0];
+        expect(rebuilt).toMatchObject({
+            Name: 'Data', FrozenRows: 2, FrozenColumns: 1, MergeRanges: sheet.MergeRanges, Charts: sheet.Charts,
+            ConditionalFormats: sheet.ConditionalFormats, ValidationRules: sheet.ValidationRules, ProtectedRanges: sheet.ProtectedRanges,
+        });
+        expect(rebuilt.Cells.B2).toMatchObject({ RawValue: 25, Style: { Bold: true } });
+        expect(rebuilt.Cells.B3.ComputedValue).toBe(25);
+        expect(rebuilt.Columns[1].Width).toBe(35);
+        expect(rebuilt.Rows[1].Height).toBe(30);
+    });
+
+    it('validates scoped names and oriented chart selections in synchronous and isolated synthesis', async () => {
+        const chart = { ChartType: 'bar', SourceRange: 'A1:C2' };
+        const options = {
+            TargetKind: 'spreadsheet' as const, AllowedSourceArtifactIds: [],
+            RawOutput: JSON.stringify({ Worksheets: [{
+                Name: 'Sales', Headers: ['Region', 'Gross', 'Net'], Rows: [['East', 28, '=SUM(GrossAmount)']],
+                NamedRanges: [{ Name: 'GrossAmount', Range: 'B2' }],
+                Charts: [
+                    { ...chart, IncludedSeriesIndices: [2] }, { ...chart, SourceRange: 'A1:Z1048576' },
+                    { ...chart, SeriesOrientation: 'rows', IncludedSeriesIndices: [2] },
+                    { ...chart, IncludedSeriesIndices: [0] },
+                ],
+            }, {
+                Name: 'Report', Cells: { A1: '=COUNT(GrossAmount)', A2: '=COUNTA(MissingTotal)' },
+            }] }),
+        };
+        for (const result of [engine.NormalizeSynthesizedOutput(options), await engine.NormalizeSynthesizedOutputIsolated(options)]) {
+            const parsed = SpreadsheetEngine.Instance.ParseWorkbook(result.Content);
+            const sales = parsed.Worksheets[0];
+            expect(sales.Cells.C2.ComputedValue).toBe(28);
+            expect(parsed.NamedRanges[0].ScopeSheetID).toBe(sales.SheetID);
+            expect(sales.Charts).toMatchObject([{ IncludedSeriesIndices: [2] }]);
+            for (const error of [/Report!A1.*GrossAmount/, /Report!A2.*MissingTotal/, /budget/, /oriented/, /numeric/]) {
+                expect(result.Warnings.some(message => error.test(message)), result.Warnings.join(' ')).toBe(true);
+            }
+        }
+    });
+
+    it('normalizes lower-case and rich rows and reports each rejection and formula failure', async () => {
+        const options = {
+            TargetKind: 'spreadsheet' as const, AllowedSourceArtifactIds: [],
+            RawOutput: JSON.stringify({ worksheets: [{
+                name: 'Report', headers: ['Sales', 'Total'],
+                rows: [[{ Value: 10, Style: { Bold: true } }, { Formula: '=A2*2', Style: { FormatType: 'currency' } }],
+                    ['=Missing!A1', '=RANDARRAY(2,2)', '=1/0', { Oops: 3 }, { Formula: '=MJ.AI("bad")' }]],
+                LiveTables: [{ TableID: 'bad' }], Charts: [{ ChartType: 'scatter', SourceRange: 'A1:B2' }],
+                ColumnWidths: { A: 42 }, RowHeights: [27],
+            }] }),
+        };
+        for (const result of [engine.NormalizeSynthesizedOutput(options), await engine.NormalizeSynthesizedOutputIsolated(options)]) {
+            const sheet = SpreadsheetEngine.Instance.ParseWorkbook(result.Content).Worksheets[0];
+            expect(sheet.Name).toBe('Report');
+            expect(sheet.Cells.A1.RawValue).toBe('Sales');
+            expect(sheet.Cells.A2.Style?.Bold).toBe(true);
+            expect(sheet.Cells.B2).toMatchObject({ ComputedValue: 20, Style: { FormatType: 'currency' } });
+            expect(sheet.Columns[0].Width).toBe(42);
+            expect(sheet.Rows[0].Height).toBe(27);
+            expect(sheet.Charts).toEqual([]);
+            expect(sheet.LiveTables).toEqual([]);
+            expect(sheet.Cells.E3.Formula).toBeNull();
+            expect(result.Content).not.toContain('[object Object]');
+            for (const warning of [/A3.*#REF!/, /B3.*#NAME\?/, /C3.*#DIV\/0!/, /D3/, /E3/, /scatter/, /LiveTables/]) {
+                expect(result.Warnings.some(message => warning.test(message)), result.Warnings.join('\n')).toBe(true);
+            }
         }
     });
 });

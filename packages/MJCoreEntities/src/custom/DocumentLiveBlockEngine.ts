@@ -39,7 +39,12 @@ import {
     ParseDocumentBlocks as CoreParseDocumentBlocks,
     ParseDocumentLocks as CoreParseDocumentLocks,
     ReplaceDocumentBlock as CoreReplaceDocumentBlock,
+    ProjectMarkdownFrozenBlocks,
+    DocumentBlockSourceFingerprint,
+    type DocumentExportDataOptions,
     ResolveFrozenSnapshotSigningSecret,
+    ResolveInlineDocumentArtifactIsolated,
+    SpreadsheetEngine as CoreSpreadsheetEngine,
     SerializeDocumentBlock as CoreSerializeDocumentBlock,
     SetFrozenSnapshotSigningSecret,
     ToggleHeadingLockInMarkdown as CoreToggleHeadingLockInMarkdown,
@@ -830,7 +835,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                 ? await DocumentLiveBlockEngine.Instance.LoadArtifactFileBytes(versionRow.FileID, user, provider)
                 : null;
             if (fileBytes) {
-                if (spec.SheetChartID || spec.SheetRange) {
+                if (spec.EmbedMode !== 'Inline' && (spec.SheetChartID || spec.SheetRange)) {
                     const dataset = await DocumentLiveBlockEngine.Instance.ExtractSpreadsheetXlsxChartDatasetAsync(
                         fileBytes,
                         versionRow.Configuration ?? null,
@@ -844,14 +849,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                             `Requested spreadsheet chart or range (${spec.SheetChartID || spec.SheetRange}) could not be extracted from File-backed workbook.`
                         );
                     }
-                    const slicedPayload = JSON.stringify({
-                        Kind: 'SpreadsheetSlice',
-                        SheetID: spec.SheetID ?? null,
-                        ChartID: spec.SheetChartID ?? null,
-                        Range: spec.SheetRange ?? null,
-                        Columns: dataset.Columns,
-                        Rows: dataset.Rows
-                    });
+                    const slicedPayload = this.serializeSpreadsheetSlice(spec, dataset);
                     return {
                         BlockID: spec.BlockID,
                         Kind: spec.Kind,
@@ -895,6 +893,20 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             }
         }
 
+        if (spec.EmbedMode === 'Inline') {
+            const result = await ResolveInlineDocumentArtifactIsolated(
+                new CoreSpreadsheetEngine(), { ...spec, ArtifactType: resolvedType }, resolvedContent, versionRow?.Configuration
+            );
+            return {
+                ...result,
+                ArtifactContent: result.Success && (spec.SheetChartID || spec.SheetRange)
+                    ? this.serializeSpreadsheetSlice(spec, result) : result.ArtifactContent,
+                ArtifactName: artifactRow.Name,
+                ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+                CanEditArtifact: perms.CanEdit && !spec.VersionID
+            };
+        }
+
         if (spec.SheetChartID || spec.SheetRange) {
             const dataset = await DocumentLiveBlockEngine.Instance.ExtractSpreadsheetChartDatasetAsync(
                 resolvedContent,
@@ -910,14 +922,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                     `Requested spreadsheet chart or range (${spec.SheetChartID || spec.SheetRange}) could not be extracted.`
                 );
             }
-            const slicedPayload = JSON.stringify({
-                Kind: 'SpreadsheetSlice',
-                SheetID: spec.SheetID ?? null,
-                ChartID: spec.SheetChartID ?? null,
-                Range: spec.SheetRange ?? null,
-                Columns: dataset.Columns,
-                Rows: dataset.Rows
-            });
+            const slicedPayload = this.serializeSpreadsheetSlice(spec, dataset);
             return {
                 BlockID: spec.BlockID,
                 Kind: spec.Kind,
@@ -960,6 +965,17 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
             CanEditArtifact: perms.CanEdit && !spec.VersionID
         };
+    }
+
+    private serializeSpreadsheetSlice(spec: DocumentBlockSpec, dataset: SpreadsheetChartExtractResult): string {
+        return JSON.stringify({
+            Kind: 'SpreadsheetSlice',
+            SheetID: spec.SheetID ?? null,
+            ChartID: spec.SheetChartID ?? null,
+            Range: spec.SheetRange ?? null,
+            Columns: dataset.Columns,
+            Rows: dataset.Rows
+        });
     }
 }
 
@@ -1239,7 +1255,10 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         if (!handler) {
             return buildErrorResult(spec, `Unsupported block kind '${spec.Kind}'.`);
         }
-        return await handler.Execute(spec, activeProvider, user, serverParameters);
+        const request = structuredClone(spec);
+        const DescriptorFingerprint = DocumentBlockSourceFingerprint(request);
+        const result = await handler.Execute(request, activeProvider, user, serverParameters);
+        return { ...result, DescriptorFingerprint };
     }
 
     /**
@@ -1463,6 +1482,27 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         explicitSnapshot?: FrozenBlockSnapshot | null
     ): string {
         return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, explicitSnapshot);
+    }
+
+    /** Verify host binding and project snapshot rows before handing Markdown to a transfer adapter. */
+    public ProjectMarkdownForExport(
+        markdown: string, user: UserInfo, provider: IMetadataProvider, hostArtifactId: string,
+        policy?: Pick<DocumentExportDataOptions, 'Strict' | 'AllowSampledData'>
+    ): string {
+        return ProjectMarkdownFrozenBlocks(markdown, {
+            ...policy, ...this.DocumentExportOptionsForViewer(user, provider, hostArtifactId),
+        });
+    }
+
+    public DocumentExportOptionsForViewer(
+        user: UserInfo, provider: IMetadataProvider, hostArtifactId: string
+    ): DocumentExportDataOptions {
+        return {
+            VerifyFrozenSnapshot: spec => ValidateFrozenBlockSnapshot(
+                spec.FrozenSnapshot, undefined, BuildBlockIdentityBinding(spec, hostArtifactId)
+            ).Valid,
+            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider)
+        };
     }
 
     /**

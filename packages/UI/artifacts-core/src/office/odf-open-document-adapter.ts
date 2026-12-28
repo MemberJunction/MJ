@@ -8,6 +8,7 @@ import type {
     OfficeParagraphNodeMapEntry,
     OfficeTrackedChangeItem,
 } from './office-round-trip-types.js';
+import { HasArchivedSnapshot, ProjectOfficeDocument } from './document-projection.js';
 import {
     BuildSafeZipArchive,
     DecodeOfficeXml,
@@ -156,6 +157,7 @@ export class OdfOpenDocumentAdapter {
 
     public ExportToOdtBytes(markdown: string, options?: OdtWriteOptions): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
         const fileName = options?.FileName ?? 'document.odt';
+        ({ Markdown: markdown, Options: options } = ProjectOfficeDocument(markdown, options));
         const bodyContent = this.buildOdtBodyXml(markdown, options);
         const contentXml =
             '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -194,8 +196,16 @@ export class OdfOpenDocumentAdapter {
         const fileName = options?.FileName ?? 'document.odt';
         const entries = ExtractSafeZipArchive(originalBytes);
         const origContent = this.readText(entries, 'content.xml');
-        if (!origContent) {
+        if (!origContent || HasArchivedSnapshot(entries)) {
             return this.ExportToOdtBytes(updatedMarkdown, options);
+        }
+        ({ Markdown: updatedMarkdown, Options: options } = ProjectOfficeDocument(updatedMarkdown, options));
+        for (const [path, bytes] of entries) {
+            if (!path.endsWith('.xml') || path === 'content.xml') continue;
+            const original = DecodeUtf8(bytes);
+            const clean = original.replace(/<(office:annotation|text:tracked-changes)\b[^>]*>[\s\S]*?<\/\1>/g, '')
+                .replace(/<(?:office:annotation-end|text:change(?:-start|-end)?)\b[^>]*\/>/g, '');
+            if (clean !== original) entries.set(path, EncodeUtf8(clean));
         }
         const nextTextBody = this.buildOdtBodyXml(updatedMarkdown, options);
         const nextContent = this.replaceTagInner(origContent, 'office:text', nextTextBody);

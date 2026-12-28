@@ -265,6 +265,9 @@ export interface DocumentBlockSpec {
     /** Explicit category and measure roles in projected data. */
     XColumn?: string;
     YColumns?: string[];
+    /** Category and value roles used by the Docs live-block tool. */
+    CategoryField?: string;
+    ValueFields?: string[];
     /** Chart type when `DisplayMode === 'chart'`. */
     ChartType?: 'bar' | 'line' | 'pie' | 'area';
 
@@ -317,6 +320,31 @@ export interface DocumentBlockSpec {
     FrozenSnapshot?: FrozenBlockSnapshot | null;
 }
 
+const supportedKinds: Record<DocumentBlockKind, true> = {
+    EntityView: true, SavedQuery: true, InteractiveComponent: true, DashboardPart: true, Artifact: true,
+};
+
+export function IsDocumentBlockKind(value: string): value is DocumentBlockKind {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(supportedKinds, value);
+}
+
+/** Return the missing source contract before an editor or tool mutates the document. */
+export function ValidateDocumentBlockSource(spec: DocumentBlockSpec): string | null {
+    const present = (value?: string) => typeof value === 'string' && !!value.trim();
+    switch (spec.Kind) {
+        case 'EntityView': return [spec.EntityName, spec.ViewID, spec.ViewName].some(present)
+            ? null : 'EntityView requires entityName, viewId or viewName.';
+        case 'SavedQuery': return present(spec.QueryID) || present(spec.QueryName)
+            ? null : 'SavedQuery requires queryId or queryName.';
+        case 'InteractiveComponent': return present(spec.ComponentID) || present(spec.ComponentName)
+            ? null : 'InteractiveComponent requires componentId or componentName.';
+        case 'DashboardPart': return present(spec.DashboardID) && present(spec.DashboardPartID)
+            ? null : 'DashboardPart requires dashboardId and dashboardPartId.';
+        case 'Artifact': return present(spec.ArtifactID) ? null : 'Artifact requires artifactId.';
+        default: return 'Unsupported document block kind.';
+    }
+}
+
 /** Legacy JSON may have non-text labels. Resolve display text without changing the signed payload. */
 export function ResolveDocumentBlockTitle(block: DocumentBlockSpec, regionLabel?: string, fallback: string = block.Kind): string {
     return [block.Title, regionLabel, fallback].find(value => typeof value === 'string' && value.trim()) || 'Data unavailable';
@@ -354,6 +382,8 @@ export interface DocumentLockedRange {
  * Standardized execution result returned when evaluating a {@link DocumentBlockSpec} for a viewer.
  */
 export interface DocumentBlockExecutionResult {
+    /** Canonical identity of the source at dispatch, independent of resolved display metadata. */
+    DescriptorFingerprint?: string;
     /** Block identifier echoed from the input spec. */
     BlockID: string;
     /** Block kind echoed from the input spec. */
@@ -390,6 +420,8 @@ export interface DocumentBlockExecutionResult {
     EmbedDisplayMode?: DocumentEmbedDisplayMode;
     /** Names of any client-supplied parameters that were stripped because `IsServerSet === true`. */
     StrippedServerSetParameters?: string[];
+    /** Source worksheet chart type when a live inline chart has been resolved. */
+    ArtifactChartType?: DocumentBlockSpec['ChartType'];
     /** Resolved artifact content when `Kind === 'Artifact'`. */
     ArtifactContent?: string;
     /** Resolved artifact type name when `Kind === 'Artifact'`. */
@@ -438,7 +470,7 @@ export interface FrozenSnapshotViewerProjection {
  * Segment produced when splitting a Markdown document into prose chunks and `:::mj-block` directives.
  */
 export interface ParsedDocumentSegment {
-    Type: 'markdown' | 'mj-block';
+    Type: 'markdown' | 'mj-block' | 'malformed_mj_block';
     RawText: string;
     BlockSpec?: DocumentBlockSpec;
     StartLine: number;
@@ -570,6 +602,15 @@ export function CheckFrozenSnapshotStartupSecrets(): {
     return { SigningSecretConfigured: true };
 }
 
+/** Make a detached copy, preserving extension fields. An explicitly undefined patch removes a field. */
+export function PatchDocumentBlockSpec(original: DocumentBlockSpec, patch: Partial<DocumentBlockSpec>): DocumentBlockSpec {
+    const copy = structuredClone({ ...original, ...patch });
+    for (const key of Object.keys(patch) as (keyof DocumentBlockSpec)[]) {
+        if (patch[key] === undefined) delete copy[key];
+    }
+    return copy;
+}
+
 /**
  * Converts a frozen block back to `'Live'` mode, clearing its static `FrozenSnapshot`.
  */
@@ -596,9 +637,9 @@ export function SerializeDocumentBlock(spec: DocumentBlockSpec): string {
  *
  * Respects fenced code blocks (` ``` ` / ` ~~~ ` of length >= 3) so example `:::mj-block`
  * snippets inside code fences are never parsed as live directives, and treats unterminated
- * `:::mj-block` fences as plain `'markdown'` without fabricating a closing `:::` (`D6`).
+ * `:::mj-block` fences as malformed segments without fabricating a closing `:::` (`D6`).
  */
-export function ParseDocumentBlocks(markdown: string): ParsedDocumentSegment[] {
+export function ParseDocumentBlocks(markdown: string, onHeading?: (level: number) => void): ParsedDocumentSegment[] {
     const lines = (markdown ?? '').split(/\r?\n/);
     const segments: ParsedDocumentSegment[] = [];
     let proseLines: string[] = [];
@@ -641,21 +682,14 @@ export function ParseDocumentBlocks(markdown: string): ParsedDocumentSegment[] {
             continue;
         }
 
-        if (trimmed === ':::mj-block' || trimmed.startsWith(':::mj-block ')) {
+        if (onHeading) {
+            const heading = /^ {0,3}(#{1,6})(?:\s|$)/.exec(rawLine);
+            if (heading) onHeading(heading[1].length);
+        }
+        if (/^:::mj-block(?:\s|$)/.test(trimmed)) {
             let closeIdx = i + 1;
             while (closeIdx < lines.length && lines[closeIdx].trim() !== ':::') {
                 closeIdx++;
-            }
-
-            if (closeIdx >= lines.length) {
-                if (proseLines.length === 0) {
-                    proseStartLine = i + 1;
-                }
-                while (i < lines.length) {
-                    proseLines.push(lines[i]);
-                    i++;
-                }
-                break;
             }
 
             if (proseLines.length > 0) {
@@ -670,18 +704,19 @@ export function ParseDocumentBlocks(markdown: string): ParsedDocumentSegment[] {
 
             const blockStartLine = i + 1;
             const blockJsonLines = lines.slice(i + 1, closeIdx);
-            const blockEndLine = closeIdx + 1;
+            const blockEndLine = Math.min(closeIdx + 1, lines.length);
             const rawJson = blockJsonLines.join('\n').trim();
             let parsedSpec: DocumentBlockSpec | undefined;
             try {
                 const candidate = JSON.parse(rawJson) as DocumentBlockSpec;
-                if (candidate && typeof candidate === 'object' && candidate.BlockID && candidate.Kind) {
+                if (closeIdx < lines.length && candidate && typeof candidate.BlockID === 'string' &&
+                    candidate.BlockID.trim() && IsDocumentBlockKind(candidate.Kind)) {
                     parsedSpec = candidate;
                 }
             } catch {
                 parsedSpec = undefined;
             }
-            const rawDirective = [rawLine, ...blockJsonLines, lines[closeIdx]].join('\n');
+            const rawDirective = lines.slice(i, blockEndLine).join('\n');
             if (parsedSpec) {
                 segments.push({
                     Type: 'mj-block',
@@ -692,7 +727,7 @@ export function ParseDocumentBlocks(markdown: string): ParsedDocumentSegment[] {
                 });
             } else {
                 segments.push({
-                    Type: 'markdown',
+                    Type: 'malformed_mj_block',
                     RawText: rawDirective,
                     StartLine: blockStartLine,
                     EndLine: blockEndLine
@@ -1625,6 +1660,12 @@ function isCompatibleSourceTargetID(
         return snapEntityLower.length > 0 && snapEntityLower === expectedParsed.EntityNameLower;
     }
     return true;
+}
+
+/** Compare ordered result rows independently of JSON property insertion order. */
+export function BlockRowsEqual(left: BlockRecord[], right: BlockRecord[]): boolean {
+    return left.length === right.length &&
+        left.every((row, i) => canonicalizeForHash(row) === canonicalizeForHash(right[i]));
 }
 
 function canonicalizeForHash(value: BlockDataValue): string {
