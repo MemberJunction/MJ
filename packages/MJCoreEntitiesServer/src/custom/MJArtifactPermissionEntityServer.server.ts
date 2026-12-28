@@ -469,6 +469,27 @@ function evaluateDirectEntitlement(
     return { Allowed: true };
 }
 
+function evaluateGranteeEntitlement(
+    fullPolicy: RenditionDataPolicy,
+    provider: IMetadataProvider,
+    grantee?: UserInfo | null
+): RestrictedDataEntitlementResult {
+    if (!grantee) {
+        return {
+            Allowed: false,
+            Reason: 'Publisher policy requires grantee entitlement verification, but the target user could not be resolved.'
+        };
+    }
+    const granteeCheck = evaluateDirectEntitlement(fullPolicy, grantee, provider);
+    if (!granteeCheck.Allowed) {
+        return {
+            Allowed: false,
+            Reason: `Target grantee does not satisfy restricted-data entitlement: ${granteeCheck.Reason ?? 'denied'}`
+        };
+    }
+    return { Allowed: true };
+}
+
 function evaluatePublisherPolicy(
     publisherPolicy: RenditionPublisherPolicy,
     fullPolicy: RenditionDataPolicy,
@@ -500,19 +521,7 @@ function evaluatePublisherPolicy(
     }
 
     if (publisherPolicy.RequireGranteeEntitlement) {
-        if (!grantee) {
-            return {
-                Allowed: false,
-                Reason: 'Publisher policy requires grantee entitlement verification, but the target user could not be resolved.'
-            };
-        }
-        const granteeCheck = evaluateDirectEntitlement(fullPolicy, grantee, provider);
-        if (!granteeCheck.Allowed) {
-            return {
-                Allowed: false,
-                Reason: `Target grantee does not satisfy restricted-data entitlement: ${granteeCheck.Reason ?? 'denied'}`
-            };
-        }
+        return evaluateGranteeEntitlement(fullPolicy, provider, grantee);
     }
 
     return { Allowed: true };
@@ -553,7 +562,16 @@ export function EvaluateRestrictedRenditionEntitlement(
         }
     }
 
-    return evaluateDirectEntitlement(policy, actor, provider);
+    const directDecision = evaluateDirectEntitlement(policy, actor, provider);
+    if (!directDecision.Allowed) {
+        return directDecision;
+    }
+
+    if (policy.PublisherPolicy?.RequireGranteeEntitlement) {
+        return evaluateGranteeEntitlement(policy, provider, grantee);
+    }
+
+    return directDecision;
 }
 
 /**

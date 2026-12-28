@@ -596,6 +596,29 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
             return await uploadWithTrustedSystemUser(input, provider);
         }
 
+        const hasEntity = Boolean(input.OwningEntityName?.trim());
+        const hasRecord = Boolean(input.OwningRecordID?.trim());
+        if (hasEntity !== hasRecord) {
+            LogError(
+                `VideoStudio StoreFile refused partial owning-record binding for "${input.FileName}": both OwningEntityName and OwningRecordID must be provided together.`,
+            );
+            return undefined;
+        }
+        let validatedOwner: { EntityInfo: EntityInfo; RecordKey: string } | undefined;
+        if (hasEntity && hasRecord) {
+            validatedOwner = resolveOwningEntityAndKey(
+                input.OwningEntityName!,
+                input.OwningRecordID!,
+                provider,
+            );
+            await assertCallerAuthorizedForOwningRecord(
+                validatedOwner.EntityInfo,
+                validatedOwner.RecordKey,
+                input.ContextUser,
+                provider,
+            );
+        }
+
         await FileStorageEngine.Instance.Config(false, input.ContextUser, input.Provider);
         if (!FileStorageEngine.Instance.HasStorageAccounts) {
             return undefined;
@@ -610,12 +633,12 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
             provider: input.Provider,
         });
 
-        if (input.OwningEntityName && input.OwningRecordID) {
+        if (validatedOwner) {
             await linkFileToEntityRecordInternal(
                 {
                     FileID: result.FileID,
-                    EntityName: input.OwningEntityName,
-                    RecordID: input.OwningRecordID,
+                    EntityName: validatedOwner.EntityInfo.Name,
+                    RecordID: validatedOwner.RecordKey,
                     ContextUser: input.ContextUser,
                     Provider: provider,
                     UseTrustedSystemUser: false,

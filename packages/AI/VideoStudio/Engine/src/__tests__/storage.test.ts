@@ -669,5 +669,48 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             expect(storedFileId).toBeUndefined();
             expect(uploadSpy).not.toHaveBeenCalled();
         });
+
+        it('verifies owning-record authorization BEFORE uploading on the standard (non-trusted) path to avoid orphaned storage objects', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'ArtifactPermission',
+                Reason: 'Read only',
+            });
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile');
+
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks: [],
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            const unauthorized = await StoreFile({
+                Content: Buffer.from('preview-bytes'),
+                FileName: 'poster.png',
+                MimeType: 'image/png',
+                ContextUser: otherUser,
+                Provider: provider,
+                OwningEntityName: 'MJ: Artifacts',
+                OwningRecordID: ARTIFACT_ID,
+            });
+            expect(unauthorized).toBeUndefined();
+            expect(uploadSpy).not.toHaveBeenCalled();
+
+            // Partial owner binding (OwningEntityName without OwningRecordID) also refuses without uploading
+            const partial = await StoreFile({
+                Content: Buffer.from('preview-bytes'),
+                FileName: 'poster.png',
+                MimeType: 'image/png',
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                OwningEntityName: 'MJ: Artifacts',
+            });
+            expect(partial).toBeUndefined();
+            expect(uploadSpy).not.toHaveBeenCalled();
+        });
     });
 });

@@ -414,6 +414,24 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
             expect(EvaluateRestrictedRenditionEntitlement(requireGranteePolicy, claireHr, provider, claireHr).Allowed).toBe(
                 true
             );
+
+            // RequireGranteeEntitlement: true must also be enforced on the direct-entitlement path
+            // when PublisherPolicy.AllowWidening is omitted
+            const directRequireGranteePolicy = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }],
+                PublisherPolicy: {
+                    RequireGranteeEntitlement: true
+                }
+            });
+            expect(
+                EvaluateRestrictedRenditionEntitlement(directRequireGranteePolicy, claireHr, provider, unentitledGrantee).Allowed
+            ).toBe(false);
+            expect(
+                EvaluateRestrictedRenditionEntitlement(directRequireGranteePolicy, claireHr, provider, null).Allowed
+            ).toBe(false);
+            expect(
+                EvaluateRestrictedRenditionEntitlement(directRequireGranteePolicy, claireHr, provider, claireHr).Allowed
+            ).toBe(true);
         });
 
         it('fails closed for non-array and present-but-empty allowlists and malformed RestrictedFields.Fields', () => {
