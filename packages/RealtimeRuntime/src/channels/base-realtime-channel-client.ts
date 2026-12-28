@@ -934,6 +934,43 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     return IsVerbWithheld(verb, effective) ? DescribeWithheldVerb(verb.Name, this.GetDescriptor().DisplayName, effective, this.exposureReasons) : null;
   }
 
+  /**
+   * Whether the given native tool is purely read-only (inspects state without mutating the channel's
+   * surface or presenting new visual content).
+   *
+   * Default implementation checks `ReadsOnly === true` on the matching entry in
+   * {@link GetToolDefinitions}. Used by `RealtimeSessionRuntime` so read-only inspection tools do not
+   * emit `ChannelActivity$` or spend the channel's auto-reveal.
+   *
+   * @param toolName The native tool name the model called.
+   */
+  public IsReadOnlyTool(toolName: string): boolean {
+    const tool = this.GetToolDefinitions().find((t) => t.Name === toolName);
+    return tool?.ReadsOnly === true;
+  }
+
+  /**
+   * Whether the given descriptor verb (addressed through `ContextTool`, or mapped from a native tool)
+   * is purely read-only (inspects state without mutating the channel's surface or presenting new
+   * visual content).
+   *
+   * Default implementation resolves a tool-backed verb's `NativeToolName` and delegates to
+   * {@link IsReadOnlyTool}. V2 proxy-only channels (no native tools) override this to flag their
+   * read-only inspection verbs so calling them via `ContextTool` does not emit `ChannelActivity$`
+   * or spend the channel's auto-reveal.
+   *
+   * @param verbName The descriptor verb name (matched case-insensitively).
+   * @param _instanceId Optional instance id for multi-instance channels.
+   */
+  public IsReadOnlyVerb(verbName: string, _instanceId?: string): boolean {
+    const wanted = verbName.trim().toLowerCase();
+    const verb = this.GetDescriptor().Verbs.find((v) => v.Name.toLowerCase() === wanted);
+    if (verb?.NativeToolName) {
+      return this.IsReadOnlyTool(verb.NativeToolName);
+    }
+    return false;
+  }
+
   /** Why a channel that overrides neither entry point cannot run anything. */
   private implementsNeitherMessage(): string {
     return `Channel '${this.ChannelName}' implements neither ApplyVerb nor ApplyAgentTool.`;
