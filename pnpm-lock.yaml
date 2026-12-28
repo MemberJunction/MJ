@@ -17254,9 +17254,6 @@ importers:
 
   packages/PIIProtection/LocalGLiNER:
     dependencies:
-      '@memberjunction/global':
-        specifier: 6.3.0-edge.7
-        version: link:../../MJGlobal
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.7
         version: link:../Core
@@ -17317,15 +17314,9 @@ importers:
 
   packages/PIIProtection/Presidio:
     dependencies:
-      '@memberjunction/global':
-        specifier: 6.3.0-edge.7
-        version: link:../../MJGlobal
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.7
         version: link:../Core
-      '@memberjunction/pii-protection-mj':
-        specifier: 6.3.0-edge.7
-        version: link:../MJ
     devDependencies:
       '@types/node':
         specifier: 24.10.11
