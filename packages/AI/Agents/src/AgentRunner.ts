@@ -13,6 +13,7 @@
 import { createHash } from 'crypto';
 import { BaseEntity, LogError, LogStatusEx, IsVerboseLoggingEnabled, LogStatus, Metadata, RunView, RunQuery, UserInfo, IMetadataProvider, DatabaseProviderBase, ProviderType } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, NormalizeUUID, IsValidUUID, EscapeSQLString, IndexByUUID } from '@memberjunction/global';
+import { MergeAgentInputArtifacts } from './artifact-tools/workflow-draft-tool-handler';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AgentPromptExecutionScope, DelegatedPIIScope } from './helpers/AgentPIIScope.js';
@@ -774,10 +775,11 @@ export class AgentRunner {
             // on that path (both agent-produced Output and user-attached Input) should
             // be available to the agent via artifact tools.
             // Brand-new conversations created right above have zero prior artifacts, so skip the 3 DB queries.
-            const inputArtifacts = isNewConversation
+            const historyArtifacts = isNewConversation
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const inputArtifacts = MergeAgentInputArtifacts(params.inputArtifacts ?? [], historyArtifacts);
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,

@@ -29,6 +29,8 @@ import { ConfigOf, NormalizeDependency, type TaskGraphSpec, type TaskGraphSpecNo
 export type SaveAsWorkflowOptions = {
     /** Deterministic id for the agent. Callers pass a fresh uuid. */
     AgentID: string;
+    /** Only the authoring path may create a disabled Flow with no steps. */
+    AllowEmptyDraft?: boolean;
     /** Resolves an agent name to its ID; a node naming an unknown agent is reported, not dropped. */
     ResolveAgentID: (agentName: string) => string | null;
     /**
@@ -94,7 +96,9 @@ export function ConvertTaskGraphToAgentSpec(
 ): SaveAsWorkflowResult {
     const losses: SaveAsWorkflowLoss[] = [];
 
-    if (!graph?.tasks?.length) {
+    const blankDraft = options.AllowEmptyDraft && Array.isArray(graph?.tasks) &&
+        graph.tasks.length === 0 && !graph.finallyTasks?.length;
+    if (!graph?.tasks?.length && !blankDraft) {
         return { Success: false, Losses: losses, ErrorMessage: 'Cannot save an empty graph as a workflow.' };
     }
 
@@ -197,7 +201,7 @@ export function ConvertTaskGraphToAgentSpec(
         });
     }
 
-    if (steps.length === 0) {
+    if (steps.length === 0 && !blankDraft) {
         return {
             Success: false,
             Losses: losses,
@@ -219,7 +223,8 @@ export function ConvertTaskGraphToAgentSpec(
             pathSettings[pathID.toLowerCase()] = {
                 dependencyType: dep.dependencyType,
                 exclusiveGroup: dep.exclusiveGroup,
-                sequence: dep.sequence,
+                // Preserve author order on priority ties, independent of UUIDs assigned during save.
+                sequence: dep.sequence ?? paths.length,
             };
             paths.push({
                 ID: pathID,
@@ -260,7 +265,7 @@ export function ConvertTaskGraphToAgentSpec(
         Name: options.Name?.trim() || graph.workflowName,
         Description: graph.reasoning || `Saved from a task graph: ${graph.workflowName}`,
         TypeID: options.FlowAgentTypeID,
-        Status: 'Active',
+        Status: blankDraft ? 'Disabled' : 'Active',
         ...(graph.isolation ? { Isolation: graph.isolation } : {}),
         // A saved workflow inherits no payload contract from the graph it came from — a runtime
         // graph never had one. 'Warn' rather than 'Fail' so a first invocation surfaces a mismatch

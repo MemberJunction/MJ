@@ -27,6 +27,7 @@ function CollectJudges(agent: AgentRecord, into: string[]): void {
     }
 }
 const shipped = [
+    '.agent-manager-quality.json',
     '.research-answer.json',
     '.query-answer.json',
     '.generated-code.json',
