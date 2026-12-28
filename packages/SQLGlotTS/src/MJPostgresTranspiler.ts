@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,23 +43,72 @@ export interface MJPostgresTranspilerOptions {
    */
   extraBitColumns?: readonly BitColumnRef[];
   /**
+   * Non-BIT/non-BOOLEAN columns declared OUTSIDE the SQL being transpiled (e.g.
+   * INT or NVARCHAR columns from earlier migrations), so subquery shadowing and cross-schema
+   * same-name table/column lookups distinguish known non-BIT columns from unknown ones.
+   */
+  extraNonBitColumns?: readonly BitColumnRef[];
+  /**
+   * Known numeric non-BIT columns (INT, BIGINT, SMALLINT, TINYINT, DECIMAL, NUMERIC, FLOAT, MONEY)
+   * declared OUTSIDE the SQL being transpiled, so `<> 0` coercion applies strictly to numeric
+   * columns and never to text/date/UUID columns.
+   */
+  extraNumericColumns?: readonly BitColumnRef[];
+  /**
+   * Ordered original-case table column lists declared OUTSIDE the SQL being transpiled (M20),
+   * enabling cross-file `SELECT *` expansion without shifting BIT/INT ordinals.
+   */
+  ExtraTableColumns?: readonly TableColumnOrderRef[];
+  /**
    * Per-invocation timeout in ms. Resolution order:
    * this option → `MJ_SQLGLOT_TIMEOUT_MS` env var → `120000` (baselines are large).
    * Must be a positive finite integer.
    */
   timeoutMs?: number;
+  /**
+   * Target default schema (`--schema`), used by the AST dialect to canonicalize
+   * `${flyway:defaultSchema}` and unqualified DML/DDL table references consistently (C1, H11).
+   */
+  defaultSchema?: string;
+  /**
+   * MJ core schema (`--core-schema`), used by the AST dialect to canonicalize `${mjSchema}` (H11).
+   */
+  coreSchema?: string;
+}
+
+/** Optional per-call schema context passed to `Transpile` / `CollectColumnDeltas`. */
+export interface MJPostgresTranspileCallOptions {
+  DefaultSchema?: string;
+  CoreSchema?: string;
 }
 
 /**
- * One entry in the cross-file BIT/BOOLEAN registry: a `[table, column]` pair, both LOWERCASED —
- * the wire shape the dialect emits from `--collect-bitcols` and reads back from
- * `MJ_EXTRA_BIT_COLS_FILE` (`[["entityfield","allowsnull"], …]`).
- *
- * Previously typed as `string[]`, which type-checked only because the value is passed straight
- * back out as JSON and never indexed — a `"Table.Column"` string would have serialized fine and
- * silently matched nothing.
+ * One entry in the cross-file BIT/non-BIT column registry: a `[table, column]` pair or
+ * schema-qualified `[table, column, schema]` triple, all LOWERCASED — the wire shape
+ * the dialect emits from `--collect-bitcols` and reads back from `MJ_EXTRA_BIT_COLS_FILE`.
  */
-export type BitColumnRef = readonly [table: string, column: string];
+export type BitColumnRef =
+  | readonly [table: string, column: string]
+  | readonly [table: string, column: string, schema: string];
+
+/**
+ * Ordered original-case column list for a table: `[table, columns]` or schema-qualified
+ * `[table, columns, schema]`, passed via `MJ_EXTRA_TABLE_COLS_FILE` for cross-file `SELECT *`
+ * expansion (M20).
+ */
+export type TableColumnOrderRef =
+  | readonly [table: string, columns: readonly string[]]
+  | readonly [table: string, columns: readonly string[], schema: string];
+
+/**
+ * One ordered DDL column-type mutation extracted by `--collect-col-deltas`, allowing callers
+ * to build an incremental version-aware schema registry across migrations (handling CREATE TABLE,
+ * ALTER TABLE ADD/ALTER/DROP COLUMN, and DROP TABLE in chronological migration order, preserving
+ * original-case column names for ordered `SELECT *` expansion).
+ */
+export type SchemaColumnDelta =
+  | readonly [op: 'bit' | 'numeric' | 'non_bit' | 'unknown_col' | 'drop_col', table: string, column: string, schema: string]
+  | readonly [op: 'drop_table' | 'create_table' | 'invalidate_table_order', table: string, column: '', schema: string];
 
 /**
  * Default per-invocation Python sqlglot timeout (2 minutes): sufficient for standard migration files
@@ -102,7 +151,32 @@ function resolveTimeoutMs(optionTimeoutMs: number | undefined): number {
 
 /** Runtime narrow for a registry entry parsed from the dialect's JSON output. */
 function isBitColumnRef(v: unknown): v is BitColumnRef {
-  return Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string';
+  return (
+    Array.isArray(v) &&
+    (v.length === 2 || v.length === 3) &&
+    typeof v[0] === 'string' &&
+    typeof v[1] === 'string' &&
+    (v.length === 2 || typeof v[2] === 'string')
+  );
+}
+
+/** Runtime narrow for an ordered schema-delta entry parsed from `--collect-col-deltas`. */
+function isSchemaColumnDelta(v: unknown): v is SchemaColumnDelta {
+  if (!Array.isArray(v) || v.length !== 4) return false;
+  const [op, tbl, col, schema] = v;
+  return (
+    (op === 'bit' ||
+      op === 'numeric' ||
+      op === 'non_bit' ||
+      op === 'unknown_col' ||
+      op === 'drop_col' ||
+      op === 'drop_table' ||
+      op === 'create_table' ||
+      op === 'invalidate_table_order') &&
+    typeof tbl === 'string' &&
+    typeof col === 'string' &&
+    typeof schema === 'string'
+  );
 }
 
 /**
@@ -142,15 +216,40 @@ export class MJPostgresTranspiler {
   private readonly pythonPath: string;
   private readonly dialectPath: string;
   private extraBitColumns: BitColumnRef[];
+  private extraNonBitColumns: BitColumnRef[];
+  private extraNumericColumns: BitColumnRef[];
+  private extraTableColumns: TableColumnOrderRef[];
+  private coreBitColumns: BitColumnRef[] = [];
   private readonly timeoutMs: number;
+  private readonly defaultSchema: string | undefined;
+  private readonly coreSchema: string | undefined;
   /** Lazily-written temp file holding the bit-col registry JSON. `undefined` = not yet computed, `null` = none. */
   private bitColsFile: string | null | undefined;
+  /** Lazily-written temp file holding the non-bit-col registry JSON. */
+  private nonBitColsFile: string | null | undefined;
+  /** Lazily-written temp file holding the numeric-col registry JSON. */
+  private numericColsFile: string | null | undefined;
+  /** Lazily-written temp file holding the ordered table-columns registry JSON (M20). */
+  private tableColsFile: string | null | undefined;
+  /** Lazily-written temp file holding schema-qualified fallback core boolean columns (M30). */
+  private coreBitColsFile: string | null | undefined;
+  /** Single reusable private temp directory per transpiler instance (cleaned up once at process exit). */
+  private tempDir: string | null = null;
+  private exitCleanupRegistered = false;
+  private snapshotCounter = 0;
+  private activeSpawns = 0;
+  private readonly staleFiles: string[] = [];
 
   constructor(options?: MJPostgresTranspilerOptions) {
     this.pythonPath = options?.pythonPath ?? process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
     this.dialectPath = resolveDialectPath();
     this.extraBitColumns = [...(options?.extraBitColumns ?? [])];
+    this.extraNonBitColumns = [...(options?.extraNonBitColumns ?? [])];
+    this.extraNumericColumns = [...(options?.extraNumericColumns ?? [])];
+    this.extraTableColumns = MJPostgresTranspiler.dedupTableCols(options?.ExtraTableColumns ?? []);
     this.timeoutMs = resolveTimeoutMs(options?.timeoutMs);
+    this.defaultSchema = options?.defaultSchema;
+    this.coreSchema = options?.coreSchema;
   }
 
   /** Effective per-invocation timeout in milliseconds. */
@@ -158,59 +257,145 @@ export class MJPostgresTranspiler {
     return this.timeoutMs;
   }
 
-  /**
-   * Serialize the cross-file BIT registry to a temp file and hand the dialect its
-   * PATH (via `MJ_EXTRA_BIT_COLS_FILE`), never the JSON itself. The registry grows
-   * with the schema (every baseline's BIT columns); passed inline as the
-   * `MJ_EXTRA_BIT_COLS` env var it exceeds the OS single-arg/env limit (Linux
-   * `MAX_ARG_STRLEN`, 128 KB) once baselines accumulate, and `spawn` fails with
-   * `E2BIG`. A file path is a few bytes, so there is no ceiling. Written once and
-   * reused across calls; removed on process exit.
-   */
-  private getBitColsFile(): string | null {
-    if (this.bitColsFile !== undefined) return this.bitColsFile;
-    if (this.extraBitColumns.length === 0) {
-      this.bitColsFile = null;
-      return null;
+  private ensureTempDir(): string {
+    if (this.tempDir !== null) return this.tempDir;
+    // A single private directory (mode 0700) per instance avoids creating a new directory and
+    // process-exit listener on every registry refresh across long migration chains.
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'mj-sqlglot-cols-'));
+    this.tempDir = dir;
+    if (!this.exitCleanupRegistered) {
+      this.exitCleanupRegistered = true;
+      process.once('exit', () => {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      });
     }
-    // A fresh private directory (mode 0700): a predictable name in the shared temp dir could be
-    // pre-created or symlinked by another local user.
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'mj-extra-bitcols-'));
-    const file = path.join(dir, 'bitcols.json');
-    writeFileSync(file, JSON.stringify(this.extraBitColumns), 'utf8');
-    process.once('exit', () => {
+    return dir;
+  }
+
+  private retireSnapshotFile(file: string | null | undefined): void {
+    if (!file) return;
+    if (this.activeSpawns === 0) {
       try {
-        rmSync(dir, { recursive: true, force: true });
+        unlinkSync(file);
+      } catch {
+        /* already removed */
+      }
+    } else {
+      this.staleFiles.push(file);
+    }
+  }
+
+  private flushStaleSnapshots(): void {
+    if (this.activeSpawns > 0 || this.staleFiles.length === 0) return;
+    while (this.staleFiles.length > 0) {
+      const f = this.staleFiles.pop();
+      if (!f) continue;
+      try {
+        unlinkSync(f);
       } catch {
         /* best-effort cleanup */
       }
-    });
-    this.bitColsFile = file;
+    }
+  }
+
+  /**
+   * Serialize a cross-file column registry to a temp file inside this instance's reusable
+   * private temp directory and hand the dialect its PATH (never inline, avoiding OS `E2BIG`).
+   */
+  private writeJsonTempFile(payload: readonly unknown[], kind: string): string | null {
+    if (payload.length === 0) return null;
+    const dir = this.ensureTempDir();
+    const file = path.join(dir, `${kind}-${++this.snapshotCounter}.json`);
+    writeFileSync(file, JSON.stringify(payload), 'utf8');
     return file;
+  }
+
+  private getBitColsFile(): string | null {
+    if (this.bitColsFile !== undefined) return this.bitColsFile;
+    this.bitColsFile = this.writeJsonTempFile(this.extraBitColumns, 'bitcols');
+    return this.bitColsFile;
+  }
+
+  private getNonBitColsFile(): string | null {
+    if (this.nonBitColsFile !== undefined) return this.nonBitColsFile;
+    this.nonBitColsFile = this.writeJsonTempFile(this.extraNonBitColumns, 'nonbitcols');
+    return this.nonBitColsFile;
+  }
+
+  private getNumericColsFile(): string | null {
+    if (this.numericColsFile !== undefined) return this.numericColsFile;
+    this.numericColsFile = this.writeJsonTempFile(this.extraNumericColumns, 'numcols');
+    return this.numericColsFile;
+  }
+
+  private getTableColsFile(): string | null {
+    if (this.tableColsFile !== undefined) return this.tableColsFile;
+    this.tableColsFile = this.writeJsonTempFile(this.extraTableColumns, 'tablecols');
+    return this.tableColsFile;
+  }
+
+  private getCoreBitColsFile(): string | null {
+    if (this.coreBitColsFile !== undefined) return this.coreBitColsFile;
+    this.coreBitColsFile = this.writeJsonTempFile(this.coreBitColumns, 'corebitcols');
+    return this.coreBitColsFile;
+  }
+
+  private static dedupCols(items: readonly BitColumnRef[]): BitColumnRef[] {
+    const seen = new Map<string, BitColumnRef>();
+    for (const c of items) {
+      seen.set(`${c[0]}\u0000${c[1]}\u0000${c[2] ?? ''}`, c);
+    }
+    return [...seen.values()];
+  }
+
+  private static dedupTableCols(items: readonly TableColumnOrderRef[]): TableColumnOrderRef[] {
+    const seen = new Map<string, TableColumnOrderRef>();
+    for (const entry of items) {
+      const table = entry[0].toLowerCase();
+      const schema = (entry[2] ?? '').toLowerCase();
+      const cols = [...entry[1]];
+      seen.set(`${schema}\u0000${table}`, schema ? [table, cols, schema] : [table, cols]);
+    }
+    return [...seen.values()];
+  }
+
+  private static sameBitColList(a: readonly BitColumnRef[], b: readonly BitColumnRef[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1] || (a[i][2] ?? '') !== (b[i][2] ?? '')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Seed schema-qualified fallback core boolean columns (M30). Applied at lowest precedence in
+   * `mj_postgres.py` so explicit `extraNonBitColumns` / `extraNumericColumns` and in-file DDL
+   * always win, while `INSERT INTO __mj.Entity(...) SELECT 1 UNION SELECT 0` and `SELECT DISTINCT 1`
+   * coerce cleanly at the AST level even without an external core registry.
+   */
+  SetCoreBitColumns(columns: readonly BitColumnRef[]): void {
+    const next = MJPostgresTranspiler.dedupCols(columns);
+    if (MJPostgresTranspiler.sameBitColList(this.coreBitColumns, next)) {
+      return;
+    }
+    this.coreBitColumns = next;
+    this.retireSnapshotFile(this.coreBitColsFile);
+    this.coreBitColsFile = undefined;
   }
 
   /**
    * Extend the cross-file BIT/BOOLEAN registry after construction.
-   *
-   * The constructor registry is collected from the migration set's own baseline, which declares
-   * the tables that set DECLARES — never MJ core's. An Open App migration that seeds
-   * `__mj.EntityField` therefore had no type information for `AllowsNull` / `IsVirtual` /
-   * `IsPrimaryKey`, so BIT `0`/`1` passed through to a PostgreSQL BOOLEAN column and the statement
-   * failed with `column "X" is of type boolean but expression is of type integer` (issue #3839).
-   *
-   * Callers that hold a live PostgreSQL connection — `--bake-codegen` requires one — can supply
-   * the authoritative set from `information_schema`, which is both complete and correct for the
-   * core version actually installed, unlike a checked-in map that goes stale as columns are added.
-   *
-   * Must be called before the first `transpile()`: the registry file is materialised lazily and
-   * cached, so this invalidates that cache to keep late additions honest rather than silently
-   * ignored.
    */
   AddExtraBitColumns(columns: readonly BitColumnRef[]): void {
     if (columns.length === 0) return;
-    const seen = new Map<string, BitColumnRef>();
-    for (const c of [...this.extraBitColumns, ...columns]) seen.set(`${c[0]}\u0000${c[1]}`, c);
-    this.extraBitColumns = [...seen.values()];
+    this.extraBitColumns = MJPostgresTranspiler.dedupCols([...this.extraBitColumns, ...columns]);
+    this.retireSnapshotFile(this.bitColsFile);
     this.bitColsFile = undefined;
   }
 
@@ -219,9 +404,64 @@ export class MJPostgresTranspiler {
     return this.AddExtraBitColumns(columns);
   }
 
+  /**
+   * Replaces the cross-file BIT, non-BIT, numeric, and (optionally) ordered table-column
+   * registries atomically — used by version-aware migration conversion and live-catalog bake
+   * refreshes so stale/altered/dropped columns never linger across migrations.
+   */
+  SetExtraColumnTypes(
+    bitColumns: readonly BitColumnRef[],
+    nonBitColumns: readonly BitColumnRef[] = [],
+    numericColumns: readonly BitColumnRef[] = [],
+    tableColumns?: readonly TableColumnOrderRef[],
+  ): void {
+    this.extraBitColumns = MJPostgresTranspiler.dedupCols(bitColumns);
+    this.extraNonBitColumns = MJPostgresTranspiler.dedupCols(nonBitColumns);
+    this.extraNumericColumns = MJPostgresTranspiler.dedupCols(numericColumns);
+    this.retireSnapshotFile(this.bitColsFile);
+    this.retireSnapshotFile(this.nonBitColsFile);
+    this.retireSnapshotFile(this.numericColsFile);
+    this.bitColsFile = undefined;
+    this.nonBitColsFile = undefined;
+    this.numericColsFile = undefined;
+    if (tableColumns !== undefined) {
+      this.extraTableColumns = MJPostgresTranspiler.dedupTableCols(tableColumns);
+      this.retireSnapshotFile(this.tableColsFile);
+      this.tableColsFile = undefined;
+    }
+  }
+
+  /**
+   * Authoritatively replace all column type (and optional ordered table-column) entries belonging
+   * to `schemas` (lowercased) with the live catalog snapshot while preserving entries from other schemas.
+   */
+  ReplaceSchemaColumnTypes(
+    schemas: ReadonlySet<string>,
+    bitColumns: readonly BitColumnRef[],
+    nonBitColumns: readonly BitColumnRef[],
+    numericColumns: readonly BitColumnRef[],
+    tableColumns?: readonly TableColumnOrderRef[],
+  ): void {
+    const keepOther = (items: readonly BitColumnRef[]): BitColumnRef[] =>
+      items.filter((c) => !schemas.has((c[2] ?? '').toLowerCase()));
+    const nextTableCols =
+      tableColumns !== undefined
+        ? [
+            ...this.extraTableColumns.filter((t) => !schemas.has((t[2] ?? '').toLowerCase())),
+            ...tableColumns,
+          ]
+        : undefined;
+    this.SetExtraColumnTypes(
+      [...keepOther(this.extraBitColumns), ...bitColumns],
+      [...keepOther(this.extraNonBitColumns), ...nonBitColumns],
+      [...keepOther(this.extraNumericColumns), ...numericColumns],
+      nextTableCols,
+    );
+  }
+
   /** Transpile T-SQL to PostgreSQL. Statements the dialect can't emit land in `unhandled`. */
-  async Transpile(tsql: string): Promise<MJPostgresTranspileResult> {
-    const stdout = await this.runDialect([], tsql);
+  async Transpile(tsql: string, callOptions?: MJPostgresTranspileCallOptions): Promise<MJPostgresTranspileResult> {
+    const stdout = await this.runDialect([], tsql, callOptions);
     const parsed = JSON.parse(stdout) as MJPostgresTranspileResult;
     if (!Array.isArray(parsed.sql) || !Array.isArray(parsed.unhandled)) {
       throw new Error(`MJPostgresTranspiler: unexpected dialect output shape: ${stdout.slice(0, 200)}`);
@@ -230,17 +470,17 @@ export class MJPostgresTranspiler {
   }
 
   /** @deprecated Use {@link Transpile}. */
-  async transpile(tsql: string): Promise<MJPostgresTranspileResult> {
-    return this.Transpile(tsql);
+  async transpile(tsql: string, callOptions?: MJPostgresTranspileCallOptions): Promise<MJPostgresTranspileResult> {
+    return this.Transpile(tsql, callOptions);
   }
 
   /**
-   * Collect the BIT/BOOLEAN column registry (`Table.Column` pairs) declared in the
-   * given SQL — used to build the cross-file registry from baselines before
+   * Collect the BIT/BOOLEAN column registry (`Table.Column` pairs or schema-qualified triples)
+   * declared in the given SQL — used to build the cross-file registry from baselines before
    * transpiling individual migrations.
    */
-  async CollectBitColumns(sql: string): Promise<BitColumnRef[]> {
-    const stdout = await this.runDialect(['--collect-bitcols'], sql);
+  async CollectBitColumns(sql: string, callOptions?: MJPostgresTranspileCallOptions): Promise<BitColumnRef[]> {
+    const stdout = await this.runDialect(['--collect-bitcols'], sql, callOptions);
     const parsed: unknown = JSON.parse(stdout);
     if (!Array.isArray(parsed) || !parsed.every(isBitColumnRef)) {
       throw new Error(`MJPostgresTranspiler: unexpected --collect-bitcols output: ${stdout.slice(0, 200)}`);
@@ -248,9 +488,24 @@ export class MJPostgresTranspiler {
     return parsed;
   }
 
+  /**
+   * Collect ordered DDL column-type mutations (`bit`, `non_bit`, `drop_col`, `drop_table`)
+   * declared in `sql`, including conditional `IF ... BEGIN ... END` DDL and `ALTER COLUMN` /
+   * `WITH VALUES` statements. Used to maintain an accurate version-aware schema registry across
+   * multi-migration conversion runs.
+   */
+  async CollectColumnDeltas(sql: string, callOptions?: MJPostgresTranspileCallOptions): Promise<SchemaColumnDelta[]> {
+    const stdout = await this.runDialect(['--collect-col-deltas'], sql, callOptions);
+    const parsed: unknown = JSON.parse(stdout);
+    if (!Array.isArray(parsed) || !parsed.every(isSchemaColumnDelta)) {
+      throw new Error(`MJPostgresTranspiler: unexpected --collect-col-deltas output: ${stdout.slice(0, 200)}`);
+    }
+    return parsed;
+  }
+
   /** @deprecated Use {@link CollectBitColumns}. */
-  async collectBitColumns(sql: string): Promise<BitColumnRef[]> {
-    return this.CollectBitColumns(sql);
+  async collectBitColumns(sql: string, callOptions?: MJPostgresTranspileCallOptions): Promise<BitColumnRef[]> {
+    return this.CollectBitColumns(sql, callOptions);
   }
 
   /** Verify the interpreter + sqlglot are available; throws with install guidance if not. */
@@ -263,9 +518,25 @@ export class MJPostgresTranspiler {
     return this.Preflight();
   }
 
-  private runDialect(args: string[], stdin: string): Promise<string> {
+  private runDialect(args: string[], stdin: string, callOptions?: MJPostgresTranspileCallOptions): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const bitColsFile = this.getBitColsFile();
+      const nonBitColsFile = this.getNonBitColsFile();
+      const numericColsFile = this.getNumericColsFile();
+      const tableColsFile = this.getTableColsFile();
+      const coreBitColsFile = this.getCoreBitColsFile();
+      const effectiveDefaultSchema = callOptions?.DefaultSchema ?? this.defaultSchema;
+      const effectiveCoreSchema = callOptions?.CoreSchema ?? this.coreSchema;
+      this.activeSpawns++;
+      let decremented = false;
+      const onFinish = (): void => {
+        if (!decremented) {
+          decremented = true;
+          this.activeSpawns = Math.max(0, this.activeSpawns - 1);
+          this.flushStaleSnapshots();
+        }
+      };
+
       const proc = spawn(this.pythonPath, [this.dialectPath, ...args], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: {
@@ -273,6 +544,12 @@ export class MJPostgresTranspiler {
           // Pass the registry by file path (see getBitColsFile) — never inline, to
           // avoid `spawn E2BIG` when the registry outgrows the OS env-size limit.
           ...(bitColsFile ? { MJ_EXTRA_BIT_COLS_FILE: bitColsFile } : {}),
+          ...(nonBitColsFile ? { MJ_EXTRA_NON_BIT_COLS_FILE: nonBitColsFile } : {}),
+          ...(numericColsFile ? { MJ_EXTRA_NUMERIC_COLS_FILE: numericColsFile } : {}),
+          ...(tableColsFile ? { MJ_EXTRA_TABLE_COLS_FILE: tableColsFile } : {}),
+          ...(coreBitColsFile ? { MJ_CORE_BIT_COLS_FILE: coreBitColsFile } : {}),
+          ...(effectiveDefaultSchema ? { MJ_DEFAULT_SCHEMA: effectiveDefaultSchema } : {}),
+          ...(effectiveCoreSchema ? { MJ_CORE_SCHEMA: effectiveCoreSchema } : {}),
         },
       });
 
@@ -284,6 +561,7 @@ export class MJPostgresTranspiler {
         if (!settled) {
           settled = true;
           proc.kill('SIGKILL');
+          onFinish();
           reject(
             new Error(
               `MJPostgresTranspiler: dialect invocation timed out after ${this.timeoutMs}ms. ` +
@@ -297,6 +575,7 @@ export class MJPostgresTranspiler {
       proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
 
       proc.on('error', (err: NodeJS.ErrnoException) => {
+        onFinish();
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
@@ -311,6 +590,7 @@ export class MJPostgresTranspiler {
       });
 
       proc.on('close', (code) => {
+        onFinish();
         if (settled) return;
         settled = true;
         clearTimeout(timeout);

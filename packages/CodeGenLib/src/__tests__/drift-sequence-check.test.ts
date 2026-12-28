@@ -8,9 +8,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+const platformState = vi.hoisted(() => ({ platform: 'sqlserver' }));
+
 vi.mock('../Config/config', async (importOriginal) => {
    const actual = await importOriginal<typeof import('../Config/config')>();
-   return { ...actual, DbPlatform: () => 'sqlserver', MjCoreSchema: () => '__mj' };
+   return { ...actual, DbPlatform: () => platformState.platform, MjCoreSchema: () => '__mj' };
 });
 
 import { SystemIntegrityBase } from '../Misc/system_integrity';
@@ -32,7 +34,7 @@ function pool(fieldRows: FieldRow[], columnRows: ColumnRow[], executed: string[]
    const run = async (sql: string): Promise<CodeGenQueryResult> => {
       executed.push(sql);
       if (sql.includes('vwEntityFields')) return { recordset: fieldRows } as unknown as CodeGenQueryResult;
-      if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) return { recordset: columnRows } as unknown as CodeGenQueryResult;
+      if (sql.includes('INFORMATION_SCHEMA.COLUMNS') || sql.includes('pg_catalog.pg_class')) return { recordset: columnRows };
       return { recordset: [] } as unknown as CodeGenQueryResult;
    };
    return { query: run } as unknown as CodeGenConnection;
@@ -46,6 +48,7 @@ describe('CheckEntityFieldSequences (#4737)', () => {
    };
 
    beforeEach(() => {
+      platformState.platform = 'sqlserver';
       configInfo.excludeSchemas = ['sys'];
       configInfo.includeSchemas = undefined;
       configInfo.baseViewExcludedFields = [];
@@ -213,6 +216,38 @@ describe('CheckEntityFieldSequences (#4737)', () => {
          expect(result.Message).toContain('Entity Beta has a mismatch');
          expect(result.Warnings?.map(w => w.split(' has ')[0])).toEqual(['Entity Alpha', 'Entity Gamma']);
          expect(result.Warnings?.[1]).toContain(': A, B.');
+      });
+   });
+
+   describe('M12 + M9: PostgreSQL materialized views & wildcard excludeSchemas', () => {
+      it('queries pg_catalog.pg_class (including materialized views relkind m) and pg_attribute on PostgreSQL', async () => {
+         platformState.platform = 'postgresql';
+         const f = fields('Sales Rollup', 'E-MV', 'analytics', 'mvSalesRollup', ['RegionID', 'TotalSales']);
+         const executed: string[] = [];
+         const result = await SystemIntegrityBase.CheckEntityFieldSequences(
+            pool(f, columns('analytics', 'mvSalesRollup', ['RegionID', 'TotalSales']), executed),
+         );
+
+         expect(result).toEqual({ Success: true, Message: '', Name: 'entityFieldsSequenceCheck' });
+         const catalogSQL = executed.find(s => s.includes('pg_catalog.pg_class'));
+         expect(catalogSQL).toBeDefined();
+         expect(catalogSQL).not.toContain('INFORMATION_SCHEMA.COLUMNS');
+         expect(catalogSQL).toMatch(/relkind\s+IN\s*\(\s*'r'\s*,\s*'p'\s*,\s*'v'\s*,\s*'m'\s*\)/i);
+         expect(catalogSQL).toContain('pg_catalog.pg_attribute');
+         expect(catalogSQL).toContain('attnum > 0');
+         expect(catalogSQL).toContain('NOT a.attisdropped');
+      });
+
+      it('honors wildcard excludeSchemas (APP_%) case-insensitively in SystemIntegrityBase', async () => {
+         configInfo.excludeSchemas = ['APP_%'];
+         const f = [
+            ...fields('Live', 'E1', 'sales', 'vwLive', ['ID']),
+            ...fields('TempBroken', 'E2', 'app_temp', 'vwTempBroken', ['ID'], [9]),
+         ];
+         const result = await SystemIntegrityBase.CheckEntityFieldSequences(
+            pool(f, columns('sales', 'vwLive', ['ID'])),
+         );
+         expect(result.Success).toBe(true);
       });
    });
 });

@@ -33,6 +33,7 @@ import type {
    SQLDialect,
 } from '@memberjunction/sql-dialect';
 import { EXPRESSION_KEY_PART } from '@memberjunction/sql-dialect';
+import { BuildExcludeSchemasSQLPredicate } from './schema-filters';
 import { NormalizeUUID, ordinalCompare } from '@memberjunction/global';
 import type { EntityIndexSource, EntityIndexStatus } from '@memberjunction/core';
 import {
@@ -184,11 +185,11 @@ export interface EntityIndexSyncChanges {
 }
 
 function schemaFilterSQL(dialect: SQLDialect, excludeSchemas: string[]): string {
-   if (excludeSchemas.length === 0) {
-      return '';
-   }
-   const list = excludeSchemas.map((s) => dialect.QuoteStringLiteral(s)).join(', ');
-   return `AND e.${dialect.QuoteIdentifier('SchemaName')} NOT IN (${list})`;
+   return BuildExcludeSchemasSQLPredicate(
+      `e.${dialect.QuoteIdentifier('SchemaName')}`,
+      excludeSchemas,
+      dialect.PlatformKey === 'postgresql',
+   ).trimStart();
 }
 
 /** Reads entities outside `excludeSchemas` in deterministic `ID` order so catalog tables map to every non-virtual `EntityID` (Finding 286). */

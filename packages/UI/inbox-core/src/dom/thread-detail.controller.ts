@@ -14,8 +14,15 @@ import {
   CollectInboxRecordLinks,
   type InboxCoalescedConnectedRecord,
 } from '../engines/connected-records.engine.js';
+import {
+  CHAT_LOAD_EARLIER_PAGE_SIZE,
+  DEFAULT_CHAT_INITIAL_VISIBLE_COUNT,
+  IsChatMessageFromSelf,
+  IsChatStreamThread,
+} from '../engines/chat-stream.engine.js';
 import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
+import { RenderChatStreamList } from './chat-stream-renderer.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
   DecideSurface,
@@ -94,6 +101,7 @@ import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from '.
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
 export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
+  CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
   ThreadViewMode?: InboxThreadViewMode;
   HtmlEmailCanvasMode?: InboxHtmlEmailCanvasMode;
@@ -160,6 +168,12 @@ export interface InboxThreadDetailControllerOptions {
   ) => Promise<InboxConfirmSenderCandidateResult>;
   /** Optional notification hook surfaced when a reaction toggle fails (e.g. missing ChatMessage.Send). */
   OnNotifyError?: (message: string) => void;
+  /** Optional informational toast hook (e.g. copy confirmation in chat stream). */
+  OnNotifyInfo?: (message: string) => void;
+  /** Optional callback invoked when the user clicks Reply on a chat bubble hover pill. */
+  OnReplyToMessage?: (message: InboxMessageModel) => void;
+  /** Optional callback invoked when the user clicks Quote on a chat bubble hover pill. */
+  OnQuoteMessage?: (message: InboxMessageModel, quoteSnippet: string) => void;
   /** Eligible Axis 5 contextual message actions evaluated server-side for the active thread. */
   MessageActionOffers?: ReadonlyArray<InboxMessageActionOfferModel>;
   /** True while Axis 5 contextual actions are refreshing for the active thread. */
@@ -231,6 +245,15 @@ export class MJInboxThreadDetailController {
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
+  private readonly chatVisibleCountByThread = new Map<string, number>();
+  private readonly chatRawViewMessageIds = new Set<string>();
+  private readonly expandedQuoteMessageIds = new Set<string>();
+  private lastScrolledChatThreadId: string | null = null;
+  private lastChatMessageCount = 0;
+  private pendingInitialChatBottomSnap = false;
+  private pendingChatPrependScrollAdjust: { PrevScrollTop: number; PrevScrollHeight: number } | null = null;
+  private pendingFocusRestoreTestId: string | null = null;
+  private isAutoLoadingEarlier = false;
   private railDiscrepanciesExpanded = false;
   private isExpandingInspectorFromPill = false;
   private pendingFocusDiscrepanciesThreadId: string | null = null;
@@ -334,6 +357,10 @@ export class MJInboxThreadDetailController {
       this.tagInputDraft = '';
       this.isSavingTags = false;
       this.openMessageActionsMenuId = null;
+      this.chatRawViewMessageIds.clear();
+      this.expandedQuoteMessageIds.clear();
+      this.pendingChatPrependScrollAdjust = null;
+      this.pendingFocusRestoreTestId = null;
       this.railDiscrepanciesExpanded = false;
       this.clearPendingDiscrepancyFocus();
       this.clearPerMessageOffersCache();
@@ -369,8 +396,11 @@ export class MJInboxThreadDetailController {
       .map((id) => id.trim().toLowerCase())
       .sort();
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
+    const localDayKey = new Date().toDateString();
     return JSON.stringify([
       ComputeInboxThreadDetailFingerprint(this.options.Thread),
+      localDayKey,
+      this.options.CurrentUserAddress ?? '',
       this.options.AccountAddress ?? '',
       this.options.ThreadViewMode ?? 'classic',
       this.options.HtmlEmailCanvasMode ?? 'match-theme',
@@ -380,6 +410,8 @@ export class MJInboxThreadDetailController {
       hiddenIds,
       Boolean(this.options.OnTriageThread),
       Boolean(this.options.OnOpenAttachModal),
+      Boolean(this.options.OnReplyToMessage),
+      Boolean(this.options.OnQuoteMessage),
       Boolean(this.options.OnSetThreadTags),
       Boolean(this.options.OnGetAttachmentContent),
       Boolean(this.options.OnRetryHydrateThread),
@@ -521,6 +553,14 @@ export class MJInboxThreadDetailController {
     this.lastInspectorHost = this.options.InspectorHost ?? null;
     const scrollEl = this.getScrollContainer();
     const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const prevScrollHeight = scrollEl ? scrollEl.scrollHeight : 0;
+    const prevClientHeight = scrollEl ? scrollEl.clientHeight : 0;
+    const chatBottomThresholdPx = 80; // consider user anchored at bottom when within 80px of scroll end
+    // A chat that has not overflowed yet (`prevScrollHeight <= prevClientHeight`) is already at the bottom.
+    const wasNearBottom =
+      scrollEl !== null &&
+      (prevScrollHeight <= prevClientHeight ||
+        prevScrollHeight - (prevScrollTop + prevClientHeight) <= chatBottomThresholdPx);
     const nextThreadId = this.options.Thread?.ID ?? null;
     const threadChanged =
       this.lastRenderedThreadId !== null && !InboxIdsEqual(this.lastRenderedThreadId, nextThreadId);
@@ -538,6 +578,9 @@ export class MJInboxThreadDetailController {
     const records = CoalesceInboxConnectedRecords(this.links);
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
     if (!thread) {
+      this.lastScrolledChatThreadId = null;
+      this.lastChatMessageCount = 0;
+      this.pendingInitialChatBottomSnap = false;
       const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
       empty.dataset['testid'] = 'inbox-detail-empty';
       empty.append(
@@ -555,8 +598,49 @@ export class MJInboxThreadDetailController {
       return;
     }
 
+    const isChatMode = IsChatStreamThread(thread);
+    const visibleChatMessages = isChatMode
+      ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m))
+      : [];
+    const visibleChatMessagesCount = visibleChatMessages.length;
+    const latestChatMsg =
+      visibleChatMessagesCount > 0 ? visibleChatMessages[visibleChatMessagesCount - 1]! : null;
+    const latestChatIsFromSelf =
+      latestChatMsg !== null &&
+      IsChatMessageFromSelf(
+        latestChatMsg,
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+        thread.Participants,
+      );
+
+    // Pin the top of the loaded chat window when incoming messages from others arrive while the user
+    // is reading history above the bottom, including when crossing the initial 20-message boundary.
+    if (
+      isChatMode &&
+      !threadChanged &&
+      InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID) &&
+      !wasNearBottom &&
+      !latestChatIsFromSelf &&
+      this.lastChatMessageCount > 0 &&
+      visibleChatMessagesCount > this.lastChatMessageCount
+    ) {
+      const threadKey = thread.ID.toLowerCase();
+      const currentVisible =
+        this.chatVisibleCountByThread.get(threadKey) ?? DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
+      if (visibleChatMessagesCount > currentVisible) {
+        const delta = visibleChatMessagesCount - this.lastChatMessageCount;
+        const pinnedVisible = Math.max(
+          currentVisible,
+          Math.min(this.lastChatMessageCount, currentVisible) + delta,
+        );
+        this.chatVisibleCountByThread.set(threadKey, pinnedVisible);
+      }
+    }
+
     const wrapper = CreateEl(doc, 'div', 'mj-inbox-detail');
     wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
+    wrapper.dataset['threadMode'] = isChatMode ? 'chat' : 'email';
     wrapper.dataset['testid'] = 'inbox-thread-detail';
     wrapper.appendChild(this.buildHeader(doc, thread, records.length));
     wrapper.appendChild(this.buildMessagesSection(doc, thread));
@@ -564,8 +648,25 @@ export class MJInboxThreadDetailController {
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
-    if (scrollEl) {
-      scrollEl.scrollTop = threadChanged ? 0 : prevScrollTop;
+    this.applyPostRenderScroll(
+      scrollEl,
+      thread,
+      isChatMode,
+      visibleChatMessagesCount,
+      latestChatIsFromSelf,
+      threadChanged,
+      prevScrollTop,
+      wasNearBottom,
+    );
+    if (this.pendingFocusRestoreTestId) {
+      const targetId = this.pendingFocusRestoreTestId;
+      this.pendingFocusRestoreTestId = null;
+      const focusTarget = this.contentHostEl.querySelector<HTMLElement>(
+        `[data-testid="${targetId}"]`,
+      );
+      // Prevent scrolling to top when restoring focus on "Load earlier", which would jump reading position
+      // and immediately fire the top scroll-up auto-loader for a second page.
+      focusTarget?.focus({ preventScroll: true });
     }
     if (
       !this.isExpandingInspectorFromPill &&
@@ -576,6 +677,69 @@ export class MJInboxThreadDetailController {
       this.clearPendingDiscrepancyFocus();
       this.focusRailDiscrepanciesElement();
     }
+  }
+
+  /** Re-snap the active chat stream to its bottom after sibling layout (e.g. composer dock) mounts. */
+  public EnsureChatAnchoredAtBottom(): void {
+    if (!this.pendingInitialChatBottomSnap || this.isDestroyed) {
+      return;
+    }
+    this.pendingInitialChatBottomSnap = false;
+    const scrollEl = this.getScrollContainer();
+    if (scrollEl && this.options.Thread && IsChatStreamThread(this.options.Thread)) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    }
+  }
+
+  private applyPostRenderScroll(
+    scrollEl: HTMLElement | null,
+    thread: InboxThreadModel,
+    isChatMode: boolean,
+    visibleChatMessagesCount: number,
+    latestChatIsFromSelf: boolean,
+    threadChanged: boolean,
+    prevScrollTop: number,
+    wasNearBottom: boolean,
+  ): void {
+    if (!scrollEl) {
+      return;
+    }
+    if (this.pendingChatPrependScrollAdjust) {
+      const adj = this.pendingChatPrependScrollAdjust;
+      this.pendingChatPrependScrollAdjust = null;
+      const heightDelta = scrollEl.scrollHeight - adj.PrevScrollHeight;
+      scrollEl.scrollTop = Math.max(0, adj.PrevScrollTop + heightDelta);
+      this.lastScrolledChatThreadId = thread.ID;
+      this.lastChatMessageCount = visibleChatMessagesCount;
+      return;
+    }
+    if (isChatMode) {
+      // Do NOT consume initial-open bottom snap while the thread is still unhydrated with 0 messages (H3).
+      if (visibleChatMessagesCount === 0) {
+        if (threadChanged) {
+          this.lastScrolledChatThreadId = null;
+          this.lastChatMessageCount = 0;
+          scrollEl.scrollTop = 0;
+        }
+        return;
+      }
+      const isInitialChatOpen = !InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID);
+      const newMessagesArrived = visibleChatMessagesCount > this.lastChatMessageCount;
+      this.lastScrolledChatThreadId = thread.ID;
+      this.lastChatMessageCount = visibleChatMessagesCount;
+      if (isInitialChatOpen || (newMessagesArrived && (wasNearBottom || latestChatIsFromSelf))) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+        this.pendingInitialChatBottomSnap = true;
+      } else {
+        scrollEl.scrollTop = prevScrollTop;
+        this.pendingInitialChatBottomSnap = false;
+      }
+      return;
+    }
+    this.lastScrolledChatThreadId = null;
+    this.lastChatMessageCount = 0;
+    this.pendingInitialChatBottomSnap = false;
+    scrollEl.scrollTop = threadChanged ? 0 : prevScrollTop;
   }
 
   public Destroy(): void {
@@ -622,6 +786,9 @@ export class MJInboxThreadDetailController {
     }
     this.themeObserver = new MutationObserver(() => {
       if (this.isDestroyed || !this.container) return;
+      if (this.options.Thread && IsChatStreamThread(this.options.Thread)) {
+        return;
+      }
       const hasVisibleHtmlFrame = this.options.Thread?.Messages.some((m) =>
         this.shouldRenderHtmlBody(m),
       );
@@ -1042,10 +1209,24 @@ export class MJInboxThreadDetailController {
       this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
     );
     actions.appendChild(quick);
-    header.append(actions, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
-    const participantStack = this.buildParticipantStack(doc, thread);
-    if (participantStack) {
-      header.appendChild(participantStack);
+    const isChatHeader = IsChatStreamThread(thread);
+    if (isChatHeader) {
+      const topRow = CreateEl(doc, 'div', 'mj-inbox-chat-header-top');
+      topRow.append(CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject), actions);
+      header.appendChild(topRow);
+      const subRow = CreateEl(doc, 'div', 'mj-inbox-chat-header-sub');
+      const participantStack = this.buildParticipantStack(doc, thread);
+      if (participantStack) subRow.appendChild(participantStack);
+      subRow.appendChild(this.buildMetadata(doc, thread));
+      const tagBar = this.buildTagBar(doc, thread);
+      if (tagBar) subRow.appendChild(tagBar);
+      header.appendChild(subRow);
+    } else {
+      header.append(actions, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
+      const participantStack = this.buildParticipantStack(doc, thread);
+      if (participantStack) {
+        header.appendChild(participantStack);
+      }
     }
 
     // Phase 1 Deterministic Front Door ($0, <150ms, 0px when unverified/resolved):
@@ -1054,11 +1235,13 @@ export class MJInboxThreadDetailController {
       header.appendChild(frontDoorSection);
     }
 
-    header.appendChild(this.buildMetadata(doc, thread));
+    if (!isChatHeader) {
+      header.appendChild(this.buildMetadata(doc, thread));
 
-    const tagBar = this.buildTagBar(doc, thread);
-    if (tagBar) {
-      header.appendChild(tagBar);
+      const tagBar = this.buildTagBar(doc, thread);
+      if (tagBar) {
+        header.appendChild(tagBar);
+      }
     }
 
     // Strictly 0px when untriaged — only render triage strip once AI/rule triage metadata exists.
@@ -1118,49 +1301,119 @@ export class MJInboxThreadDetailController {
   }
 
   private collectUniqueParticipants(thread: InboxThreadModel): InboxParticipantModel[] {
-    const byKey = new Map<string, InboxParticipantModel>();
-    const keyByNameLower = new Map<string, string>();
-    const add = (p: InboxParticipantModel) => {
+    const entries: InboxParticipantModel[] = [];
+    const indexByAddr = new Map<string, number>();
+    const indexByUid = new Map<string, number>();
+
+    const findMatchingIndex = (
+      cleanAddrLower: string,
+      cleanExtIdLower: string,
+      cleanNameLower: string,
+      isExternal: boolean,
+      allowNameOnlyMerge: boolean,
+    ): number | null => {
+      if (cleanAddrLower && indexByAddr.has(cleanAddrLower)) {
+        return indexByAddr.get(cleanAddrLower)!;
+      }
+      if (cleanExtIdLower && indexByUid.has(cleanExtIdLower)) {
+        return indexByUid.get(cleanExtIdLower)!;
+      }
+      // R4-M9 + R5-M12: Never merge two independent participants from AudienceRecipients or
+      // Participants solely by display name (an email-only participant and a UID-only participant
+      // sharing a name must remain distinct). Only link a historical message sender's UID onto a
+      // unique, non-contradictory existing participant lacking that UID.
+      if (allowNameOnlyMerge && cleanNameLower) {
+        const compatible: number[] = [];
+        for (let i = 0; i < entries.length; i++) {
+          const existing = entries[i]!;
+          if ((existing.Name ?? '').trim().toLowerCase() !== cleanNameLower) continue;
+          const existingAddrLower = (existing.Address ?? '').trim().toLowerCase();
+          const existingUidLower = (existing.ExternalUserID ?? '').trim().toLowerCase();
+          const addrContradicts = Boolean(
+            cleanAddrLower && existingAddrLower && cleanAddrLower !== existingAddrLower,
+          );
+          const uidContradicts = Boolean(
+            cleanExtIdLower && existingUidLower && cleanExtIdLower !== existingUidLower,
+          );
+          const externalContradicts = Boolean(existing.IsExternal) !== isExternal;
+          if (!addrContradicts && !uidContradicts && !externalContradicts) {
+            compatible.push(i);
+          }
+        }
+        if (compatible.length === 1) {
+          return compatible[0]!;
+        }
+      }
+      return null;
+    };
+
+    const add = (p: InboxParticipantModel, allowNameOnlyMerge: boolean) => {
+      if (p.Role === 'BCC') return;
       const cleanAddr = p.Address && !IsUuidIdentifier(p.Address) ? p.Address.trim() : '';
+      const cleanExtId =
+        (p.ExternalUserID ?? '').trim() || (IsUuidIdentifier(p.Address) ? p.Address.trim() : '');
       const cleanName = (p.Name && !IsUuidIdentifier(p.Name) ? p.Name.trim() : '') || cleanAddr;
-      if (!cleanName && !cleanAddr) return;
-      const nameLower = cleanName.toLowerCase();
-      const existingByNameKey = nameLower ? keyByNameLower.get(nameLower) : undefined;
-      const key =
-        (cleanAddr ? cleanAddr.toLowerCase() : null) ??
-        existingByNameKey ??
-        (p.ExternalUserID ? p.ExternalUserID.toLowerCase() : null) ??
-        nameLower;
-      const prev = byKey.get(key) ?? (existingByNameKey ? byKey.get(existingByNameKey) : undefined);
-      if (!prev) {
-        byKey.set(key, {
+      if (!cleanName && !cleanAddr && !cleanExtId) return;
+
+      const cleanAddrLower = cleanAddr.toLowerCase();
+      const cleanExtIdLower = cleanExtId.toLowerCase();
+      const cleanNameLower = cleanName.toLowerCase();
+      const isExternal = Boolean(p.IsExternal);
+      const matchIdx = findMatchingIndex(
+        cleanAddrLower,
+        cleanExtIdLower,
+        cleanNameLower,
+        isExternal,
+        allowNameOnlyMerge,
+      );
+
+      if (matchIdx === null) {
+        const idx = entries.length;
+        entries.push({
           ...p,
-          Name: cleanName,
+          Name: cleanName || cleanAddr || 'Participant',
           Address: cleanAddr,
+          ExternalUserID: cleanExtId || null,
+          IsExternal: isExternal,
         });
-        if (nameLower) keyByNameLower.set(nameLower, key);
+        if (cleanAddrLower) indexByAddr.set(cleanAddrLower, idx);
+        if (cleanExtIdLower) indexByUid.set(cleanExtIdLower, idx);
       } else {
-        const targetKey = byKey.has(key) ? key : existingByNameKey!;
-        byKey.set(targetKey, {
+        const prev = entries[matchIdx]!;
+        const mergedAddr = prev.Address || cleanAddr;
+        const mergedExtId = prev.ExternalUserID || cleanExtId || null;
+        entries[matchIdx] = {
           ...prev,
-          Address: prev.Address || cleanAddr,
-          ExternalUserID: prev.ExternalUserID || p.ExternalUserID || null,
-        });
+          Name: prev.Name || cleanName || mergedAddr || 'Participant',
+          Address: mergedAddr,
+          ExternalUserID: mergedExtId,
+          IsExternal: Boolean(prev.IsExternal) || isExternal,
+        };
+        if (mergedAddr) indexByAddr.set(mergedAddr.toLowerCase(), matchIdx);
+        if (mergedExtId) indexByUid.set(mergedExtId.toLowerCase(), matchIdx);
       }
     };
-    for (const p of thread.Participants ?? []) add(p);
-    for (const m of thread.Messages ?? []) {
-      if (m.SenderName || (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress))) {
-        add({
-          Name: m.SenderName || m.SenderAddress,
-          Address: m.SenderAddress,
-          ExternalUserID: m.SenderExternalUserID ?? null,
-          IsExternal: Boolean(m.IsExternalAudience && m.SenderAddress && m.SenderAddress.includes('@')),
-        });
-      }
-      for (const r of m.Recipients ?? []) add(r);
+    if (Array.isArray(thread.AudienceRecipients) && thread.AudienceRecipients.length > 0) {
+      for (const p of thread.AudienceRecipients) add(p, false);
     }
-    return [...byKey.values()];
+    for (const p of thread.Participants ?? []) add(p, false);
+    for (const m of thread.Messages ?? []) {
+      if (m.IsDraft || m.MessageKind === 'Draft') continue;
+      if (m.OutboxState && m.OutboxState !== 'None' && m.OutboxState !== 'Sent') continue;
+      if (m.SenderName || (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress))) {
+        add(
+          {
+            Name: m.SenderName || m.SenderAddress,
+            Address: m.SenderAddress,
+            ExternalUserID: m.SenderExternalUserID ?? null,
+            IsExternal: Boolean(m.IsExternalAudience && m.SenderAddress && m.SenderAddress.includes('@')),
+          },
+          true,
+        );
+      }
+      for (const r of m.Recipients ?? []) add(r, false);
+    }
+    return entries;
   }
 
   private buildParticipantStack(doc: Document, thread: InboxThreadModel): HTMLElement | null {
@@ -2255,23 +2508,15 @@ export class MJInboxThreadDetailController {
   }
 
   private buildMessagesSection(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
+    if (IsChatStreamThread(thread)) {
+      return this.buildChatStreamSection(doc, thread, visibleMessages);
+    }
+
     const timeline = this.options.ThreadViewMode === 'timeline';
     const list = CreateEl(doc, 'div', timeline ? 'mj-inbox-turns mj-inbox-timeline' : 'mj-inbox-turns mj-inbox-classic');
     if (thread.HydrationError) {
-      const errBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
-      errBox.dataset['testid'] = 'inbox-hydration-error';
-      errBox.dataset['severity'] = 'Blocking';
-      const row = CreateEl(doc, 'div', 'mj-inbox-toast-row');
-      row.appendChild(CreateEl(doc, 'span', undefined, `Unable to load messages: ${thread.HydrationError}`));
-      if (this.options.OnRetryHydrateThread) {
-        const retryBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Retry', 'inbox-hydration-retry-btn');
-        this.listeners.Add(retryBtn, 'click', () => {
-          void this.options.OnRetryHydrateThread?.(thread.ID);
-        });
-        row.appendChild(retryBtn);
-      }
-      errBox.appendChild(row);
-      list.appendChild(errBox);
+      list.appendChild(this.buildHydrationErrorBanner(doc, thread));
       // Never render stale previously cached messages when live reauthorization/hydration failed (R2-H10).
       if (!thread.IsHydrated || thread.Messages.length === 0) {
         return list;
@@ -2283,7 +2528,6 @@ export class MJInboxThreadDetailController {
 
     // Hide ONLY user-undone messages whose text has been restored; always show server-cancelled
     // (OutboxError) or unrestored cancelled messages so users never lose text or miss blocked sends.
-    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
     let messagesToRender = visibleMessages;
     if (surface.ShouldCollapse && !isExpanded && visibleMessages.length > surface.VisibleTailCount) {
       const banner = CreateEl(doc, 'div', 'mj-inbox-collapsed-banner');
@@ -2331,6 +2575,194 @@ export class MJInboxThreadDetailController {
       }
     }
     return list;
+  }
+
+  private buildHydrationErrorBanner(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const errBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
+    errBox.dataset['testid'] = 'inbox-hydration-error';
+    errBox.dataset['severity'] = 'Blocking';
+    const row = CreateEl(doc, 'div', 'mj-inbox-toast-row');
+    row.appendChild(CreateEl(doc, 'span', undefined, `Unable to load messages: ${thread.HydrationError}`));
+    if (this.options.OnRetryHydrateThread) {
+      const retryBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Retry', 'inbox-hydration-retry-btn');
+      this.listeners.Add(retryBtn, 'click', () => {
+        void this.options.OnRetryHydrateThread?.(thread.ID);
+      });
+      row.appendChild(retryBtn);
+    }
+    errBox.appendChild(row);
+    return errBox;
+  }
+
+  private buildChatStreamSection(
+    doc: Document,
+    thread: InboxThreadModel,
+    visibleMessages: ReadonlyArray<InboxMessageModel>,
+  ): HTMLElement {
+    const container = CreateEl(doc, 'div', 'mj-inbox-chat-stream-shell');
+    if (thread.HydrationError) {
+      container.appendChild(this.buildHydrationErrorBanner(doc, thread));
+      if (!thread.IsHydrated || thread.Messages.length === 0) {
+        return container;
+      }
+    }
+
+    const threadKey = thread.ID.toLowerCase();
+    const visibleCount = this.chatVisibleCountByThread.get(threadKey) ?? DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
+    const offers = this.options.MessageActionOffers ?? [];
+    const realMessageCount = thread.Messages.filter((m) => IsRealInboxMessage(m)).length;
+
+    const loadEarlier = (preserveButtonFocus: boolean): void => {
+      const scrollEl = this.getScrollContainer();
+      if (scrollEl) {
+        this.pendingChatPrependScrollAdjust = {
+          PrevScrollTop: scrollEl.scrollTop,
+          PrevScrollHeight: scrollEl.scrollHeight,
+        };
+      }
+      const nextVisible = visibleCount + CHAT_LOAD_EARLIER_PAGE_SIZE;
+      this.chatVisibleCountByThread.set(threadKey, nextVisible);
+      if (preserveButtonFocus) {
+        const remainingHidden = Math.max(0, visibleMessages.length - nextVisible);
+        if (remainingHidden > 0) {
+          this.pendingFocusRestoreTestId = 'inbox-chat-load-earlier';
+        } else {
+          const firstMsg = visibleMessages[0];
+          this.pendingFocusRestoreTestId = firstMsg ? `inbox-chat-action-reply-${firstMsg.ID}` : null;
+        }
+      }
+      this.Render();
+    };
+
+    const result = RenderChatStreamList({
+      Document: doc,
+      Thread: thread,
+      VisibleMessages: visibleMessages,
+      VisibleCount: visibleCount,
+      CurrentUserAddress: this.options.CurrentUserAddress,
+      AccountAddress: this.options.AccountAddress,
+      AllLinks: this.links,
+      Listeners: this.listeners,
+      RawViewMessageIds: this.chatRawViewMessageIds,
+      ExpandedQuoteMessageIds: this.expandedQuoteMessageIds,
+      OpenMessageActionsMenuId: this.openMessageActionsMenuId,
+      MessageActionOffers: offers,
+      CanShowMessageActions: (message) => {
+        const isNotSent = message.OutboxState === 'Cancelled' || message.OutboxState === 'Failed';
+        const isPersistedDraft =
+          Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
+        return (
+          Boolean(this.options.OnExecuteMessageAction) &&
+          !isPersistedDraft &&
+          !isNotSent &&
+          (offers.length > 0 || (Boolean(this.options.OnListMessageActions) && realMessageCount > 1))
+        );
+      },
+      BuildMessageActionsDropdown: (message) =>
+        this.buildMessageActionsDropdown(doc, thread, message, offers),
+      IsReactionCapable: this.isReactionCapableThread(thread),
+      GetEffectiveReactions: (message) => this.getEffectiveReactions(message),
+      OnToggleReaction: (message, reactionType, emoji, action) => {
+        void this.handleToggleReaction(message, reactionType, emoji, action);
+      },
+      BindEntityTrigger: (btn, link) => {
+        this.previewHost?.BindTrigger(btn, link, 'inline', this.listeners);
+      },
+      ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+      BuildAttachmentsRow: (message) => this.buildAttachmentsRow(doc, message),
+      BuildSpecialStateBanner: (message) => this.buildChatSpecialStateBanner(doc, thread, message),
+      OnLoadEarlier: () => loadEarlier(true),
+      OnToggleRawView: (messageID) => {
+        const key = messageID.toLowerCase();
+        if (this.chatRawViewMessageIds.has(key)) {
+          this.chatRawViewMessageIds.delete(key);
+        } else {
+          this.chatRawViewMessageIds.add(key);
+        }
+        this.pendingFocusRestoreTestId = `inbox-chat-action-raw-${messageID}`;
+        this.Render();
+      },
+      OnToggleExpandQuote: (messageID) => {
+        const key = messageID.toLowerCase();
+        if (this.expandedQuoteMessageIds.has(key)) {
+          this.expandedQuoteMessageIds.delete(key);
+        } else {
+          this.expandedQuoteMessageIds.add(key);
+        }
+        this.pendingFocusRestoreTestId = `inbox-chat-quote-toggle-${messageID}`;
+        this.Render();
+      },
+      OnReplyToMessage: this.options.OnReplyToMessage,
+      OnQuoteMessage: this.options.OnQuoteMessage,
+      OnCopyMessage: (_message, plainText) => this.handleCopyMessageText(doc, plainText),
+      OnOpenAttachModal: this.options.OnOpenAttachModal,
+    });
+
+    container.appendChild(result.Element);
+
+    // Passive scroll-up lazy loading when earlier chat history exists above the fold.
+    const scrollEl = this.getScrollContainer();
+    if (scrollEl && result.Plan.HiddenEarlierCount > 0) {
+      const topScrollThresholdPx = 48; // trigger earlier-page load when scrolled within 48px of top
+      this.listeners.Add(
+        scrollEl,
+        'scroll',
+        () => {
+          if (this.isAutoLoadingEarlier || this.isDestroyed) return;
+          if (scrollEl.scrollHeight <= scrollEl.clientHeight) return;
+          if (scrollEl.scrollTop <= topScrollThresholdPx) {
+            this.isAutoLoadingEarlier = true;
+            try {
+              loadEarlier(false);
+            } finally {
+              this.isAutoLoadingEarlier = false;
+            }
+          }
+        },
+        { passive: true },
+      );
+    }
+
+    return container;
+  }
+
+  private buildChatSpecialStateBanner(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLElement | null {
+    const isCancelled = message.OutboxState === 'Cancelled';
+    const isFailed = message.OutboxState === 'Failed';
+    if (isCancelled || isFailed) {
+      return this.buildNotSentBanner(doc, thread, message, isCancelled);
+    }
+    const isPersistedDraft =
+      Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
+    if (isPersistedDraft) {
+      return this.buildDraftBanner(doc, thread, message);
+    }
+    if (
+      message.OutboxState === 'Queued' ||
+      message.OutboxState === 'Sending' ||
+      message.OutboxState === 'Pending Approval'
+    ) {
+      return this.buildPendingStatusBanner(doc, message);
+    }
+    return null;
+  }
+
+  private handleCopyMessageText(doc: Document, plainText: string): void {
+    if (!plainText.trim()) return;
+    const text = plainText;
+    const clipboard = doc.defaultView?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      void clipboard.writeText(text).then(
+        () => this.options.OnNotifyInfo?.('Message copied to clipboard.'),
+        () => this.options.OnNotifyError?.('Unable to copy message to clipboard.'),
+      );
+      return;
+    }
+    this.options.OnNotifyError?.('Clipboard access is unavailable in this browser.');
   }
 
   private buildCollapsedMessageBar(doc: Document, message: InboxMessageModel): HTMLButtonElement {

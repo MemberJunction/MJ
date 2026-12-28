@@ -485,10 +485,12 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
             claims: {
                 CompleteClaimed: ReturnType<typeof vi.fn>;
                 Heartbeat: ReturnType<typeof vi.fn>;
+                HeartbeatWithOutcome: ReturnType<typeof vi.fn>;
             };
         }).claims;
         claimsStub.CompleteClaimed = vi.fn().mockResolvedValue(true);
         claimsStub.Heartbeat = vi.fn().mockResolvedValue(true);
+        claimsStub.HeartbeatWithOutcome = vi.fn().mockResolvedValue('extended');
 
         const candidate: ClaimedTaskCandidate = {
             ID: claimedTask.ID,

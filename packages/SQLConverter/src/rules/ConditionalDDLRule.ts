@@ -815,7 +815,7 @@ export class ConditionalDDLRule implements IConversionRule {
   private static foldSchemaGuardLiterals(condition: string): string {
     if (/\bFROM\s+(?:(?:"[^"]+"|\$\{[\w:.-]+\}|\w+)\.)?"?SchemaInfo"?\b/i.test(condition)) {
       return condition.replace(
-        /("Name"\s*=\s*)'([^']*)'/gi,
+        /("(?:SchemaName|Name)"\s*=\s*)'([^']*)'/gi,
         (_m, prefix: string, val: string) => `${prefix}'${FoldSchemaNameLiteral(val)}'`
       );
     }

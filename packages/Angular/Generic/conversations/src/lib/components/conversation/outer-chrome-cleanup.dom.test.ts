@@ -47,7 +47,7 @@ function stubChild(selector: string, inputs: string[], outputs: string[]): Type<
 
 const CHAT_AREA_STUBS: Type<object>[] = [
   stubChild('mj-artifact-collection-picker-modal', ['artifactName', 'artifactVersionId', 'artifactVersionNumber', 'currentUser', 'environmentId', 'excludeCollectionIds', 'isOpen'], ['cancelled', 'completed']),
-  stubChild('mj-artifact-share-modal', ['artifact', 'currentUser', 'isOpen'], ['cancelled', 'saved']),
+  stubChild('mj-artifact-share-modal', ['artifact', 'currentUser', 'isOpen', 'Provider'], ['cancelled', 'saved']),
   stubChild('mj-artifact-viewer-panel', ['Scope', 'artifactId', 'canEdit', 'canShare', 'currentUser', 'environmentId', 'isMaximized', 'refreshTrigger', 'versionNumber', 'viewContext'], ['analyzeRequested', 'applyFormRequested', 'closed', 'maximizeToggled', 'navigateToLink', 'navigationRequest', 'openEntityRecord', 'saveToCollectionRequested', 'shareRequested']),
   stubChild('mj-chat-agent-presence-default', ['AgentName', 'AvatarUrl', 'Mode', 'State'], []),
   stubChild('mj-conversation-empty-state', ['AllowedAgentIDs', 'ComposerExtraTemplate', 'MentionPeople', 'ModePickerTargetAgentId', 'ShowAgentModePicker', 'acceptedFileTypes', 'currentUser', 'disabled', 'enableAgentMentions', 'enableAttachments', 'enableEntityMentions', 'enableMentions', 'enableSkillCommands', 'greeting', 'initialDraft', 'maxAttachmentSizeBytes', 'maxAttachments', 'overlayMode', 'showSidebarToggle', 'showSuggestedPrompts'], ['AgentModePresetChanged', 'ComposerBlurred', 'DraftStateChanged', 'initialDraftApplied', 'messageSent', 'sidebarToggleClicked']),
