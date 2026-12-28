@@ -1862,8 +1862,9 @@ export async function runInboxFrontDoorLiveCheck() {
                 res.writeHead(404);
                 res.end('Not Found');
             } catch (bridgeErr) {
+                console.error('[inbox-front-door-revocation] live bridge error:', bridgeErr);
                 res.writeHead(500);
-                res.end(bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr));
+                res.end('Internal bridge error');
             }
         });
         await new Promise((resolve, reject) => {

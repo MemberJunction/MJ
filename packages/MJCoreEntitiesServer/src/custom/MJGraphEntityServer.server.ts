@@ -29,6 +29,7 @@ import { IsPersonalGraphOwner, IsPersonalUserGraph } from '@memberjunction/core-
 import {
     EnforcePersonalGraphDirectLoadAsync,
     ExtractStoredGraphScope,
+    InvalidatePersonalGraphScopeCache,
     PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE,
     ValidatePersonalGraphEntityWriteAsync,
 } from './personalGraphAgentBindingGuard';
@@ -165,6 +166,9 @@ export class MJGraphEntityServer extends MJGraphEntity {
         const isCreate = !this.IsSaved;
         const creator = this.ContextCurrentUser;
         const provider = this.ProviderToUse;
+        if (this.ID) {
+            InvalidatePersonalGraphScopeCache(IsGraphLinkMetadataProvider(provider) ? provider : null, this.ID);
+        }
 
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const guardErr = await this.evaluateGraphWriteGuardAsync();
@@ -427,6 +431,9 @@ export class MJGraphEntityServer extends MJGraphEntity {
         const personalDeleteErr = await ValidatePersonalGraphEntityWriteAsync(this, 'delete');
         if (personalDeleteErr) {
             return this.refuseOperation('delete', personalDeleteErr.Message);
+        }
+        if (this.ID) {
+            InvalidatePersonalGraphScopeCache(IsGraphLinkMetadataProvider(provider) ? provider : null, this.ID);
         }
         // Finding 393: enforce per-graph Approve (or Owner) on EVERY delete path BEFORE any bypass!
         const deleteDenial = await this.checkPerGraphApproveForWriteAsync();

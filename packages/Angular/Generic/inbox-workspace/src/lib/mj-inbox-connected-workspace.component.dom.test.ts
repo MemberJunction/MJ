@@ -703,11 +703,19 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await comp.WorkspaceCallbacks.OnSelectUserView!({
       ID: CUSTOM_VIEW_ID,
       Name: 'Urgent Only',
+      Description: null,
       IsStandard: false,
       IsCustom: true,
       StandardViewKey: null,
+      IsShared: false,
+      IsDefault: false,
       HasSentOnly: false,
       SmartFilterEnabled: false,
+      SmartFilterPrompt: null,
+      FilterStateJSON: null,
+      WhereClause: null,
+      SortStateJSON: null,
+      CanEdit: true,
     });
     await flushMicrotasks();
     await flushMicrotasks();
@@ -858,11 +866,19 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await comp.WorkspaceCallbacks.OnSelectUserView!({
       ID: CUSTOM_VIEW_ID,
       Name: 'Urgent Only',
+      Description: null,
       IsStandard: false,
       IsCustom: true,
       StandardViewKey: null,
+      IsShared: false,
+      IsDefault: false,
       HasSentOnly: false,
       SmartFilterEnabled: false,
+      SmartFilterPrompt: null,
+      FilterStateJSON: null,
+      WhereClause: null,
+      SortStateJSON: null,
+      CanEdit: true,
     });
     await flushMicrotasks();
 
@@ -1045,7 +1061,6 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
     const comp = fixture.componentInstance;
     comp.Provider = provider;
-    comp.AutoSync = false;
     fixture.detectChanges();
     await flushMicrotasks();
     await flushMicrotasks();
@@ -1664,8 +1679,9 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     // 2) R2-H10: Held OnTriageThread response arriving after InvalidatePreviewCache is discarded; explicit Summary: null clears!
     let resolveHeldTriageOp!: (v: unknown) => void;
     let triageOpCount = 0;
-    const origRoute = r8m1Prov.RouteOperation as ReturnType<typeof vi.fn>;
-    (r8m1Prov as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation = vi.fn(async (key: string, input?: Record<string, unknown>) => {
+    type RouteOperationFn = (key: string, input?: Record<string, unknown>) => Promise<unknown>;
+    const origRoute = (r8m1Prov as unknown as { RouteOperation: RouteOperationFn }).RouteOperation;
+    (r8m1Prov as unknown as { RouteOperation: RouteOperationFn }).RouteOperation = vi.fn(async (key: string, input?: Record<string, unknown>) => {
       if (key === 'Inbox.TriageThread') {
         triageOpCount++;
         if (triageOpCount === 1) {

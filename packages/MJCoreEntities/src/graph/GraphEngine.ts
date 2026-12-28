@@ -1089,6 +1089,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             const graphRow = event.baseEntity instanceof MJGraphEntity ? event.baseEntity : null;
             this.invalidatePreloadedConcepts(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
             this.invalidatePreloadedEdges(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
+            this.invalidateResolvedGraphScopeCache(graphRow?.ID ?? null);
             this.invalidateActiveCanonGraphCache();
         } else if (changed && entityName === GRAPH_TYPES_ENTITY.toLowerCase()) {
             this.invalidateActiveCanonGraphCache();
@@ -1142,6 +1143,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     public UnloadGraph(graphId: string): void {
         this.invalidatePreloadedConcepts((gid) => UUIDsEqual(gid, graphId));
         this.invalidatePreloadedEdges((gid) => UUIDsEqual(gid, graphId));
+        this.invalidateResolvedGraphScopeCache(graphId);
     }
 
     /** Returns concepts currently loaded in memory for `graphId` (positively classified Shared graphs only; Personal or Unknown graphs are never exposed from the global cache, R2-H14). */
@@ -1158,6 +1160,28 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * Never silently treats an unresolved DB graph as shared so cold caches or read failures
      * cannot fall through to Owner/Admin shortcuts (R1-H1).
      */
+    private resolvedGraphScopeCache = new WeakMap<
+        IMetadataProvider,
+        Map<string, { readonly Status: 'Personal' | 'Shared'; readonly Graph: MJGraphEntity; readonly CachedAtMs: number }>
+    >();
+    private readonly graphScopeCacheProviders = new Set<IMetadataProvider>();
+
+    private invalidateResolvedGraphScopeCache(graphId?: string | null): void {
+        const key = graphId?.trim().toLowerCase() ?? null;
+        for (const prov of Array.from(this.graphScopeCacheProviders)) {
+            const map = this.resolvedGraphScopeCache.get(prov);
+            if (!map) {
+                this.graphScopeCacheProviders.delete(prov);
+                continue;
+            }
+            if (key) {
+                map.delete(key);
+            } else {
+                map.clear();
+            }
+        }
+    }
+
     private async resolveGraphScope(
         graphId: string,
         contextUser?: UserInfo,
@@ -1177,6 +1201,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             typeof (resolvedProvider as { RunView?: unknown }).RunView !== 'function'
         ) {
             return { Status: 'Unknown' };
+        }
+        const cacheKey = graphId.trim().toLowerCase();
+        const useDbCache = resolvedProvider.ProviderType === 'Database';
+        if (useDbCache) {
+            const existing = this.resolvedGraphScopeCache.get(resolvedProvider)?.get(cacheKey);
+            if (existing && Date.now() - existing.CachedAtMs < 30_000) { // scope cache TTL (ms), invalidated on MJ: Graphs save/delete
+                return { Status: existing.Status, Graph: existing.Graph };
+            }
         }
         const candidateUsers: UserInfo[] = [];
         if (resolvedProvider.ProviderType === 'Database') {
@@ -1220,6 +1252,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                         const classified = ClassifyGraphScope(row, resolvedProvider);
                         if (classified === 'Unknown') {
                             continue;
+                        }
+                        if (useDbCache) {
+                            let map = this.resolvedGraphScopeCache.get(resolvedProvider);
+                            if (!map) {
+                                map = new Map();
+                                this.resolvedGraphScopeCache.set(resolvedProvider, map);
+                                this.graphScopeCacheProviders.add(resolvedProvider);
+                            }
+                            map.set(cacheKey, { Status: classified, Graph: row, CachedAtMs: Date.now() });
                         }
                         return {
                             Status: classified,
@@ -1408,6 +1449,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * revocations take effect on the very next traversal.
      */
     public InvalidateUserGraphCaches(userId?: string | null): void {
+        this.invalidateResolvedGraphScopeCache(null);
         if (!userId || !userId.trim()) {
             this.invalidatePreloadedEdges(null);
             this.invalidatePreloadedConcepts(null);
@@ -2843,11 +2885,23 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (edges.length === 0) {
             return edges;
         }
+        // O(|edges|) endpoint lookup via cached ConceptsByID rather than scanning all preloaded concepts (D38 250k scale).
+        const conceptsById = this.ConceptsByID;
         const conceptGraphIds = new UUIDMap<string>();
-        for (const concept of this.Concepts) {
-            if (concept.ID && concept.GraphID) {
-                conceptGraphIds.Set(concept.ID, concept.GraphID);
+        const conceptEntityLower = GRAPH_CONCEPTS_ENTITY.toLowerCase();
+        const collectConceptGraph = (ep: GraphNodeRef): void => {
+            const entityName = ResolveEndpointEntityName(ep, provider);
+            if (!entityName || !ep.RecordID) return;
+            if (entityName.trim().toLowerCase() === conceptEntityLower) {
+                const cached = conceptsById.Get(ep.RecordID);
+                if (cached?.GraphID) {
+                    conceptGraphIds.Set(ep.RecordID, cached.GraphID);
+                }
             }
+        };
+        for (const edge of edges) {
+            collectConceptGraph(edge.Source);
+            collectConceptGraph(edge.Target);
         }
         const edgeTypesByName = new Map<string, boolean>();
         for (const et of this.EdgeTypes) {
@@ -2885,12 +2939,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (edges.length === 0) {
             return edges;
         }
+        // O(|edges|) endpoint lookup via cached ConceptsByID rather than scanning all preloaded concepts (D38 250k scale).
+        const conceptsById = this.ConceptsByID;
         const conceptGraphIds = new UUIDMap<string>();
-        for (const concept of this.Concepts) {
-            if (concept.ID && concept.GraphID) {
-                conceptGraphIds.Set(concept.ID, concept.GraphID);
-            }
-        }
         const edgeGraphIds = new UUIDMap<string>();
         const knownGraphsById = new UUIDMap<Pick<MJGraphEntity, 'ID' | 'ScopeEntityID' | 'ScopeEntity' | 'ScopeRecordID'>>();
         for (const g of this.allLoadedGraphs) {
@@ -2909,8 +2960,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             const entityName = ResolveEndpointEntityName(ep, provider);
             if (!entityName || !ep.RecordID) return;
             const lower = entityName.trim().toLowerCase();
-            if (lower === 'mj: graph concepts' && !conceptGraphIds.Has(ep.RecordID)) {
-                missingConceptIds.Add(ep.RecordID);
+            if (lower === 'mj: graph concepts') {
+                const cached = conceptsById.Get(ep.RecordID);
+                if (cached?.GraphID) {
+                    conceptGraphIds.Set(ep.RecordID, cached.GraphID);
+                } else {
+                    missingConceptIds.Add(ep.RecordID);
+                }
             } else if (lower === 'mj: graph edges' && !edgeGraphIds.Has(ep.RecordID)) {
                 missingEdgeIds.Add(ep.RecordID);
             } else if (lower === 'mj: graphs' && !knownGraphsById.Has(ep.RecordID)) {
@@ -2922,25 +2978,28 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             inspectEndpoint(edge.Target);
         }
 
-        // Batch-resolve uncached concept/edge/graph ownership independently of cache warmth (R1-H4).
-        // Use portable unbracketed ID IN (...) (PostgreSQL + SQL Server) and try [sysUser, caller]
-        // so both Shared Graphs and the caller's own RLS-protected Personal Graph resolve cleanly.
+        const needsLookup = missingConceptIds.Size > 0 || missingEdgeIds.Size > 0 || missingGraphIds.Size > 0;
         const lookupUsers: UserInfo[] = [];
-        if (provider.ProviderType === 'Database') {
-            try {
-                const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-                if (sysUser) {
-                    lookupUsers.push(sysUser);
+        if (needsLookup) {
+            // Batch-resolve uncached concept/edge/graph ownership independently of cache warmth (R1-H4).
+            // Use portable unbracketed ID IN (...) (PostgreSQL + SQL Server) and try [sysUser, caller]
+            // so both Shared Graphs and the caller's own RLS-protected Personal Graph resolve cleanly.
+            if (provider.ProviderType === 'Database') {
+                try {
+                    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+                    if (sysUser) {
+                        lookupUsers.push(sysUser);
+                    }
+                } catch {
+                    // Keep caller fallback; failClosedOnUnknown below guards unresolved DB endpoints.
                 }
-            } catch {
-                // Keep caller fallback; failClosedOnUnknown below guards unresolved DB endpoints.
+            }
+            const callerFallback = caller ?? this.ContextUser;
+            if (callerFallback && !lookupUsers.some((u) => UUIDsEqual(u.ID, callerFallback.ID))) {
+                lookupUsers.push(callerFallback);
             }
         }
-        const callerFallback = caller ?? this.ContextUser;
-        if (callerFallback && !lookupUsers.some((u) => UUIDsEqual(u.ID, callerFallback.ID))) {
-            lookupUsers.push(callerFallback);
-        }
-        if (lookupUsers.length > 0 && (missingConceptIds.Size > 0 || missingEdgeIds.Size > 0 || missingGraphIds.Size > 0)) {
+        if (lookupUsers.length > 0 && needsLookup) {
             await AgentExecutionContext.Instance.RunWithoutAgent(async () => {
                 const rv = RunView.FromMetadataProvider(provider);
                 if (missingConceptIds.Size > 0 && provider.EntityByName(GRAPH_CONCEPTS_ENTITY)) {

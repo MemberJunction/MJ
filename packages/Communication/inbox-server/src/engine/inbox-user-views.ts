@@ -339,9 +339,13 @@ export function CompileInboxSmartFilterPrompt(
   // - "urgent, unread" -> "urgent and unread"
   let cursor = placeholderText
     .trim()
-    .replace(/\s*,\s*(and|or)\b/gi, ' $1')
-    .replace(/\s*,\s*/g, ' and ')
-    .trim();
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .reduce((acc, part) => {
+      if (!acc) return part;
+      return /^(?:and|or)\b/i.test(part) ? `${acc} ${part}` : `${acc} and ${part}`;
+    }, '');
 
   const fillerRe = /^(?:show|only|all|my|the|in|inbox|threads?|messages?|emails?|that|which|are|is|with|have|has|still)\b/i;
   const termMatchers: Array<{
@@ -711,15 +715,26 @@ export function ParseSafeInboxSortClauses(
           continue;
         }
         if (/^CASE\s+WHEN\b/i.test(cleanSeg)) continue;
+        const stripIdentQuotes = (value: string): string => {
+          let start = 0;
+          let end = value.length;
+          while (start < end && (value[start] === '[' || value[start] === '"' || value[start] === "'" || value[start] === '`')) {
+            start++;
+          }
+          while (end > start && (value[end - 1] === ']' || value[end - 1] === '"' || value[end - 1] === "'" || value[end - 1] === '`')) {
+            end--;
+          }
+          return value.slice(start, end);
+        };
         const lowerMatch = /^LOWER\(\s*([A-Za-z0-9_\[\]"`']+)\s*\)\s+(ASC|DESC)$/i.exec(cleanSeg);
         let rawField: string;
         let rawDir: string;
         if (lowerMatch) {
-          rawField = lowerMatch[1]!.replace(/^[\["'`]+|[\]"'`]+$/g, '');
+          rawField = stripIdentQuotes(lowerMatch[1]!);
           rawDir = lowerMatch[2]!.trim().toLowerCase();
         } else {
           const parts = cleanSeg.split(/\s+/);
-          rawField = (parts[0] ?? '').replace(/^[\["'`]+|[\]"'`]+$/g, '');
+          rawField = stripIdentQuotes(parts[0] ?? '');
           rawDir = (parts[1] ?? 'desc').trim().toLowerCase();
         }
         const canonical = findAllowlistedFieldName(rawField);

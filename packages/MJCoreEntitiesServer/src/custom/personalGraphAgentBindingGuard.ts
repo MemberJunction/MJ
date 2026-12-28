@@ -592,6 +592,49 @@ export async function EnforcePersonalGraphAgentBinding(
  * (bypassing RLS so another user's Personal Graph is reliably identified), falling back to
  * `fallbackUser`.
  */
+interface CachedGraphScopeEntry {
+    readonly Status: 'Personal' | 'Shared';
+    readonly Scope: GraphScopeInfo;
+    readonly CachedAtMs: number;
+}
+
+const DB_GRAPH_SCOPE_CACHE = new WeakMap<IMetadataProvider, Map<string, CachedGraphScopeEntry>>();
+const DB_GRAPH_SCOPE_CACHE_PROVIDERS = new Set<IMetadataProvider>();
+const DB_GRAPH_SCOPE_CACHE_TTL_MS = 30_000; // positive-only immutable scope cache TTL (ms), invalidated on MJGraphEntityServer Save/Delete
+
+/**
+ * Invalidates cached positive graph-scope classifications (`Personal` / `Shared`).
+ * Called on `MJGraphEntityServer.Save`/`Delete` and user revocation events.
+ */
+export function InvalidatePersonalGraphScopeCache(
+    provider?: IMetadataProvider | null,
+    graphId?: string | null,
+): void {
+    const key = graphId?.trim().toLowerCase() ?? null;
+    if (provider) {
+        const map = DB_GRAPH_SCOPE_CACHE.get(provider);
+        if (!map) return;
+        if (key) {
+            map.delete(key);
+        } else {
+            map.clear();
+        }
+        return;
+    }
+    for (const prov of Array.from(DB_GRAPH_SCOPE_CACHE_PROVIDERS)) {
+        const map = DB_GRAPH_SCOPE_CACHE.get(prov);
+        if (!map) {
+            DB_GRAPH_SCOPE_CACHE_PROVIDERS.delete(prov);
+            continue;
+        }
+        if (key) {
+            map.delete(key);
+        } else {
+            map.clear();
+        }
+    }
+}
+
 export async function ResolveGraphScopeByID(
     provider: IMetadataProvider,
     graphId: string | null | undefined,
@@ -606,6 +649,14 @@ export async function ResolveGraphScopeByID(
     }
     if (!hasRunViewCapability(provider)) {
         return { Status: 'Unknown', QueryFailed: false, Reason: 'Provider does not support RunView.' };
+    }
+    const cacheKey = cleanId.toLowerCase();
+    const useDbCache = provider.ProviderType === 'Database';
+    if (useDbCache) {
+        const cached = DB_GRAPH_SCOPE_CACHE.get(provider)?.get(cacheKey);
+        if (cached && Date.now() - cached.CachedAtMs < DB_GRAPH_SCOPE_CACHE_TTL_MS) {
+            return { Status: cached.Status, Scope: cached.Scope };
+        }
     }
 
     const sysUser = resolveInternalLookupUser(null);
@@ -654,6 +705,15 @@ export async function ResolveGraphScopeByID(
                     const classified = ClassifyGraphScope(row, provider);
                     if (classified === 'Unknown') {
                         continue;
+                    }
+                    if (useDbCache) {
+                        let map = DB_GRAPH_SCOPE_CACHE.get(provider);
+                        if (!map) {
+                            map = new Map();
+                            DB_GRAPH_SCOPE_CACHE.set(provider, map);
+                            DB_GRAPH_SCOPE_CACHE_PROVIDERS.add(provider);
+                        }
+                        map.set(cacheKey, { Status: classified, Scope: row, CachedAtMs: Date.now() });
                     }
                     return {
                         Status: classified,
@@ -1176,22 +1236,24 @@ export async function ValidatePersonalGraphEdgeBoundaryAsync(
     const owningUserId = activePersonalScope ? GetPersonalGraphOwnerUserID(activePersonalScope, provider) : null;
     const isRejectionUpdate = edge.IsSaved && edge.Status === 'Rejected';
 
-    const sourceDomain = await classifyServerEdgeEndpoint(
-        provider,
-        { EntityID: edge.SourceEntityID, EntityName: edge.SourceEntity, RecordID: edge.SourceRecordID },
-        currentIsPersonal,
-        owningUserId,
-        actor,
-        isRejectionUpdate,
-    );
-    const targetDomain = await classifyServerEdgeEndpoint(
-        provider,
-        { EntityID: edge.TargetEntityID, EntityName: edge.TargetEntity, RecordID: edge.TargetRecordID },
-        currentIsPersonal,
-        owningUserId,
-        actor,
-        isRejectionUpdate,
-    );
+    const [sourceDomain, targetDomain] = await Promise.all([
+        classifyServerEdgeEndpoint(
+            provider,
+            { EntityID: edge.SourceEntityID, EntityName: edge.SourceEntity, RecordID: edge.SourceRecordID },
+            currentIsPersonal,
+            owningUserId,
+            actor,
+            isRejectionUpdate,
+        ),
+        classifyServerEdgeEndpoint(
+            provider,
+            { EntityID: edge.TargetEntityID, EntityName: edge.TargetEntity, RecordID: edge.TargetRecordID },
+            currentIsPersonal,
+            owningUserId,
+            actor,
+            isRejectionUpdate,
+        ),
+    ]);
 
     if (sourceDomain === 'PersonalOther') {
         return new ValidationErrorInfo(

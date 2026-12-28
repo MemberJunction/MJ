@@ -463,7 +463,10 @@ export function ExtractEmailDomain(address: string | null | undefined): string |
   const trimmed = address.trim().toLowerCase();
   const at = trimmed.lastIndexOf('@');
   if (at <= 0 || at === trimmed.length - 1) return null;
-  const domain = trimmed.slice(at + 1).replace(/\.+$/, '');
+  let domain = trimmed.slice(at + 1);
+  while (domain.endsWith('.')) {
+    domain = domain.slice(0, -1);
+  }
   return domain.includes('.') && !/\s/.test(domain) ? domain : null;
 }
 
