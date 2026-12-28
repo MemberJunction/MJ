@@ -694,6 +694,8 @@ export interface ExecuteRelayedToolInput {
      * which is correct for every non-elevated caller.
      */
     AttributionUserID?: string;
+    /** Server-only pre-elevation principal owning client-tool sessions/requests (never elevated system user). */
+    ClientToolOwnerUser?: UserInfo;
     /** Optional conversation id associated with this voice session so delegated agents can access conversation artifacts. */
     ConversationID?: string;
     /** Optional artifact ledger passed by the host (merged with the live session ledger) for delegated target-agent runs. */
@@ -4621,6 +4623,7 @@ export class RealtimeClientSessionService {
                 // see `ExecuteRelayedToolInput.AttributionUserID`. Undefined ⇒ base-agent falls back to
                 // `contextUser.ID`, preserving today's behavior for every non-elevated caller.
                 userId: input.AttributionUserID,
+                ...(input.ClientToolOwnerUser ? { clientToolOwnerUser: input.ClientToolOwnerUser } : {}),
                 provider,
                 cancellationToken: combined.Signal,
                 parentRun: parentRun ?? undefined,

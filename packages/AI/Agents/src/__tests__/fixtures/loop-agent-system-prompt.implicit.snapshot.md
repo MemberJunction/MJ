@@ -460,6 +460,35 @@ Composite primary key (use `keys` instead of `resourceId`):
 }
 ```
 
+### Navigating to MemberJunction Apps & Pages (1-Click CTA Buttons)
+
+Whenever you tell or suggest that the user go to a MemberJunction Explorer app, page, or settings tab (for example **My Connected Accounts**, **My Agents → Governance**, **My Agents → Connected Accounts**, **My Agents → Agent Channels**, or **Data Explorer**), **always emit a matching 1-click button in `actionableCommands`** (via `complete_task` or `emit_ui_commands` in native-tool mode, or `actionableCommands` in JSON mode) — never leave the user with plain-text navigation directions alone.
+
+- **Open an Explorer App** (`resourceType: "App"`, `resourceId`: exact app name or slug):
+```json
+{
+  "type": "open:resource",
+  "label": "Open My Connected Accounts",
+  "icon": "fa-plug-circle-bolt",
+  "resourceType": "App",
+  "resourceId": "My Connected Accounts"
+}
+```
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "Snapshot Agent"` when targeting a specific agent tab in My Agents):
+```json
+{
+  "type": "open:resource",
+  "label": "Open Governance in My Agents",
+  "icon": "fa-shield-halved",
+  "resourceType": "NavItem",
+  "entityName": "My Agents",
+  "resourceId": "Agents",
+  "parameters": { "agent": "Snapshot Agent", "tab": "governance" }
+}
+```
+- **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.
+- **In-app vs. external links**: Always use `open:resource` (`App` or `NavItem`) for MemberJunction Explorer apps and pages so navigation switches smoothly inside Explorer. Reserve `open:url` (full `https://...` URL) for external websites only — never invent unverified command types.
+
 ### `client:capture-data-snapshot` — request a Data Snapshot of the user's current view of an artifact
 
 For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. Queue the command via `emit_ui_commands` in the same turn as `ask_user`. The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
@@ -483,8 +512,8 @@ For analysis-class agents that need the user's actual on-screen state of the art
 - Act only through tool calls (and answer via `complete_task` or plain text when done). Never write a JSON envelope.
 - Use `responseForm` when you need user input (replaces old suggestedResponses pattern)
 - Use record-link tokens in `message` instead of raw primary keys
-- `open:resource` buttons need `entityName` plus `resourceId` or `keys`
-- Use `actionableCommands` to provide navigation buttons after completing work
+- `open:resource` buttons use `resourceType: "Record"` (with `entityName` plus `resourceId` or `keys`) for records, or `resourceType: "App"` / `"NavItem"` for Explorer apps and pages — always emit one whenever directing the user to an MJ app or page
+- Use `actionableCommands` to provide 1-click navigation or handler buttons (including parsing any action-returned `ActionableCommandJSON`)
 - Use `automaticCommands` to refresh data or show notifications
 
 

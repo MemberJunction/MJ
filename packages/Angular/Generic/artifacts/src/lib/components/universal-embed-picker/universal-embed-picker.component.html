@@ -80,6 +80,20 @@
         </div>
       }
 
+      @if (!HasHostCatalogItems && (ActiveTab === 'user_views' || ActiveTab === 'queries_sheets')) {
+        <div class="mj-embed-picker__hybrid-bar">
+          <mj-view-query-picker
+            [Mode]="ActiveTab === 'user_views' ? 'views' : 'queries'"
+            [Provider]="Provider"
+            [SelectedItemId]="SelectedItem?.Id ?? null"
+            [SelectedItemKind]="ActiveTab === 'user_views' ? 'view' : 'query'"
+            [Placeholder]="ActiveTab === 'user_views' ? 'Semantic search accessible views…' : 'Semantic search approved queries…'"
+            [AriaLabel]="ActiveTab === 'user_views' ? 'Semantic search accessible views' : 'Semantic search approved queries'"
+            (ItemSelected)="OnHybridPickerSelected($event)"
+          ></mj-view-query-picker>
+        </div>
+      }
+
       <div class="mj-embed-picker__body">
         <div class="mj-embed-picker__list" role="listbox" aria-label="Embeddable items">
           @if (IsLoading) {

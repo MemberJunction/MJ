@@ -3,6 +3,10 @@
  * These types are UI-safe and do not depend on execution logic
  */
 
+import type { BenchmarkConfigKind } from './mj-bench.types';
+import type { IMetadataProvider } from '@memberjunction/core';
+import type { TrialSummaryStats } from './trial-metrics.types';
+
 /**
  * Log message from test execution
  */
@@ -96,6 +100,71 @@ export interface TestRunOptions {
   agentVersion?: string;
 
   /**
+   * Optional AI Configuration ID (`MJ: AI Configurations.ID`) for matrix evaluation runs.
+   * Threaded directly into `AgentRunner` and `AIPromptRunner` (`configurationId`).
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * Optional AI Configuration display name stamped into run context metadata JSON.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Optional single-model runtime pin (`MJ: AI Models.ID`) applied to agent and prompt
+   * executions during `mj test bench run --model <ModelName>` without requiring per-prompt
+   * metadata rows.
+   */
+  modelOverrideId?: string;
+
+  /**
+   * Optional single-model display name stamped into run context metadata JSON and used for
+   * model-substitution verification.
+   */
+  modelOverrideName?: string;
+
+  /**
+   * Optional MJ Bench configuration kind (`single-model | model-family | blended-config`).
+   */
+  configKind?: BenchmarkConfigKind;
+
+  /**
+   * Optional vendor classification (e.g. `Google`, `Anthropic`, `OpenAI`, `Multi-Vendor`).
+   */
+  vendor?: string;
+
+  /**
+   * Optional model family classification (e.g. `Gemini`, `Claude`, `GPT`).
+   */
+  modelFamily?: string;
+
+  /**
+   * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) passed to
+   * judge oracles (`LLMJudgeOracle`, `RubricOracle`, `DecisionJudgeOracle`).
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Optional cross-vendor judge AI Configuration display name stamped into run context metadata JSON.
+   */
+  judgeConfigurationName?: string;
+
+  /**
+   * Optional MemberJunction release version stamped into benchmark run metadata JSON.
+   */
+  mjVersion?: string;
+
+  /**
+   * Optional git commit SHA stamped into benchmark run metadata JSON.
+   */
+  gitSha?: string;
+
+  /**
+   * Optional correlation ID grouping runs from a single MJ Bench matrix invocation.
+   */
+  benchmarkRunId?: string;
+
+  /**
    * Override test configuration
    */
   configOverride?: Record<string, unknown>;
@@ -151,6 +220,55 @@ export interface TestRunOptions {
    * captured during `mj test benchmark`).
    */
   RunContextExtras?: Record<string, unknown>;
+
+  /**
+   * Maximum number of trials to run concurrently when executing repeated tests (`RepeatCount > 1`
+   * or `repeatCountOverride > 1`). Defaults to 1 (sequential).
+   */
+  maxConcurrency?: number;
+
+  /**
+   * Values of `k` to compute unbiased `pass@k` and `pass^k` metrics for during repeated trial runs.
+   */
+  passAtKValues?: number[];
+
+  /**
+   * Cumulative USD budget cap enforced BEFORE spawning each new trial so budgets cannot run away
+   * under concurrency. For standalone `RunTest`, applies to that test's trial batch; for
+   * `RunSuite`, shares a single budget ledger across all tests in the suite run.
+   */
+  budgetCapUSD?: number;
+
+  /**
+   * Conservative per-trial cost reservation in USD used by the pre-spawn budget guard while
+   * concurrent trials are still in flight. When omitted and `budgetCapUSD > 0`, the scheduler
+   * seeds from `Test.EstimatedCostUSD` or probes one trial sequentially first to reserve the
+   * highest observed cost.
+   */
+  estimatedCostPerTrialUSD?: number;
+
+  /**
+   * Base deterministic provenance seed used to derive per-trial seeds (`DeriveTrialSeed(seed, trialIndex)`).
+   * Persisted on `TestRun.ConfigurationObject.trial.seed` for audit/correlation; current built-in
+   * drivers do not apply it to model sampling.
+   */
+  seed?: number;
+
+  /**
+   * Optional AbortSignal propagated to the TrialScheduler to cancel unstarted trials cleanly.
+   */
+  abortSignal?: AbortSignal;
+
+  /**
+   * Optional identifier grouping sibling trial runs (persisted in `TestRun.ConfigurationObject.trial.parentTrialGroupId`).
+   */
+  parentTrialGroupId?: string;
+
+  /**
+   * Optional per-call metadata provider scoped to this `RunTest` or `RunSuite` invocation.
+   * Captured once at execution entry and never stored on the `TestEngine` singleton.
+   */
+  provider?: IMetadataProvider;
 }
 
 /**
@@ -227,6 +345,29 @@ export interface SuiteRunOptions extends TestRunOptions {
 }
 
 /**
+ * Shared typed diagnostic metadata emitted by test drivers and judge oracles so
+ * downstream classifiers (such as `mj test benchmark`) can distinguish provider,
+ * credential, network, model-substitution, and judge failures from real regressions
+ * without free-text probing or untyped record casts.
+ */
+export interface BenchmarkDiagnosticInfo {
+  /** Provider HTTP status code (e.g. 401, 429, 500, 503) from structured `AIErrorInfo`. */
+  HttpStatusCode?: number;
+  /** Structured AI error type from `AIErrorInfo['errorType']` (e.g. `'RateLimit'`, `'Authentication'`, `'NoCredentials'`, `'NetworkError'`, `'ServiceUnavailable'`, `'InternalServerError'`). */
+  AIErrorType?: string;
+  /** Model ID or name explicitly requested by the test/driver/judge configuration. */
+  ExpectedModel?: string;
+  /** Model ID or name that actually executed the request (after failover or substitution). */
+  ActualModel?: string;
+  /** Structured error message when a judge oracle failed due to execution error. */
+  JudgeError?: string;
+  /** True when a judge oracle returned unparseable or structurally malformed output. */
+  MalformedJudgeOutput?: boolean;
+  /** True when the failure came from runtime execution (provider/driver/timeout error) rather than an assertion mismatch or judge rationale. */
+  IsExecutionError?: boolean;
+}
+
+/**
  * Oracle evaluation result
  */
 export interface OracleResult {
@@ -256,6 +397,12 @@ export interface OracleResult {
   details?: unknown;
 
   /**
+   * Structured diagnostic metadata emitted by judge oracles for benchmark
+   * inconclusive classification (provider errors, model substitution, malformed output).
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
+
+  /**
    * When true, this oracle is *advisory*: its result is reported and scored for
    * diagnostics but does NOT gate the test's Passed/Failed status. Used for
    * efficiency/quality signals (e.g. step-count) that shouldn't fail an
@@ -263,6 +410,14 @@ export interface OracleResult {
    * or false means the oracle gates as normal.
    */
   advisory?: boolean;
+
+  /**
+   * When true, the oracle encountered an infrastructure or configuration failure
+   * (timeout, missing model/prompt, provider error, malformed output) rather than
+   * returning a genuine evaluation score. Calibration and disagreement telemetry
+   * exclude these entries so outages never masquerade as score 0.
+   */
+  evaluationFailed?: boolean;
 }
 
 /**
@@ -387,6 +542,57 @@ export interface TestRunResult {
    * on pure-LLM runs. See {@link ReplayTelemetry}.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Trial coordinates persisted in `TestRun.ConfigurationObject.trial` for repeated/parallel trials.
+   */
+  trial?: {
+    index: number;
+    total: number;
+    parentTrialGroupId?: string;
+    seed?: number;
+  };
+
+  /**
+   * Structured DecisionJudge vs LLMJudge disagreement payload persisted in
+   * `TestRun.ConfigurationObject.oracleDisagreement` when both judges ran.
+   */
+  oracleDisagreement?: {
+    hasDisagreement: boolean;
+    decisionScore?: number;
+    llmJudgeScore?: number;
+    delta?: number;
+    flaggedForCalibration?: boolean;
+  };
+
+  /**
+   * Aggregated trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * attached when executed as part of a repeated trial batch via `TrialScheduler`.
+   */
+  trialSummary?: TrialSummaryStats;
+
+  /**
+   * Actual chat/LLM model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Actual Decision-type model names/IDs observed from `AIDecisionRunner` for this test run.
+   * Kept separate from {@link resolvedModels} so chat model config verification does not mismatch.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * Explicit MJ Bench target ID resolved from `Test.Configuration.mjBenchTargetId`
+   * or a `mj-bench:<targetId>` entry in `Test.Tags`.
+   */
+  mjBenchTargetId?: string;
+
+  /**
+   * Structured diagnostic metadata emitted by the driver (provider errors,
+   * model substitution, execution-error flag) for downstream classifiers.
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 }
 
 /**
@@ -518,6 +724,33 @@ export interface TestSuiteRunResult {
    * Resolved variables that were provided at suite run level
    */
   resolvedVariables?: ResolvedTestVariables;
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. A truncated suite run is never reported as `'Completed'`.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Per-test trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * keyed by `testId` for tests executed as repeated trial batches.
+   */
+  trialSummaries?: Record<string, TrialSummaryStats>;
+
+  /**
+   * Unique actual chat/LLM model names/IDs observed across all executed `MJ: AI Prompt Runs` in this suite run.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Unique actual Decision-type model names/IDs observed across all `AIDecisionRunner` calls in this suite run.
+   */
+  resolvedDecisionModels?: string[];
 }
 
 /**
@@ -666,6 +899,97 @@ export interface RunContextDetails {
    * Full machine capability & calibration fingerprint captured for benchmark runs.
    */
   MachineProfile?: Record<string, unknown>;
+
+  /**
+   * AI Configuration ID (`MJ: AI Configurations.ID`) used for matrix benchmark runs.
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * AI Configuration display name used for matrix benchmark runs.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Single-model runtime pin (`MJ: AI Models.ID`) when running `--model`.
+   */
+  modelOverrideId?: string;
+
+  /**
+   * Single-model display name when running `--model`.
+   */
+  modelOverrideName?: string;
+
+  /**
+   * MJ Bench configuration kind (`single-model | model-family | blended-config`).
+   */
+  configKind?: BenchmarkConfigKind;
+
+  /**
+   * Vendor classification stamped into benchmark run context metadata.
+   */
+  vendor?: string;
+
+  /**
+   * Model family classification stamped into benchmark run context metadata.
+   */
+  modelFamily?: string;
+
+  /**
+   * Observed model names executed during the benchmark run.
+   */
+  modelsUsed?: string[];
+
+  /**
+   * Cross-vendor judge AI Configuration ID used to score benchmark runs.
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Cross-vendor judge AI Configuration display name used to score benchmark runs.
+   */
+  judgeConfigurationName?: string;
+
+  /**
+   * Resolved chat/LLM AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Resolved Decision-type AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. Persisted so `mj test bench export` preserves partial/truncated status.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Requested trial count (`repeatCountOverride`) for repeated/benchmark suite runs.
+   */
+  requestedK?: number;
+
+  /**
+   * MemberJunction release version for benchmark provenance.
+   */
+  mjVersion?: string;
+
+  /**
+   * Git commit SHA for benchmark provenance.
+   */
+  gitSha?: string;
+
+  /**
+   * Correlation ID grouping runs from a single MJ Bench invocation.
+   */
+  benchmarkRunId?: string;
 
   /**
    * Additional custom properties for extensibility
@@ -933,6 +1257,136 @@ export interface TestRunOutputItem {
   metadata?: Record<string, unknown>;
 }
 
+// ============================================================================
+// WORLD FIXTURE CLAIMING SYSTEM
+// ============================================================================
+
+/** Lifecycle state of a claimable world fixture record. */
+export type WorldClaimStatus = 'available' | 'claimed' | 'mutated' | 'released';
+
+/** Allowed scalar predicate/field value types for world fixture claiming. */
+export type WorldClaimScalarValue = string | number | boolean | null;
+
+/** Field map stored on a claimable world fixture record. */
+export type WorldClaimFieldMap = Record<string, WorldClaimScalarValue>;
+
+/** Read-only predicate/update map passed into world fixture claim operations. */
+export type WorldClaimPredicates = Readonly<Record<string, WorldClaimScalarValue>>;
+
+/**
+ * Snapshot of a single fixture record tracked in a world claim pool.
+ * Canonical read-only records (`CanonicalReadOnly: true`, corresponding to
+ * manifest `Scratch: false`) are immutable and must never be handed out for mutation.
+ */
+export interface WorldClaimRecord {
+  /** MemberJunction entity name (e.g., `'MJ: Queries'`, `'Common: People'`). */
+  EntityName: string;
+
+  /** Record primary key value (UUID or composite string key). */
+  PrimaryKeyID: string;
+
+  /** Scalar fields indexed for predicate matching and updated on mutation/release. */
+  Fields: WorldClaimFieldMap;
+
+  /** Current claim lifecycle status. */
+  Status: WorldClaimStatus;
+
+  /** True when the record is canonical read-only world state (`Scratch: false`). */
+  CanonicalReadOnly: boolean;
+
+  /** Identifier of the test/worker that currently holds the claim lease. */
+  ClaimedBy?: string;
+
+  /** Opaque per-claim fencing token required for `MarkMutated` / `Release`. */
+  ClaimToken?: string;
+
+  /** ISO-8601 timestamp when the current claim was acquired. */
+  ClaimedAt?: string;
+
+  /** ISO-8601 timestamp when the current claim lease expires and may be reclaimed. */
+  LeaseExpiresAt?: string;
+}
+
+/** Options controlling a single `Claim` or atomic `ClaimGraph` operation. */
+export interface WorldClaimOptions {
+  /** Logical owner identifier (e.g., worker ID, test run ID) stored on the lease. */
+  OwnerId?: string;
+
+  /** Lease duration in milliseconds before an un-mutated `'claimed'` record can be reclaimed. */
+  LeaseMs?: number;
+
+  /**
+   * Optional factory invoked when no eligible pool record matches `predicates`.
+   * The returned record is registered as a claimed mutable pool entry and wrapped in a handle.
+   */
+  Mint?: () => Promise<WorldClaimRecord>;
+}
+
+/** Specification for one node inside an atomic {@link WorldClaimClient.ClaimGraph} request. */
+export interface WorldClaimGraphNodeSpec {
+  /** Unique alias naming this node in the returned handle map. */
+  Alias: string;
+
+  /** MemberJunction entity name to claim from. */
+  EntityName: string;
+
+  /** Field predicates that the claimed record must satisfy. */
+  Predicates: WorldClaimPredicates;
+
+  /** Optional alias of a parent node that must be claimed before this node. */
+  ParentAlias?: string;
+
+  /**
+   * Field on this entity whose value must match the claimed parent node's `PrimaryKeyID`.
+   * Required when `ParentAlias` is specified.
+   */
+  ForeignKeyField?: string;
+}
+
+/** Lease handle returned when a mutable world fixture record is successfully claimed. */
+export interface WorldClaimHandle {
+  /** Snapshot of the claimed fixture record at the moment of acquisition. */
+  Record: WorldClaimRecord;
+
+  /** Opaque fencing token bound to this lease acquisition. */
+  ClaimToken: string;
+
+  /**
+   * Marks the record as `'mutated'` so it is excluded from expired-lease reclamation
+   * and merges optional `updatedFields` for future predicate evaluation.
+   */
+  MarkMutated(updatedFields?: WorldClaimPredicates): Promise<void>;
+
+  /**
+   * Releases the lease back to `'released'` (eligible for future claims matching its
+   * updated fields) and merges optional `updatedFields`.
+   */
+  Release(updatedFields?: WorldClaimPredicates): Promise<void>;
+}
+
+/**
+ * Client facade exposed on {@link SuiteFixtureContext.World} for mutex-style
+ * atomic claiming of mutable world fixture records.
+ */
+export interface WorldClaimClient {
+  /** Atomically claims a single mutable record matching `entityName` and `predicates`. */
+  Claim(
+    entityName: string,
+    predicates: WorldClaimPredicates,
+    options?: WorldClaimOptions
+  ): Promise<WorldClaimHandle>;
+
+  /**
+   * Atomically claims an interconnected graph of records. If any node fails to
+   * match or cannot be claimed, all earlier node claims acquired during this call
+   * are rolled back before the error propagates.
+   */
+  ClaimGraph(
+    nodes: ReadonlyArray<WorldClaimGraphNodeSpec>,
+    options?: WorldClaimOptions
+  ): Promise<Readonly<Record<string, WorldClaimHandle>>>;
+}
+
 /**
  * Per-suite-run fixture state established by a driver's `SetupSuite` and torn down
  * (guaranteed, via a `finally` in `TestEngine.RunSuite`) by `TeardownSuite`. Threaded
@@ -962,4 +1416,10 @@ export interface SuiteFixtureContext {
    * A version published after the suite starts does not replace these.
    */
   PinnedRubricVersions?: Record<string, { id: string; label: string }>;
+
+  /**
+   * Optional mutex-style fixture claim client allowing parallel mutating tests to
+   * claim exclusive leases on pool records without tearing down the shared world.
+   */
+  World?: WorldClaimClient;
 }

@@ -39,6 +39,10 @@ import {
     type GraphConflictItem,
     type GraphGroundingItem,
     type GraphProvenanceChunkItem,
+    type BeforeHopExpandEventArgs,
+    type BeforeLayoutChangeEventArgs,
+    type HopExpandedEventArgs,
+    type LayoutChangedEventArgs,
     type NodeNavigatedEventArgs,
     type NodeActionEventArgs,
     type NodeSelectedEventArgs,
@@ -156,6 +160,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public ShowGroundedPrimitives = true;
     public ShowSourceChunks = true;
     public HighlightConflicts = true;
+    public LastHopExpandedNodeID: string | null = null;
 
     /** Raw & Filtered Graph Data passed to <mj-graph-view> */
     private rawNodes: GraphNode[] = [];
@@ -261,6 +266,24 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
 
     public OnCategoryFilterChangedFromCanvas(category: string | null): void {
         this.ActiveConceptTypeFilter = category;
+        this.cdr.detectChanges();
+    }
+
+    public OnBeforeLayoutChange(_event: BeforeLayoutChangeEventArgs): void {
+        // Extension point: host may veto layout changes when editing or printing.
+    }
+
+    public OnLayoutChanged(event: LayoutChangedEventArgs): void {
+        this.LayoutMode = event.NewMode;
+        this.cdr.detectChanges();
+    }
+
+    public OnBeforeHopExpand(_event: BeforeHopExpandEventArgs): void {
+        // Extension point: host may veto hop expansion for sample or offline graphs.
+    }
+
+    public OnHopExpanded(event: HopExpandedEventArgs): void {
+        this.LastHopExpandedNodeID = event.Node.ID;
         this.cdr.detectChanges();
     }
 

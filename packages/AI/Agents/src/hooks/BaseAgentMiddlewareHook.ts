@@ -9,7 +9,7 @@
  */
 
 import { RunActionParams, type ActionResult, type MJActionEntityExtended } from '@memberjunction/actions-base';
-import type { AgentAction, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
+import type { AIPromptParams, AgentAction, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BaseSingleton, NormalizeUUID } from '@memberjunction/global';
 
@@ -51,7 +51,7 @@ export interface AgentAfterActionHookContext {
     readonly ContextUser?: UserInfo;
     readonly Provider?: IMetadataProvider;
     readonly AudienceReaders?: readonly UserInfo[];
-    readonly Metadata: Record<string, unknown>;
+    readonly Metadata: AgentBeforeActionHookContext['Metadata'] & { piiPolicy?: AIPromptParams['piiPolicy'] };
 }
 
 /** Context passed to {@link BaseAgentMiddlewareHook.AfterTurn}. */

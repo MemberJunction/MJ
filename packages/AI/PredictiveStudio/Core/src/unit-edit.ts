@@ -13,7 +13,7 @@ import {
 } from './prediction-unit';
 import type { UnitDraft } from './protocol-rows';
 import { UtcDay } from './utc-day';
-import type { TaskKind, TaskType } from './task-type';
+import { TaskTypeRules, type TaskKind, type TaskType } from './task-type';
 
 /** The fields of a unit version an analyst edits in a form. */
 export interface UnitEditForm {
@@ -25,6 +25,8 @@ export interface UnitEditForm {
   GapDays: number;
   /** The task kinds the form authors; a forecast is carried over from the previous version. */
   TaskKind: Exclude<TaskKind, 'forecast'>;
+  /** Ordered levels of a quantile task. */
+  Quantiles?: readonly number[];
   /** Comma-separated class labels in artifact order (classification). */
   ClassOrder: string;
   /** Binary: one class; multiclass: a comma-separated list. */
@@ -70,6 +72,7 @@ export class UnitEdits {
       WindowDays: u.label.windowDays,
       GapDays: u.label.gapDays,
       TaskKind: o.kind === 'forecast' ? o.valueKind : o.kind,
+      ...(o.kind === 'quantile' ? { Quantiles: o.quantiles } : {}),
       ClassOrder: o.kind === 'binary' || o.kind === 'multiclass' ? o.classOrder.join(', ') : '',
       AdverseClass: UnitEdits.adverseClassText(o),
       TweediePower: o.kind === 'non-negative' ? o.tweediePower : 1.5,
@@ -187,6 +190,10 @@ export class UnitEdits {
         return { kind: 'continuous' };
       case 'count':
         return { kind: 'count' };
+      case 'quantile': {
+        const parsed = TaskTypeRules.ParseTaskType({ kind: 'quantile', quantiles: [...(form.Quantiles ?? [])] });
+        return parsed.Ok ? parsed.Value : parsed.Errors.join(' ');
+      }
       case 'non-negative':
         return form.TweediePower > 1 && form.TweediePower < 2 ? { kind: 'non-negative', tweediePower: form.TweediePower } : 'The Tweedie power must be between 1 and 2.';
     }

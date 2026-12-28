@@ -8,9 +8,6 @@
 @import './variables';
 @import './typography';
 
-// Import dhtmlx-gantt CSS for Gantt chart components
-@import 'dhtmlx-gantt/codebase/dhtmlxgantt.css';
-
 // Import Golden Layout CSS for tab management. ONLY the structural base —
 // the stock light theme (hardcoded grays, PNG glyphs, Arial) is replaced by
 // our token theme so GL follows light/dark and org theming.

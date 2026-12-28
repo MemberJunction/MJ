@@ -7,6 +7,8 @@ const viewCalls: { EntityName: string; ExtraFilter?: string; OrderBy?: string }[
 const promptCalls: Record<string, unknown>[] = [];
 const renderCalls: { children: { childPrompt: { prompt: { Name: string }; data: Record<string, unknown> }; parentPlaceholder: string }[] }[] = [];
 const decisionCalls: Record<string, unknown>[] = [];
+let failScoredNodeRead = false;
+let failScoredNodeReadCount = 0;
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
@@ -29,6 +31,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                             return { Success: true, Results: [{ ID: `${key}-id`, Name: key }] };
                         }
                         if (params.EntityName === 'MJ: Rubric Evaluation Scores') {
+                            if (failScoredNodeRead || failScoredNodeReadCount > 0) {
+                                if (failScoredNodeReadCount > 0) failScoredNodeReadCount--;
+                                throw new Error('The ambient transaction ended before this query ran.');
+                            }
                             return {
                                 Success: true,
                                 Results: [{
@@ -290,6 +296,8 @@ describe('ProviderEvaluationStore.submit', () => {
     beforeEach(() => {
         written.length = 0;
         viewCalls.length = 0;
+        failScoredNodeRead = false;
+        failScoredNodeReadCount = 0;
     });
 
     it('writes rationale and evidence and returns the scored nodes', async () => {
@@ -343,6 +351,91 @@ describe('ProviderEvaluationStore.submit', () => {
             completeness: null,
             confidence: null,
         }]);
+    });
+
+    it('preserves the committed score and outcome when loadScoredNodes fails after submit saves', async () => {
+        failScoredNodeRead = true;
+        const store = ProviderEvaluationStore({
+            async GetEntityObject() {
+                return {
+                    ID: 'eval-post-commit',
+                    Status: 'Draft',
+                    NormalizedScore: 0.375,
+                    Completeness: 1,
+                    Outcome: 'GateFailed',
+                    Passed: false,
+                    GateFailed: true,
+                    PassThresholdApplied: 0.7,
+                    BandID: null,
+                    Confidence: null,
+                    ScoredCriteriaCount: 4,
+                    ApplicableCriteriaCount: 4,
+                    TotalCriteriaCount: 4,
+                    async Load() { return true; },
+                    async Save() { return true; },
+                } as never;
+            },
+        }, { ID: 'user' });
+        const result = await store.submit('eval-post-commit', []);
+        expect(result.normalizedScore).toBe(0.375);
+        expect(result.outcome).toBe('GateFailed');
+        expect(result.passed).toBe(false);
+        expect(result.gateFailed).toBe(true);
+        expect(result.nodes).toEqual([]);
+        expect(viewCalls.filter(c => c.EntityName === 'MJ: Rubric Evaluation Scores')).toHaveLength(2);
+    });
+
+    it('retries loadScoredNodes once and returns nodes when the second read succeeds', async () => {
+        failScoredNodeReadCount = 1;
+        const store = ProviderEvaluationStore({
+            async GetEntityObject() {
+                return {
+                    ID: 'eval-retry-ok',
+                    Status: 'Draft',
+                    NormalizedScore: 0.5,
+                    Completeness: 1,
+                    Outcome: 'Passed',
+                    Passed: true,
+                    GateFailed: false,
+                    PassThresholdApplied: 0.5,
+                    BandID: null,
+                    Confidence: null,
+                    ScoredCriteriaCount: 1,
+                    ApplicableCriteriaCount: 1,
+                    TotalCriteriaCount: 1,
+                    async Load() { return true; },
+                    async Save() { return true; },
+                } as never;
+            },
+        }, { ID: 'user' });
+        const result = await store.submit('eval-retry-ok', []);
+        expect(viewCalls.filter(c => c.EntityName === 'MJ: Rubric Evaluation Scores')).toHaveLength(2);
+        expect(result.nodes).toHaveLength(1);
+        expect(result.nodes[0].key).toBe('accuracy');
+    });
+
+    it('does not overwrite an already-Submitted evaluation when fail() is called', async () => {
+        let saveCalled = false;
+        const store = ProviderEvaluationStore({
+            async GetEntityObject() {
+                return {
+                    Status: 'Submitted',
+                    ErrorMessage: null,
+                    async Load() { return true; },
+                    async Save() {
+                        saveCalled = true;
+                        throw new Error('A submitted rubric evaluation is immutable.');
+                    },
+                } as never;
+            },
+        }, { ID: 'user' });
+        const result = await store.fail('eval-submitted', 'post-commit read failed');
+        expect(saveCalled).toBe(false);
+        expect(result).toEqual({
+            id: 'eval-submitted',
+            status: 'Submitted',
+            errorMessage: 'post-commit read failed',
+        });
     });
 });
 

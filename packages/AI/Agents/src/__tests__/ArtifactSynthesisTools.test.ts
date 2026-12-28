@@ -296,6 +296,8 @@ describe('ArtifactToolManager Multi-Artifact Synthesis Tools', () => {
                                 Mode: 'Frozen',
                                 ArtifactID: ART_SHEET_ID,
                                 SheetChartID: 'chart-rev',
+                                SheetID: 'Sheet 1',
+                                SheetRange: 'A1:B2',
                                 Title: 'Revenue Growth',
                             },
                         },

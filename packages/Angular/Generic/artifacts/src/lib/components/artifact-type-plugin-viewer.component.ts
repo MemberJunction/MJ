@@ -894,6 +894,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     const builtinMap: Record<string, string> = {
       'Markdown Document': 'MarkdownArtifactViewerPlugin',
       'Whiteboard': 'WhiteboardArtifactViewerPlugin',
+      'Workflow': 'WorkflowArtifactViewerPlugin',
       'Presentation': 'SlideDeckArtifactViewerPlugin',
       'Excel Spreadsheet': 'SpreadsheetArtifactViewerPlugin',
     };

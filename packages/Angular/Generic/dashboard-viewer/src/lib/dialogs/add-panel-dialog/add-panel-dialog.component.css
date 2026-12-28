@@ -119,6 +119,12 @@
     min-height: 0;
 }
 
+.quick-discovery-section {
+  margin-bottom: 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
 .instruction {
     margin: 0 0 20px 0;
     font-size: 14px;

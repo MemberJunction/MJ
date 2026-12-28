@@ -1,0 +1,1285 @@
+[
+  {
+    "fields": {
+      "Name": "Detect PII",
+      "Description": "Scans text for structured PII, credentials, or semantic PHI/NER spans and returns sanitized finding metadata (offsets, entity types, scores, recognizer names) with zero raw PII strings.",
+      "DriverClass": "Detect PII",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass-chart",
+      "Config": {
+        "sideEffectLevel": "read"
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Text",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "LogValue": false,
+            "Description": "Text content to scan for PII, PHI, or secrets."
+          },
+          "primaryKey": {
+            "ID": "CF2BE50E-253C-4B64-97B1-FE972C1FB843"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Profile",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "StructuredPII",
+            "Description": "Preset detection profile: StructuredPII, CredentialsOnly, EnterpriseNER, HIPAA_SafeHarbor, or PCIDSS."
+          },
+          "primaryKey": {
+            "ID": "F7B8D4CE-76D5-4F5F-B3E8-DC01C16E70FF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityTypes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional explicit list of PIIEntityType names to detect (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
+          },
+          "primaryKey": {
+            "ID": "7BAC060C-D719-45FE-B4DE-DD67890FF1B9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScoreThreshold",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Minimum calibrated confidence score [0, 1] required to report a finding. Omit to use the selected Profile's default threshold (e.g., 0.65 for HIPAA_SafeHarbor, 0.70 for StructuredPII, 0.80 for CredentialsOnly)."
+          },
+          "primaryKey": {
+            "ID": "0F53F428-9CE5-47B7-A81F-C7CFC6ACFCBF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EnableStage2",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "98F6F0D7-C47C-4256-ACD0-CF4CB5BEE447"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowList",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "LogValue": false,
+            "Description": "Additional safe literal terms/phrases to ignore during this call."
+          },
+          "primaryKey": {
+            "ID": "F6814A04-CF92-4AEA-A3FD-D298730E0927"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContextWords",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional domain/field hints boosting Stage-1 context scoring."
+          },
+          "primaryKey": {
+            "ID": "00541B1B-39DB-4E37-B716-42BCDB2993AB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasPII",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True if one or more PII spans met the configured threshold."
+          },
+          "primaryKey": {
+            "ID": "41FC832D-2443-4FA7-86CE-5AC75A0520D8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Findings",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Sanitized findings [{ Start, End, EntityType, Score, RecognizerName }] containing zero raw PII values."
+          },
+          "primaryKey": {
+            "ID": "3AFF962E-3166-473A-BC5B-CF520DC969A0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityCounts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Map of detected finding counts keyed by PIIEntityType."
+          },
+          "primaryKey": {
+            "ID": "817F51E6-B49F-4C6D-BB33-EA564772C1CC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HighestRiskScore",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Highest calibrated confidence score among detected spans (0 when none)."
+          },
+          "primaryKey": {
+            "ID": "7FC4E446-68F5-431D-AB90-F530FE2D09D3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Used",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when a Stage-2 decision model was invoked."
+          },
+          "primaryKey": {
+            "ID": "7293A946-AA92-422B-9468-A12C084C2934"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 findings were returned."
+          },
+          "primaryKey": {
+            "ID": "7EC74DD6-EA2F-41B8-ABB1-3993EBC628DF"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "PII detection completed."
+          },
+          "primaryKey": {
+            "ID": "9E8F0859-1634-430C-915D-FC50E6A01D6E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_TEXT",
+            "IsSuccess": false,
+            "Description": "Required Text input parameter was missing."
+          },
+          "primaryKey": {
+            "ID": "A1054008-689D-40FA-9811-2ADF6032381B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PROFILE",
+            "IsSuccess": false,
+            "Description": "Provided Profile parameter is not a recognized PIIPolicyProfile."
+          },
+          "primaryKey": {
+            "ID": "75FBC799-DEF1-4758-8BA4-1D2B00CF755F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_SCORE_THRESHOLD",
+            "IsSuccess": false,
+            "Description": "ScoreThreshold must be a finite number between 0 and 1."
+          },
+          "primaryKey": {
+            "ID": "5673AE48-5799-4B9A-9094-09158576A15B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "1FAF40CD-8A0B-4DC5-9AC8-BCCEF686FB44"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "39BFEA99-2889-4485-993E-239F97FBFA85"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "STAGE2_FAILED_CLOSED",
+            "IsSuccess": false,
+            "Description": "Stage-2 decision model failed or timed out under FailClosed mode."
+          },
+          "primaryKey": {
+            "ID": "8383319A-2E43-4610-AE13-33819A6BFC9A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Unexpected error occurred during PII detection."
+          },
+          "primaryKey": {
+            "ID": "ABC38007-C433-48EC-8EC2-BF366595AE3E"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C51FC60E-119E-4E2B-8A68-B91EB1CA59D7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Redact Text",
+      "Description": "Transforms detected PII in text using a built-in/custom redaction operator Mode or a platform MJ: Redaction Modes ID (Redact, Mask, Hash, Replace, Pseudonymize, or custom plugin).",
+      "DriverClass": "Redact Text",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-eraser",
+      "Config": {
+        "sideEffectLevel": "read"
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Text",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "LogValue": false,
+            "Description": "Input text to redact or pseudonymize."
+          },
+          "primaryKey": {
+            "ID": "17EABD97-A6AD-48A1-985F-D7F3851BC619"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Mode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "redact",
+            "Description": "Operator mode name: redact, mask, hash, replace, pseudonymize, or a registered custom operator."
+          },
+          "primaryKey": {
+            "ID": "34E49F12-F30A-443D-A088-AF48DC35157A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactionModeID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Redaction Modes ID overriding Mode via the platform RedactionModeResolver plugin model."
+          },
+          "primaryKey": {
+            "ID": "B482B097-FFDC-4232-9FA7-6E3AAE912791"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Profile",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "StructuredPII",
+            "Description": "Named PII detection policy profile."
+          },
+          "primaryKey": {
+            "ID": "45BFA527-3510-4F4B-B51E-3721D25F81A3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityTypes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional subset of PIIEntityType values to target (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
+          },
+          "primaryKey": {
+            "ID": "A26CE809-3880-4B00-83E4-5FCEC8AA7BF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityOperators",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional JSON object mapping valid PIIEntityType keys (same valid names as EntityTypes) to per-type operator configs (e.g. {\"US_SSN\": {\"Type\": \"mask\"}})."
+          },
+          "primaryKey": {
+            "ID": "85247E3A-212B-48A8-88BA-F9D0F4451775"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional input PIIVault ID to preserve coreference across calls; populated as output handle when a reversible mode is used."
+          },
+          "primaryKey": {
+            "ID": "E8A41016-E79B-44CB-90A1-F98A0C7DCB3D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistVault",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true in a reversible mode, encrypts and persists the vault via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "F1EA70CA-C0E7-4CC0-8180-399220EBF96F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultTTLMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "60",
+            "Description": "Expiration TTL in minutes for reversible vault entries."
+          },
+          "primaryKey": {
+            "ID": "F7BC812B-0824-472E-AF0C-856B8E1FB4B1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EnableStage2",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "3DB2AFCA-550E-418E-898E-499102B31E52"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowList",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "LogValue": false,
+            "Description": "Safe literal terms to preserve untouched."
+          },
+          "primaryKey": {
+            "ID": "7E8B3A8F-232A-4188-8674-1BA1717D7A97"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactedText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Transformed text safe for storage, logging, or external AI egress."
+          },
+          "primaryKey": {
+            "ID": "E4225C31-CA4E-4310-8C27-2DDC081A5C5C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactionCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Total number of spans transformed."
+          },
+          "primaryKey": {
+            "ID": "6D3F2FCD-B312-42F0-B64C-D2A549E5D7FC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityCounts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Breakdown of transformed spans by PIIEntityType."
+          },
+          "primaryKey": {
+            "ID": "F7AB1E46-7107-4628-BA3F-386021D78AB4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 spans were redacted."
+          },
+          "primaryKey": {
+            "ID": "11A4EB78-D234-4319-B282-5C7AC98D9572"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Text redaction completed."
+          },
+          "primaryKey": {
+            "ID": "A8239367-F1DF-4038-898A-63E34C5B005C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_TEXT",
+            "IsSuccess": false,
+            "Description": "Required Text input parameter was missing."
+          },
+          "primaryKey": {
+            "ID": "F629F717-BC3F-4B8A-9816-29AFC68B9624"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_MODE",
+            "IsSuccess": false,
+            "Description": "Specified Mode or RedactionModeID could not be resolved."
+          },
+          "primaryKey": {
+            "ID": "C373F7FC-14E3-4C6B-8960-A238BB978BAB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PROFILE",
+            "IsSuccess": false,
+            "Description": "Provided Profile parameter is not a recognized PIIPolicyProfile."
+          },
+          "primaryKey": {
+            "ID": "27EE4672-68BA-4ADF-91DC-626FBD359750"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes or EntityOperators contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "CEFD9A37-21F3-4430-B018-B17D4B6E281F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "13F85482-FD3C-47E4-AF29-90551CE4AA2E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_OPERATORS",
+            "IsSuccess": false,
+            "Description": "Provided EntityOperators parameter was malformed JSON or had an invalid operator configuration."
+          },
+          "primaryKey": {
+            "ID": "34BEE849-A58A-4B88-97FA-50FE820AE769"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller is not authorized to reuse the specified VaultID."
+          },
+          "primaryKey": {
+            "ID": "53FDDF0F-E4E6-4C28-8A80-0A5A5718AAC6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_EXPIRED",
+            "IsSuccess": false,
+            "Description": "Specified PIIVault has expired past its TTL and cannot be reused."
+          },
+          "primaryKey": {
+            "ID": "0BCFA980-1C6B-4AA7-885C-BEBCBEE90DF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_STORAGE_NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "PersistVault=true requires a durable encrypted PII vault store configured at server startup via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "4119BF2D-16A3-41B6-849F-0B30CCF90C06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "STAGE2_FAILED_CLOSED",
+            "IsSuccess": false,
+            "Description": "Stage-2 decision model failed or timed out under FailClosed mode."
+          },
+          "primaryKey": {
+            "ID": "AAEA69A8-AD3A-4857-A8B4-7CA192F918B4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Unexpected error occurred during text redaction."
+          },
+          "primaryKey": {
+            "ID": "B7046DC2-56EF-4796-9AB2-95CE14135C6E"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "78085146-3BC2-4A0C-8EBA-E7DD3EF98AAE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Rehydrate Redacted Text",
+      "Description": "Permission-gated restoration of [[PII:TYPE_N]] placeholders using an authorized PIIVault. Refuses multi-user audiences and tainted agent turns, enforces strict owner/admin authorization, and never logs restored plaintext.",
+      "DriverClass": "Rehydrate Redacted Text",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-shield",
+      "Config": {
+        "sideEffectLevel": "read",
+        "disallowWhenTainted": true
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Text",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "LogValue": false,
+            "Description": "Text containing [[PII:TYPE_N]] placeholders to restore."
+          },
+          "primaryKey": {
+            "ID": "EDF4DBC9-7980-4663-9B04-40534C3D48AC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Opaque PIIVault handle returned by Redact Text or Scrub Structured Data."
+          },
+          "primaryKey": {
+            "ID": "81AFA5B8-CA45-410A-9DFB-1C0F1E03B87A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowedEntityTypes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional allow-list restricting which PIIEntityType tokens may be restored (case-insensitive). Omit to allow all vaulted entity types; pass an empty list ([]) to restore zero tokens. Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
+          },
+          "primaryKey": {
+            "ID": "F99306F3-8B80-4872-A172-983A8F29F963"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnknownTokenBehavior",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "KeepLiteral",
+            "Description": "Handling for placeholders absent from the vault or excluded by AllowedEntityTypes: KeepLiteral or Redact."
+          },
+          "primaryKey": {
+            "ID": "BAA9D9E4-FB58-4102-A7FB-7020A344208E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RehydratedText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "LogValue": false,
+            "Description": "Restored plaintext returned exclusively to the authorized caller."
+          },
+          "primaryKey": {
+            "ID": "B95238D8-49A0-4235-A278-87B1B3CEC3B4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TokensRestoredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of placeholder tokens restored."
+          },
+          "primaryKey": {
+            "ID": "59EA1E19-D53A-4168-8851-E99AA5B99B45"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnresolvedTokens",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Placeholder tokens not found in the vault or blocked by AllowedEntityTypes."
+          },
+          "primaryKey": {
+            "ID": "F62E7572-238E-4034-A605-76DF807D576D"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Authorized placeholders were rehydrated."
+          },
+          "primaryKey": {
+            "ID": "9C39A12D-ED8D-447B-8A6B-2BD8DF7DE5B6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMS",
+            "IsSuccess": false,
+            "Description": "Required Text or VaultID parameter was missing."
+          },
+          "primaryKey": {
+            "ID": "D2053384-944B-4F12-95CB-9ADE6BF7166B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided AllowedEntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "30637688-8840-41D9-A61D-2FC5ABFC18D1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNAUTHORIZED_USER",
+            "IsSuccess": false,
+            "Description": "Missing ContextUser or caller is neither the vault owner nor an authorized vault admin."
+          },
+          "primaryKey": {
+            "ID": "B305D1FE-4758-4644-921E-00EE357C4EE3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AUDIENCE_UNSUPPORTED",
+            "IsSuccess": false,
+            "Description": "Action refused in a multi-user room because SupportsAudience is false."
+          },
+          "primaryKey": {
+            "ID": "3F705E35-9DA9-4A37-A0F6-274B7D93C09C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Specified VaultID does not exist."
+          },
+          "primaryKey": {
+            "ID": "35B801BD-8CE8-46CF-939B-9021D668A964"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_EXPIRED",
+            "IsSuccess": false,
+            "Description": "Specified PIIVault has expired past its TTL."
+          },
+          "primaryKey": {
+            "ID": "2703D7EE-DE12-48FE-83AD-A62E0A553D4F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Unexpected error occurred during rehydration."
+          },
+          "primaryKey": {
+            "ID": "9675B16F-195B-4967-95C7-A3243C0A8F16"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "504F9AD7-1DE3-45B7-930E-5965F9FAB162"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Scrub Structured Data",
+      "Description": "Recursively scrubs PII from arbitrary JSON objects or arrays in a single batched detection pass, honoring AllowPaths, ForceRedactPaths, SkipUUIDValues, and platform MJ: Redaction Modes.",
+      "DriverClass": "Scrub Structured Data",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-broom",
+      "Config": {
+        "sideEffectLevel": "read"
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Data",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": true,
+            "LogValue": false,
+            "Description": "Arbitrary JSON object or array of records to scrub recursively."
+          },
+          "primaryKey": {
+            "ID": "18DC6370-D0AC-4E15-B091-8539783D5EE0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Mode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "redact",
+            "Description": "Operator mode name: redact, mask, hash, replace, pseudonymize, or custom plugin."
+          },
+          "primaryKey": {
+            "ID": "793718D8-CFBD-41B4-BB04-7407D79D6C34"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactionModeID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Redaction Modes ID overriding Mode via the platform RedactionModeResolver plugin model."
+          },
+          "primaryKey": {
+            "ID": "978E8875-59F6-456F-911B-1F5E73A71938"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Profile",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "StructuredPII",
+            "Description": "Named PII detection policy profile."
+          },
+          "primaryKey": {
+            "ID": "2A2D7500-A610-40E7-9B51-639CF33D3C83"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityTypes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional subset of PIIEntityType values to target (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
+          },
+          "primaryKey": {
+            "ID": "A8C1376B-D23A-428F-890C-0345DE8670A8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowPaths",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Glob paths excluded from normal scanning (e.g., '*.ID', 'metadata.*')."
+          },
+          "primaryKey": {
+            "ID": "1760F46B-8562-4D83-A964-519FB5E6C4C2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ForceRedactPaths",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Glob paths unconditionally scrubbed regardless of pattern confidence."
+          },
+          "primaryKey": {
+            "ID": "C660A799-78FF-4EB0-B887-FC2C6F526BB5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkipUUIDValues",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "true",
+            "Description": "When true, preserves RFC-4122 UUID leaf values untouched."
+          },
+          "primaryKey": {
+            "ID": "8C1155A3-E00C-42C2-8F5C-A8A009459483"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional shared input PIIVault ID; populated as output handle when a reversible redaction mode is used."
+          },
+          "primaryKey": {
+            "ID": "CF0E8DD0-0075-44FA-A445-C79F07E1D578"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistVault",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true in a reversible mode, encrypts and persists the vault via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "4853DBC7-0B12-499F-955B-13D42C688A14"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultTTLMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "60",
+            "Description": "Expiration TTL in minutes for reversible vault entries."
+          },
+          "primaryKey": {
+            "ID": "AE80EADB-1278-4A51-A629-23201E7B8BCB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EnableStage2",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "B5A26311-155E-4EBE-A944-C74BFFEC662F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowList",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "LogValue": false,
+            "Description": "Safe literal terms to ignore."
+          },
+          "primaryKey": {
+            "ID": "86306321-A667-468A-A26C-9AF98B0B0992"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScrubbedData",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Immutably cloned object or array with PII scrubbed."
+          },
+          "primaryKey": {
+            "ID": "CB95DB5E-07AC-4743-AC8C-A4E587274874"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactionCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Total number of spans scrubbed across all traversed leaf values."
+          },
+          "primaryKey": {
+            "ID": "AA756ED5-4BE9-4008-95B4-7B3D5401E82B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TouchedPaths",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Dot/bracket paths where at least one redaction occurred."
+          },
+          "primaryKey": {
+            "ID": "1EF9F307-BAE2-4303-9D5F-7407520E86C1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityCounts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Breakdown of scrubbed spans by PIIEntityType."
+          },
+          "primaryKey": {
+            "ID": "80AE216B-7B64-4BAA-B215-31ED2BD0A32E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 spans were scrubbed."
+          },
+          "primaryKey": {
+            "ID": "1051638D-8855-4B21-8673-A0CA94D6FB68"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Structured payload scrubbing completed."
+          },
+          "primaryKey": {
+            "ID": "CC7F8819-F33D-466B-BE08-D443B02619EC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_DATA",
+            "IsSuccess": false,
+            "Description": "Required Data object or array parameter was missing or invalid JSON."
+          },
+          "primaryKey": {
+            "ID": "67ECCF7C-AABE-47F3-8833-3E15550D7084"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_MODE",
+            "IsSuccess": false,
+            "Description": "Specified Mode or RedactionModeID could not be resolved."
+          },
+          "primaryKey": {
+            "ID": "D2B7C9E6-2945-4F87-8FAE-6221A31D9BC5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PROFILE",
+            "IsSuccess": false,
+            "Description": "Provided Profile parameter is not a recognized PIIPolicyProfile."
+          },
+          "primaryKey": {
+            "ID": "8857FDE7-D990-471C-9060-1F425275C1BF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "F1EA293D-684E-4AA6-93EB-3A3F955844D6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
+          },
+          "primaryKey": {
+            "ID": "DFB1B4AD-9057-4BD0-ADFE-BBA63451C1CE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller is not authorized to reuse the specified VaultID."
+          },
+          "primaryKey": {
+            "ID": "EA847F2B-1A9E-4011-B18B-B418107638A3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_EXPIRED",
+            "IsSuccess": false,
+            "Description": "Specified PIIVault has expired past its TTL and cannot be reused."
+          },
+          "primaryKey": {
+            "ID": "8EDCB8EF-A2DB-4C3A-A1A3-84B46D5330D3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_STORAGE_NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "PersistVault=true requires a durable encrypted PII vault store configured at server startup via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "BAFF8CC5-238F-49E0-BFBD-26ED867E6E10"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "STAGE2_FAILED_CLOSED",
+            "IsSuccess": false,
+            "Description": "Stage-2 decision model failed or timed out under FailClosed mode."
+          },
+          "primaryKey": {
+            "ID": "5866D2E3-36EB-4520-B51B-08BB84E2D8C7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Unexpected error occurred during structured payload scrubbing."
+          },
+          "primaryKey": {
+            "ID": "69ADC6B3-6F64-4F8F-B38C-5F5373E4DC84"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6B6D7B5A-DC10-4F0F-BFF3-A1800A45EACA"
+    }
+  }
+]

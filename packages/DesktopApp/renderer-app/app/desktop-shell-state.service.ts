@@ -93,6 +93,7 @@ export interface DesktopShellViewState {
   readonly EffectiveDisplayName: string;
   readonly EffectiveLogos: ThemeLogos;
   readonly DesktopControlEnabled: boolean;
+  readonly AllowDevAuth: boolean;
   readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
   readonly ActiveSection: DesktopWorkspaceSection;
   readonly ActiveAppSlug: string | null;
@@ -184,9 +185,10 @@ export class DesktopShellStateService implements OnDestroy {
       LoginScreen: null,
       ClientVersionPolicy: null,
       ForceUpdateRequired: false,
-      EffectiveDisplayName: 'MemberJunction Desktop',
+      EffectiveDisplayName: 'Desktop Workspace',
       EffectiveLogos: {},
-      DesktopControlEnabled: true,
+      DesktopControlEnabled: false,
+      AllowDevAuth: resolveInitialAllowDevAuth(this.bridge.IsElectron),
       DiscoveredProviders: [],
       ActiveSection: tearOffId ? 'dashboards' : 'chat',
       ActiveAppSlug: null,
@@ -254,14 +256,23 @@ export class DesktopShellStateService implements OnDestroy {
       }
     } else {
       // Non-blocking boot hydration of /auth/login-screen?appSlug=... and /client-version-policy
-      // with automatic offline fallback to stamped brand-stamped.json themeFallback.
-      void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
-      const brandName = this.Snapshot.BrandConfig?.displayName;
+      // when a stamped brand or explicit non-default server URL is configured. Avoids unsolicited
+      // ERR_CONNECTION_REFUSED probes against the unconfigured localhost:4000 placeholder on fresh installs.
+      const brandConfig = this.Snapshot.BrandConfig;
+      const hasConfiguredBootServer =
+        brandConfig !== null &&
+        (brandConfig.slug !== 'memberjunction' ||
+          normalizeGraphqlEndpoint(brandConfig.api.defaultServerUrl) !==
+            normalizeGraphqlEndpoint(DEFAULT_API_URL));
+      if (hasConfiguredBootServer) {
+        void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
+      }
+      const brandName = brandConfig?.displayName?.trim();
       this.patchState({
         ConnectionStatus: 'disconnected',
-        StatusMessage: brandName && brandName !== 'MemberJunction Desktop'
+        StatusMessage: brandName
           ? `Sign in to ${brandName} using your configured API workspace.`
-          : 'Enter your Workspace or MJAPI server URL and click Connect Workspace or Discover.',
+          : 'Enter your Workspace or API server URL and click Connect Workspace or Discover.',
       });
     }
   }
@@ -291,13 +302,18 @@ export class DesktopShellStateService implements OnDestroy {
           ? parsed.api.defaultServerUrl.trim()
           : this.Snapshot.ServerUrl;
       const effectiveDisplayName =
-        parsed.displayName?.trim() || parsed.productName?.trim() || 'MemberJunction Desktop';
+        parsed.displayName?.trim() || parsed.productName?.trim() || 'Desktop Workspace';
+      const nextAllowDevAuth =
+        typeof parsed.allowDevAuth === 'boolean'
+          ? parsed.allowDevAuth
+          : this.Snapshot.AllowDevAuth;
       this.patchState({
         BrandConfig: parsed,
         ServerUrl: nextServerUrl,
         EffectiveDisplayName: effectiveDisplayName,
         EffectiveLogos: parsed.logos ?? {},
-        DesktopControlEnabled: parsed.capabilities?.desktopControlEnabled !== false,
+        DesktopControlEnabled: parsed.capabilities?.desktopControlEnabled === true,
+        AllowDevAuth: nextAllowDevAuth,
       });
       this.applyBrandFallbackTheme(parsed);
       if (typeof document !== 'undefined' && effectiveDisplayName) {
@@ -453,7 +469,7 @@ export class DesktopShellStateService implements OnDestroy {
       return { DisplayName: freshSnap.EffectiveDisplayName, Logos: freshSnap.EffectiveLogos };
     }
     const fallbackLogos: ThemeLogos = { ...(freshSnap.BrandConfig?.logos ?? {}) };
-    const fallbackDisplayName = freshSnap.BrandConfig?.displayName?.trim() || 'MemberJunction Desktop';
+    const fallbackDisplayName = freshSnap.BrandConfig?.displayName?.trim() || freshSnap.EffectiveDisplayName || 'Desktop Workspace';
     if (freshSnap.BrandConfig?.themeFallback?.primary) {
       this.applyBrandFallbackTheme({ ...freshSnap.BrandConfig, logos: fallbackLogos });
     }
@@ -591,8 +607,9 @@ export class DesktopShellStateService implements OnDestroy {
   /** Surfaces an informative sign-in prompt when 1-click Talk is triggered while unauthenticated. */
   public NotifySignInRequiredForVoice(agentName?: string | null): void {
     const suffix = agentName ? ` with ${agentName}` : '';
+    const brandName = this.Snapshot.EffectiveDisplayName?.trim() || 'workspace';
     this.patchState({
-      StatusMessage: `Sign in to your MemberJunction server to start a voice session${suffix}.`,
+      StatusMessage: `Sign in to your ${brandName} server to start a voice session${suffix}.`,
       ErrorMessage: null,
     });
   }
@@ -635,7 +652,9 @@ export class DesktopShellStateService implements OnDestroy {
         IsOffline: !reachable && typeof navigator !== 'undefined' && !navigator.onLine,
         StatusMessage: reachable
           ? `Server ready (${effectiveProviders.length} sign-in option${effectiveProviders.length === 1 ? '' : 's'} discovered)`
-          : 'Server did not respond to /auth/login-screen — verify MJAPI URL or use Local Dev Auth.',
+          : this.Snapshot.AllowDevAuth
+            ? 'Server did not respond to /auth/login-screen — verify API server URL or use Local Dev Auth.'
+            : 'Server did not respond to /auth/login-screen — verify your API server URL.',
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -678,7 +697,7 @@ export class DesktopShellStateService implements OnDestroy {
         this.patchState({
           ConnectionStatus: 'disconnected',
           StatusMessage: null,
-          ErrorMessage: `Local dev sign-in returned HTTP ${response.status}. Ensure MJ_DEV_AUTH_ENABLED=true on MJAPI.`,
+          ErrorMessage: `Local dev sign-in returned HTTP ${response.status}. Ensure MJ_DEV_AUTH_ENABLED=true on the API server.`,
         });
         return false;
       }
@@ -900,12 +919,13 @@ export class DesktopShellStateService implements OnDestroy {
     | { readonly Ready: false; readonly Error: string } {
     const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
     if (!trimmed) {
-      return { Ready: false, Error: 'Enter a workspace or MJAPI server URL to connect.' };
+      return { Ready: false, Error: 'Enter a workspace or API server URL to connect.' };
     }
+    const brandName = this.Snapshot.EffectiveDisplayName?.trim() || 'Desktop Workspace';
     if (!this.bridge.IsElectron) {
       return {
         Ready: false,
-        Error: 'Direct workspace connection requires MemberJunction Desktop (unavailable in browser preview mode).',
+        Error: `Direct workspace connection requires ${brandName} (unavailable in browser preview mode).`,
       };
     }
     const connectFn = resolveConnectWorkspaceFn(this.bridge);
@@ -913,7 +933,7 @@ export class DesktopShellStateService implements OnDestroy {
       return {
         Ready: false,
         Error:
-          'This MemberJunction Desktop host does not support direct workspace connection. Update the desktop app or use Discover.',
+          `This ${brandName} host does not support direct workspace connection. Update the desktop app or use Discover.`,
       };
     }
     return { Ready: true, Url: trimmed, Connect: connectFn };
@@ -1086,10 +1106,11 @@ export class DesktopShellStateService implements OnDestroy {
       return false;
     }
 
+    const brandName = this.Snapshot.EffectiveDisplayName?.trim() || 'workspace';
     this.patchState({
       ServerUrl: graphqlUrl,
       ConnectionStatus: 'connecting',
-      StatusMessage: 'Connecting to MemberJunction GraphQL API...',
+      StatusMessage: `Connecting to ${brandName} GraphQL API...`,
       ErrorMessage: null,
     });
 
@@ -1314,7 +1335,7 @@ export class DesktopShellStateService implements OnDestroy {
           ActiveVoiceAgentName: resolvedAgentName,
           ...(snap.ConnectionStatus !== 'connected'
             ? {
-                StatusMessage: `Sign in to your MemberJunction server to start a voice session${
+                StatusMessage: `Sign in to your ${snap.EffectiveDisplayName?.trim() || 'workspace'} server to start a voice session${
                   resolvedAgentName ? ` with ${resolvedAgentName}` : ''
                 }.`,
               }
@@ -1407,6 +1428,9 @@ export class DesktopShellStateService implements OnDestroy {
           return;
         case 'approval':
           this.SelectEntity('MJ: Approvals', intent.ApprovalId);
+          return;
+        case 'inbox':
+          this.SelectSection('app', 'inbox');
           return;
         default:
           return;
@@ -1556,6 +1580,22 @@ function detectInitialTheme(): DesktopThemeMode {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
   return 'light';
+}
+
+function resolveInitialAllowDevAuth(isElectron: boolean): boolean {
+  if (!isElectron) {
+    return true;
+  }
+  if (typeof window !== 'undefined') {
+    const rawBridge = Reflect.get(window, 'mjDesktopBridge');
+    if (typeof rawBridge === 'object' && rawBridge !== null) {
+      const flag = Reflect.get(rawBridge, 'AllowDevAuth');
+      if (typeof flag === 'boolean') {
+        return flag;
+      }
+    }
+  }
+  return false;
 }
 
 function applyDocumentThemeAttribute(theme: DesktopThemeMode): void {

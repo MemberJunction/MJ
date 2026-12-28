@@ -230,6 +230,8 @@ class EditorStub {
   private shownId: string | null = null;
 
   @Input() Provider: IMetadataProvider | null = null;
+  @Input() BoundRecordKey: string | null = null;
+  @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
   @Input() set DashboardId(id: string | null) {
     if (UUIDsEqual(id, this.shownId)) return;
     this.shownId = id;
@@ -393,6 +395,7 @@ function createEngine(dashboards: object[], canEdit: boolean) {
 function createNavigation() {
   return {
     QueryParamChanged$: new Subject<never>(),
+    ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: () => of({}),
     OpenDashboard: vi.fn(),
     OpenEntityRecord: vi.fn((_entityName: string, _recordPkey: CompositeKey): string => 'record-tab'),

@@ -2,7 +2,8 @@ import { performance } from 'node:perf_hooks';
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase, type RunViewResultWithResolvedView } from './ResolverBase.js';
-import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewParameters, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues, CanonicalFieldsKey } from '@memberjunction/core';
+import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+import { LogError, LogStatus, EntityInfo, FieldSecurityError, IsClientSafeRefusal, RunViewParameters, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues, CanonicalFieldsKey } from '@memberjunction/core';
 import { GraphQLJSONObject } from 'graphql-type-json';
 
 import { ReplaceByteArraysWithBase64, UUIDsEqual } from '@memberjunction/global';
@@ -1585,7 +1586,14 @@ export class RunViewResolver extends ResolverBase {
         };
       }
 
-      const response = await sqlProvider.RunViewsWithCacheCheck(validCoreParams, userPayload.userRecord);
+      const response = this.clientSafeCacheCheckResponse(
+        await sqlProvider.RunViewsWithCacheCheck(validCoreParams, userPayload.userRecord).catch((err: unknown) => ({
+          success: false,
+          results: [],
+          errorMessage: ClientSafeViewFailure(err).ErrorMessage,
+        })),
+        validCoreParams.map((p) => p.params.EntityName ?? p.params.ViewName ?? p.params.ViewID),
+      );
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
       const protectRawRows = async (
@@ -1742,6 +1750,25 @@ export class RunViewResolver extends ResolverBase {
         errorMessage,
       };
     }
+  }
+
+  /**
+   * Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it, naming the
+   * item's view from `viewLabels` (by `viewIndex`). A client-safe refusal (field-security or read
+   * permission) keeps its message.
+   */
+  private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse, viewLabels: (string | undefined)[]): RunViewsWithCacheCheckResponse {
+    const safe = (message: string | undefined, label: string): string | undefined => {
+      if (!message || message === VIEW_QUERY_FAILED_MESSAGE) return message;
+      LogError(`RunViewsWithCacheCheck failed for ${label}: ${message}`);
+      return VIEW_QUERY_FAILED_MESSAGE;
+    };
+    const labelFor = (index: number): string => `entity ${viewLabels[index] ?? '(unknown)'}`;
+    return {
+      ...response,
+      errorMessage: safe(response.errorMessage, 'the batch'),
+      results: response.results?.map((r) => (r.errorMessage && !IsClientSafeRefusal(r) ? { ...r, errorMessage: safe(r.errorMessage, labelFor(r.viewIndex)) } : r)),
+    };
   }
 
   /** A subclass may need the mapped copies or apply per-request transformations. */

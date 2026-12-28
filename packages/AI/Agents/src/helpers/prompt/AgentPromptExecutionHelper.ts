@@ -22,6 +22,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogStatus } from '@memberjunction/core';
 import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, MJGlobal } from '@memberjunction/global';
+import { ApplyAgentPIIPolicy } from '../../hooks/PIIAfterActionHook.js';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { LoopAgentType } from '../../agent-types/loop-agent-type';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
@@ -44,6 +45,7 @@ import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
 import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
+import { BuildFailedPromptErrorOutput } from './PromptStepErrorOutput';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -75,13 +77,10 @@ export class AgentPromptExecutionHelper {
         );
 
         const promptParams = new AIPromptParams();
-        promptParams.agentId = params.agent.ID;
-        promptParams.UserID =
-            ResolvePromptRunUserID({
-                UserID: params.userId,
-                AgentRun: ctx.AgentRun,
-                ContextUser: params.contextUser,
-            }) ?? undefined;
+        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID, config);
+        promptParams.UserID = ResolvePromptRunUserID({
+            UserID: params.userId, AgentRun: ctx.AgentRun, ContextUser: params.contextUser,
+        }) ?? undefined;
 
         if (systemPrompt) {
             promptParams.prompt = systemPrompt;
@@ -593,7 +592,7 @@ export class AgentPromptExecutionHelper {
                             : null) ?? ctx.Hooks.SerializePayloadAtEnd(payload);
                 }
 
-                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage);
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage, BuildFailedPromptErrorOutput(promptResult));
 
                 const isFatal = ctx.Hooks.IsFatalPromptError(promptResult);
                 const isContextOverflow = isFatal && promptResult.chatResult?.errorInfo?.errorType === 'ContextLengthExceeded';

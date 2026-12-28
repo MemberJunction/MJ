@@ -124,3 +124,5 @@ export {
   PrintHtmlInSandboxedIframe,
 } from './lib/utils/html-sandbox.util';
 
+
+export * from './lib/components/slides/slide-miniature.component';

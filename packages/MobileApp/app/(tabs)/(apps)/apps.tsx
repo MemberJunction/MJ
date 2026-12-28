@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
-import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
 import { useMJ } from '@/providers/mj-provider';
 
@@ -62,7 +62,9 @@ export default function AppsScreen() {
             </View>
 
             <ScrollView
+                style={styles.body}
                 contentContainerStyle={styles.list}
+                showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
                         refreshing={refreshing}
@@ -89,7 +91,7 @@ export default function AppsScreen() {
                     apps.map((app) => (
                         <Pressable
                             key={app.ID}
-                            style={styles.card}
+                            style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
                             accessibilityRole="button"
                             accessibilityLabel={`Open ${app.Name}`}
                             onPress={() => router.push({ pathname: '/apps/[appId]', params: { appId: app.ID } })}
@@ -104,9 +106,11 @@ export default function AppsScreen() {
                                         {app.Description}
                                     </Text>
                                 ) : null}
-                                <Text style={styles.cardMeta}>
-                                    {app.NavItems.length} {app.NavItems.length === 1 ? 'section' : 'sections'}
-                                </Text>
+                                <View style={styles.metaPill}>
+                                    <Text style={styles.cardMeta}>
+                                        {app.NavItems.length} {app.NavItems.length === 1 ? 'section' : 'sections'}
+                                    </Text>
+                                </View>
                             </View>
                             <Icons.ChevronRight size={16} color={Colors.ink3} />
                         </Pressable>
@@ -126,9 +130,10 @@ export default function AppsScreen() {
  * gets *a* glyph, and one that is at least in the right family when we know it.
  */
 function AppGlyph({ icon }: { icon: string | null }) {
-    const { Colors } = UseTheme();
     const name = (icon ?? '').toLowerCase();
-    const color = Colors.inverse;
+    // Application tiles carry saturated DB-configured brand colors (e.g. royal blue, purple,
+    // crimson) designed for high-contrast white glyphs in both light and dark modes.
+    const color = '#ffffff';
     if (name.includes('comment') || name.includes('message') || name.includes('chat')) return <Icons.Send size={18} color={color} />;
     if (name.includes('table') || name.includes('database') || name.includes('grid')) return <Icons.Database size={18} color={color} />;
     if (name.includes('bolt') || name.includes('gear') || name.includes('sliders')) return <Icons.Sliders size={18} color={color} />;
@@ -139,11 +144,19 @@ function AppGlyph({ icon }: { icon: string | null }) {
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
-    screen: { flex: 1, backgroundColor: Colors.bg },
-    header: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
-    title: { fontSize: 30, fontWeight: Type.bold, color: Colors.ink },
-    subtitle: { fontSize: 13, color: Colors.ink3, marginTop: 2 },
-    list: { padding: Spacing.lg, gap: Spacing.sm },
+    screen: { flex: 1, backgroundColor: Colors.surface },
+    body: { flex: 1, backgroundColor: Colors.bg },
+    header: {
+        paddingHorizontal: 18,
+        paddingTop: 10,
+        paddingBottom: 12,
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
+    },
+    title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    subtitle: { fontSize: 12.5, color: Colors.ink3, marginTop: 2 },
+    list: { padding: 16, gap: 10, paddingBottom: 28 },
     card: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -151,14 +164,24 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         backgroundColor: Colors.surface,
         borderRadius: Radius.lg,
         padding: 14,
-        borderWidth: 1,
+        borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
+        ...Shadow.card,
     },
-    tile: { width: 42, height: 42, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center' },
+    cardPressed: { opacity: 0.85 },
+    tile: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
     cardBody: { flex: 1 },
-    cardTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink },
-    cardSub: { fontSize: 13, color: Colors.ink3, marginTop: 2 },
-    cardMeta: { fontSize: 11, color: Colors.ink3, marginTop: 4 },
+    cardTitle: { fontSize: 15.5, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.1 },
+    cardSub: { fontSize: 13, color: Colors.ink2, marginTop: 2, lineHeight: 18 },
+    metaPill: {
+        alignSelf: 'flex-start',
+        marginTop: 6,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: Radius.pill,
+        backgroundColor: Colors.surface2,
+    },
+    cardMeta: { fontSize: 11, fontWeight: Type.semibold, color: Colors.ink3 },
     empty: { alignItems: 'center', paddingTop: 60, gap: 6 },
     emptyTitle: { fontSize: 17, fontWeight: Type.semibold, color: Colors.ink },
     muted: { fontSize: 14, color: Colors.ink3, textAlign: 'center' },

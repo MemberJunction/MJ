@@ -713,7 +713,13 @@ export class PSRubricOracle implements IOracle {
     const failures: string[] = [];
     for (let attempt = 1; attempt <= this.judgeBound.Attempts; attempt++) {
       try {
-        return await PSRubricOracle.withTimeout(new RubricOracle(this.engine).evaluate(input, config), this.judgeBound.TimeoutMs);
+        const result = await PSRubricOracle.withTimeout(new RubricOracle(this.engine).evaluate(input, config), this.judgeBound.TimeoutMs);
+        // RubricOracle wraps EvaluateRecord errors into diagnostics (no details) rather than throwing; treat those as retryable judge failures.
+        if (!result.passed && result.diagnostics?.IsExecutionError === true && result.details === undefined) {
+          failures.push(`attempt ${attempt}: ${result.message}`);
+          continue;
+        }
+        return result;
       } catch (e) {
         failures.push(`attempt ${attempt}: ${e instanceof Error ? e.message : String(e)}`);
       }

@@ -61,14 +61,27 @@ describe('LiveKitAgentRoomCoordinator host options (a host that owns the call)',
   it('passes the host tools, framing and conversation to the model session', async () => {
     const { ops } = makeBridgeOps();
     coordinator.SetBridgeOps(ops);
+    const history = [
+      { role: 'user' as const, content: 'Earlier question' },
+      { role: 'assistant' as const, content: 'Earlier answer' },
+    ];
+    const artifacts = [
+      { ArtifactID: 'art-1', Name: 'Budget Sheet', Type: 'Sheet', LatestVersionID: 'ver-1', LatestVersionNumber: 1 },
+    ];
     const host: AgentRoomHostOptions = {
       HostTools: [{ Name: 'transfer_call', Description: 'x', ParametersSchema: {} }],
       HostFraming: 'You are on a phone call.',
       ConversationID: 'conv-1',
+      ConversationMessages: history,
+      ConversationArtifacts: artifacts,
     };
     await coordinator.StartAgentRoomSession({ AgentSessionID: 's', RoomName: 'host-room-1', Host: host });
     expect(factoryCalls[0].HostTools).toEqual(expect.arrayContaining(host.HostTools!));
-    expect(factoryCalls[0]).toMatchObject({ ConversationID: 'conv-1' });
+    expect(factoryCalls[0]).toMatchObject({
+      ConversationID: 'conv-1',
+      ConversationMessages: history,
+      ConversationArtifacts: artifacts,
+    });
     // The host's framing comes first; model-native mode (the default) appends the room-awareness framing after it.
     expect(factoryCalls[0].HostFraming?.startsWith('You are on a phone call.')).toBe(true);
     expect(factoryCalls[0].HostFraming).toContain('## Room awareness');

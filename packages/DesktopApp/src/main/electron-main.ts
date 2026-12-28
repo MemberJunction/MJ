@@ -32,6 +32,8 @@ import {
     type ElectronApplicationMenuHost,
     type ElectronApplicationMenuItem,
     type ElectronAppPathName,
+    type ElectronAudioCaptureHost,
+    type ElectronAudioCapturePlatformBackend,
     type ElectronAutoUpdaterCheckResult,
     type ElectronAutoUpdaterEventName,
     type ElectronAutoUpdaterEventPayload,
@@ -72,13 +74,19 @@ import {
     BuildAllowedShellOrigins,
     DesktopSecurityError,
     NormalizeShellOrigin,
+    PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX,
     ParsePreloadAllowedOrigins,
+    ShouldAllowDesktopDevAuth,
     ValidateIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
 import { DesktopAppShell, DesktopShortcutManager, SerializeWorkspaceEntry } from './desktop-app-shell.js';
 import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
-import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import {
+    BuildExcludedCaptureWindowTitles,
+    DesktopMediaPermissionsManager,
+} from './desktop-media-permissions.js';
 import { BuildNativeContextMenuTemplate } from './desktop-menu.js';
+import { DesktopNotetakerController } from './notetaker-capture-controller.js';
 import {
     CreateControlConsentLaunchBinding,
     DesktopStandaloneConsentController,
@@ -102,7 +110,9 @@ import {
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
 import {
+    DEFAULT_DESKTOP_BRAND_SLUG,
     ResolveDesktopRuntimeBrandBundle,
+    SanitizeDesktopUpdateFeedUrl,
     type ResolvedDesktopBrandBundle,
 } from './desktop-brand-config.js';
 import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
@@ -617,6 +627,7 @@ export interface DesktopElectronBootstrapResult {
     readonly IpcRouter: DesktopIpcRouterHandle;
     readonly ControlManager: DesktopControlHostManager;
     readonly ControlBackend: DesktopHostControlBackend;
+    readonly NotetakerController?: DesktopNotetakerController;
     readonly WorkspaceRegistry?: WorkspaceRegistry;
     readonly ScreenshotWrittenPath?: string;
     readonly SecondaryInstanceExited?: boolean;
@@ -698,6 +709,7 @@ export function BuildElectronHostAdapters(
                 OpenExternalUrl: (url) => shellExternalHost.OpenExternal(url),
                 MenuStatic: electronMod.Menu,
                 IsPackaged: () => electronMod.App.isPackaged,
+                AllowDevAuth: () => ShouldAllowDesktopDevAuth(electronMod.App.isPackaged, process.env),
                 EnsurePartitionHandlers: (partitionId) => sessionPermissionsHost.EnsurePartitionHandlers?.(partitionId),
             }
         ),
@@ -767,6 +779,7 @@ export interface ElectronBrowserWindowFactoryExtras {
     readonly OpenExternalUrl?: (url: string) => Promise<boolean> | void;
     readonly MenuStatic?: RawElectronMenu;
     readonly IsPackaged?: () => boolean;
+    readonly AllowDevAuth?: () => boolean;
     readonly EnsurePartitionHandlers?: (partitionId: string) => void;
 }
 
@@ -785,7 +798,9 @@ export function CreateElectronBrowserWindowFactory(
                 extras.EnsurePartitionHandlers?.(partition);
             }
             const windowBoundOrigin = resolveWindowBoundOrigin(options);
-            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options));
+            const allowDevAuth =
+                windowBoundOrigin === 'app://mj-shell' ? extras.AllowDevAuth?.() : undefined;
+            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowDevAuth));
             if (options.AlwaysOnTop && options.AlwaysOnTopLevel) {
                 rawWin.setAlwaysOnTop(true, options.AlwaysOnTopLevel);
                 rawWin.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
@@ -1550,6 +1565,7 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     readonly ScreenPickerScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly BrandConfigPath?: string;
+    readonly AllowDevAuth?: boolean;
 } = {}): Promise<LocalAssetProtocolHandler> {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
     const uiEntries = await CreateUiPrimitivesAssetEntries(options.UiPrimitivesStylesDir);
@@ -1605,13 +1621,18 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     // Register after the renderer directory so a stale dist copy cannot replace the picker page.
     await registerScreenPickerAssets(handler, options.ScreenPickerHtmlPath, options.ScreenPickerScriptPath);
 
-    await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml);
-
     // Expose strictly sanitized, zero-secret runtime brand fallback & OpenApp L3 manifest over app://mj-shell
     const brandBundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: options.BrandConfigPath });
+    const brandDisplayName = brandBundle.RuntimeConfig.displayName || brandBundle.RuntimeConfig.productName;
+    await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml, brandDisplayName);
+
+    const runtimeConfigPayload =
+        options.AllowDevAuth !== undefined
+            ? { ...brandBundle.RuntimeConfig, allowDevAuth: options.AllowDevAuth }
+            : brandBundle.RuntimeConfig;
     await handler.RegisterTextAsset(
         'brand-config.json',
-        `${JSON.stringify(brandBundle.RuntimeConfig, null, 2)}\n`,
+        `${JSON.stringify(runtimeConfigPayload, null, 2)}\n`,
         'application/json; charset=utf-8',
         'sha384',
         APP_SHELL_HOST
@@ -1627,7 +1648,7 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     return handler;
 }
 
-const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
+interface CompanionSurfaceDocumentDescriptor {
     readonly FileName: string;
     readonly SurfaceName:
         | 'quick-summon'
@@ -1637,23 +1658,35 @@ const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
         | 'control-border'
         | 'control-hud'
         | 'control-consent';
-    readonly Title: string;
-}> = [
-    { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', Title: 'MemberJunction Quick Summon' },
-    { FileName: 'tray.html', SurfaceName: 'tray', Title: 'MemberJunction Companion' },
-    { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', Title: 'MemberJunction Realtime Mini-Bar' },
-    { FileName: 'widget.html', SurfaceName: 'widget', Title: 'MemberJunction Desktop Widget' },
-    { FileName: 'control-border.html', SurfaceName: 'control-border', Title: 'MemberJunction Desktop Control Indicator' },
-    { FileName: 'control-hud.html', SurfaceName: 'control-hud', Title: 'MemberJunction Desktop Control HUD' },
-    { FileName: 'control-consent.html', SurfaceName: 'control-consent', Title: 'Desktop Control Request' },
+    readonly TitleSuffix: string;
+}
+
+export const COMPANION_SURFACE_DOCUMENTS: readonly CompanionSurfaceDocumentDescriptor[] = [
+    { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', TitleSuffix: 'Quick Summon' },
+    { FileName: 'tray.html', SurfaceName: 'tray', TitleSuffix: 'Companion' },
+    { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', TitleSuffix: 'Realtime Mini-Bar' },
+    { FileName: 'widget.html', SurfaceName: 'widget', TitleSuffix: 'Desktop Widget' },
+    { FileName: 'control-border.html', SurfaceName: 'control-border', TitleSuffix: 'Desktop Control Indicator' },
+    { FileName: 'control-hud.html', SurfaceName: 'control-hud', TitleSuffix: 'Desktop Control HUD' },
+    { FileName: 'control-consent.html', SurfaceName: 'control-consent', TitleSuffix: 'Desktop Control Request' },
 ];
+
+function escapeHtmlTitleText(raw: string): string {
+    return raw
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
 
 async function registerCompanionSurfaceHtmlDocuments(
     handler: LocalAssetProtocolHandler,
-    baseIndexHtml: string
+    baseIndexHtml: string,
+    brandDisplayName: string
 ): Promise<void> {
+    const cleanBrand = brandDisplayName.trim() || 'Desktop Workspace';
     for (const surface of COMPANION_SURFACE_DOCUMENTS) {
-        const surfaceHtml = injectDesktopSurfaceMeta(baseIndexHtml, surface.SurfaceName, surface.Title);
+        const title = escapeHtmlTitleText(`${cleanBrand} ${surface.TitleSuffix}`);
+        const surfaceHtml = injectDesktopSurfaceMeta(baseIndexHtml, surface.SurfaceName, title);
         await handler.RegisterTextAsset(
             surface.FileName,
             surfaceHtml,
@@ -1720,13 +1753,18 @@ export async function StartDesktopElectronApp(
             activeAllowedOrigins.add(NormalizeShellOrigin(workspaceOrigin));
         }
     };
-    const updateFeedUrl =
-        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl;
+    const updateFeedUrl = SanitizeDesktopUpdateFeedUrl(
+        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl
+    );
     const updateChannel =
         options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL ?? brandBundle.UpdateDefaults.Channel;
+    // Decide auto-updater enablement from packaging-time stamped brand-config.json (`autoUpdateEnabled` / `desktopProvider`)
+    // or an explicit valid runtime feed URL so GitHub Releases white-label builds work without build-time env vars,
+    // while brands packaged with `publish: []` keep the updater cleanly off.
+    const autoUpdaterEnabled = brandBundle.AutoUpdateEnabled || Boolean(updateFeedUrl);
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: () => activeAllowedOrigins,
-        AutoUpdaterModule: autoUpdaterMod,
+        AutoUpdaterModule: autoUpdaterEnabled ? autoUpdaterMod : undefined,
         UpdateFeedUrl: updateFeedUrl,
         UpdateChannel: updateChannel,
     });
@@ -1741,6 +1779,7 @@ export async function StartDesktopElectronApp(
         }
     }
 
+    const allowDevAuth = ShouldAllowDesktopDevAuth(adapters.AppHost.IsPackaged(), process.env);
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
         RendererDistDir: options.RendererDistDir,
         PreviewHtmlPath: options.PreviewHtmlPath,
@@ -1751,6 +1790,7 @@ export async function StartDesktopElectronApp(
         ScreenPickerScriptPath: options.ScreenPickerScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
         BrandConfigPath: options.BrandConfigPath,
+        AllowDevAuth: allowDevAuth,
     });
 
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
@@ -1804,14 +1844,17 @@ export async function StartDesktopElectronApp(
         MiniBarController: shell.MiniBarController,
         MediaPermissionsManager: shell.MediaPermissionsManager,
         ControlManager: shell.ControlManager,
+        NotetakerController: shell.NotetakerController,
         GetConsentWindow: () => shell.GetConsentWindow(),
         GetStandaloneScreenPickerWindowId: () => shell.GetStandaloneScreenPickerWindowId(),
         OnConnectWorkspace: (rawUrl) =>
             connectWorkspaceFromUrl(rawUrl, workspaceRegistry, workspacePolicy, shell.AppShell),
-        DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled,
+        DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled === true,
     });
     shell.SetRouterHandle(ipcRouter);
+    await shell.NotetakerController.LoadPersistedAnchors();
     await shell.AppShell.Start();
+    shell.NotetakerController.RegisterGlobalShortcut();
 
     // Route any cold-start branded deep link passed via OS argv (Windows / Linux protocol launches).
     const activeProtocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
@@ -1843,7 +1886,7 @@ export async function StartDesktopElectronApp(
         shell.AppShell.Dispose();
         adapters.AppHost.Quit();
     } else {
-        if (adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
+        if (autoUpdaterEnabled && adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
             const delayMs = options.AutoCheckUpdatesDelayMs ?? DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS;
             updateStartupTimer = setTimeout(() => {
                 updateStartupTimer = null;
@@ -1867,6 +1910,7 @@ export async function StartDesktopElectronApp(
         IpcRouter: ipcRouter,
         ControlManager: shell.ControlManager,
         ControlBackend: shell.ControlBackend,
+        NotetakerController: shell.NotetakerController,
         WorkspaceRegistry: workspaceRegistry,
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
@@ -1970,13 +2014,16 @@ function wireDesktopShell(
     MediaPermissionsManager: DesktopMediaPermissionsManager;
     ControlManager: DesktopControlHostManager;
     ControlBackend: DesktopHostControlBackend;
+    NotetakerController: DesktopNotetakerController;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
     GetConsentWindow: () => ElectronBrowserWindow | null;
     GetStandaloneScreenPickerWindowId: () => number | null;
     DisposeDisplayPicker: () => void;
 } {
     const protocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
-    const desktopControlEnabled = brandBundle.RuntimeConfig.capabilities.desktopControlEnabled;
+    const brandDisplayName = brandBundle.RuntimeConfig.displayName || brandBundle.RuntimeConfig.productName;
+    const brandDocsUrl = brandBundle.RuntimeConfig.links?.docsUrl ?? brandBundle.RuntimeConfig.links?.supportUrl;
+    const desktopControlEnabled = brandBundle.RuntimeConfig.capabilities.desktopControlEnabled === true;
     const initialPartitionScope =
         shellOptions.InitialWorkspace?.PartitionId ??
         (IsBundledDesktopShellTarget(targetUrl) ? null : ComputeWorkspacePartitionId(NormalizeShellOrigin(targetUrl)));
@@ -2006,6 +2053,7 @@ function wireDesktopShell(
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
+        AppName: brandDisplayName,
         DenyPending: (requestId, leaseId) => {
             void controlManagerRef?.RespondToConsentRequest(requestId, false, { ExpectedLeaseId: leaseId });
         },
@@ -2040,6 +2088,8 @@ function wireDesktopShell(
         GlobalShortcutHost: adapters.GlobalShortcutHost,
         StateStore: stateStore,
         AuditSink: controlAuditSink,
+        DesktopControlEnabled: desktopControlEnabled,
+        AppName: brandDisplayName,
         ManagedPolicy: desktopControlEnabled
             ? null
             : {
@@ -2121,6 +2171,7 @@ function wireDesktopShell(
         DesktopCapturerHost: adapters.DesktopCapturerHost,
         SystemPreferencesHost: adapters.SystemPreferencesHost,
         ShellExternalHost: adapters.ShellExternalHost,
+        ExcludedWindowTitles: BuildExcludedCaptureWindowTitles(brandDisplayName),
         OnDisplayPickerRequested: (request) => displayPickerBinding.HandleRequested(request),
         OnDisplayPickerDismissed: (event) => displayPickerBinding.HandleDismissed(event),
         OnDisplaySourceSelected: (rawSource) => {
@@ -2137,6 +2188,7 @@ function wireDesktopShell(
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
+        AppName: brandDisplayName,
         DesktopControlEnabled: desktopControlEnabled,
         OnStateChanged: (state) => {
             routerRef?.EmitMiniBarStateChanged(state);
@@ -2161,7 +2213,7 @@ function wireDesktopShell(
                     await controlManager.RequestControlLease({
                         RequestId: `minibar-ctrl-${Date.now()}`,
                         SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
-                        RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
+                        RequesterName: currentBar.AgentName ?? `${brandDisplayName} Agent`,
                         RequesterKind: 'agent',
                         RequestedLevel: 'ActWithApproval',
                         Reason: 'Requested from Realtime Mini-Bar desktop control toggle.',
@@ -2218,8 +2270,10 @@ function wireDesktopShell(
         TrayHost: adapters.TrayHost,
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
+        AppName: brandDisplayName,
         PreloadScriptPath: preloadPath,
         OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
+        OnOpenInbox: () => void shellRef?.OpenInbox(),
         OnQuickSummon: () => void shellRef?.ToggleQuickSummon(false),
         OnStartVoiceCall: () => void shellRef?.StartVoiceCall(),
         OnQuitApp: () => shellRef?.QuitApp(),
@@ -2231,6 +2285,21 @@ function wireDesktopShell(
         StateStore: stateStore,
         PreloadScriptPath: preloadPath,
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
+    });
+    const notetakerController = new DesktopNotetakerController({
+        AudioCaptureHost: createDesktopAudioCaptureHost(platform, adapters.SystemPreferencesHost),
+        TrayHost: adapters.TrayHost,
+        PinnedWidgetsManager: pinnedWidgetsManager,
+        ShortcutHost: adapters.GlobalShortcutHost,
+        NotificationManager: notificationManager,
+        StateStore: stateStore,
+        InitialScopeKey: initialPartitionScope,
+        AppName: brandDisplayName,
+        ProtocolScheme: protocolScheme,
+        OnUploadShard: async () => {
+            throw new Error('Notetaker audio shard upload is not available in this build.');
+        },
+        OnStateChanged: (snapshot) => routerRef?.EmitNotetakerStateChanged(snapshot),
     });
     const updateAdapter = new ElectronUpdateHostAdapter({
         AutoUpdater: adapters.AutoUpdaterHost,
@@ -2281,17 +2350,23 @@ function wireDesktopShell(
         MenuHost: adapters.MenuHost,
         WorkspaceRegistry: shellOptions.WorkspaceRegistry,
         InitialWorkspace: shellOptions.InitialWorkspace,
-        AppName: brandBundle.RuntimeConfig.displayName,
+        AppName: brandDisplayName,
+        DocsUrl: brandDocsUrl,
         PreloadScriptPath: preloadPath,
         MainShellUrl: targetUrl,
         OnOpenExternalUrl: (url) => deepLinkRouter.OpenExternalSafeUrl(url),
         OnWorkspaceChanged: (ws) => {
             authAdapter.SetActiveScope(ws?.PartitionId ?? null);
+            void notetakerController.SetActiveScope(ws?.PartitionId ?? null);
             controlAuditSink.ResetCache();
+            const resetSummary = miniBarController.UpdateCompanionSummary({ InboxAvailable: undefined });
+            trayController.SetInboxAvailable(resetSummary.InboxAvailable !== false);
+            routerRef?.EmitCompanionStateChanged(resetSummary);
             shellOptions.OnWorkspaceChanged?.(ws);
         },
         OnClearPartitionStorage: (partitionId) => adapters.SessionPermissionsHost.ClearPartitionStorage?.(partitionId),
         OnClearKeychainForPartition: (partitionId) => authAdapter.ClearSession(partitionId),
+        OnClearNotetakerForPartition: (partitionId) => notetakerController.ClearScopeStorage(partitionId),
     });
     shellRef = appShell;
 
@@ -2307,6 +2382,7 @@ function wireDesktopShell(
         MediaPermissionsManager: mediaPermissionsManager,
         ControlManager: controlManager,
         ControlBackend: controlBackend,
+        NotetakerController: notetakerController,
         SetRouterHandle: (handle) => {
             routerRef = handle;
         },
@@ -2315,8 +2391,46 @@ function wireDesktopShell(
             standalonePickerWindow && !standalonePickerWindow.IsDestroyed() ? standalonePickerWindow.Id : null,
         DisposeDisplayPicker: () => {
             unsubscribeDisplayMetrics?.();
+            notetakerController.Dispose();
             controlConsentBinding.Dispose();
             displayPickerBinding.Dispose();
+        },
+    };
+}
+
+function createDesktopAudioCaptureHost(
+    platform: DesktopPlatform,
+    systemPreferencesHost: ElectronSystemPreferencesHost
+): ElectronAudioCaptureHost {
+    const backend: ElectronAudioCapturePlatformBackend =
+        platform === 'darwin'
+            ? 'macos-core-audio-tap'
+            : platform === 'win32'
+              ? 'windows-wasapi-loopback'
+              : 'linux-pipewire-monitor';
+    const unavailableError = (): Error =>
+        new Error('Native desktop audio capture is not available in this build.');
+    return {
+        Backend: backend,
+        CheckPermissions: async () => {
+            const micStatus = systemPreferencesHost.GetMediaAccessStatus('microphone');
+            const screenStatus = systemPreferencesHost.GetMediaAccessStatus('screen');
+            return {
+                MicGranted: micStatus === 'granted' || platform !== 'darwin',
+                SystemAudioGranted: screenStatus === 'granted' || platform !== 'darwin',
+            };
+        },
+        StartCapture: async () => {
+            throw unavailableError();
+        },
+        PauseCapture: async () => {
+            throw unavailableError();
+        },
+        ResumeCapture: async () => {
+            throw unavailableError();
+        },
+        StopCapture: async () => {
+            throw unavailableError();
         },
     };
 }
@@ -2405,8 +2519,17 @@ function resolveWindowBoundOrigin(options: ElectronBrowserWindowOptions): string
     return 'app://mj-shell';
 }
 
-function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object {
-    const explicitArgs = options.WebPreferences.AdditionalArguments;
+function mapBrowserWindowOptions(
+    options: ElectronBrowserWindowOptions,
+    allowDevAuth?: boolean
+): object {
+    const explicitArgs = options.WebPreferences.AdditionalArguments ?? [];
+    const mergedArgs = [
+        ...explicitArgs,
+        ...(allowDevAuth !== undefined
+            ? [`${PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX}${allowDevAuth ? '1' : '0'}`]
+            : []),
+    ];
     const partition = options.Partition ?? options.WebPreferences.Partition;
     return {
         title: options.Title,
@@ -2437,7 +2560,7 @@ function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object 
             webSecurity: options.WebPreferences.WebSecurity,
             allowRunningInsecureContent: options.WebPreferences.AllowRunningInsecureContent,
             ...(options.WebPreferences.Preload ? { preload: options.WebPreferences.Preload } : {}),
-            ...(explicitArgs && explicitArgs.length > 0 ? { additionalArguments: [...explicitArgs] } : {}),
+            ...(mergedArgs.length > 0 ? { additionalArguments: mergedArgs } : {}),
             ...(partition ? { partition } : {}),
         },
     };

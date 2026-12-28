@@ -226,6 +226,68 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(invalidOption.step).toBe('Chat');
     });
 
+    it('ValidateNextStep and ValidateChatNextStep bypass parent Failed/Retry/Success remap when OpenSubAgentConsults is non-empty, preserve remap when empty, and honor explicit override', async () => {
+        const helper = new AgentStepExecutionHelper();
+        const run = makeRun();
+        const stepEntity = { ID: 'step-chat-consult' } as MJAIAgentRunStepEntityExtended;
+        const chatStep: BaseAgentNextStep = { step: 'Chat', terminate: true, message: 'Escalating sub-agent question?' };
+        const openConsult = {
+            childRunId: 'bbbbbbbb-2222-4000-8000-000000000712',
+            subAgentId: 'bbbbbbbb-0000-4000-8000-000000000712',
+            subAgentName: 'SpecialistSubAgent',
+            round: 1,
+            question: 'Which environment should I deploy to?',
+        };
+
+        for (const parentOption of ['Failed', 'Retry', 'Success'] as const) {
+            const params = makeParams();
+            params.agent.ChatHandlingOption = parentOption;
+
+            // 1. With OpenSubAgentConsults.size > 0: both ValidateNextStep (via ChatStepHandler) and direct ValidateChatNextStep preserve Chat
+            const ctxWithConsult = CreateMockAgentRunContext({
+                OpenSubAgentConsults: new Map([[openConsult.childRunId, openConsult]]),
+            });
+            ctxWithConsult.Hooks.ValidateNextStep = (p, s, payload, r, st) =>
+                helper.ValidateNextStep(ctxWithConsult, p, s, payload, r, st);
+            ctxWithConsult.Hooks.ValidateChatNextStep = (p, s, payload, r, st, opt) =>
+                helper.ValidateChatNextStep(ctxWithConsult, p, s, payload, r, st, opt);
+
+            const viaValidateNextStep = await helper.ValidateNextStep(ctxWithConsult, params, chatStep, {}, run, stepEntity);
+            expect(viaValidateNextStep.step).toBe('Chat');
+            expect(viaValidateNextStep.message).toBe('Escalating sub-agent question?');
+
+            const viaDirectValidateChat = await helper.ValidateChatNextStep(ctxWithConsult, params, chatStep, {}, run, stepEntity);
+            expect(viaDirectValidateChat.step).toBe('Chat');
+
+            // 2. Explicit chatHandlingOption override (e.g. from another sub-agent's HandleSingleSubAgentChatStep) still takes precedence
+            const explicitOverride = await helper.ValidateChatNextStep(
+                ctxWithConsult,
+                params,
+                chatStep,
+                {},
+                run,
+                stepEntity,
+                parentOption
+            );
+            expect(explicitOverride.step).toBe(parentOption);
+
+            // 3. With OpenSubAgentConsults.size === 0: parent agent's own Failed/Retry/Success remap continues identically
+            const ctxWithoutConsult = CreateMockAgentRunContext({
+                OpenSubAgentConsults: new Map(),
+            });
+            ctxWithoutConsult.Hooks.ValidateNextStep = (p, s, payload, r, st) =>
+                helper.ValidateNextStep(ctxWithoutConsult, p, s, payload, r, st);
+            ctxWithoutConsult.Hooks.ValidateChatNextStep = (p, s, payload, r, st, opt) =>
+                helper.ValidateChatNextStep(ctxWithoutConsult, p, s, payload, r, st, opt);
+
+            const normalRemap = await helper.ValidateNextStep(ctxWithoutConsult, params, chatStep, {}, run, stepEntity);
+            expect(normalRemap.step).toBe(parentOption);
+            if (parentOption === 'Retry') {
+                expect(normalRemap.terminate).toBe(false);
+            }
+        }
+    });
+
     it('IsFatalPromptError flags template, credential, severity=Fatal, and fatal AIErrorType errors while sparing transient ones', () => {
         const helper = new AgentStepExecutionHelper();
         const ctx = CreateMockAgentRunContext();

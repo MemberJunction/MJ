@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T191 - Integrated Testing Workbench Overview and Layout",
+    "Description": "Open Testing from the home page or app switcher and select Overview. Allow 10–30 seconds for loading and dismiss any guided tour. Check that the Testing Workbench header shows Refresh and Run Test. Locate the Active Tests and Pass Rate cards and the evaluation pipeline bar. If details are already open, click Hide Details first. Click Pipeline Details as a separate step. Verify that Pipeline Summary appears and review the stage cards for any stages shown in the bar. Click Hide Details in a separate step. Confirm the summary and stage cards disappear, Pipeline Details returns, and Overview remains visible without errors.",
+    "InputDefinition": "{\n  \"goal\": \"Open Testing from the home page or app switcher and select Overview. Allow 10–30 seconds for loading and dismiss any guided tour. Check that the Testing Workbench header shows Refresh and Run Test. Locate the Active Tests and Pass Rate cards and the evaluation pipeline bar. If details are already open, click Hide Details first. Click Pipeline Details as a separate step. Verify that Pipeline Summary appears and review the stage cards for any stages shown in the bar. Click Hide Details in a separate step. Confirm the summary and stage cards disappear, Pipeline Details returns, and Overview remains visible without errors.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t191@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"The Testing Workbench header shows Refresh and Run Test on Overview.\",\n    \"Overview displays the Active Tests and Pass Rate cards and the evaluation pipeline bar with a Pipeline Details control.\",\n    \"Clicking Pipeline Details reveals Pipeline Summary and a Hide Details control. Each stage shown in the bar has a corresponding detail card. If no stages have data, the summary alone is sufficient.\",\n    \"Clicking Hide Details hides the summary and stage cards, restores Pipeline Details, and leaves Overview active.\",\n    \"The workbench renders without error messages, blank screens, or crashes.\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 30,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 30
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t191-integrated-testing-workbench-overview-and-layout.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,testing,workbench,dashboard",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "8D89A64A-A418-4103-8501-E9A266A58BC4"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.575Z",
+    "checksum": "22b8f1373567a2739cd9642866a6a96719864f787a9de2b2065b408a2c624f53"
+  }
+}

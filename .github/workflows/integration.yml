@@ -106,12 +106,16 @@ on:
     branches: [next, 'lts/**']
   workflow_dispatch:
     inputs:
+      run_mutation_tests:
+        description: 'Run mutation checks on SQL Server and PostgreSQL as in the nightly deterministic tier.'
+        type: boolean
+        default: false
       run_live_model:
         description: 'Also run the Live Model suite (real LLM calls — costs budget). Off by default so a manual re-run of the deterministic gate does not silently spend the weekly budget.'
         type: boolean
         default: false
   # Scheduled lanes for the tiers the PR gate cannot afford or cannot key:
-  #   0 6 * * *   NIGHTLY — deterministic suite WITH RUN_MUTATION_TESTS=1 (the save/delete
+  #   0 6 * * *   NIGHTLY — SQL Server and PostgreSQL deterministic suites WITH RUN_MUTATION_TESTS=1 (the save/delete
   #               cache-invalidation checks S17/S23/S24/S29/S30/S31b/C10 — the bug class that
   #               shipped twice — cost nothing on a throwaway CI DB), plus the cross-server
   #               Redis invalidation rig (two MJAPI processes + Redis; the fingerprint bugs of
@@ -1062,7 +1066,7 @@ jobs:
         env:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
-          RUN_MUTATION_TESTS: ${{ github.event_name == 'schedule' && '1' || '' }}
+          RUN_MUTATION_TESTS: ${{ (github.event_name == 'schedule' || inputs.run_mutation_tests) && '1' || '' }}
           # IT145 (the SQL pipeline scenario matrix over GraphQL) saves real queries through MJAPI
           # for every case, so its cost scales with the case count: on CI runners SPC1 took
           # 249-684 s and SPC2 97-428 s at full scope (worst 1,112 s against the bundle's 900 s
@@ -1364,11 +1368,9 @@ jobs:
   # what SQL Server cannot see: T-SQL in a check, a PG twin that lost metadata, a provider that
   # behaves differently (a COMMIT PostgreSQL silently turned into ROLLBACK was found this way).
   #
-  # RATCHET, not a zero-failure gate. PostgreSQL starts with a backlog, recorded with a reason
-  # per check in .github/integration-known-failures/postgresql.json. The job fails on a check
-  # that fails and is NOT on that list (a regression), and on a listed check that now passes, so
-  # the list is shortened in the pull request that fixed it. When the list is empty, delete it
-  # and gate on zero failures like the SQL Server job.
+  # The ratchet checks .github/integration-known-failures/postgresql.json even when the baseline
+  # is empty. Regressions and newly passing entries both fail so fixes shrink the baseline.
+  # Nightly runs also fail if any check still skips behind the mutation gate (#3773).
   #
   # No snapshot cache: migrate + both pushes take ~2 minutes on PostgreSQL.
   integration-postgres:
@@ -1394,11 +1396,14 @@ jobs:
       (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') &&
       needs.changes.outputs.pg != 'skip' &&
       (github.event_name != 'pull_request' || needs.changes.outputs.pg == 'gate' || needs.changes.outputs.integration != 'false')
-    timeout-minutes: 60
+    # The full client matrix shares one VM with all three server shards before the isolated IT128 run.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.run_mutation_tests) && 90 || 60 }}
     runs-on: ubuntu-latest
     outputs:
       complete: ${{ steps.ratchet.outputs.complete }}
     env:
+      # Both the shard processes and the ratchet must see the same setting.
+      RUN_MUTATION_TESTS: ${{ (github.event_name == 'schedule' || inputs.run_mutation_tests) && '1' || '' }}
       DB_PLATFORM: postgresql
       DB_HOST: localhost
       DB_PORT: '5432'
@@ -1499,10 +1504,12 @@ jobs:
       # this (throwaway) checkout before the pushes; in `gate` mode it fails here.
       - name: Find a parity gap and prune the metadata that needs it
         id: parity
+        env:
+          PARITY_MODE: ${{ needs.changes.outputs.pg }}
         run: |
           psql -v ON_ERROR_STOP=1 -tA -c 'SELECT "Name" FROM __mj."Entity"' > /tmp/pg-entities.txt
           psql -v ON_ERROR_STOP=1 -tA -F $'\t' -c 'SELECT e."Name", f."Name" FROM __mj."EntityField" f JOIN __mj."Entity" e ON e."ID" = f."EntityID"' > /tmp/pg-entity-fields.txt
-          node .github/scripts/prune-pg-parity-gap.mjs --mode=${{ needs.changes.outputs.pg }} --in-place \
+          node .github/scripts/prune-pg-parity-gap.mjs --mode="$PARITY_MODE" --in-place \
             --present=/tmp/pg-entities.txt --present-fields=/tmp/pg-entity-fields.txt --gap-out=/tmp/pg-parity-gap.txt \
             metadata metadata-optional/integration-test
 
@@ -1646,7 +1653,7 @@ jobs:
             shift 2
             local rc=0 start_ts=$(date +%s)
             DB_DATABASE="${db}" PG_DATABASE="${db}" MJ_INTEGRATION_TEST=1 \
-              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --output "/tmp/pg-shard-${name}.json" "$@" > "/tmp/pg-shard-${name}.log" 2>&1 || rc=$?
+              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --format=json --output "/tmp/pg-shard-${name}.json" "$@" > "/tmp/pg-shard-${name}.log" 2>&1 || rc=$?
             echo "[shard:${name}] exit=${rc} in $(( $(date +%s) - start_ts ))s"
           }
           # The client shard waits for MJAPI's first-run scheduled jobs, as on SQL Server (#6361).
@@ -1678,11 +1685,18 @@ jobs:
       # column raises, naming one the gap holds (reported, not gating). `complete` is written only after a pass with no gap.
       - name: Compare with the known PostgreSQL failures
         id: ratchet
+        env:
+          PARITY_GAP: ${{ steps.parity.outputs.gap }}
         run: |
+          args=()
+          if [ "$RUN_MUTATION_TESTS" = "1" ]; then
+            args+=(--require-mutation-active)
+          fi
           node .github/scripts/check-integration-known-failures.mjs --parity-gap=/tmp/pg-parity-gap.txt \
+            --summary="$GITHUB_STEP_SUMMARY" --title="PostgreSQL deterministic integration results" "${args[@]}" \
             .github/integration-known-failures/postgresql.json \
             /tmp/pg-shard-server-1.json /tmp/pg-shard-server-2.json /tmp/pg-shard-server-3.json /tmp/pg-shard-client.json /tmp/pg-shard-perf.json
-          if [ "${{ steps.parity.outputs.gap }}" = "false" ]; then
+          if [ "$PARITY_GAP" = "false" ]; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::The suite passed the ratchet, but metadata was left out for the parity gap, so this run is not recorded as a full pass."

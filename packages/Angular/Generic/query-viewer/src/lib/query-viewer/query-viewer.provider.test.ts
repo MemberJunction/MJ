@@ -39,6 +39,21 @@ async function flush(): Promise<void> {
 }
 
 describe('QueryViewerComponent provider scoping', () => {
+    it('forwards missing queries and metadata failures to the embedding host', async () => {
+        const scoped = engineDouble([]);
+        vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue(scoped);
+        const viewer = new QueryViewerComponent(cdr);
+        viewer.Provider = provider;
+        const errors: string[] = [];
+        viewer.QueryError.subscribe(error => errors.push(error.message));
+        viewer.QueryId = 'q1';
+        await flush();
+        scoped.Config.mockRejectedValueOnce(new Error('Metadata inaccessible'));
+        viewer.QueryId = 'q2';
+        await flush();
+        expect(errors).toEqual(['Query with ID q1 not found', 'Metadata inaccessible']);
+    });
+
     it('loads the query from the provider-scoped QueryEngine when a Provider is passed', async () => {
         const scoped = engineDouble([query('q1')]);
         const getProviderInstance = vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue(scoped);

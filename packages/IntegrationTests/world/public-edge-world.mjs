@@ -1,3 +1,4 @@
+// @world-module core-mj/public-edge
 /**
  * Realistic multi-tenant domain seed fixture for cross-stack Public Edge & MagicLink embed security checks.
  * Covers organizations, internal issuers, deactivated issuers, shared Anonymous principal, PublicEndpoint

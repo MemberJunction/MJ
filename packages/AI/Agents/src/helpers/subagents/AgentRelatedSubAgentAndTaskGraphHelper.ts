@@ -243,8 +243,8 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             effectiveOption
         );
 
-        if (validatedStep.step === 'Chat' && effectiveOption === 'Consult' && ctx.Depth === 0) {
-            await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, chatStep);
+        if (validatedStep.step === 'Chat' && ctx.Depth === 0) {
+            await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, validatedStep);
         } else if (validatedStep.step === 'Retry') {
             validatedStep.artifactDirective = previousDecision?.artifactDirective;
             validatedStep.payloadArtifactTypeID = previousDecision?.payloadArtifactTypeID;

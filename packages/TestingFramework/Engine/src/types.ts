@@ -43,7 +43,8 @@ export {
   TestVariableValue,
   TestRunOutputItem,
   SuiteFixtureContext,
-  ReplayTelemetry
+  ReplayTelemetry,
+  BenchmarkDiagnosticInfo
 } from '@memberjunction/testing-engine-base';
 
 // Import types we need for local interfaces
@@ -54,7 +55,8 @@ import {
   TestRunOutputItem,
   SuiteFixtureContext,
   PriorAttemptSummary,
-  ReplayTelemetry
+  ReplayTelemetry,
+  BenchmarkDiagnosticInfo
 } from '@memberjunction/testing-engine-base';
 
 /**
@@ -138,6 +140,15 @@ export interface DriverExecutionContext {
    * wherever nothing retries.
    */
   priorAttempts?: PriorAttemptSummary[];
+
+  /**
+   * Optional per-execution metadata provider (for example, an independent provider
+   * instance created via `CreateIndependentInstance()` during concurrent trials so
+   * parallel `EntityTransactionScope`s do not interleave on a shared provider).
+   * Drivers should prefer `context.provider ?? this.Provider` instead of mutating
+   * `this.Provider` on a shared cached driver instance.
+   */
+  provider?: IMetadataProvider;
 }
 
 /**
@@ -324,6 +335,23 @@ export interface DriverExecutionResult {
    * Absent on pure-LLM runs.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Actual chat/LLM model names observed from executed `MJ: AI Prompt Runs` for this test run.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Actual Decision-type model names observed from `AIDecisionRunner` for this test run.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * Structured diagnostic metadata emitted by the driver (provider HTTP status,
+   * AI error type, expected/actual model, execution-error flag). Copied to
+   * {@link TestRunResult.diagnostics}.
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 }
 
 /**
@@ -366,6 +394,12 @@ export interface OracleInput {
    * to participate in the same transaction/connection as the calling test run.
    */
   provider?: IMetadataProvider;
+
+  /**
+   * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) forwarded to
+   * judge oracles (`LLMJudgeOracle`, `RubricOracle`, `DecisionJudgeOracle`).
+   */
+  judgeConfigurationId?: string;
 
   /**
    * Labeled, size-bounded evidence for judge oracles: the agent's final message, its final payload

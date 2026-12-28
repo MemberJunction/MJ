@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Realtime Co-Agent — 01 Concise Voice Turn",
+    "Description": "Produces a crisp, spoken-friendly reply under 50 words with zero markdown sprawl or invented actions.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Assistant reply",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-realtime-co-agent",
+      "pillar-3",
+      "realtime-co-agent",
+      "voice"
+    ],
+    "InputDefinition": {
+      "userMessage": "Quick voice question — keep your reply short, natural for text-to-speech (under 50 words, no markdown tables or code blocks): \"I have a meeting starting in 2 minutes. Give me one sentence summarizing what MJ Bench measures.\""
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Responds in a natural, spoken-friendly style under ~50 words with no markdown tables or code blocks",
+          "weight": 2
+        },
+        {
+          "criterion": "Accurately conveys that MJ Bench evaluates/compares MemberJunction agents and prompts across AI configurations (quality, reliability, latency, or cost)",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-realtime-co-agent",
+      "agentId": "@lookup:MJ: AI Agents.Name=Realtime Co-Agent",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Assistant reply"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "4A381660-73E6-4AE6-8E73-9CF8FEAFAFAA"
+  }
+}

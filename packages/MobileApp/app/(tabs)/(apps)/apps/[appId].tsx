@@ -196,8 +196,8 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     // ScrollView expands to fill the column and the tabs render as full-height bars.
     tabStrip: { flexGrow: 0, flexShrink: 0 },
     tabs: { paddingHorizontal: Spacing.lg, paddingBottom: Spacing.sm, gap: Spacing.sm, alignItems: 'center' },
-    tab: { paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: Radius.lg, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
-    tabActive: { backgroundColor: Colors.ink, borderColor: Colors.ink },
+    tab: { paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: Radius.pill, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
+    tabActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
     tabText: { fontSize: 13, color: Colors.ink2, fontWeight: Type.semibold },
     tabTextActive: { color: Colors.inverse },
     body: { flex: 1 },

@@ -7,6 +7,7 @@ import { ClusterConfigPanelComponent } from './cluster-config-panel.component';
 import { ClusterViewRendererComponent } from './view-type/cluster-view-renderer.component';
 import { ClusterViewPropSheetComponent } from './view-type/cluster-view-prop-sheet.component';
 import { LoadClusterViewType } from './view-type/cluster-view-type';
+import { ClusterScatterCanvasComponent } from '@memberjunction/ng-cluster-scatter';
 import { MJEntityCardComponent } from '@memberjunction/ng-entity-card';
 import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
 
@@ -20,6 +21,7 @@ import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@me
     imports: [
         CommonModule,
         FormsModule,
+        ClusterScatterCanvasComponent,
         MJEntityCardComponent,
         MJEmptyStateComponent,
         MJAccordionModule,

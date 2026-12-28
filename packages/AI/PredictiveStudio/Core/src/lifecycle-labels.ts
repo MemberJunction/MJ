@@ -5,7 +5,7 @@
  * and the dashboards' registry and production views read the same text from here, so neither imports the other.
  */
 import type { ListsEveryMember } from './json-value';
-import type { LeakageFlag } from './trainer-contract';
+import { CALIBRATION_COVERAGE_RANGE, type LeakageFlag } from './trainer-contract';
 import type { PersistedLifecycleState, PersistedModelStatus, TransitionRefusal } from './registry-contracts';
 import type { ScoringRefusal } from './scoring-contracts';
 import type { FeatureVersionPin, PredictionFeaturePin } from './assembly-contract';
@@ -119,6 +119,14 @@ export class LifecycleLabels {
 
 /** Every lifecycle-gate refusal (`TransitionRefusal`) in plain words. */
 export class TransitionRefusalText {
+  /** Shared wording for the training note and lifecycle refusal of a held P10–P90 interval. */
+  public static CoverageHold(coverage: number | null): string {
+    const [lower, upper] = CALIBRATION_COVERAGE_RANGE;
+    return coverage === null
+      ? 'P10–P90 coverage could not be measured on the held-back rows.'
+      : `P10–P90 coverage on the held-back rows was ${(coverage * 100).toFixed(1)}%, outside the accepted range of ${lower * 100}%–${upper * 100}%.`;
+  }
+
   /** The sentence the UI shows for `refusal`, with the kind's own detail. */
   public static For(refusal: TransitionRefusal): string {
     switch (refusal.kind) {
@@ -151,6 +159,7 @@ export class TransitionRefusalText {
       case 'kept-existing-rule':
         return `The run kept the existing rule (${refusal.rule}); it produced no model.`;
       case 'calibration-held':
+        if (refusal.p10P90Coverage !== undefined) return TransitionRefusalText.CoverageHold(refusal.p10P90Coverage);
         return `The model's probabilities are poorly calibrated (slope ${refusal.slope === null ? 'not measured' : TransitionRefusalText.num(refusal.slope)}), so it was held back.`;
       case 'not-servable':
         return `The model cannot be served: ${refusal.reason}`;

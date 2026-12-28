@@ -396,14 +396,14 @@ While fixing the failover bug will solve the immediate problem, we should also:
 ### Build Commands After Changes
 ```bash
 # Build AI packages
-cd /Users/jordanfanapour/Documents/GitHub/MJ/packages/AI/AIEngine && npm run build
-cd /Users/jordanfanapour/Documents/GitHub/MJ/packages/AI/Core-Plus && npm run build
+cd <repo-root>/packages/AI/AIEngine && npm run build
+cd <repo-root>/packages/AI/Core-Plus && npm run build
 
 # Build core entities (after schema changes)
-cd /Users/jordanfanapour/Documents/GitHub/MJ/packages/MJCoreEntities && npm run build
+cd <repo-root>/packages/MJCoreEntities && npm run build
 
 # Test in Skip-Brain
-cd /Users/jordanfanapour/Documents/GitHub/MJ/../Skip-Brain/apps/API && npm run build
+cd <repo-root>/../Skip-Brain/apps/API && npm run build
 ```
 
 ---

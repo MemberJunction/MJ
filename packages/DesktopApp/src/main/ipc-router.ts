@@ -52,6 +52,7 @@ import {
 import {
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
+    NormalizeShellOrigin,
     ValidateIpcChannel,
     ValidateTearOffRelativePath,
     type DesktopIpcChannel,
@@ -231,7 +232,7 @@ export interface DesktopIpcRouterOptions {
     readonly MiniBarController?: DesktopRealtimeMiniBarController;
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly ControlManager?: DesktopControlHostManager;
-    /** Whether opt-in OS desktop control is enabled for this brand build (default `true`). */
+    /** Whether opt-in OS desktop control is enabled for this brand build (Decision D1 default: `false`). */
     readonly DesktopControlEnabled?: boolean;
     readonly NotetakerController?: DesktopNotetakerController;
     /** Optional standalone consent dialog window (external `--url` launches). */
@@ -281,7 +282,14 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
     const handlers = buildInvokeHandlerMap(options);
     const broadcast =
         options.BroadcastToWindows ??
-        ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload, options.GetConsentWindow?.() ?? null));
+        ((ch, payload) =>
+            broadcastToShellWindows(
+                options.AppShell,
+                ch,
+                payload,
+                options.GetConsentWindow?.() ?? null,
+                options.PinnedWidgetsManager
+            ));
     let disposed = false;
 
     for (const [channel, handler] of handlers.entries()) {
@@ -337,17 +345,43 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
     };
 
     const emitNotetakerStateChanged = (snapshot: DesktopNotetakerStateSnapshot): void => {
-        if (!disposed) {
-            broadcast(DESKTOP_IPC_CHANNELS.NotetakerStateChanged, {
-                Status: snapshot.Status,
-                SessionId: snapshot.SessionId,
-                Title: snapshot.Title,
-                ElapsedMs: snapshot.ElapsedMs,
-                ShardsUploaded: snapshot.ShardsUploaded,
-                ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
-                AnchorCount: snapshot.AnchorCount,
-            });
+        if (disposed) {
+            return;
         }
+        const redactedPayload: JsonObject = {
+            Status: snapshot.Status,
+            SessionId: snapshot.SessionId,
+            Title: snapshot.Title,
+            ElapsedMs: snapshot.ElapsedMs,
+            ShardsUploaded: snapshot.ShardsUploaded,
+            ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
+            AnchorCount: snapshot.AnchorCount,
+        };
+        const fullPayload: JsonObject = {
+            ...redactedPayload,
+            Anchors: snapshot.Anchors.map((a) => ({
+                AnchorId: a.AnchorId,
+                NoteLine: a.NoteLine,
+                RecordingOffsetMs: a.RecordingOffsetMs,
+                AnchoredAtIso: a.AnchoredAtIso,
+            })),
+        };
+        if (options.BroadcastToWindows) {
+            const localOnly =
+                options.AppShell.ActiveWorkspaceOrigin === null && options.AppShell.MainWindowOrigin === null;
+            options.BroadcastToWindows(
+                DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
+                localOnly ? fullPayload : redactedPayload
+            );
+            return;
+        }
+        broadcastNotetakerStateToShellWindows(
+            options.AppShell,
+            fullPayload,
+            redactedPayload,
+            options.GetConsentWindow?.() ?? null,
+            options.PinnedWidgetsManager
+        );
     };
 
     const emitDisplayPickerRequested = (request: DesktopDisplayPickerRequestPayload): void => {
@@ -646,12 +680,20 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         return dispatchWidgetIntent(options, parseWidgetIntentPayload(payload));
     });
 
-    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, async (payload, context) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerGetState);
+        const includeAnchors = shouldIncludeNotetakerAnchorsForInvoke(options, context);
         if (!options.NotetakerController) {
-            return { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0 };
+            return {
+                Status: 'idle',
+                SessionId: null,
+                ScratchpadHudVisible: false,
+                AnchorCount: 0,
+                ...(includeAnchors ? { Anchors: [] } : {}),
+            };
         }
-        return options.NotetakerController.GetSerializableState();
+        await options.NotetakerController.LoadPersistedAnchors();
+        return options.NotetakerController.GetSerializableState({ IncludeAnchors: includeAnchors });
     });
     handlers.set(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud);
@@ -673,13 +715,14 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
             AnchoredAtIso: anchor.AnchoredAtIso,
         };
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerStopCapture, async (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerStopCapture, async (payload, context) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerStopCapture);
         if (!options.NotetakerController) {
             throw new DesktopSecurityError('NotetakerController is not configured on this desktop shell.');
         }
         await options.NotetakerController.StopCapture();
-        return options.NotetakerController.GetSerializableState();
+        const includeAnchors = shouldIncludeNotetakerAnchorsForInvoke(options, context);
+        return options.NotetakerController.GetSerializableState({ IncludeAnchors: includeAnchors });
     });
 
     registerMediaIpcHandlers(handlers, options);
@@ -742,7 +785,7 @@ function registerMediaIpcHandlers(
             parsed.SourceId,
             parsed.IncludeAudio
         );
-        if (selected && parsed.AllowControl && options.DesktopControlEnabled !== false && options.ControlManager) {
+        if (selected && parsed.AllowControl && options.DesktopControlEnabled === true && options.ControlManager) {
             // G10: quick desktop control is only permitted for a verified whole-screen source with bound display geometry.
             const isScreenSource = parsed.SourceId.startsWith('screen:');
             if (isScreenSource) {
@@ -766,7 +809,15 @@ function registerCompanionIpcHandlers(
     options: DesktopIpcRouterOptions
 ): void {
     const broadcast =
-        options.BroadcastToWindows ?? ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload));
+        options.BroadcastToWindows ??
+        ((ch, payload) =>
+            broadcastToShellWindows(
+                options.AppShell,
+                ch,
+                payload,
+                options.GetConsentWindow?.() ?? null,
+                options.PinnedWidgetsManager
+            ));
 
     handlers.set(DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon, async (payload) => {
         const voiceActive =
@@ -803,6 +854,7 @@ function registerCompanionIpcHandlers(
             return {};
         }
         const updated = options.MiniBarController.UpdateCompanionSummary(patch);
+        options.TrayController?.SetInboxAvailable(updated.InboxAvailable !== false);
         const serialized = SerializeCompanionSummaryState(updated);
         broadcast(DESKTOP_IPC_CHANNELS.CompanionStateChanged, serialized);
         return serialized;
@@ -842,7 +894,7 @@ function registerCompanionIpcHandlers(
 }
 
 function assertDesktopControlEnabled(options: DesktopIpcRouterOptions, channel: DesktopIpcChannel): void {
-    if (options.DesktopControlEnabled === false) {
+    if (options.DesktopControlEnabled !== true) {
         throw new DesktopSecurityError(
             `IPC channel "${channel}" is disabled because desktopControlEnabled is false in brand configuration.`
         );
@@ -924,7 +976,7 @@ function registerControlIpcHandlers(
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlCheckAccessibility, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
-        if (options.DesktopControlEnabled === false) {
+        if (options.DesktopControlEnabled !== true) {
             return false;
         }
         return options.ControlManager ? options.ControlManager.CheckAccessibilityPermission() : false;
@@ -1028,41 +1080,121 @@ function broadcastToShellWindows(
     shell: DesktopAppShell,
     channel: DesktopIpcChannel,
     payload: JsonValue,
-    consentWindow: ElectronBrowserWindow | null = null
+    consentWindow: ElectronBrowserWindow | null = null,
+    pinnedWidgetsManager?: PinnedDesktopWidgetsManager
 ): void {
-    const targets: ElectronBrowserWindow[] = [];
-    if (shell.MainWindow) {
-        targets.push(shell.MainWindow);
+    const targets = new Set<ElectronBrowserWindow>();
+    if (shell.MainWindow && !shell.MainWindow.IsDestroyed()) {
+        targets.add(shell.MainWindow);
     }
     if (consentWindow && !consentWindow.IsDestroyed()) {
-        targets.push(consentWindow);
+        targets.add(consentWindow);
     }
-    if (shell.QuickSummonWindow) {
-        targets.push(shell.QuickSummonWindow);
+    if (shell.QuickSummonWindow && !shell.QuickSummonWindow.IsDestroyed()) {
+        targets.add(shell.QuickSummonWindow);
     }
-    if (shell.TrayPopoverWindow) {
-        targets.push(shell.TrayPopoverWindow);
+    if (shell.TrayPopoverWindow && !shell.TrayPopoverWindow.IsDestroyed()) {
+        targets.add(shell.TrayPopoverWindow);
     }
-    if (shell.MiniBarWindow) {
-        targets.push(shell.MiniBarWindow);
+    if (shell.MiniBarWindow && !shell.MiniBarWindow.IsDestroyed()) {
+        targets.add(shell.MiniBarWindow);
     }
     for (const win of shell.OpenDashboardWindows.values()) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
         }
     }
     for (const win of shell.OpenTearOffUrlWindows.values()) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
         }
     }
     for (const win of shell.SecondaryWindows) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
+        }
+    }
+    if (pinnedWidgetsManager) {
+        for (const entry of pinnedWidgetsManager.ListPinnedWidgets()) {
+            if (!entry.Window.IsDestroyed()) {
+                targets.add(entry.Window);
+            }
         }
     }
     for (const win of targets) {
         win.Send(channel, payload);
+    }
+}
+
+function shouldIncludeNotetakerAnchorsForInvoke(
+    options: DesktopIpcRouterOptions,
+    context?: ElectronIpcInvokeContext
+): boolean {
+    if (context !== undefined) {
+        return context.SenderOrigin?.trim().toLowerCase() === BUNDLED_SHELL_ORIGIN;
+    }
+    return options.AppShell.ActiveWorkspaceOrigin === null && options.AppShell.MainWindowOrigin === null;
+}
+
+function isBundledShellUrl(rawUrl: string): boolean {
+    try {
+        return NormalizeShellOrigin(rawUrl) === BUNDLED_SHELL_ORIGIN;
+    } catch {
+        return false;
+    }
+}
+
+function isTrustedLocalShellWindow(
+    win: ElectronBrowserWindow,
+    isLocalCompanionSurface: boolean,
+    shell: DesktopAppShell
+): boolean {
+    const currentUrl = win.GetURL?.()?.trim();
+    if (currentUrl) {
+        return isBundledShellUrl(currentUrl);
+    }
+    if (isLocalCompanionSurface) {
+        return true;
+    }
+    return shell.ActiveWorkspaceOrigin === null && shell.MainWindowOrigin === null;
+}
+
+function broadcastNotetakerStateToShellWindows(
+    shell: DesktopAppShell,
+    fullPayload: JsonObject,
+    redactedPayload: JsonObject,
+    consentWindow: ElectronBrowserWindow | null = null,
+    pinnedWidgetsManager?: PinnedDesktopWidgetsManager
+): void {
+    const delivered = new Set<ElectronBrowserWindow>();
+    const sendToWindow = (win: ElectronBrowserWindow | null, isLocalCompanionSurface: boolean): void => {
+        if (!win || win.IsDestroyed() || delivered.has(win)) {
+            return;
+        }
+        delivered.add(win);
+        const payload = isTrustedLocalShellWindow(win, isLocalCompanionSurface, shell) ? fullPayload : redactedPayload;
+        win.Send(DESKTOP_IPC_CHANNELS.NotetakerStateChanged, payload);
+    };
+
+    if (pinnedWidgetsManager) {
+        for (const entry of pinnedWidgetsManager.ListPinnedWidgets()) {
+            sendToWindow(entry.Window, true);
+        }
+    }
+    sendToWindow(shell.QuickSummonWindow, true);
+    sendToWindow(shell.TrayPopoverWindow, true);
+    sendToWindow(shell.MiniBarWindow, true);
+    sendToWindow(consentWindow, true);
+
+    sendToWindow(shell.MainWindow, false);
+    for (const win of shell.OpenDashboardWindows.values()) {
+        sendToWindow(win, false);
+    }
+    for (const win of shell.OpenTearOffUrlWindows.values()) {
+        sendToWindow(win, false);
+    }
+    for (const win of shell.SecondaryWindows) {
+        sendToWindow(win, false);
     }
 }
 
@@ -1278,6 +1410,7 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
         AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
+        InboxThreadKey: expectOptionalString(source, 'InboxThreadKey', 'InboxThreadKey'),
         ...(webPath !== undefined ? { WebPath: webPath } : {}),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
@@ -1690,6 +1823,8 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
     }
     const routeRaw = Reflect.get(payload, 'Route');
     const route = routeRaw === undefined ? undefined : parsePrimaryRoute(routeRaw);
+    const rawWebPath = expectOptionalString(payload, 'WebPath', 'WebPath');
+    const webPath = rawWebPath !== undefined ? ValidateTearOffRelativePath(rawWebPath) : undefined;
     return {
         PromptText: expectOptionalString(payload, 'PromptText', 'PromptText'),
         AgentId: expectOptionalString(payload, 'AgentId', 'AgentId'),
@@ -1698,6 +1833,9 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
         ConversationId: expectOptionalString(payload, 'ConversationId', 'ConversationId'),
         EntityName: expectOptionalString(payload, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(payload, 'RecordKey', 'RecordKey'),
+        AppSlug: expectOptionalString(payload, 'AppSlug', 'AppSlug'),
+        InboxThreadKey: expectOptionalString(payload, 'InboxThreadKey', 'InboxThreadKey'),
+        ...(webPath !== undefined ? { WebPath: webPath } : {}),
         ...(route ? { Route: route } : {}),
     };
 }
@@ -1834,6 +1972,10 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
     const threadsRaw = Reflect.get(payload, 'RecentThreads');
     const notificationsRaw = Reflect.get(payload, 'RecentNotifications');
     const brandLogosRaw = Reflect.get(payload, 'BrandLogos');
+    const inboxAvailableRaw = Reflect.get(payload, 'InboxAvailable');
+    if (inboxAvailableRaw !== undefined && typeof inboxAvailableRaw !== 'boolean') {
+        throw new DesktopSecurityError('Invalid IPC payload: "InboxAvailable" must be a boolean.');
+    }
     return {
         ...(connectionStatus ? { ConnectionStatus: connectionStatus } : {}),
         ...(theme ? { Theme: theme } : {}),
@@ -1859,6 +2001,7 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
             ? { RecentNotifications: parseCompanionRecentItems(notificationsRaw, 'RecentNotifications') }
             : {}),
         ...(unread !== undefined ? { UnreadNotificationCount: unread } : {}),
+        ...(typeof inboxAvailableRaw === 'boolean' ? { InboxAvailable: inboxAvailableRaw } : {}),
     };
 }
 
