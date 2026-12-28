@@ -62,6 +62,9 @@ export interface InboxSurfaceDecision {
 /** Immutable snapshot of stream filter & navigation state. */
 export interface InboxStreamFilterState {
   ActiveView: InboxViewKey;
+  /** Active `MJ: User Views` ID when filtering via a standard or custom `MJ: User Views` record. */
+  ActiveUserViewID?: string | null;
+  ActiveUserViewIsCustom?: boolean;
   ChannelTypeID: string | null;
   AccountID: string | null;
   UnreadOnly: boolean;
@@ -106,6 +109,8 @@ export function CreateInitialStreamState(
 ): InboxStreamFilterState {
   return {
     ActiveView: overrides?.ActiveView ?? 'inbox',
+    ActiveUserViewID: overrides?.ActiveUserViewID ?? null,
+    ActiveUserViewIsCustom: overrides?.ActiveUserViewIsCustom ?? false,
     ChannelTypeID: overrides?.ChannelTypeID ?? null,
     AccountID: overrides?.AccountID ?? null,
     UnreadOnly: overrides?.UnreadOnly ?? false,
@@ -173,23 +178,27 @@ export function SelectVisibleThreads(
   threads: ReadonlyArray<InboxThreadModel>,
   state: InboxStreamFilterState,
 ): InboxThreadModel[] {
-  return threads
-    .filter((thread) => {
-      if (!ThreadMatchesView(thread, state.ActiveView)) {
-        return false;
-      }
-      if (state.ChannelTypeID && thread.ChannelTypeID.toLowerCase() !== state.ChannelTypeID.toLowerCase()) {
-        return false;
-      }
-      if (state.AccountID && thread.AccountID.toLowerCase() !== state.AccountID.toLowerCase()) {
-        return false;
-      }
-      if (state.UnreadOnly && thread.IsRead) {
-        return false;
-      }
-      return true;
-    })
-    .sort((a, b) => Date.parse(b.LastActivityAt) - Date.parse(a.LastActivityAt));
+  const isCustomServerView = Boolean(state.ActiveUserViewID && state.ActiveUserViewIsCustom);
+  const filtered = threads.filter((thread) => {
+    if (!isCustomServerView && !ThreadMatchesView(thread, state.ActiveView)) {
+      return false;
+    }
+    if (state.ChannelTypeID && thread.ChannelTypeID.toLowerCase() !== state.ChannelTypeID.toLowerCase()) {
+      return false;
+    }
+    if (state.AccountID && thread.AccountID.toLowerCase() !== state.AccountID.toLowerCase()) {
+      return false;
+    }
+    if (state.UnreadOnly && thread.IsRead) {
+      return false;
+    }
+    return true;
+  });
+  // Custom MJ: User Views preserve exact server-evaluated SortState order (R1-H10).
+  if (isCustomServerView) {
+    return filtered;
+  }
+  return filtered.sort((a, b) => Date.parse(b.LastActivityAt) - Date.parse(a.LastActivityAt));
 }
 
 /** Compute per-view badge counts for the left navigation rail. */

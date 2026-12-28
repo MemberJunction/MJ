@@ -11,7 +11,7 @@ import {
     ViewChild,
     inject,
 } from '@angular/core';
-import type { ChartViewConfigSpec, DisplayRecord } from '@memberjunction/display-core';
+import { ChartSeriesEngine, type ChartViewConfigSpec, type DisplayRecord, type IDatasetSchema, type OrderedChartSeries } from '@memberjunction/display-core';
 import {
     MJChartController,
     type AfterChartPointSelectEventArgs as L1AfterChartPointSelectEventArgs,
@@ -19,13 +19,16 @@ import {
     type BeforeChartPointSelectEventArgs as L1BeforeChartPointSelectEventArgs,
     type BeforeSeriesToggleEventArgs as L1BeforeSeriesToggleEventArgs,
     type ChartVariant,
+    type MJChartControllerOptions,
 } from '@memberjunction/display-core/dom';
 import {
     AfterChartPointSelectEventArgs,
     AfterChartSeriesToggleEventArgs,
     BeforeChartPointSelectEventArgs,
     BeforeChartSeriesToggleEventArgs,
+    ChartSeries,
     ChartSeriesToggleEvent,
+    DonutSlice,
     ChartValueFormatter,
     ChartViewState,
     DefaultValueFormatter,
@@ -75,19 +78,27 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
 
     protected abstract readonly ChartKind: string;
     protected abstract ResolveChartVariant(): ChartVariant;
-    protected abstract BuildL1Records(): DisplayRecord[];
+    protected abstract BuildL1Data(): Pick<MJChartControllerOptions, 'Records' | 'OrderedSeries' | 'SeriesFormatters'>;
     protected abstract BuildL1Config(): ChartViewConfigSpec;
     protected abstract ResolveSeriesNames(): string[];
-    protected abstract ResolvePointIndices(category: string, seriesName: string): { SeriesIndex: number; PointIndex: number };
-    protected abstract EmitDomainPoint(category: string, seriesName: string, value: number | null): void;
-    protected abstract ResolvePointForIndex(index: number): { Category: string; SeriesName: string; Value: number | null } | null;
+    protected abstract ResolvePointIndices(category: string, seriesName: string, categoryIndex?: number): { SeriesIndex: number; PointIndex: number };
+    protected abstract EmitDomainPoint(category: string, seriesName: string, value: number | null, pointIndex: number): void;
+    protected abstract ResolvePointForIndex(index: number): { Category: string; SeriesName: string; Value: number | null; Ordinal?: number } | null;
 
     private _height: number | 'fill' = DEFAULT_HEIGHT_PX;
     private _aspectRatio: number | null = null;
     protected formatter: ChartValueFormatter = DefaultValueFormatter;
+    private hasCustomFormatter = false;
+    private schema: IDatasetSchema | null = null;
+    private legendPosition?: ChartViewConfigSpec['legendPosition'];
+    private hideSummaryVisually?: boolean;
+    private showPeakCallouts?: boolean;
+    private showReferenceLine?: boolean;
+    private referenceLine?: ChartViewConfigSpec['referenceLine'];
     protected ariaLabel: string = '';
     protected hiddenSeries: ReadonlyArray<string> = [];
     protected showDataLabels: boolean = false;
+    private hasDataLabelOverride = false;
     protected _showLegend: boolean = true;
     protected _showTooltip: boolean = true;
     protected _interactiveLegend: boolean = false;
@@ -130,45 +141,102 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
 
     @Input()
     public set ValueFormatter(value: ChartValueFormatter | null | undefined) {
+        this.hasCustomFormatter = value != null;
         this.formatter = value ?? DefaultValueFormatter;
+        this.SyncController();
     }
     public get ValueFormatter(): ChartValueFormatter {
         return this.formatter;
     }
 
-    
-  private _ariaLabelledBy?: string;
-  private _summary?: string;
-  private _hideTableToggle = false;
+    /** Source field metadata for display labels on the projected series. */
+    @Input()
+    public set Schema(value: IDatasetSchema | null | undefined) {
+        this.schema = value ?? null;
+        this.SyncController();
+    }
+    public get Schema(): IDatasetSchema | null {
+        return this.schema;
+    }
 
-  @Input()
-  public get AriaLabelledBy(): string | undefined {
-    return this._ariaLabelledBy;
-  }
-  public set AriaLabelledBy(value: string | undefined) {
-    this._ariaLabelledBy = value;
-    this.SyncController();
-  }
+    /** Keep the accessible description while omitting duplicate visible copy in embeds. */
+    @Input()
+    public set HideSummaryVisually(value: boolean | undefined) {
+        this.hideSummaryVisually = value;
+        this.SyncController();
+    }
+    public get HideSummaryVisually(): boolean {
+        return this.hideSummaryVisually ?? this._config?.hideSummaryVisually ?? false;
+    }
 
-  @Input()
-  public get Summary(): string | undefined {
-    return this._summary;
-  }
-  public set Summary(value: string | undefined) {
-    this._summary = value;
-    this.SyncController();
-  }
+    @Input()
+    public set LegendPosition(value: ChartViewConfigSpec['legendPosition']) {
+        this.legendPosition = value;
+        this.SyncController();
+    }
+    public get LegendPosition(): ChartViewConfigSpec['legendPosition'] {
+        return this.legendPosition ?? this._config?.legendPosition ?? 'bottom';
+    }
 
-  @Input()
-  public get HideTableToggle(): boolean {
-    return this._hideTableToggle;
-  }
-  public set HideTableToggle(value: boolean) {
-    this._hideTableToggle = Boolean(value);
-    this.SyncController();
-  }
+    @Input()
+    public set ShowPeakCallouts(value: boolean | undefined) {
+        this.showPeakCallouts = value;
+        this.SyncController();
+    }
+    public get ShowPeakCallouts(): boolean {
+        return this.showPeakCallouts ?? this._config?.showPeakCallouts ?? true;
+    }
 
-  @Input()
+    @Input()
+    public set ShowReferenceLine(value: boolean | undefined) {
+        this.showReferenceLine = value;
+        this.SyncController();
+    }
+    public get ShowReferenceLine(): boolean | undefined {
+        return this.showReferenceLine ?? this._config?.showReferenceLine;
+    }
+
+    @Input()
+    public set ReferenceLine(value: ChartViewConfigSpec['referenceLine']) {
+        this.referenceLine = value;
+        this.SyncController();
+    }
+    public get ReferenceLine(): ChartViewConfigSpec['referenceLine'] {
+        return this.referenceLine ?? this._config?.referenceLine;
+    }
+
+    private _ariaLabelledBy?: string;
+    private _summary?: string;
+    private _hideTableToggle = false;
+
+    @Input()
+    public get AriaLabelledBy(): string | undefined {
+        return this._ariaLabelledBy;
+    }
+    public set AriaLabelledBy(value: string | undefined) {
+        this._ariaLabelledBy = value;
+        this.SyncController();
+    }
+
+    @Input()
+    public get Summary(): string | undefined {
+        return this._summary;
+    }
+    public set Summary(value: string | undefined) {
+        this._summary = value;
+        this.SyncController();
+    }
+
+    @Input()
+    public get HideTableToggle(): boolean {
+        return this._hideTableToggle;
+    }
+    public set HideTableToggle(value: boolean) {
+        this._hideTableToggle = Boolean(value);
+        this.SyncController();
+    }
+
+    @Input()
     public set AriaLabel(value: string | null | undefined) {
         this.ariaLabel = value ?? '';
         this.SyncController();
@@ -213,11 +281,12 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
 
     @Input()
     public set ShowDataLabels(value: boolean | null | undefined) {
+        this.hasDataLabelOverride = value != null;
         this.showDataLabels = Boolean(value);
         this.SyncController();
     }
     public get ShowDataLabels(): boolean {
-        return this.showDataLabels;
+        return this.hasDataLabelOverride ? this.showDataLabels : this._config?.showDataLabels ?? false;
     }
 
     @Input()
@@ -287,7 +356,7 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         const resolved = this.ResolvePointForIndex(index);
         if (!resolved) return false;
         if (this.controller && !this.controller.IsDestroyed) {
-            return this.controller.SelectPoint(resolved.Category, resolved.SeriesName, resolved.Value);
+            return this.controller.SelectPoint(resolved.Category, resolved.SeriesName, resolved.Value, resolved.Ordinal ?? index);
         }
         return false;
     }
@@ -313,7 +382,7 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         return {
             HiddenSeries: [...this.hiddenSeries],
             ShowLegend: this._showLegend,
-            ShowDataLabels: this.showDataLabels,
+            ShowDataLabels: this.ShowDataLabels,
             ShowTooltip: this._showTooltip,
         };
     }
@@ -321,7 +390,10 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
     public ApplyState(state: Partial<ChartViewState>): void {
         if (state.HiddenSeries !== undefined) this.hiddenSeries = [...state.HiddenSeries];
         if (state.ShowLegend !== undefined) this._showLegend = state.ShowLegend;
-        if (state.ShowDataLabels !== undefined) this.showDataLabels = state.ShowDataLabels;
+        if (state.ShowDataLabels !== undefined) {
+            this.hasDataLabelOverride = true;
+            this.showDataLabels = state.ShowDataLabels;
+        }
         if (state.ShowTooltip !== undefined) this._showTooltip = state.ShowTooltip;
         this.SyncController();
         this.cdr.markForCheck();
@@ -331,23 +403,85 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
 
     protected SyncController(): void {
         if (!this.controller || this.controller.IsDestroyed) return;
-        const variant = this.ResolveChartVariant();
-        this.controller.ChartVariant = variant;
-        this.controller.Update({
-            Records: this.BuildL1Records(),
+        this.controller.Update(this.BuildControllerOptions());
+    }
+
+    /** The controller validates each token and resolves fallback colors after sorting series. */
+    protected GetPrimarySeries(): readonly (ChartSeries | DonutSlice)[] {
+        return [];
+    }
+
+    protected GetSecondarySeries(): readonly ChartSeries[] {
+        return [];
+    }
+
+    private buildSeriesColors(): ReadonlyMap<string, string> {
+        const colors = new Map<string, string>();
+        for (const source of [...this.GetPrimarySeries(), ...this.GetSecondarySeries()]) {
+            if (source.Color) colors.set('Name' in source ? source.Name : source.Label, source.Color);
+        }
+        return colors;
+    }
+
+    /** Projected input rows have a synthetic Value field. A single named series retains the source measure. */
+    private resolveFormatter(): ChartValueFormatter | undefined {
+        if (this.hasCustomFormatter) return this.formatter;
+        const series = this.GetPrimarySeries();
+        const single = series.length === 1 ? series[0] : undefined;
+        const field = this._config?.valueField ?? (single && 'Name' in single ? single.Name : undefined);
+        return field ? ChartSeriesEngine.BuildChartValueFormatter(this._config?.valueFormat, field, this.schema) : undefined;
+    }
+
+    /** Use ordinal row identity so labels can repeat, and keep a separate field for each measure. */
+    protected BuildOrderedData(
+        categories: readonly string[], primary: readonly ChartSeries[], secondary: readonly ChartSeries[] = [],
+    ): Pick<MJChartControllerOptions, 'Records' | 'OrderedSeries' | 'SeriesFormatters'> {
+        const series = [...primary, ...secondary];
+        const formatters = new Map<string, ChartValueFormatter>();
+        const bindings = series.map<OrderedChartSeries>((item, index) => {
+            if (item.ValueFormatter) formatters.set(item.Name, item.ValueFormatter);
+            const axis = index < primary.length ? 0 : 1;
+            const field = axis === 0 ? 'Value' : 'SecondaryValue';
+            const ordinal = axis === 0 ? index : index - primary.length;
+            return { Field: ordinal ? field + ordinal : field, Name: item.Name, AxisIndex: axis };
+        });
+        const records = series.length === 0 ? [] : categories.map((category, index) => {
+            const row: DisplayRecord = { Category: category };
+            bindings.forEach((binding, i) => {
+                const value = series[i].Values[index];
+                row[binding.Field] = typeof value === 'number' && Number.isFinite(value) ? value : null;
+            });
+            return row;
+        });
+        return { Records: records, OrderedSeries: bindings, SeriesFormatters: formatters };
+    }
+
+    /** Share the exact same options between mount and subsequent input changes. */
+    protected BuildControllerOptions(): MJChartControllerOptions {
+        const chart = this.BuildL1Config();
+        return {
+            ...this.BuildL1Data(),
+            Schema: this.schema,
             Config: {
-                ...(this._config ?? {}),
-                ...this.BuildL1Config(),
+                ...this._config,
+                ...chart,
                 height: typeof this._height === 'number' ? this._height : 'auto',
                 hiddenSeries: [...this.hiddenSeries],
-                showDataLabels: this.showDataLabels,
+                showDataLabels: chart.showDataLabels ?? this.ShowDataLabels,
+                legendPosition: this._showLegend ? this.LegendPosition : 'hidden',
+                showPeakCallouts: this.ShowPeakCallouts,
+                showReferenceLine: this.ShowReferenceLine,
+                referenceLine: this.ReferenceLine,
+                hideSummaryVisually: this.HideSummaryVisually,
             },
+            ValueFormatter: this.resolveFormatter(),
+            SeriesColors: this.buildSeriesColors(),
             AriaLabel: this.AriaLabelText,
-      AriaLabelledBy: this._ariaLabelledBy,
-      Summary: this._summary,
-      HideTableToggle: this._hideTableToggle,
+            AriaLabelledBy: this._ariaLabelledBy,
+            Summary: this._summary,
+            HideTableToggle: this._hideTableToggle,
             EmptyMessage: this._emptyMessage,
-        });
+        };
     }
 
     private mountController(): void {
@@ -357,23 +491,12 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         const ctrl = new MJChartController({
             Container: hostEl,
             ChartVariant: this.ResolveChartVariant(),
-            Records: this.BuildL1Records(),
-            Config: {
-                ...(this._config ?? {}),
-                ...this.BuildL1Config(),
-                hiddenSeries: [...this.hiddenSeries],
-                showDataLabels: this.showDataLabels,
-            },
-            AriaLabel: this.AriaLabelText,
-      AriaLabelledBy: this._ariaLabelledBy,
-      Summary: this._summary,
-      HideTableToggle: this._hideTableToggle,
-            EmptyMessage: this._emptyMessage,
+            ...this.BuildControllerOptions(),
         });
         this.controller = ctrl;
 
         ctrl.On('BeforeChartPointSelect', (l1Args: L1BeforeChartPointSelectEventArgs) => {
-            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName, l1Args.CategoryIndex);
             const before = new BeforeChartPointSelectEventArgs<MJBaseChartComponent>(
                 SeriesIndex,
                 PointIndex,
@@ -388,11 +511,11 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         });
 
         ctrl.On('AfterChartPointSelect', (l1Args: L1AfterChartPointSelectEventArgs) => {
-            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName, l1Args.CategoryIndex);
             this.AfterPointSelect.emit(
                 new AfterChartPointSelectEventArgs<MJBaseChartComponent>(SeriesIndex, PointIndex, this.ChartKind, this),
             );
-            this.EmitDomainPoint(l1Args.Category, l1Args.SeriesName, l1Args.Value);
+            this.EmitDomainPoint(l1Args.Category, l1Args.SeriesName, l1Args.Value, PointIndex);
             this.cdr.markForCheck();
         });
 

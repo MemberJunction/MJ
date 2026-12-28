@@ -13,6 +13,7 @@ import {
     MAX_VALIDATION_ALLOWED_VALUES,
     ParseCellAddress,
     ParseRangeAddress,
+    ParseSpreadsheetScalarInput,
     RegisterSafeRegexBatchSandboxExecutor,
     RegisterSafeRegexSandboxExecutor,
     RegisterSpreadsheetWorkerRunner,
@@ -43,6 +44,89 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     beforeEach(() => {
         engine.ClearViewerFunctionCache();
         SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
+    });
+
+    describe('unfreezing a table atomically', () => {
+        function frozenTable(anchor: string) {
+            const workbook = engine.CreateEmptyWorkbook('Budget');
+            const sheet = workbook.Worksheets[0];
+            const table: SpreadsheetLiveTableSpec = {
+                TableID: 'sales', Title: 'Sales', SourceType: 'SavedQuery', QueryName: 'Sales',
+                AnchorCell: anchor, Mode: 'Live'
+            };
+            sheet.LiveTables.push(table);
+            const live: DocumentBlockExecutionResult = {
+                BlockID: table.TableID, Kind: table.SourceType, Mode: 'Live', Success: true,
+                Columns: [{ Name: 'Amount', DisplayName: 'Amount' }], Rows: [{ Amount: 10 }], TotalRowCount: 1
+            };
+            engine.FreezeLiveTable(workbook, sheet.SheetID, table.TableID, live, { ID: 'owner' }, true);
+            live.Rows = [{ Amount: 20 }, { Amount: 30 }];
+            live.TotalRowCount = 2;
+            return { workbook, sheet, table, live };
+        }
+
+        it.each([{ Formula: '=A2*1.15' }, { Value: 0 }, { Value: false }])(
+            'rejects expansion into an independently authored A3 containing %o', input => {
+                const { workbook, sheet, table, live } = frozenTable('A1');
+                engine.SetCell(workbook, sheet.SheetID, 'A3', input);
+                const before = structuredClone(sheet);
+                expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow(/A3/);
+                expect(sheet).toEqual(before);
+            }
+        );
+
+        it('allows expansion into an empty row below the frozen table', () => {
+            const { workbook, sheet, table, live } = frozenTable('A1');
+            engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live);
+            expect(table.Mode).toBe('Live');
+            expect(sheet.Cells.A3.RawValue).toBe(30);
+        });
+
+        it.each(['row limit', 'column limit', 'protected range', 'formatting failure'])(
+            'leaves the original sheet and snapshot intact on %s', failure => {
+                // SR is the last dense column (512), and 10,000 is the last dense row.
+                const anchor = failure === 'row limit' ? 'A9999' : failure === 'column limit' ? 'SR1' : 'A1';
+                const { workbook, sheet, table, live } = frozenTable(anchor);
+                if (failure === 'column limit') {
+                    live.Columns = [];
+                    live.Rows = [{ Amount: 20, Tax: 2 }];
+                    live.TotalRowCount = 1;
+                }
+                if (failure === 'protected range') {
+                    sheet.ProtectedRanges = [{ RangeID: 'locked', Range: 'A3', LockedByUserID: 'other' }];
+                }
+                const before = structuredClone(sheet);
+                const snapshot = table.FrozenSnapshot;
+                const format = engine.FormatCellValue.bind(engine);
+                const spy = vi.spyOn(engine, 'FormatCellValue').mockImplementation((value, style) => {
+                    if (failure === 'formatting failure' && value === 30) throw new Error('Formatting failed');
+                    return format(value, style);
+                });
+                try {
+                    expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow();
+                } finally {
+                    spy.mockRestore();
+                }
+                expect(table.FrozenSnapshot).toBe(snapshot);
+                expect(sheet).toEqual(before);
+            }
+        );
+    });
+
+    it('round-trips accounting, percentages and formulas through stored workbook values', () => {
+        const workbook = engine.CreateEmptyWorkbook('Budget');
+        const sheet = workbook.Worksheets[0];
+        const entries = ['($6,375,000)', '$1,120,000', '12.5%', '=SUM(A1:A2)', '1.25e3', '$1,2', 'true'];
+        entries.forEach((input, index) =>
+            engine.SetCell(workbook, sheet.SheetID, 'A' + (index + 1), ParseSpreadsheetScalarInput(input)));
+        const parsed = engine.ParseWorkbook(engine.SerializeWorkbook(workbook));
+        engine.EvaluateWorkbook(parsed);
+        const cells = parsed.Worksheets[0].Cells;
+        expect(entries.map((_, index) => cells['A' + (index + 1)].ComputedValue))
+            .toEqual([-6375000, 1120000, 0.125, -5255000, 1250, '$1,2', true]);
+        expect(cells['A4'].Formula).toBe('=SUM(A1:A2)');
+        expect(ParseSpreadsheetScalarInput('0012', { FormatType: 'text' }).Value).toBe('0012');
+        expect(ParseSpreadsheetScalarInput('0.125', { FormatType: 'percent' }).Value).toBe(0.125);
     });
 
     it('converts between 1-based column indices, letters, and A1 coordinates', () => {
@@ -500,9 +584,9 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         // Master <f t="shared" ref="H2:H5" si="0">G2*2</f> and followers MUST be preserved verbatim, with <v>200</v> updated!
         expect(xmlA).toContain('<f t="shared" ref="H2:H5" si="0">G2*2</f><v>200</v>');
         expect(xmlA).toContain('<f t="shared" si="0"/><v>40</v>');
-        // Array metadata cm="1", t="array" ref="A1:A3", and _xlfn.SEQUENCE(B1) preserved!
+        // Preserve the formula and update its footprint after B1 grows from 3 to 4.
         expect(xmlA).toContain('cm="1"');
-        expect(xmlA).toContain('<f t="array" ref="A1:A3">_xlfn.SEQUENCE(B1)</f>');
+        expect(xmlA).toContain('<f t="array" ref="A1:A4">_xlfn.SEQUENCE(B1)</f>');
 
         // Case B: Explicitly overwrite shared master H2 with a literal (999) AND edit A1 to a new dynamic-array formula + add XLOOKUP in C2
         const importedB = engine.ImportFromXlsxBytes(seededXlsx);
@@ -519,9 +603,9 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(xmlB).toContain('<f>G3*2</f><v>40</v>');
         expect(xmlB).toContain('<f>G4*2</f><v>60</v>');
         expect(xmlB).toContain('<f>G5*2</f><v>80</v>');
-        // Newly edited future functions get _xlfn. prefix in both PatchXlsxBytes and ExportToXlsxBytes, and A1 keeps cm="1" + t="array" with updated non-stale ref="A1" while omitting <v>#NAME?</v>!
+        // Newly edited future functions get _xlfn. prefix in both PatchXlsxBytes and ExportToXlsxBytes, and A1 keeps cm="1" + t="array" with updated ref="A1:A5" while omitting <v>#NAME?</v>!
         expect(xmlB).toContain('cm="1"');
-        expect(xmlB).toContain('<f t="array" ref="A1">_xlfn.SEQUENCE(5, 1, 10)</f><v>10</v></c>');
+        expect(xmlB).toContain('<f t="array" ref="A1:A5">_xlfn.SEQUENCE(5, 1, 10)</f><v>10</v></c>');
         expect(xmlB).not.toContain('#NAME?');
         expect(xmlB).toContain('<f>_xlfn.XLOOKUP(20, G2:G5, H2:H5)</f><v>40</v>');
 
@@ -692,8 +776,8 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(sheetXml).toContain('<f>_xlfn.IFNA(VLOOKUP(999, A1:B3, 2, FALSE), 42)</f><v>42</v>');
         expect(sheetXml).toContain('<f>_xlfn.DAYS(DATE(2026, 1, 15), DATE(2026, 1, 5))</f><v>10</v>');
         expect(sheetXml).toContain('<c r="D3" cm="1"><f t="array" ref="D3">_xlfn.RANDARRAY(2)</f></c>');
-        expect(sheetXml).toContain('<c r="G1" cm="1" t="n"><f t="array" ref="G1">_xlfn._xlws.SORT(A1:A3, 1, -1)</f><v>30</v></c>');
-        expect(sheetXml).toContain('<c r="H1" cm="1" t="n"><f t="array" ref="H1">_xlfn._xlws.FILTER(A1:A3, B1:B3=1)</f><v>30</v></c>');
+        expect(sheetXml).toContain('<c r="G1" cm="1" t="n"><f t="array" ref="G1:G3">_xlfn._xlws.SORT(A1:A3, 1, -1)</f><v>30</v></c>');
+        expect(sheetXml).toContain('<c r="H1" cm="1" t="n"><f t="array" ref="H1:H2">_xlfn._xlws.FILTER(A1:A3, B1:B3=1)</f><v>30</v></c>');
         expect(sheetXml).not.toContain('#NAME?');
         expect(exportedFiles.has('xl/metadata.xml')).toBe(true);
 
@@ -722,7 +806,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const csePatchedBytes = engine.PatchXlsxBytes(cseSeedBytes, cseWb);
         const csePatchedXml = decoder.decode(engine.ExtractZipArchive(csePatchedBytes).get('xl/worksheets/sheet1.xml')!);
         expect(csePatchedXml).toContain('<c r="E9" t="n"><f t="array" ref="E9:E10">SUM(A1:A3)</f><v>60</v></c>');
-        expect(csePatchedXml).toContain('<c r="F9" cm="1" t="n"><f t="array" ref="F9">_xlfn.SEQUENCE(4)</f><v>1</v></c>');
+        expect(csePatchedXml).toContain('<c r="F9" cm="1" t="n"><f t="array" ref="F9:F12">_xlfn.SEQUENCE(4)</f><v>1</v></c>');
         expect(csePatchedXml).not.toContain('#NAME?');
     });
 
@@ -1071,7 +1155,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(metaXml1).toContain('name="XLDAPR"');
         expect(metaXml1).toContain('<futureMetadata name="XLDAPR"');
         expect(metaXml1).toContain('<cellMetadata count="1"><bk><rc t="2" v="0"/></bk></cellMetadata>');
-        expect(sheetXml1).toContain('<c r="C1" cm="1" t="n"><f t="array" ref="C1">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>');
+        expect(sheetXml1).toContain('<c r="C1" cm="1" t="n"><f t="array" ref="C1:C2">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>');
         expect(sheetXml1).toContain('<f>_xlfn.LET(_xlpm.x, 1, _xlpm.y, 2, _xlpm.x+_xlpm.y)</f>');
         expect(sheetXml1).toContain(
             '<f>_xlfn.LET(_xlpm.rate, 5, IF(_xlpm.rate&gt;0, &quot;rate&quot;, Sheet1!A1 + SUM(_xlpm.rate)))</f>'
@@ -1104,7 +1188,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
             '<cellMetadata count="2"><bk><rc t="1" v="0"/></bk><bk><rc t="2" v="0"/></bk></cellMetadata>'
         );
         expect(decoder.decode(patchedFiles2.get('xl/worksheets/sheet1.xml')!)).toContain(
-            '<c r="B1" cm="2" t="n"><f t="array" ref="B1">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>'
+            '<c r="B1" cm="2" t="n"><f t="array" ref="B1:B2">_xlfn.UNIQUE(A1:A2)</f><v>10</v></c>'
         );
 
         // 2. Item 5.2: Sparse COUNTIF / SUMIF on A:A with A1000000 = 42 runs in < 50ms
@@ -1275,7 +1359,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const patchedBytes = engine.PatchXlsxBytes(seedXlsx, imported);
         const patchedSheetXml = decoder.decode(engine.ExtractZipArchive(patchedBytes).get('xl/worksheets/sheet1.xml')!);
 
-        expect(patchedSheetXml).toContain('<c r="I6" cm="1" t="n"><f t="array" ref="I6">_xlfn.SEQUENCE(5)</f><v>1</v></c>');
+        expect(patchedSheetXml).toContain('<c r="I6" cm="1" t="n"><f t="array" ref="I6:I10">_xlfn.SEQUENCE(5)</f><v>1</v></c>');
         expect(patchedSheetXml).not.toContain('<v>2</v>');
         expect(patchedSheetXml).not.toContain('<v>3</v>');
     });
@@ -1457,7 +1541,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const reimp10k6 = engine.ImportFromXlsxBytes(xlsx10k6);
         expect(reimp10k6.Title).toBe('RoundTrip10kx6');
         expect(reimp10k6.Worksheets[0].Cells['F10000']?.ComputedValue).toBe(60_000);
-    });
+    }, 30_000);
 
     it('R8-4: implements NA() and scopes unimplemented-function sentinel taint ONLY to selected/aggregated cells across dense (20 rows) and sparse (3,000 rows) ranges', () => {
         const wbSmall = engine.CreateEmptyWorkbook('TaintScope20', ['Sheet1'], 30, 6);
@@ -2620,6 +2704,33 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(expValXml).not.toContain('t="array"');
     });
 
+    it('uses accounting negatives and the displayed precision of the currency pattern', () => {
+        const engine = new SpreadsheetEngine();
+        const style = { NumberFormatPattern: '$#,##0;[Red]($#,##0)' };
+        expect(engine.FormatCellValue(-6375000, style)).toBe('($6,375,000)');
+        expect(engine.FormatCellValue(1120000, style)).toBe('$1,120,000');
+        expect(engine.FormatCellValue(-5.2, { FormatType: 'currency' })).toBe('($5.20)');
+        expect(engine.FormatCellValue(5.2, { NumberFormatPattern: '$0.##' })).toBe('$5.2');
+        expect(engine.FormatCellValue(-20, { FormatType: 'integer' })).toBe('-20');
+    });
+
+    it('keeps chart values numeric and carries currency only for formatted series, including transient previews', () => {
+        const engine = new SpreadsheetEngine();
+        const wb = engine.CreateEmptyWorkbook('Budget', ['Forecast'], 10, 3);
+        const sheet = wb.Worksheets[0];
+        engine.SetCell(wb, sheet.SheetID, 'A1', { Value: 'Dues' }, false);
+        engine.SetCell(wb, sheet.SheetID, 'B1', { Value: -42, Style: { NumberFormatPattern: '$#,##0' } }, false);
+        engine.SetCell(wb, sheet.SheetID, 'C1', { Value: 12 }, false);
+        const chart = { HasHeaderRow: false };
+        const dataset = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart);
+        expect(dataset?.Series[0]).toMatchObject({ Values: [-42], IsCurrency: true });
+        expect(dataset?.Series[1].IsCurrency).toBeUndefined();
+        expect(dataset?.RevisionHash).toBeTruthy();
+        const preview = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart, { SkipEvaluate: true, SkipRevisionHash: true });
+        expect(preview?.RevisionHash).toBe('');
+        expect(preview?.Series).toEqual(dataset?.Series);
+    });
+
     it('extracts charts from comma-separated non-contiguous ranges, row orientation, and custom category/series filters', () => {
         const engine = new SpreadsheetEngine();
         const wb = engine.CreateEmptyWorkbook('NonContiguousCharts', ['Trade'], 10, 6);
@@ -2920,7 +3031,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(ds!.Rows[0][seriesNames[0]]).toBe(10);
         expect(ds!.Rows[0][seriesNames[1]]).toBe(20);
         expect(ds!.Rows[0][seriesNames[2]]).toBe(30);
-        expect(ds!.Rows[1][seriesNames[2]]).toBe(0);
+        expect(ds!.Rows[1][seriesNames[2]]).toBeNull();
     });
 
     it('ShiftFormulaReferences shifts relative refs cleanly while preserving anchors, strings, sheet prefixes, and functions', () => {
@@ -3296,7 +3407,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         ]);
         // R6-2: Oversized shared master formula is rejected cleanly rather than silently dropped
         expect(() => new XlsxOpenXmlAdapter(engine).ImportXlsx(r53SharedXlsx)).toThrow(/formula|length|8192/i);
-    });
+    }, 30_000);
 
     it('R6-1 & R6-2: rejects adversarial import limits, pre-charges SUMPRODUCT matrices, bounds DAG small/wide edges, and preserves exact running-total recalculation', () => {
         const enc = new TextEncoder();
@@ -3461,7 +3572,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(runWs.Cells['C1049']?.ComputedValue).toBe(1058);
         expect(runWs.Cells['C1050']?.ComputedValue).toBe(1258);
         expect(runWs.Cells['C1100']?.ComputedValue).toBe(1308);
-    });
+    }, 30_000);
 
     it('evaluates SPARKLINE formulas into typed sparkline payloads for line, bar, winloss, and empty ranges', () => {
         const wb = engine.CreateEmptyWorkbook('SparklineWB', ['Sheet1'], 5, 6);

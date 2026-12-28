@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RegisterClass } from '@memberjunction/global';
+import { IsDocumentBlockKind, ValidateDocumentBlockSource, RunDocumentExportPreflight } from '@memberjunction/artifacts-core';
 import {
     BaseArtifactToolLibrary,
     ArtifactJsonValue,
@@ -23,8 +24,7 @@ import {
     DocumentLiveBlockEngine,
     ExtractDocumentDesignConfig,
     IsSafeUserRegex,
-    IsValidDocumentDesignPresetID,
-    ValidateFrozenBlockSnapshot
+    IsValidDocumentDesignPresetID
 } from '@memberjunction/core-entities';
 import { EnsureNodeVmSafeRegexExecutorRegistered, ExecuteSafeRegexBatchWithRecovery } from './node-vm-safe-regex';
 import { ExecuteStructuredLineGrep, UnsearchableLine as UnsearchableDocumentLine } from './grepHelper';
@@ -86,11 +86,6 @@ export interface ParsedMarkdownLogicalBlock {
     /** Parsed embedded MJ block specification when `kind === 'mj-block'`. */
     mjBlockSpec?: DocumentBlockSpec;
 }
-
-type ExtendedDocumentBlockSpec = DocumentBlockSpec & {
-    CategoryField?: string;
-    ValueFields?: string[];
-};
 
 const VALID_DISPLAY_MODES = new Set<NonNullable<DocumentBlockSpec['DisplayMode']>>([
     'grid',
@@ -397,6 +392,8 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                             type: 'object',
                             description: 'Query parameters when kind is SavedQuery.'
                         },
+                        dashboardPartId: { type: 'string', description: 'Part ID within the dashboard.' },
+                        componentName: { type: 'string', description: 'Component name when kind is InteractiveComponent.' },
                         dashboardId: { type: 'string', description: 'Dashboard ID when kind is DashboardPart.' },
                         componentId: { type: 'string', description: 'Component ID when kind is InteractiveComponent.' },
                         afterBlockId: { type: 'string', description: 'Optional blockId after which to insert.' },
@@ -634,7 +631,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
             {
                 name: 'export_preflight',
                 description:
-                    'Runs a non-mutating fidelity preflight before .docx or PDF export, checking for broken/untrusted image URLs, unverified frozen :::mj-block snapshots, malformed directives, and wide tables that may clip in portrait orientation.',
+                    'Runs a non-mutating fidelity preflight before .docx or PDF export, checking for broken/untrusted image URLs, unverified frozen snapshots, missing strict-mode live results, malformed directives, and wide tables that may clip in portrait orientation.',
                 inputSchema: {
                     type: 'object',
                     properties: {
@@ -1633,12 +1630,27 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
         );
     }
 
+    private errorResult(errorMessage: string): ArtifactToolResult {
+        return { success: false, data: null, errorMessage };
+    }
+
     private async handleInsertLiveBlock(
         content: string,
         input: ArtifactToolArgs,
         context?: ArtifactToolExecutionContext
     ): Promise<ArtifactToolResult> {
-        const kind = String(input.kind ?? '') as DocumentBlockKind;
+        const displayMode = toDisplayMode(input.displayMode);
+        const chartType = toChartType(input.chartType);
+        if (input.displayMode !== undefined && !displayMode) {
+            return this.errorResult(`Unsupported displayMode. Choose from ${[...VALID_DISPLAY_MODES].join(', ')}.`);
+        }
+        if (input.chartType !== undefined && !chartType) {
+            return this.errorResult(`Unsupported chartType. Choose from ${[...VALID_CHART_TYPES].join(', ')}.`);
+        }
+        const kind = input.kind;
+        if (typeof kind !== 'string' || !IsDocumentBlockKind(kind) || kind === 'Artifact') {
+            return this.errorResult('Unsupported live block kind. Use embed_artifact_block for artifacts.');
+        }
         const blockId =
             typeof input.blockId === 'string' && input.blockId.trim()
                 ? input.blockId.trim()
@@ -1663,7 +1675,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                 ? (input.parameters as ArtifactToolArgs)
                 : undefined;
 
-        const spec: ExtendedDocumentBlockSpec = {
+        const spec: DocumentBlockSpec = {
             BlockID: blockId,
             Kind: kind,
             Mode: 'Live',
@@ -1677,17 +1689,21 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                 typeof input.maxRows === 'number' && Number.isFinite(input.maxRows) && input.maxRows > 0
                     ? Math.floor(input.maxRows)
                     : undefined,
-            DisplayMode: toDisplayMode(input.displayMode),
-            ChartType: toChartType(input.chartType),
+            DisplayMode: displayMode,
+            ChartType: chartType,
             CategoryField: categoryField,
             ValueFields: valueFields && valueFields.length > 0 ? valueFields : undefined,
             QueryID: typeof input.queryId === 'string' ? input.queryId : undefined,
             QueryName: typeof input.queryName === 'string' ? input.queryName : undefined,
             Parameters: parameters,
+            DashboardPartID: typeof input.dashboardPartId === 'string' ? input.dashboardPartId.trim() : undefined,
+            ComponentName: typeof input.componentName === 'string' ? input.componentName.trim() : undefined,
             DashboardID: typeof input.dashboardId === 'string' ? input.dashboardId : undefined,
             ComponentID: typeof input.componentId === 'string' ? input.componentId : undefined
         };
 
+        const sourceError = ValidateDocumentBlockSource(spec);
+        if (sourceError) return this.errorResult(sourceError);
         const directive = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(spec);
         const insertResult = await this.handleInsertBlockAfter(
             content,
@@ -2507,155 +2523,30 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
     }
 
     private handleExportPreflight(content: string, input: ArtifactToolArgs): ArtifactToolResult {
-        const strict = input.strict === true;
-        const activeDesign = ExtractDocumentDesignConfig(content);
-        const orientation =
-            input.orientation === 'landscape' || input.orientation === 'portrait'
-                ? input.orientation
-                : activeDesign.Orientation;
-        const stats = ComputeDocumentStats(content);
-        const issues: Array<{
-            severity: 'error' | 'warning' | 'info';
-            code: string;
-            message: string;
-            line?: number;
-            blockId?: string;
-        }> = [];
-
-        const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(content);
-        const seenBlockIds = new Set<string>();
-        let hasWideTable = false;
-
-        for (const seg of segments) {
-            if (seg.Type === 'mj-block') {
-                const spec = seg.BlockSpec;
-                if (!spec) {
-                    issues.push({
-                        severity: 'error',
-                        code: 'malformed_mj_block',
-                        message: `Malformed :::mj-block directive at line ${seg.StartLine} could not be parsed.`,
-                        line: seg.StartLine
-                    });
-                    continue;
-                }
-                if (spec.BlockID) {
-                    if (seenBlockIds.has(spec.BlockID)) {
-                        issues.push({
-                            severity: 'warning',
-                            code: 'duplicate_block_id',
-                            message: `Duplicate :::mj-block ID "${spec.BlockID}" at line ${seg.StartLine} may prevent clean .docx round-trip recovery.`,
-                            line: seg.StartLine,
-                            blockId: spec.BlockID
-                        });
-                    }
-                    seenBlockIds.add(spec.BlockID);
-                }
-                if (spec.Mode === 'Frozen') {
-                    const snapshotCheck = ValidateFrozenBlockSnapshot(spec.FrozenSnapshot);
-                    const hasHmac = Boolean(spec.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'));
-                    if (!snapshotCheck.Valid || !hasHmac) {
-                        issues.push({
-                            severity: 'warning',
-                            code: 'unverified_frozen_snapshot',
-                            message: `Frozen block "${spec.Title || spec.BlockID}" has an unverified or incomplete snapshot signature.`,
-                            line: seg.StartLine,
-                            blockId: spec.BlockID
-                        });
-                    }
-                }
-            }
-        }
-
-        // Scan Markdown lines linearly for untrusted/empty image links and wide tables
-        const lines = (content ?? '').replace(/\r\n?/g, '\n').split('\n');
-        let inFence = false;
-        for (let idx = 0; idx < lines.length; idx++) {
-            const trimmed = lines[idx].trim();
-            if (trimmed.startsWith('```') || trimmed.startsWith(':::mj-block')) {
-                inFence = !inFence;
-                continue;
-            }
-            if (inFence && trimmed === ':::') {
-                inFence = false;
-                continue;
-            }
-            if (inFence) {
-                continue;
-            }
-
-            // Linear scan for Markdown images: ![alt](url)
-            let searchFrom = 0;
-            while (searchFrom < trimmed.length) {
-                const bang = trimmed.indexOf('![', searchFrom);
-                if (bang < 0) break;
-                const closeBracket = trimmed.indexOf('](', bang + 2);
-                if (closeBracket < 0) break;
-                const closeParen = trimmed.indexOf(')', closeBracket + 2);
-                if (closeParen < 0) break;
-                const rawUrl = trimmed.slice(closeBracket + 2, closeParen).trim();
-                const lowerUrl = rawUrl.toLowerCase();
-                if (!rawUrl) {
-                    issues.push({
-                        severity: 'error',
-                        code: 'empty_image_url',
-                        message: `Image at line ${idx + 1} has an empty URL and will be omitted on export.`,
-                        line: idx + 1
-                    });
-                } else if (
-                    !lowerUrl.startsWith('https://') &&
-                    !lowerUrl.startsWith('http://') &&
-                    !lowerUrl.startsWith('data:image/')
-                ) {
-                    issues.push({
-                        severity: 'error',
-                        code: 'untrusted_or_relative_image_url',
-                        message: `Image URL "${rawUrl.slice(0, 80)}" at line ${idx + 1} is not an absolute http(s) or data:image URL and may fail in .docx/PDF export.`,
-                        line: idx + 1
-                    });
-                }
-                searchFrom = closeParen + 1;
-            }
-
-            // Detect wide pipe tables (> 6 columns)
-            if (trimmed.startsWith('|') && trimmed.endsWith('|') && idx + 1 < lines.length) {
-                const nextTrimmed = lines[idx + 1].trim();
-                if (nextTrimmed.startsWith('|') && nextTrimmed.includes('---')) {
-                    const colCount = trimmed
-                        .slice(1, -1)
-                        .split('|')
-                        .filter((c) => c.trim().length > 0).length;
-                    if (colCount > 6 && orientation === 'portrait') {
-                        hasWideTable = true;
-                        issues.push({
-                            severity: 'warning',
-                            code: 'wide_table_portrait',
-                            message: `Table at line ${idx + 1} has ${colCount} columns; portrait orientation may clip columns (consider landscape).`,
-                            line: idx + 1
-                        });
-                    }
-                }
-            }
-        }
-
-        const errorCount = issues.filter((i) => i.severity === 'error').length;
-        const warningCount = issues.filter((i) => i.severity === 'warning').length;
-        const strictFailed = strict && errorCount > 0;
-
+        const report = RunDocumentExportPreflight(content, {
+            Strict: input.strict === true,
+            Orientation: input.orientation === 'landscape' || input.orientation === 'portrait' ? input.orientation : undefined
+        });
+        const stats = report.Stats;
         return {
             success: true,
             data: {
-                passed: errorCount === 0,
-                strictFailed,
-                errorCount,
-                warningCount,
-                recommendedOrientation: hasWideTable ? 'landscape' : orientation,
+                passed: report.Passed,
+                strictFailed: report.StrictFailed,
+                errorCount: report.ErrorCount,
+                warningCount: report.WarningCount,
+                recommendedOrientation: report.RecommendedOrientation,
                 stats: {
                     wordCount: stats.WordCount,
                     estimatedReadMinutes: stats.EstimatedReadMinutes,
                     estimatedPages: stats.EstimatedPages,
                     liveBlockCount: stats.LiveBlockCount
                 },
-                issues
+                issues: report.Issues.map(issue => ({
+                    severity: issue.Severity, code: issue.Code, message: issue.Message,
+                    ...(issue.Line ? { line: issue.Line } : {}),
+                    ...(issue.BlockID ? { blockId: issue.BlockID } : {})
+                }))
             }
         };
     }

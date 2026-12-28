@@ -7093,6 +7093,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/display-core
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.7
         version: link:../../../OfficeAddins/Excel
@@ -7114,6 +7117,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.7
         version: link:../base-types
+      '@memberjunction/ng-charts':
+        specifier: 6.3.0-edge.7
+        version: link:../charts
       '@memberjunction/ng-code-editor':
         specifier: 6.3.0-edge.7
         version: link:../code-editor
@@ -9309,9 +9315,6 @@ importers:
       '@angular/platform-browser':
         specifier: ^21.2.22
         version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
-      '@dagrejs/dagre':
-        specifier: ^1.1.8
-        version: 1.1.8
       '@foblex/2d':
         specifier: 1.2.2
         version: 1.2.2(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
@@ -9336,6 +9339,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
@@ -12775,18 +12781,30 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.7
         version: link:../../Actions/Base
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.7
         version: link:../../AI/CorePlus
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Prompts
+      '@memberjunction/ai-segmentation':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Segmentation
+      '@memberjunction/ai-vectordb':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Vectors/Database
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.7
         version: link:../engine
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.7
         version: link:../base-types
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.7
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore
@@ -12808,6 +12826,12 @@ importers:
       '@memberjunction/inbox-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/inbox-core
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../../PIIProtection/Core
+      '@memberjunction/search-engine':
+        specifier: 6.3.0-edge.7
+        version: link:../../SearchEngine
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -15539,6 +15563,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/diagram-core
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.7
         version: link:../UI/display-core
@@ -20284,6 +20311,9 @@ importers:
       lib0:
         specifier: ^0.2.99
         version: 0.2.119
+      saxes:
+        specifier: ^6.0.0
+        version: 6.0.0
       y-protocols:
         specifier: ^1.0.6
         version: 1.0.7(yjs@13.6.33)
@@ -20346,6 +20376,31 @@ importers:
       golden-layout:
         specifier: ^2.6.0
         version: 2.6.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/UI/diagram-core:
+    dependencies:
+      '@dagrejs/dagre':
+        specifier: ^1.1.8
+        version: 1.1.8
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.7
+        version: link:../primitives-core
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10

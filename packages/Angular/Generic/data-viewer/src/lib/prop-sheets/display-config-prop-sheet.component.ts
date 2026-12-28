@@ -103,6 +103,7 @@ const CHART_SORT_OPTIONS: readonly DisplayPropSelectOption<ChartCategorySort>[] 
 ];
 
 const CHART_LEGEND_OPTIONS: readonly DisplayPropSelectOption<ChartViewLegendPosition>[] = [
+  { Value: 'top', Label: 'Top' },
   { Value: 'right', Label: 'Right' },
   { Value: 'bottom', Label: 'Bottom' },
   { Value: 'hidden', Label: 'Hidden' },

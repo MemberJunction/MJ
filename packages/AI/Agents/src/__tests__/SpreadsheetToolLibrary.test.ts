@@ -769,6 +769,40 @@ describe('SpreadsheetToolLibrary & DocumentToolLibrary (Round 4 — E6, E8, D1)'
         expect(staleRes.errorMessage).toContain('Revision conflict');
     });
 
+    it('clears the generated table footprint even when legacy clearCells is false', async () => {
+        const engine = SpreadsheetEngine.Instance;
+        const book = engine.CreateEmptyWorkbook('Sales', ['Data']);
+        const sheet = book.Worksheets[0];
+        sheet.LiveTables = [{ TableID: 'sales', Title: 'Sales', AnchorCell: 'A1', Mode: 'Live',
+            SourceType: 'SavedQuery', LastRowCount: 1, LastColumnCount: 1 }];
+        engine.SetCell(book, sheet.SheetID, 'A2', { Value: 'PRIVATE_MARGIN', LiveTableID: 'sales' }, false);
+        engine.SetCell(book, sheet.SheetID, 'C3', { Value: 'keep' }, false);
+        const result = await new SpreadsheetToolLibrary().InvokeTool('delete_live_table',
+            { sheet: 'Data', tableId: 'sales', clearCells: false }, JSON.stringify(book));
+        expect(result.success).toBe(true);
+        const content = (result.data as { updatedContent: string }).updatedContent;
+        expect(content).not.toContain('PRIVATE_MARGIN');
+        const reopened = engine.ParseWorkbook(content).Worksheets[0];
+        expect(reopened.LiveTables).toHaveLength(0);
+        expect(Object.keys(reopened.Cells)).toEqual(['C3']);
+    });
+
+    it.each([
+        ['scatter', 'A1:B2', 'chartType'],
+        ['line', 'bad-range', 'sourceRange'],
+        ['line', 'A1:B2,bad-range', 'sourceRange'],
+        ['bar', 'E1:F2', 'sourceRange'],
+    ])('rejects %s charts on %s without reporting mutation success', async (chartType, sourceRange, parameter) => {
+        const engine = SpreadsheetEngine.Instance;
+        const wb = engine.CreateEmptyWorkbook('Report', ['Data']);
+        engine.SetCell(wb, 'Data', 'B2', { Value: 10 }, false);
+        const result = await new SpreadsheetToolLibrary().InvokeTool(
+            'upsert_chart', { sheet: 'Data', chartType, sourceRange }, engine.SerializeWorkbook(wb)
+        );
+        expect(result.success).toBe(false);
+        expect(result.errorMessage).toContain(parameter);
+    });
+
     it('supports non-contiguous comma-separated sourceRange and chart metadata updates in upsert_chart, and resolves short artifact IDs in embed_artifact', async () => {
         const engine = SpreadsheetEngine.Instance;
         const sheetLib = new SpreadsheetToolLibrary();
@@ -1094,5 +1128,65 @@ describe('SpreadsheetToolLibrary & DocumentToolLibrary (Round 4 — E6, E8, D1)'
             RegisterSpreadsheetWorkerRunner(null);
             vi.restoreAllMocks();
         }
+    });
+});
+
+describe('Spreadsheet tool binding validation', () => {
+    const library = new SpreadsheetToolLibrary();
+    const engine = SpreadsheetEngine.Instance;
+
+    it('upserts and deletes only the normalized local name, refusing missing scopes', async () => {
+        const book = engine.CreateEmptyWorkbook('Scopes', ['Data', 'Report']);
+        const [data, report] = book.Worksheets;
+        engine.SetNamedRange(book, { Name: 'Profit', Range: 'A1', SheetID: data.SheetID });
+        const input = { name: ' profit ', scopeSheetId: report.SheetID.toUpperCase() };
+        const upsert = await library.InvokeTool('upsert_named_range', { ...input, sheet: 'Data', range: 'B2' }, engine.SerializeWorkbook(book));
+        expect(upsert.success).toBe(true);
+        const content = (upsert.data as { updatedContent: string }).updatedContent;
+        const saved = engine.ParseWorkbook(content);
+        expect(saved.NamedRanges).toHaveLength(2);
+        expect(saved.NamedRanges[1]).toMatchObject({ SheetID: data.SheetID, ScopeSheetID: report.SheetID, Range: 'B2' });
+        const failed = await library.InvokeTool('delete_named_range', { name: 'Profit', scopeSheetId: data.SheetID }, content);
+        expect(failed.success).toBe(false);
+        const remove = await library.InvokeTool('delete_named_range', input, content);
+        expect(remove.success).toBe(true);
+        const reopened = engine.ParseWorkbook((remove.data as { updatedContent: string }).updatedContent);
+        expect(reopened.NamedRanges).toEqual(book.NamedRanges);
+    });
+
+    it('can remove the only worksheet-local name when the caller supplies only its name', async () => {
+        const book = engine.CreateEmptyWorkbook('Scopes', ['Data']);
+        const sheet = book.Worksheets[0];
+        engine.SetNamedRange(book, { Name: 'Profit', Range: 'A1', SheetID: sheet.SheetID, ScopeSheetID: sheet.SheetID });
+        const remove = await library.InvokeTool('delete_named_range', { name: 'Profit' }, engine.SerializeWorkbook(book));
+        expect(remove.success).toBe(true);
+        expect(engine.ParseWorkbook((remove.data as { updatedContent: string }).updatedContent).NamedRanges).toEqual([]);
+    });
+
+    it.each([
+        { categoryColumnIndex: 15, includedSeriesIndices: [9] },
+        { includedSeriesIndices: [1, 9] },
+        { includedSeriesIndices: [1, -3] },
+        { includedSeriesIndices: [] },
+        { includedSeriesIndices: [0] },
+        { seriesOrientation: 'rows', includedSeriesIndices: [2] },
+        { sourceRange: 'A1:Z1048576' },
+    ])('rejects invalid chart selections without substituting revenue %j', async input => {
+        const book = engine.CreateEmptyWorkbook('Sales', ['Data']);
+        engine.SetCell(book, 'Data', 'A2', { Value: 'East' }, false);
+        engine.SetCell(book, 'Data', 'B2', { Value: 28 }, false);
+        const read = vi.spyOn(engine, 'ReadRange');
+        if (input.sourceRange) read.mockReturnValue([]);
+        try {
+            const result = await library.InvokeTool('upsert_chart', {
+                sheet: 'Data', chartType: 'bar', sourceRange: 'A1:B2', ...input,
+            }, engine.SerializeWorkbook(book));
+            expect(result.success).toBe(false);
+            expect(result.errorMessage).toMatch(/category|series|numeric|budget/i);
+            if (input.sourceRange) {
+                expect(result.errorMessage).toMatch(/budget/i);
+                expect(read).not.toHaveBeenCalled();
+            }
+        } finally { read.mockRestore(); }
     });
 });

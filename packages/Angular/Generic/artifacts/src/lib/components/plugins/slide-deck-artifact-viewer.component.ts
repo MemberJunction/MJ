@@ -8439,6 +8439,16 @@ export class SlideDeckArtifactViewerComponent
         QueryName: event.QueryName,
         EmbedDisplayMode: targetDisplayMode,
       };
+    } else if (spec.SourceKind === 'dashboard_part') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'DashboardPart',
+        Title: event.Label,
+        Mode: 'Live',
+        DashboardID: spec.DashboardID || spec.TargetId,
+        DashboardPartID: spec.DashboardPartID,
+        EmbedDisplayMode: targetDisplayMode,
+      };
     } else if (spec.SourceKind === 'component_spec') {
       blockSpec = {
         BlockID: blockId,
@@ -8449,7 +8459,7 @@ export class SlideDeckArtifactViewerComponent
         ComponentName: event.ComponentName || event.Label,
         EmbedDisplayMode: targetDisplayMode,
       };
-    } else {
+    } else if (spec.SourceKind === 'artifact') {
       blockSpec = {
         BlockID: blockId,
         Kind: 'Artifact',
@@ -8461,6 +8471,9 @@ export class SlideDeckArtifactViewerComponent
         EmbedMode: 'Link',
         EmbedDisplayMode: targetDisplayMode,
       };
+    } else {
+      const exhaustive: never = spec.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
     }
 
     // P1 #5: Never commit an unsigned/empty Mode:'Frozen' descriptor to the slide deck.
@@ -8517,7 +8530,7 @@ export class SlideDeckArtifactViewerComponent
           ? 'saved_query'
           : block.Kind === 'InteractiveComponent'
             ? 'component_spec'
-            : 'artifact';
+            : block.Kind === 'DashboardPart' ? 'dashboard_part' : 'artifact';
     const targetId =
       sourceKind === 'user_view'
         ? block.ViewID || ''
@@ -8527,8 +8540,8 @@ export class SlideDeckArtifactViewerComponent
             ? block.QueryID || block.QueryName || ''
             : sourceKind === 'component_spec'
               ? block.ComponentID || block.ComponentName || ''
-              : block.ArtifactID || '';
-    const key = `${sourceKind}|${targetId}|${block.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${block.Title ?? ''}|${slotHeight}`;
+              : sourceKind === 'dashboard_part' ? block.DashboardID || block.DashboardName || '' : block.ArtifactID || '';
+    const key = `${sourceKind}|${targetId}|${block.DashboardPartID ?? ''}|${block.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${block.Title ?? ''}|${slotHeight}`;
     const existing = this.slideEmbedSpecCache.get(block.BlockID);
     if (existing && existing.key === key) {
       return existing.spec;
@@ -8536,6 +8549,7 @@ export class SlideDeckArtifactViewerComponent
     const spec: EmbedContractSpec = {
       SourceKind: sourceKind,
       TargetId: targetId,
+      ...(sourceKind === 'dashboard_part' ? { DashboardID: block.DashboardID, DashboardPartID: block.DashboardPartID } : {}),
       VersionId: block.VersionID ?? null,
       DisplayMode: displayMode,
       ViewTypeOverride: viewTypeOverride,
@@ -8673,12 +8687,18 @@ export class SlideDeckArtifactViewerComponent
         navItemName: 'Queries',
         queryParams: { queryId: event.TargetId },
       });
-    } else {
+    } else if (event.SourceKind === 'dashboard_part' || event.SourceKind === 'component_spec') {
+      this.StatusBannerMessage = 'Opening this embed in a separate tab is unsupported.';
+      this.cdr.markForCheck();
+    } else if (event.SourceKind === 'artifact') {
       this.navigationRequest.emit({
         navItemName: 'Artifacts',
         ArtifactID: event.TargetId,
         ArtifactName: event.ArtifactTypeName,
       });
+    } else {
+      const exhaustive: never = event.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
     }
   }
 

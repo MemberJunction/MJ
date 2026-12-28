@@ -6,11 +6,15 @@
  * Zero framework, zero DOM, and zero MemberJunction runtime dependencies.
  */
 
+import { CanonicalDocumentBlockKey, MatchesDocumentExecution } from '../docs/document-binding.js';
 import type { DocumentAnchoredThread, DocumentSuggestionItem } from '../collab/collab-types.js';
 import { ComputeBoundedSequenceDiff } from '../diff/line-diff.js';
 import {
   ParseDocumentBlocks,
+  SerializeDocumentBlock,
+  BuildBlockIdentityBinding,
   ValidateFrozenBlockSnapshot,
+  type FrozenSnapshotViewerProjection,
   type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
 } from '../docs/document-blocks.js';
@@ -40,9 +44,16 @@ export interface ExportPreflightIssue {
   BlockID?: string;
 }
 
-export interface DocumentExportPreflightOptions {
+export interface DocumentExportDataOptions {
+  Strict?: boolean;
   LiveBlockResults?: ReadonlyMap<string, DocumentBlockExecutionResult>;
   VerifyFrozenSnapshot?: (block: DocumentBlockSpec) => boolean;
+  /** Called only after verification. Without viewer projection, snapshot data is withheld. */
+  ProjectFrozenSnapshot?: (block: DocumentBlockSpec) => FrozenSnapshotViewerProjection;
+  AllowSampledData?: boolean;
+}
+
+export interface DocumentExportPreflightOptions extends DocumentExportDataOptions {
   Suggestions?: readonly DocumentSuggestionItem[];
   AnchoredThreads?: readonly DocumentAnchoredThread[];
   Orientation?: DocumentPageOrientation;
@@ -89,13 +100,10 @@ export interface DocxImportWithFidelityResult {
 }
 
 /** Options controlling `.docx` visual rasterization, live block rows, markup export, design presets, and strict preflight. */
-export interface DocxExportOptions {
+export interface DocxExportOptions extends DocumentExportDataOptions {
+  Orientation?: DocumentPageOrientation;
   /** Optional caller override supplying custom PNG bytes for an embedded chart or Whiteboard block. */
-  RasterizeBlockToPng?: (block: DocumentBlockSpec) => Promise<Uint8Array | null>;
-  /** Optional live execution results keyed by `BlockID` so Live blocks include current tabular data in DOCX exports. */
-  LiveBlockResults?: ReadonlyMap<string, DocumentBlockExecutionResult>;
-  /** Optional verifier callback returning whether a frozen block's snapshot signature/hash is verified. */
-  VerifyFrozenSnapshot?: (block: DocumentBlockSpec) => boolean;
+  RasterizeBlockToPng?: (block: DocumentBlockSpec, result?: DocumentBlockExecutionResult) => Promise<Uint8Array | null>;
   /** `'clean'` (default) exports clean accepted prose; `'markup'` emits native Word Track Changes (`w:ins`/`w:del`) and margin Comments. */
   ExportMode?: DocExportMode;
   /** Pending MJ Docs suggestions exported as native Word revisions when `ExportMode === 'markup'`. */
@@ -340,26 +348,210 @@ export function TokenizeInlineMarkdownRuns(text: string): InlineMarkdownRunToken
   return runs.length > 0 ? runs : [{ Kind: 'text', Text: text }];
 }
 
+/** The *only* descriptor and rows safe to hand to document writers and rasterizers. */
+export interface DocumentExportBlock {
+  Block: DocumentBlockSpec;
+  Result?: DocumentBlockExecutionResult;
+  Issue?: ExportPreflightIssue;
+}
+
+function resolveFrozenExportResult(
+  spec: DocumentBlockSpec, options?: DocumentExportDataOptions,
+): DocumentBlockExecutionResult | undefined {
+  const snapshot = spec.FrozenSnapshot;
+  if (!snapshot) return;
+  const projected = options?.ProjectFrozenSnapshot?.(spec);
+  // A valid signature authenticates the freezing user's view, not the reader's field permissions.
+  if (!projected?.Allowed || !Array.isArray(projected.Rows) || !Array.isArray(projected.Columns)) return;
+  return {
+    BlockID: spec.BlockID, Kind: spec.Kind, Mode: 'Frozen', Success: true,
+    Columns: projected.Columns, Rows: projected.Rows,
+    TotalRowCount: snapshot.TotalRowCount, ArtifactContent: projected.Snapshot?.ArtifactContentSnapshot,
+  };
+}
+
+/** Verify before projection and never fall back to raw data after a failed or empty projection. */
+export function ResolveDocumentExportBlock(
+  spec: DocumentBlockSpec, options?: DocumentExportPreflightOptions,
+): DocumentExportBlock {
+  const { FrozenSnapshot: snapshot, ...block } = spec;
+  const blocked = (code: string, message: string): DocumentExportBlock => ({
+    Block: block, Issue: { Code: code, Severity: 'error', Message: message, BlockID: spec.BlockID },
+  });
+  const frozen = spec.Mode === 'Frozen';
+  if (frozen && (!snapshot || !(options?.VerifyFrozenSnapshot?.(spec)
+      ?? ValidateFrozenBlockSnapshot(snapshot, undefined, BuildBlockIdentityBinding(spec)).Valid))) {
+    return blocked('unverified_frozen_snapshot', 'Unverified frozen snapshot — signature missing or invalid. Data blocked.');
+  }
+  const result = frozen ? resolveFrozenExportResult(spec, options) : options?.LiveBlockResults?.get(spec.BlockID);
+  if (result && !MatchesDocumentExecution(spec, result, Boolean(options?.Strict))) {
+    return blocked('mismatched_block_result', 'The result belongs to a different block. Refresh before exporting.');
+  }
+  if (result?.AccessDenied || (frozen && !result)) {
+    return blocked('denied_live_block', 'Access denied. Block data withheld.');
+  }
+  if (!result) {
+    if (spec.Kind === 'Artifact' && spec.EmbedMode !== 'Inline') return { Block: block };
+    return blocked('missing_live_block_result', 'Live block result unavailable. Refresh the block before exporting.');
+  }
+  if (!result.Success || !Array.isArray(result.Rows) || !Array.isArray(result.Columns)) {
+    return blocked('failed_live_block', 'Block execution failed. Data unavailable.');
+  }
+  const total = Math.max(result.TotalRowCount ?? 0, frozen ? snapshot?.TotalRowCount ?? 0 : 0);
+  const effective = frozen && snapshot ? { ...block, FrozenSnapshot: {
+    ...snapshot, Columns: result.Columns, Rows: result.Rows, TotalRowCount: total,
+    ArtifactContentSnapshot: result.ArtifactContent,
+  } } : block;
+  const resolved: DocumentExportBlock = { Block: effective, Result: result };
+  if (total > result.Rows.length) {
+    resolved.Issue = {
+      Code: 'sampled_live_block_data', BlockID: spec.BlockID,
+      Severity: options?.Strict && !options.AllowSampledData ? 'error' : 'warning',
+      Message: `Showing ${result.Rows.length} of ${total} total rows (sampled)`,
+    };
+  }
+  return resolved;
+}
+
+function immutableCopy<T>(value: T): T {
+  const copy: T = structuredClone(value);
+  function freeze(item: object): void {
+    if (Object.isFrozen(item)) return;
+    Object.freeze(item);
+    for (const child of Object.values(item)) {
+      if (child && typeof child === 'object') freeze(child);
+    }
+  }
+  if (copy && typeof copy === 'object') freeze(copy);
+  return copy;
+}
+
+/** A single synchronous export captures only the rows authorized for this viewer and provider. */
+function captureDocumentBlocks(
+  markdown: string, options: DocumentExportDataOptions, snapshots: Map<string, DocumentExportBlock>,
+) {
+  const originals = new Map<string, DocumentExportBlock>();
+  const projected = new Map<string, DocumentExportBlock>();
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { BlockSpec: block } of ParseDocumentBlocks(markdown)) {
+    if (!block) continue;
+    if (seen.has(block.BlockID)) duplicates.add(block.BlockID);
+    seen.add(block.BlockID);
+  }
+  function capture(spec: DocumentBlockSpec): DocumentExportBlock {
+    const key = CanonicalDocumentBlockKey(spec);
+    const previous = originals.get(key);
+    if (previous) return previous;
+    const result = snapshots.get(key) ?? immutableCopy(ResolveDocumentExportBlock(spec,
+      duplicates.has(spec.BlockID) ? { ...options, LiveBlockResults: undefined } : options));
+    if (spec.Mode === 'Frozen') snapshots.set(key, result);
+    originals.set(key, result);
+    projected.set(CanonicalDocumentBlockKey(result.Block), result);
+    return result;
+  }
+  function resolve(spec: DocumentBlockSpec): DocumentExportBlock {
+    const key = CanonicalDocumentBlockKey(spec);
+    const match = projected.get(key) ?? originals.get(key);
+    if (!match) throw new Error('Document changed during export. Please retry.');
+    return match;
+  }
+  return { capture, resolve };
+}
+
+function projectSegments(markdown: string, capture: (spec: DocumentBlockSpec) => DocumentExportBlock, notices: boolean): string {
+  return ParseDocumentBlocks(markdown.replace(/\r\n?/g, '\n')).map(segment => {
+    if (segment.Type === 'markdown') return segment.RawText;
+    if (!segment.BlockSpec) return '> Malformed MJ block. Data withheld.';
+    const { Block, Issue } = capture(segment.BlockSpec);
+    const showNotice = notices && Issue && (Issue.Code !== 'missing_live_block_result' || Block.Mode === 'Frozen');
+    const directive = segment.BlockSpec.FrozenSnapshot ? SerializeDocumentBlock(Block) : segment.RawText;
+    return showNotice ? directive + '\n> ' + Issue.Message : directive;
+  }).join('\n');
+}
+
+function projectReview(
+  options: DocumentExportPreflightOptions, issues: ExportPreflightIssue[], snapshots: Map<string, DocumentExportBlock>,
+) {
+  // Historical descriptors can reuse the current block ID across unrelated data sources.
+  const history = { ...options, LiveBlockResults: undefined, Suggestions: undefined, AnchoredThreads: undefined };
+  function project(text: string): string {
+    if (!text?.includes(':::mj-block')) return text;
+    const { capture } = captureDocumentBlocks(text, history, snapshots);
+    issues.push(...inspectDocumentExport(text, history, capture).Issues);
+    return projectSegments(text, capture, true);
+  }
+  const Suggestions = (options.Suggestions ?? []).map(item => ({
+    ...item, OriginalMarkdown: project(item.OriginalMarkdown), ProposedMarkdown: project(item.ProposedMarkdown),
+    Rationale: project(item.Rationale), Quote: item.Quote && project(item.Quote),
+  }));
+  const AnchoredThreads = (options.AnchoredThreads ?? []).map(thread => ({
+    ...thread, AnchorLabel: project(thread.AnchorLabel), QuotedText: project(thread.QuotedText),
+    Messages: thread.Messages.map(message => ({ ...message, Message: project(message.Message) })),
+  }));
+  return { Suggestions, AnchoredThreads };
+}
+
+export function RunDocumentExportPreflight(markdown: string, options: DocumentExportPreflightOptions = {}): DocumentExportPreflightReport {
+  const issues: ExportPreflightIssue[] = [];
+  const snapshots = new Map<string, DocumentExportBlock>();
+  projectReview(options, issues, snapshots);
+  return inspectDocumentExport(markdown, options, captureDocumentBlocks(markdown, options, snapshots).capture, issues);
+}
+
+/** Preflight and every writer share a detached, immutable projection, scoped to one export. */
+export function PrepareDocumentExport(markdown: string, options: DocxExportOptions = {}) {
+  const snapshots = new Map<string, DocumentExportBlock>();
+  const body = prepareDocumentPart(markdown, options, snapshots);
+  // Office adapters supply native revision/comment records separately. Only identical frozen
+  // descriptors can share the body's result. A historical live ID cannot establish data provenance.
+  const related = { ...options, LiveBlockResults: undefined, Suggestions: undefined, AnchoredThreads: undefined };
+  return { ...body, PrepareRelatedPart: (text: string) => prepareDocumentPart(text, related, snapshots) };
+}
+
+function prepareDocumentPart(markdown: string, options: DocxExportOptions, snapshots: Map<string, DocumentExportBlock>) {
+  const issues: ExportPreflightIssue[] = [];
+  const history = projectReview(options.ExportMode === 'markup' ? options : {}, issues, snapshots);
+  const { capture, resolve } = captureDocumentBlocks(markdown, options, snapshots);
+  const Report = inspectDocumentExport(markdown, options, capture, issues);
+  if (Report.StrictFailed) {
+    const messages = Report.Issues.filter(i => i.Severity === 'error').map(i => i.Message);
+    throw new Error('Strict export preflight failed (' + Report.ErrorCount + ' errors): ' + messages.join('; '));
+  }
+  return {
+    Report, ...history, Resolve: resolve,
+    Markdown: projectSegments(markdown, capture, false),
+    MarkdownWithNotices: projectSegments(markdown, capture, true),
+  };
+}
+
+/** Use the same verified snapshot projection in Markdown downloads and archive transfers. */
+export function ProjectMarkdownFrozenBlocks(markdown: string, options: DocumentExportDataOptions): string {
+  return PrepareDocumentExport(markdown ?? '', options).MarkdownWithNotices;
+}
+
 /**
  * Runs a non-mutating preflight check before `.docx` or PDF export to surface broken media,
  * unresolved live blocks, unverified frozen snapshots, wide portrait tables, and pending markup.
  */
-export function RunDocumentExportPreflight(
+function inspectDocumentExport(
   markdown: string,
-  options?: DocumentExportPreflightOptions,
+  options: DocumentExportPreflightOptions,
+  resolve: (block: DocumentBlockSpec) => DocumentExportBlock,
+  historyIssues: ExportPreflightIssue[] = [],
 ): DocumentExportPreflightReport {
   const normalized = (markdown ?? '').replace(/\r\n?/g, '\n');
   const design = ExtractDocumentDesignConfig(normalized);
   const orientation: DocumentPageOrientation = options?.Orientation ?? design.Orientation;
   const stats = ComputeDocumentStats(normalized);
-  const issues: ExportPreflightIssue[] = [];
+  const issues: ExportPreflightIssue[] = [...historyIssues];
 
   const segments = ParseDocumentBlocks(normalized);
   const seenBlockIds = new Set<string>();
   let hasWideTable = false;
 
   for (const seg of segments) {
-    if (seg.Type !== 'mj-block') {
+    if (seg.Type === 'markdown') {
       continue;
     }
     const spec = seg.BlockSpec;
@@ -375,7 +567,7 @@ export function RunDocumentExportPreflight(
     if (spec.BlockID) {
       if (seenBlockIds.has(spec.BlockID)) {
         issues.push({
-          Severity: 'warning',
+          Severity: 'error',
           Code: 'duplicate_block_id',
           Message: `Duplicate block ID "${spec.BlockID}" at line ${seg.StartLine} may affect .docx round-trip recovery.`,
           Line: seg.StartLine,
@@ -385,31 +577,9 @@ export function RunDocumentExportPreflight(
       seenBlockIds.add(spec.BlockID);
     }
 
-    if (spec.Mode === 'Frozen') {
-      const verified = options?.VerifyFrozenSnapshot
-        ? options.VerifyFrozenSnapshot(spec)
-        : ValidateFrozenBlockSnapshot(spec.FrozenSnapshot).Valid &&
-          Boolean(spec.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'));
-      if (!verified) {
-        issues.push({
-          Severity: 'warning',
-          Code: 'unverified_frozen_snapshot',
-          Message: `Frozen block "${spec.Title || spec.BlockID}" has an unverified or missing snapshot signature.`,
-          Line: seg.StartLine,
-          BlockID: spec.BlockID,
-        });
-      }
-    } else if (options?.LiveBlockResults) {
-      const exec = options.LiveBlockResults.get(spec.BlockID);
-      if (exec && !exec.Success) {
-        issues.push({
-          Severity: 'error',
-          Code: 'failed_live_block',
-          Message: `Live block "${spec.Title || spec.BlockID}" failed to load (${exec.ErrorMessage || 'execution error'}).`,
-          Line: seg.StartLine,
-          BlockID: spec.BlockID,
-        });
-      }
+    const issue = resolve(spec).Issue;
+    if (issue && (issue.Code !== 'missing_live_block_result' || options?.LiveBlockResults || options?.Strict)) {
+      issues.push({ ...issue, Line: seg.StartLine, Message: `${spec.Title || spec.BlockID}: ${issue.Message}` });
     }
   }
 

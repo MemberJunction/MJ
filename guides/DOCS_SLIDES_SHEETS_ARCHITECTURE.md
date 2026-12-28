@@ -138,6 +138,20 @@ Located in `packages/MJCoreEntities/src/custom/DocumentLiveBlockEngine.ts`:
 - **Zero-Trust Execution**: Evaluates `RunView` / `RunQuery` under the viewing user's `UserInfo`, strips `IsServerSet` and `SERVER_ONLY_RUN_QUERY_PARAMS` parameters (`StripServerOnlyRunQueryParams`), and enforces Field-Level Security (`ProjectEntityValueRowsForUser`).
 - **HMAC-Signed Frozen Snapshots (`FreezeBlock`)**: Freezes `Mode: 'Frozen'` snapshots with `MJ_FROZEN_BLOCK_HMAC_SECRET` (`>= 32` bytes), stamping `FrozenAt`, `FrozenByUserID`, `FrozenByUserName`, `SecurityWarningAcknowledged: true`, and `SnapshotContentHash: 'hmac-sha256:<hex>'`. Verification runs strictly server-side via `VerifyFrozenBlockSnapshot`.
 
+**Configuration and export**
+
+Document synthesis keeps an existing H1 anywhere in the body, even after introductory text. It ignores headings inside code fences and block directives. When needed, it inserts the title after frontmatter.
+
+The live block tool validates the source before insertion. Dashboard parts require both a dashboard ID and a part ID. Docs and Slides preserve both IDs. The generic frame requires a verified snapshot for a dashboard part. Sheets rejects dashboard parts as live table sources.
+
+Configure compares the dialog with its opening values and applies only edited fields to the latest descriptor. Confirming an unchanged dialog leaves concurrent edits alone. Conflicting source edits require reopening the dialog. The workbook picker validates sheet and chart choices against the pinned version until the operator switches to latest. Switching workbooks clears the previous pin and selections. Changing a saved query in Docs or Sheets clears the old query ID and parameters. Changing the title keeps the original query parameters, chart settings, pinned version, sheet selection, dashboard part and frozen state. Changing the source invalidates the old snapshot. Inline spreadsheets and whiteboards have distinct artifact types.
+
+`RunDocumentExportPreflight` treats unverified frozen snapshots and denied or failed executions as errors. Strict Markdown, printable HTML and Word exports reject duplicate block identifiers and require execution results for live data and inline embeds. Strict export checks the execution’s `DescriptorFingerprint` or equivalent source fields, including filters and query parameters. A link needs no data execution. The viewer binds results to the current descriptor, viewer, provider and request. It reads inline ranges, charts and whiteboards from the authorized artifact version. If a block shows two rows from a result of 357, print and Word disclose both counts. Strict export rejects the sample unless `AllowSampledData` is set, in which case preflight reports a warning.
+
+Each export verifies frozen data and captures the reader's projection before preflight, independent of cached live results. Word uses that same projection for tables, charts, block metadata and matching descriptors in comments and revisions. Document, block and selection copies use the Markdown download projection. Outside fenced examples, malformed directives fail strict export. Permissive export replaces the entire directive with a notice, through end of file if necessary. A signature alone cannot authorize access to entity fields. Blocked data is omitted from custom properties and Markdown downloads. Non-strict Word and print show the reason in place of the unavailable data.
+
+Library transfer also projects frozen blocks for Markdown, DOCX and ODT. When it detects snapshot data in the document or original archive, it regenerates the document so old rows and images cannot pass through from the archive. Regeneration can change formatting. Clean exports remove historical comments and revisions. Markup exports project both sides of each revision and the text of comments before generating new review parts.
+
 ### 4.2 Guest External Sharing (`NW-1`, Unified on MJ Magic Link Auth)
 
 Allows authorized owners/editors (`CanShare` + `artifact:share` scope) to share read-only **Frozen** artifact links with external recipients through native MJ Magic Link (`Kind: 'resource-share'`, `IdentityMode: 'anonymous'`):
@@ -179,13 +193,19 @@ Located in `packages/AI/Agents/src/artifact-tools/`, **13 registered `BaseArtifa
 
 | Library Class | Artifact Type | Tools | Highlights |
 |---|---|---|---|
-| `DocumentToolLibrary` | `Markdown Document` | 26 | `get_full`, structural blocks/sections/tables, `insert_live_block`, `embed_artifact_block`, `mutate_markdown_table`, `upsert_frontmatter`, `set_lock`/`release_lock`, NW-3 comments & `propose_suggestion`/`review_suggestion`/`list_suggestions` |
+| `DocumentToolLibrary` | `Markdown Document` | 30 | `get_full`, structural blocks/sections/tables, `insert_live_block`, `embed_artifact_block`, `mutate_markdown_table`, `upsert_frontmatter`, `set_lock`/`release_lock`, NW-3 comments & `propose_suggestion`/`review_suggestion`/`list_suggestions` |
 | `SlideDeckToolLibrary` | `Presentation` | 29 | `get_full`, slides/regions/speaker notes/themes, `generate_deck_from_markdown`, `duplicate_region`, `align_distribute_regions`, `batch_mutate_slides`, `set_lock`/`release_lock`, NW-3 comments & suggestions (`list_suggestions`) |
 | `SpreadsheetToolLibrary` | `Excel Spreadsheet` | 47 | `get_full`, workbook/range/row/col/sheet CRUD, `upsert_live_table`, `refresh_live_tables`, `upsert_chart`, `embed_artifact`, `sort_and_filter`, **NW-4** `merge_cells`/`unmerge_cells`, `upsert_conditional_format`/`delete_conditional_format`, `upsert_validation_rule`/`delete_validation_rule`, `upsert_named_range`/`delete_named_range`, `set_lock`/`release_lock`, NW-3 comments & suggestions (`list_suggestions`) |
 | `WhiteboardToolLibrary` | `Whiteboard` | 8 | `get_full`, `get_board_summary`, `list_elements`, `upsert_nodes`, `connect_nodes`, `add_sticky_notes`, `delete_elements`, `auto_layout` |
 | *9 Additional File/Data Libraries* | Snapshot, `.docx`, `.xlsx`, PDF, CSV, JSON, Search, Text, Binary | 2–9 each | `DataSnapshotToolLibrary` (9), `DocxToolLibrary` (6), `ExcelToolLibrary` (6), `PDFToolLibrary` (5), `CSVToolLibrary` (4), `JSONToolLibrary` (5), `SearchResultSetToolLibrary` (6, RLS on `followSourceLink`), `TextToolLibrary` (3), `GenericBinaryToolLibrary` (2) |
 
 *(See [`packages/AI/Agents/docs/ARTIFACT_TOOLS_GUIDE.md`](../packages/AI/Agents/docs/ARTIFACT_TOOLS_GUIDE.md) for every exact tool name and parameter schema.)*
+
+**Synthesis and tool validation**
+
+Document synthesis keeps the design preset in leading YAML frontmatter and inserts the heading below it. Spreadsheet links must match the supplied source catalog, including worksheet, chart and range. Only verified chart links count toward `LinkedChartCount`. Check `Warnings` for stripped references or unstructured fallback text.
+
+Sheets accepts header/row input or structured worksheets with typed cells, styles, charts, names, merges, pane settings, sizing, validation and conditional formatting. Inspect warnings for rejected live bindings, `MJ.*` calls, malformed values and formula errors. To bind live data, use the governed tools. `insert_live_block` rejects unsupported display and chart types. `upsert_chart` rejects unsupported types or ranges without a usable dataset.
 
 ### 6.1 Bidirectional `ArtifactWorkspace` & Atomic Live Sheets (`NW-6`)
 
@@ -256,17 +276,67 @@ MJ Slides uses a **single-source L0/L1/L3A presentation architecture** anchored 
 
 ---
 
+**Slide polish and locks**
+
+Polish passes the actor, owner and editor context into the engine. Deck polish skips slides the actor cannot change, including protected regions. Metric extraction retains the surrounding prose when converting three metric bullets.
+
 ## 8. MJ Sheets — Formulas, Dynamic Arrays & Excel Add-In (`NW-4`)
 
-- **`SpreadsheetEngine` (`packages/MJCoreEntities/src/custom/SpreadsheetEngine.ts`)**:
-  - **Stable Row/Column ID Formula Compilation**: Compiles A1 references into `@CELL(...)`/`@RANGE(...)` tokens so concurrent row/column inserts over Yjs reconstruct shifted A1 formulas deterministically.
-  - **Headless 100+ Function Evaluator (`NW-4` Dynamic Arrays & `#SPILL!`)**: Evaluates 100+ Excel functions across math, logical, lookup (`XLOOKUP`, `INDEX`, `MATCH`, `XMATCH`), conditional aggregates, text, date, and **native 2D dynamic arrays (`FILTER`, `UNIQUE`, `SORT`, `SORTBY`, `SEQUENCE`, `LET`, `LAMBDA`)** with automatic **`#SPILL!`** collision detection when spill targets are occupied, cross-sheet refs, and `#CYCLE!` DAG topological recalculation.
-  - **Workbook Structure & Formatting (`MergeRanges`, CF, Validation, Named Ranges)**: Native support for merged cells (`merge_cells`/`unmerge_cells`), conditional formatting (`cellValue`, `colorScale`, `dataBar`, `formula`), data validation (`list`, `numberRange`, `dateRange`, `textLength`, `customFormula`, `notEmpty`), and workbook/sheet-scoped named ranges, all persisted in JSON + Yjs + `.xlsx`.
-  - **Native `.xlsx` Chart Parts & Excel Recalculation Handoff**: `ExportToXlsxBytes` / `ImportFromXlsxBytes` preserve formulas, `numFmt`, `_mj_sheets_meta`, and **native DrawingML `xl/charts/chartN.xml`** chart parts. Unimplemented Excel functions such as `RANDARRAY` continue returning `#NAME?` headlessly while round-tripping `_xlfn.*` metadata cleanly for desktop Excel recalculation.
-  - **Viewer-Scoped `=MJ.QUERY`, `=MJ.VIEW`, `=MJ.IMPORTRANGE` & `=MJ.AI`**:
-    - `=MJ.QUERY`, `=MJ.VIEW`, and `=MJ.AI` enforce viewer RLS/FLS, strip `IsServerSet` params, check AST arguments (`#MJ_ACCESS_DENIED!`), cache per viewer (60s), and support `#SPILL!` on multi-row outputs.
+The headless engine lives in [artifacts-core](../packages/UI/artifacts-core/src/sheets/spreadsheet-engine.ts). [The MemberJunction wrapper](../packages/MJCoreEntities/src/custom/SpreadsheetEngine.ts) supplies the viewer, provider and host operations.
+
+- **Formulas and layout**. Stable `@CELL` and `@RANGE` references follow row and column IDs through collaborative edits. Dynamic arrays report `#SPILL!` on collision. Sheets supports merges, conditional comparisons (`gt`, `lt`, `eq`, `between`, `contains`) and three validation rules (`list`, `numberRange`, `notEmpty`).
+- **Live tables**. Refresh executes under the current viewer and stays local. Saving, seeding a Yjs room and editing shared cells use the workbook projection that removes generated rows, live function values, their spills and dependent results. Shrinking, moving or deleting a table invalidates formulas, spills and AI answers reachable from the previous generated cells, including across sheets. Viewer-specific execution errors and row counts stay local. A move preserves protected cells and rejects destinations containing values, formulas, notes or formatting. Renaming a table keeps its in-flight refresh valid. Moving one table during Refresh All leaves the remaining tables in the queue. Freeze is an explicit operation with a security acknowledgement. Calculated column overrides follow column identity when columns move. Drift comparison requires a freshly verified viewer projection and checks column names and types even for empty results. It also compares ordered rows and totals, and labels incomplete comparisons as partial. A failed check has no live count or delta.
+- **Charts**. Bar, line and area charts preserve signed values and gaps. A real zero differs from an empty cell or formula error. For example, `($25)` means −25 and `12%` means 0.12. Slides uses the same numeric parser to infer measures and accepts both `CategoryField`/`ValueFields` and `XColumn`/`YColumns`. The viewer warns about negative pie data. XLSX and Word chart images use signed bars for that case. The engine resolves every segment against the original sheet dimensions and rejects combined or padded grids above 200,000 cells before reading them. The editor checks the final range and selectors before saving. Explicit selectors must be in bounds after orientation and each selected series needs numeric data. Numeric caches omit missing points. Native references follow the selected series, header setting and orientation.
+- **XLSX**. Native `definedNames` use quoted worksheet names and absolute addresses. `SheetID` identifies the target worksheet. Optional `ScopeSheetID` restricts the name to a worksheet via `localSheetId`. Excel's native names take precedence over metadata, including deletions. Scope indexes count hidden metadata sheets. Changes to names, chart settings or evaluated chart data trigger regeneration with a fidelity warning during archive transfer. Synthesis reports unresolved references and XLSX export rejects them with the sheet, cell and missing name. Validation follows spill (`#`) and implicit intersection (`@`) references, worksheet scopes and local LET and LAMBDA bindings. Unparseable formulas produce a diagnostic with the worksheet and cell. Worksheet-owned names default to local scope. Duplicate worksheet IDs are rejected before synthesis writes cells.
+- **CSV**. The viewer and Office transfer use `ExportToCsv` for the active worksheet. Transfer validates and normalizes workbook JSON before recalculating formulas in isolation. Transfer rejects malformed cell maps, invalid coordinates and non-object cell records before normalization. The exporter quotes commas, quotes and line breaks. It uses the entire populated rectangle, including distant cells, and rejects grids over `MAX_EXPORT_CSV_CELLS` (500,000 cells) with an explicit error.
+- **AI formulas**. `RunAiFormulas` evaluates up to 50 pending cells per run. Static answers persist with an input hash. A change anywhere in the referenced rectangle invalidates the cached answer, including after reopening. Direct and named references share the same hash of dimensions and ordered populated coordinates. Small ranges use direct cell lookups. Failed context evaluation prevents both model calls and cache reuse. Denial checks visit populated cells across the full range. A late response is discarded when the workbook, source binding, formula or input hash changes. The prompt receives up to 500 cells across arguments with `ContextTruncated`, `IncludedCells` and `TotalReferencedCells`. The banner reports skipped cells, denials and truncation.
+- **Viewer-scoped functions**
+    - `=MJ.QUERY` and `=MJ.VIEW` run through the host adapter under the viewer's permissions and spill multi-row results into the grid.
     - **`=MJ.IMPORTRANGE(artifact, range, [versionNumber])`** (`SpreadsheetEngine.executeImportRangeFunction`): Resolves the target `MJ: Artifacts` row by UUID or `Name`, enforces `ArtifactPermissionEngine.Instance.ResolvePermissions(...).CanRead` for the viewing `contextUser`, reads either inline workbook JSON or `ContentMode = 'File'` `.xlsx` bytes (`DocumentLiveBlockEngine.Instance.LoadArtifactFileBytes`), parses `'Sheet Name'!A1:D20` / `A1:D20` (`ParseSheetAndRangeSpecifier`), refreshes nested live tables/`=MJ.*` formulas recursively, prevents cycles with **`ImportRangeDepth` capped at `3`**, and caches per viewer (60s).
 - **Microsoft Excel Add-In (`packages/OfficeAddins/Excel`)**: Ships `MJ.QUERY` and `MJ.VIEW` custom functions with matching RLS/FLS enforcement and 2D spill matrix projection.
+
+### 8.1 Core L0/L1 Charts & Pivot Table Elevation + Docs & Sheets Studio Experience
+
+All analytical surfaces across MemberJunction — Data Explorer, Entity Views, Query Viewer, Dashboards, Docs, Sheets, Slides, and React — automatically inherit the L0/L1 chart and pivot architecture in `@memberjunction/display-core`, `@memberjunction/viewing-core`, `@memberjunction/ng-charts`, `@memberjunction/ng-pivot`, `@memberjunction/ng-data-viewer`, and `@memberjunction/display-react`:
+
+- **Core L0/L1 Charts (`MJChartController`, `ChartSeriesEngine`)**:
+  - WCAG-verified semantic and Brand Kit-aware palettes, signed negative domains with zero-relative bars and independent positive/negative stacks, grouped month/year x-axes with zero bottom-bar clipping, explicit-over-schema format precedence (`$326.14K`, `364.85`, `$2.88M`), dual-axis combo charts with white-haloed markers, dashed average/benchmark lines, direct peak callouts, collision-managed SVG data labels, bounded scrollable legends, and overflow-safe drilldown identity.
+- **Core L0/L1 Pivot Table (`MJPivotController`, `PivotAggregatorEngine`)**:
+  - Measured multi-row sticky header offsets and non-sticky multi-metric `Total` column groups eliminating sticky text overlap across horizontal and vertical scroll, financial `tabular-nums`, negative value accents, refined `Plain | Heatmap | Data Bars` contrast in Light & Dark themes, and `HideToolbarTitle` / `HideEmptyRows` card controls.
+- **Unified `48px` Chrome & Container-Responsive Split Drawers (`@container` + `ResizeObserver`)**:
+  - `ArtifactViewerPanelComponent`, `MJArtifactSlideoverComponent`, and `LibraryWorkspaceComponent` consolidate duplicate stacked headers into one calm `48px` header with single-line title truncation, version selector, `Export ▾`, and consumer-gated `⋯` overflow actions.
+  - Inside `680px`–`702px` Split Drawers, MJ Docs auto-collapses both `Document Outline` and `Comments & Suggestions` into backdrop-dimmed overlay drawers (`650px` editorial page width, zero toolbar overflow), while MJ Sheets auto-collapses its right-docked chart panel into a compact `Charts (N)` pill so 12+ rows remain immediately visible.
+- **MJ Docs Editorial & Live ↔ Frozen Fidelity**:
+  - Unified fence/directive-aware tokenizer (`document-tokenizer.ts`) preserves standalone HTML authoring markers atomically across edits, renders fenced `svg` brand mastheads visually in both Read and Write modes, and reconciles Outline and Footer reading statistics identically.
+  - Independent `Paper: Light / Dark` isolation re-declares both `--mj-*` and `--mj-display-*` tokens at the paper boundary so embedded charts and pivots remain crisp on white paper inside Dark Explorer chrome.
+  - Single-row `● Live` (`FLS Verified`, generation-tracked viewer reload) and `❄ Frozen Snapshot` (`HMAC-SHA256 Signed`, verified attribution, honest schema/identity/completeness guards) block framing eliminates visual noise and prevents incomplete partial totals.
+- **MJ Sheets Right-Docked `Charts & Model Insights` & Financial Grid Polish**:
+  - Replaces the vertical-crushing bottom chart strip with a collapsible `376px` right-docked `Charts & Model Insights` panel backed directly by Core L0/L1 `@memberjunction/ng-charts` (leaving 21 visible rows in Studio).
+  - Delivers higher-contrast Light & Dark gridlines, accounting parentheses with style-aware numeric parsing (`ParseSpreadsheetScalarInput`), subtotal and double-rule grand-total styling, formatted inline cell suggestions (`C6`), human-readable cross-sheet formulas paired with an accuracy-checked `Stable Ref ✓` chip, and a sleek `28px` bound-region `● Live` ↔ `❄ Frozen Snapshot` freshness strip with atomic Go Live rollback.
+
+![MJ Docs Full Studio Light showing ICF Brand Kit SVG masthead, unified 48px chrome, reconciled reading stats, and Review rail](./images/mj-docs-sheets/docs-studio-light.png)
+
+![MJ Docs Live Combo Chart embed powered by Core L0/L1 Charts with peak callouts, dashed benchmark line, grouped month/year axis, and FLS Verified footer](./images/mj-docs-sheets/docs-studio-live-combo-chart.png)
+
+![MJ Docs Live Pivot Heatmap embed powered by Core L0/L1 Pivot Table with collision-free headers, tabular numerals, and negative value accents](./images/mj-docs-sheets/docs-studio-live-pivot-heatmap.png)
+
+![MJ Docs Write mode rendering the Brand Kit SVG masthead visually with zero exposed raw SVG XML or HTML comment markers](./images/mj-docs-sheets/docs-write-mode-svg-masthead.png)
+
+![MJ Docs Frozen Snapshot block displaying HMAC-SHA256 Signed verification and honest partial-dataset completeness protection](./images/mj-docs-sheets/docs-frozen-snapshot.png)
+
+![MJ Docs Studio in Dark Explorer chrome with isolated white editorial paper and high-contrast embedded Core Combo Chart](./images/mj-docs-sheets/docs-studio-dark-embed.png)
+
+![MJ Docs inside a 702px Library Split Drawer recovering 650px editorial reading width with auto-collapsed Outline and Review overlay buttons](./images/mj-docs-sheets/docs-split-drawer-702px.png)
+
+![MJ Sheets Full Studio Light showing 21 visible rows, 376px right-docked Core horizontal grouped bar chart, Stable Ref chip, and formatted C6 inline suggestion](./images/mj-docs-sheets/sheets-studio-light.png)
+
+![MJ Sheets Full Studio Dark showing crisp visible gridlines, accounting rules, formatted C6 inline suggestion, and unclipped right-docked Core chart](./images/mj-docs-sheets/sheets-studio-dark.png)
+
+![MJ Sheets inside a 702px Library Split Drawer displaying all 11 budget rows with Charts collapsed into a compact toolbar pill](./images/mj-docs-sheets/sheets-split-drawer-702px.png)
+
+![Standard MemberJunction Data Explorer Entity View automatically inheriting Core L0/L1 Combo Chart elevations](./images/mj-docs-sheets/core-explorer-combo-chart.png)
+
+![Standard MemberJunction Data Explorer Entity View automatically inheriting Core L0/L1 Pivot Heatmap elevations](./images/mj-docs-sheets/core-explorer-pivot-heatmap.png)
 
 ---
 
@@ -290,7 +360,7 @@ All three collaborative artifact viewers share one unified commenting, inline tr
   - Renders in-place `<ins class="mj-docs-wysiwyg-ins">` / `<del class="mj-docs-wysiwyg-del">` prose redlines computed via `ComputeWordLevelDiff`, paired with warm highlights (`mark.mj-docs-wysiwyg-anchor-hl`) on open quoted comments.
   - Toolbar **Suggesting View / Clean Preview** toggle (`ShowInlineRedlines`, `data-testid="docs-redlines-toggle"`) switches cleanly between inline track-changes and uncluttered reading preview.
   - **Paired Margin Rail (`DocsMarginCardGroup`)**: Renders each comment thread card directly above its paired suggestion card with `@User` / `@Agent` mention pills (`<mj-comment-mention-text>`), `<mj-comment-composer>`, and calm shimmer working pills (`thread-working-pill-*`). Multi-edit suggestions expand granular word/phrase hunks (`wordDiff.Hunks`) for individual per-hunk Accept/Reject.
-  - **Responsive Layout**: Displays as a floating right margin rail on desktop (`>= 1100px`) and gracefully collapses to a drawer overlay below `1100px` (`@media (max-width: 1099px)` / `<= 767px`).
+  - **Responsive layout**. The 320px review rail shares space with the editor. At 767px and below the two areas stack vertically.
 
 ![MJ Docs in-place WYSIWYG inline track-changes with floating margin comment thread and paired suggestion card](./images/docs-comments/docs-wysiwyg-margin.png)
 
@@ -394,16 +464,16 @@ Not built yet: links to concepts, inline Canon-check comments, and a Library inb
 
 ---
 
-## 14. Lossless Office OpenXML & OpenDocument Round-Trip + Library Transfer
+## 14. Office OpenXML, OpenDocument and Library transfer
 
-MemberJunction supports lossless, bidirectional import and export across Microsoft OpenXML (`.docx`, `.xlsx`, `.pptx`) and OpenDocument (`.odt`, `.ods`, `.odp`) plus bulk Library/Collection folder transfer — architected as headless isomorphic engines → typed `MJ: Remote Operations` → drop-in L2 Angular UI wrappers:
+Library transfer supports Microsoft OpenXML (`.docx`, `.xlsx`, `.pptx`) and OpenDocument (`.odt`, `.ods`, `.odp`). Fidelity depends on the format, source archive and edits. A regenerated file can differ from a patched archive. Review the fidelity report and reopen the result to check formatting and data.
 
-1. **Isomorphic Round-Trip Adapters (`@memberjunction/core-entities` → `src/custom/office/`)**:
-   - `OfficeZipUtil.ts`: Bounded pure-TypeScript PKZIP/DEFLATE codec with zip-bomb limits (`DEFAULT_OFFICE_ZIP_LIMITS`), CRC-32 validation, path-traversal rejection (`NormalizeSafeArchivePath`), `__proto__` safety, and magic-byte format detection (`DetectOfficeFileFormat`).
-   - `DocxOpenXmlAdapter`: `ImportFromDocxBytes` (Markdown + `ParagraphNodeMap` + `<w:ins>`/`<w:del>` revisions + `word/comments.xml` + `docProps/custom.xml`), **`PatchDocxBytes`** (byte-for-byte pass-through of untouched headers, footers, footnotes, SmartArt, charts, media, and `<w:pPr>` styling while surgically patching modified paragraphs and syncing markup comments/revisions), and `ExportToDocxBytes`.
+1. **Headless adapters** in [artifacts-core](../packages/UI/artifacts-core/src/office/)
+   - `office-zip-util.ts` validates archive paths, CRCs and decompression limits.
+   - `DocxOpenXmlAdapter` imports Markdown, paragraph mappings, revisions, comments and custom properties. During cleanup, XML events distinguish paragraph-mark deletions from deleted text runs. The adapter validates each changed XML part before reporting a lossless patch. Editing a paragraph may lose inline formatting or links.
    - `XlsxCommentSyncAdapter` (integrated into `SpreadsheetEngine.ts`): bidirectional native Excel comment sync covering both legacy `xl/commentsN.xml` and modern `xl/threadedComments/threadedCommentN.xml` + `xl/persons/person.xml` alongside existing `PatchXlsxBytes`.
    - `PptxPatchAdapter` (integrated into `SlideDeckEngine.ts` via `PatchDeckPptxBytes` / `ImportDeckCommentsFromPptxBytes`): preserves slide masters, layouts, themes, media, animations (`<p:timing>`), and charts byte-for-byte while patching edited text shapes, speaker notes, slide visibility, and `ppt/comments/commentN.xml` + `ppt/commentAuthors.xml`.
-   - `OdfOpenDocumentAdapter`: full `.odt`, `.ods` (OpenFormula `of:=...` ↔ Excel `=...`), and `.odp` (`<presentation:notes>`) import, export, and `Patch*Bytes` with uncompressed `mimetype` entry first and `<office:annotation>` / `<text:tracked-changes>` support.
+   - `OdfOpenDocumentAdapter` provides import, export and patch paths for ODT, ODS and ODP. ODT is text-oriented. Markdown tables and MJ blocks do not become equivalent native interactive structures.
 2. **Source Archive Preservation (`Configuration.sourceArchive`)**:
    - On import, original binary archives are stored in `MJStorage` (`MJ: Files` referenced via `Configuration.sourceArchive.FileID`) when a default storage account is configured, falling back to bounded inline base64 (`<= 10 MiB`) inside `MJ: Artifact Versions.Configuration.sourceArchive` — requiring **zero new SQL migrations**.
 3. **4 Typed `MJ: Remote Operations` (`metadata/remote-operations/.artifact-remote-operations.json`)**:

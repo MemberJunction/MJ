@@ -180,4 +180,25 @@ describe('MJPivotComponent (L1A Thin Containment over MJPivotController)', () =>
 
     fixture.destroy();
   });
+
+  it('forwards embedded options and preserves the empty-row toolbar choice across input updates', () => {
+    const { fixture, comp } = createPivot((c) => {
+      c.RowFields = ['Region'];
+      c.Records = [...RECORDS, { Region: 'North', Quarter: 'Q1', Amount: null }];
+      c.HideToolbarTitle = true;
+      c.HideEmptyRows = true;
+    });
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('.mj-pivot-title')).toBeNull();
+    expect(host.querySelector('tbody')?.textContent).not.toContain('North');
+    const toggle = host.querySelector<HTMLButtonElement>('[data-mj-pivot-empty-toggle]');
+    expect(toggle?.textContent).toBe('Show empty');
+    toggle?.click();
+    expect(comp.GetState().HideEmptyRows).toBe(false);
+    comp.HideToolbarTitle = false;
+    expect(host.querySelector('.mj-pivot-title')).not.toBeNull();
+    expect(host.querySelector('tbody')?.textContent).toContain('North');
+    comp.HideEmptyRows = true;
+    expect(host.querySelector('tbody')?.textContent).not.toContain('North');
+  });
 });

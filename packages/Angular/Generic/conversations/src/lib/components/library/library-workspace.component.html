@@ -3,90 +3,48 @@
 <!-- ========================================================================= -->
 @if (IsFullCanvasOpen && ActiveArtifactId) {
   <div class="library-full-canvas" data-testid="library-full-canvas">
-    <header class="full-canvas-topbar">
-      <div class="full-canvas-left">
-        <button
-          type="button"
-          mjButton
-          variant="secondary"
-          size="sm"
-          (click)="ExitFullCanvasToOrigin()"
-          data-testid="full-canvas-back-btn"
-        >
-          <i class="fa-solid fa-arrow-left"></i>
-          Back to {{ CurrentScopeLabel }}
-        </button>
-
-        @if (ActiveItem; as current) {
-          <div class="full-canvas-identity">
-            <i [class]="current.Icon" class="full-canvas-icon"></i>
-            <span class="full-canvas-title">{{ current.Name }}</span>
-            <span class="category-pill" [attr.data-cat]="current.Category">
-              {{ current.CategoryBadge }}
-            </span>
-            @for (colName of current.CollectionNames.slice(0, 2); track colName) {
-              <span class="collection-tag">
-                <i class="fa-solid fa-folder"></i>
-                {{ colName }}
-              </span>
-            }
-          </div>
-        }
-      </div>
-
-      <div class="full-canvas-actions">
-        <button
-          type="button"
-          mjButton
-          variant="secondary"
-          size="sm"
-          (click)="SwitchFullCanvasToSplitNavigator()"
-          title="Dock alongside the Library tree and item list"
-          data-testid="full-canvas-split-btn"
-        >
-          <i class="fa-solid fa-table-columns"></i>
-          Split View
-        </button>
-        @if (ConnectedDrives.length > 0 && ActiveItem) {
-          <button
-            type="button"
-            mjButton
-            variant="secondary"
-            size="sm"
-            (click)="OpenExportToDriveModal(ActiveItem, $event, ActiveVersionNumber)"
-            data-testid="full-canvas-export-drive-btn"
-          >
-            <i class="fa-solid fa-cloud-arrow-up"></i>
-            Export to Drive…
-          </button>
-        }
-      </div>
-    </header>
-
     <div class="full-canvas-stage">
       <mj-artifact-viewer-panel
         #fullCanvasViewerPanel
         [artifactId]="ActiveArtifactId"
+        [Provider]="Provider"
         [VersionNumber]="ActiveVersionNumber"
         [CurrentUser]="EffectiveUser"
         [EnvironmentId]="EffectiveEnvironmentId"
         [ViewContext]="SelectedCollectionId ? 'collection' : null"
         [ContextCollectionId]="SelectedCollectionId || undefined"
         [canEdit]="ActiveItem?.CanEdit ?? false"
+        [ShowSaveToCollection]="!!ActiveItem?.LatestVersionId"
         [canShare]="ActiveItem?.CanShare ?? false"
         [HasConnectedDriveLink]="ConnectedDrives.length > 0"
+        [ShowDriveExport]="ConnectedDrives.length > 0 && !!ActiveItem"
+        (ExportToDriveRequested)="OpenExportToDriveModal(ActiveItem, undefined, $event)"
         [IsMaximized]="true"
-        [ShowMaximizeButton]="true"
+        [ShowMaximizeButton]="false"
         [ShowCloseButton]="false"
         [RefreshTrigger]="RefreshViewerSubject"
-        (MaximizeToggled)="SwitchFullCanvasToSplitNavigator()"
         (ShareRequested)="OpenShareArtifactModal($event)"
         (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
         (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
         (NavigateToLink)="OnViewerNavigateToLink($event)"
         (VersionSaved)="OnViewerVersionSaved($event)"
         (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
-      ></mj-artifact-viewer-panel>
+      >
+        <div panelHeaderStart class="full-canvas-topbar">
+          <button type="button" mjButton variant="icon" size="sm"
+                  (click)="ExitFullCanvasToOrigin()"
+                  [title]="'Back to ' + CurrentScopeLabel" [attr.aria-label]="'Back to ' + CurrentScopeLabel"
+                  data-testid="full-canvas-back-btn">
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+          </button>
+        </div>
+        <button panelHeaderEnd type="button" mjButton variant="icon" size="sm"
+                (click)="SwitchFullCanvasToSplitNavigator()"
+                title="Dock alongside the Library tree and item list" aria-label="Split View"
+                data-testid="full-canvas-split-btn">
+          <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+        </button>
+      </mj-artifact-viewer-panel>
     </div>
   </div>
 } @else {
@@ -524,36 +482,22 @@
 
             <as-split-area [size]="60" [minSize]="34">
               <div class="split-studio-pane" data-testid="library-split-studio">
-                @if (ConnectedDrives.length > 0 && ActiveItem) {
-                  <div class="split-studio-utility-bar">
-                    <span class="split-studio-badge">
-                      <i [class]="ActiveItem.Icon"></i>
-                      {{ ActiveItem.CategoryBadge }}
-                    </span>
-                    <button
-                      type="button"
-                      mjButton
-                      variant="flat"
-                      size="sm"
-                      (click)="OpenExportToDriveModal(ActiveItem, $event, ActiveVersionNumber)"
-                    >
-                      <i class="fa-solid fa-cloud-arrow-up"></i>
-                      Export to Drive…
-                    </button>
-                  </div>
-                }
                 <div class="split-studio-viewer-host">
                   <mj-artifact-viewer-panel
                     #splitViewerPanel
                     [artifactId]="ActiveArtifactId"
+                    [Provider]="Provider"
                     [VersionNumber]="ActiveVersionNumber"
                     [CurrentUser]="EffectiveUser"
                     [EnvironmentId]="EffectiveEnvironmentId"
                     [ViewContext]="SelectedCollectionId ? 'collection' : null"
                     [ContextCollectionId]="SelectedCollectionId || undefined"
                     [canEdit]="ActiveItem?.CanEdit ?? false"
+                    [ShowSaveToCollection]="!!ActiveItem?.LatestVersionId"
                     [canShare]="ActiveItem?.CanShare ?? false"
                     [HasConnectedDriveLink]="ConnectedDrives.length > 0"
+                    [ShowDriveExport]="ConnectedDrives.length > 0 && !!ActiveItem"
+                    (ExportToDriveRequested)="OpenExportToDriveModal(ActiveItem, undefined, $event)"
                     [IsMaximized]="false"
                     [ShowMaximizeButton]="true"
                     [ShowCloseButton]="true"

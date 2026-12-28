@@ -1242,11 +1242,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
+  /** Deep-linked artifacts may be hydrated outside the current Library page. */
+  private resolveViewerItem(id: string): LibraryItemSummary | null {
+    return UUIDsEqual(this.ActiveArtifactId, id)
+      ? this.ActiveItem
+      : this.AllItems.find(item => UUIDsEqual(item.Id, id)) ?? null;
+  }
+
   public OpenShareArtifactModal(itemOrId: LibraryItemSummary | string, event?: MouseEvent): void {
     event?.stopPropagation();
     const item =
       typeof itemOrId === 'string'
-        ? this.AllItems.find((i) => UUIDsEqual(i.Id, itemOrId)) ?? null
+        ? this.resolveViewerItem(itemOrId)
         : itemOrId;
     if (!item) return;
     this.SharingArtifactEntity = item.ArtifactEntity;
@@ -1259,7 +1266,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     event?: MouseEvent,
   ): void {
     event?.stopPropagation();
-    const item = this.AllItems.find((i) => UUIDsEqual(i.Id, request.artifactId)) ?? null;
+    const item = this.resolveViewerItem(request.artifactId);
     if (!item || !item.LatestVersionId) return;
     this.SaveToCollectionArtifact = item;
     this.SaveToCollectionExcludedIds = request.excludedCollectionIds;

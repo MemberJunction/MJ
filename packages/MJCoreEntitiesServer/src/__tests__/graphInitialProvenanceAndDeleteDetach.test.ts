@@ -267,6 +267,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
             new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
@@ -315,7 +316,14 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     }
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }),
-            RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+            InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
@@ -392,6 +400,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
         ];
         const approveAuth = new AuthorizationInfo(
             { ID: 'auth-approve-2', Name: 'Graph: Approve Edges', ParentID: null, IsActive: true },
@@ -437,7 +446,14 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     }
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }),
-            RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+            InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
@@ -525,6 +541,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
             new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
@@ -574,7 +591,14 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                         }
                         return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                     }),
-                RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+                InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
                 RunQuery: vi.fn(),
                 GetEntityObject: async (entityName: string) => {
                     if (entityName === AGENT_REQUESTS_ENTITY) {
@@ -706,6 +730,9 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
         });
         return async (params: RunViewParams): Promise<RunViewResult> => {
             const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Graphs') {
+                return ok([{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }]);
+            }
             if (params.EntityName === 'MJ: Graph Permissions') {
                 return ok([
                     { ID: 'gp-1', GraphID: GRAPH_ID, UserID: proposer.ID, RoleID: null, PermissionLevel: 'Use' },

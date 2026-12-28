@@ -107,7 +107,7 @@ export class MJScatterChartComponent extends MJBaseChartComponent {
         return 'scatter';
     }
 
-    protected BuildL1Records(): DisplayRecord[] {
+    protected BuildL1Data() {
         const records: DisplayRecord[] = [];
         for (const pt of this._points) {
             if (Number.isFinite(pt.X) && Number.isFinite(pt.Y)) {
@@ -119,7 +119,7 @@ export class MJScatterChartComponent extends MJBaseChartComponent {
                 });
             }
         }
-        return records;
+        return { Records: records };
     }
 
     protected BuildL1Config(): ChartViewConfigSpec {

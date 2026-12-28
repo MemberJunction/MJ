@@ -124,7 +124,7 @@ export type HierarchyViewConfigSpec = DisplayHierarchyViewConfigSpec;
 export type TypedViewTypeConfig = DisplayTypedViewTypeConfig;
 
 /** Universal cross-surface embed source kind shared by Docs, Sheets, Slides, and TSX. */
-export type EmbedSourceKind = 'user_view' | 'saved_query' | 'artifact' | 'component_spec' | 'entity_records';
+export type EmbedSourceKind = 'user_view' | 'saved_query' | 'artifact' | 'component_spec' | 'entity_records' | 'dashboard_part';
 
 /** Visual rendering mode for embedded views and artifacts. */
 export type EmbedDisplayMode = 'live' | 'card' | 'snapshot';
@@ -133,6 +133,8 @@ export type EmbedDisplayMode = 'live' | 'card' | 'snapshot';
 export interface EmbedContractSpec {
   SourceKind: EmbedSourceKind;
   TargetId: string;
+  DashboardID?: string;
+  DashboardPartID?: string;
   VersionId?: string | null;
   DisplayMode: EmbedDisplayMode;
   ViewTypeOverride?: BuiltInViewTypeName | null;

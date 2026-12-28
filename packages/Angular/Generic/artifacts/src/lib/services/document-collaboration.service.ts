@@ -35,6 +35,7 @@ import {
   ReadSharedSuggestionsFromYDoc,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
+  SanitizeSpreadsheetContent,
   SyncContentTextFromSlideCrdt, SlideIdentityErrors,
   UpdateDeckMetaInYDoc,
   UpdateSlideInYDoc,
@@ -1283,7 +1284,7 @@ export class DocumentCollaborationSession {
     this.canEdit = canEdit;
     this.transport = deferInitialSeedForRemoteSync ? 'websocket' : 'local-only';
     this.hasCompletedInitialSync = this.transport === 'local-only';
-    this.initialSeedContent = initialContent ?? '';
+    this.initialSeedContent = SanitizeSpreadsheetContent(initialContent ?? '');
     this.isWorkflow = ParseWorkflowDraftContent(this.initialSeedContent) !== null;
     this.lastSyncedRemoteContent = this.initialSeedContent;
     this.endpointResolver = endpointResolver;
@@ -1292,7 +1293,7 @@ export class DocumentCollaborationSession {
     this.Doc = new Y.Doc();
     if (initialContent && this.transport === 'local-only') {
       this.Doc.transact(() => {
-        this.seedDocument(initialContent);
+        this.seedDocument(this.initialSeedContent);
       }, 'init');
       this.seededInDoc = true;
     }
@@ -1792,10 +1793,11 @@ export class DocumentCollaborationSession {
   }
 
   private seedDocument(content: string): void {
-    if (this.writeWorkflow(content)) return;
-    PopulateSlideDeckCrdt(this.Doc, content);
-    this.Doc.getText('content').insert(0, content);
-    PopulateSpreadsheetCrdt(this.Doc, content);
+    const safeContent = SanitizeSpreadsheetContent(content);
+    if (this.writeWorkflow(safeContent)) return;
+    PopulateSlideDeckCrdt(this.Doc, safeContent);
+    this.Doc.getText('content').insert(0, safeContent);
+    PopulateSpreadsheetCrdt(this.Doc, safeContent);
   }
 
   /** Workflow fields live in shared maps, so two edits never splice overlapping serialized JSON. */
@@ -1803,6 +1805,7 @@ export class DocumentCollaborationSession {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
+    newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
     if (!this.isWorkflow && this.ContentText.toString() === newMarkdown) {
       return;
     }

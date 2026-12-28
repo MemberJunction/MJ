@@ -22,6 +22,7 @@ import {
   ParseMarkdownTableLines,
   ParseOrderedListPrefix,
   RunDocumentExportPreflight,
+  PrepareDocumentExport,
   TokenizeInlineMarkdownRuns,
   type DocExportMode as CoreDocExportMode,
   type DocumentExportPreflightOptions as CoreDocumentExportPreflightOptions,
@@ -38,7 +39,6 @@ import {
   ExtractDocumentDesignConfig,
   GetDocumentDesignPreset,
   ParseDocumentFrontmatter,
-  ValidateFrozenBlockSnapshot,
   type DocumentBlockSpec,
   type DocumentDesignConfig,
 } from '@memberjunction/core-entities';
@@ -261,7 +261,8 @@ export class DocumentImportExportService {
     title = 'Document',
     options?: DocxExportOptions,
   ): Promise<Uint8Array> {
-    const normalizedMarkdown = (markdown ?? '').replace(/\r\n?/g, '\n');
+    const prepared = PrepareDocumentExport(markdown, { ...options, Orientation: options?.DesignConfig?.Orientation });
+    const normalizedMarkdown = prepared.Markdown;
     const baseDesign = ExtractDocumentDesignConfig(normalizedMarkdown);
     const designConfig: DocumentDesignConfig = {
       ...baseDesign,
@@ -270,23 +271,6 @@ export class DocumentImportExportService {
     const preset = GetDocumentDesignPreset(designConfig.PresetID);
     const exportMode: DocExportMode = options?.ExportMode ?? 'clean';
     const embedMetadata = options?.EmbedLiveBlockMetadata !== false;
-
-    if (options?.Strict) {
-      const preflight = this.RunExportPreflight(normalizedMarkdown, {
-        LiveBlockResults: options.LiveBlockResults,
-        VerifyFrozenSnapshot: options.VerifyFrozenSnapshot,
-        Suggestions: options.Suggestions,
-        AnchoredThreads: options.AnchoredThreads,
-        Orientation: designConfig.Orientation,
-        Strict: true,
-      });
-      if (preflight.StrictFailed) {
-        const errorSummary = preflight.Issues.filter((i) => i.Severity === 'error')
-          .map((i) => i.Message)
-          .join('; ');
-        throw new Error(`Strict export preflight failed (${preflight.ErrorCount} error(s)): ${errorSummary}`);
-      }
-    }
 
     const docx = await loadDocxModule();
     const {
@@ -320,14 +304,14 @@ export class DocumentImportExportService {
 
     const pendingSuggestions =
       exportMode === 'markup'
-        ? (options?.Suggestions ?? []).filter((s) => s.Status === 'Pending')
+        ? prepared.Suggestions.filter((s) => s.Status === 'Pending')
         : [];
     const matchedSuggestionIds = new Set<string>();
     let revisionSeq = 1;
 
     const openThreads =
       exportMode === 'markup'
-        ? (options?.AnchoredThreads ?? []).filter((t) => t.Status === 'Open' && t.Messages.length > 0)
+        ? prepared.AnchoredThreads.filter((t) => t.Status === 'Open' && t.Messages.length > 0)
         : [];
     const commentDefs: Array<{
       id: number;
@@ -476,15 +460,10 @@ export class DocumentImportExportService {
       const oneBasedLine = lineIdx + 1;
       const blockSeg = blockByStartLine.get(oneBasedLine);
       if (blockSeg && blockSeg.BlockSpec) {
-        const block = blockSeg.BlockSpec;
+        const { Block: block, Result: effectiveLiveResult, Issue } = prepared.Resolve(blockSeg.BlockSpec);
         exportedBlocks.push(block);
         const isFrozen = block.Mode === 'Frozen';
-        const isFrozenVerified = isFrozen
-          ? options?.VerifyFrozenSnapshot
-            ? options.VerifyFrozenSnapshot(block)
-            : ValidateFrozenBlockSnapshot(block.FrozenSnapshot).Valid &&
-              Boolean(block.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'))
-          : false;
+        const isFrozenVerified = Boolean(block.FrozenSnapshot);
         const frozenAttribution =
           isFrozenVerified && (block.FrozenSnapshot?.FrozenByUserName || block.FrozenSnapshot?.FrozenByUserID)
             ? ` by ${block.FrozenSnapshot?.FrozenByUserName || block.FrozenSnapshot?.FrozenByUserID}`
@@ -492,7 +471,7 @@ export class DocumentImportExportService {
         const modeText = isFrozen
           ? isFrozenVerified
             ? `Frozen snapshot (${block.FrozenSnapshot?.FrozenAt ?? 'recorded'}${frozenAttribution})`
-            : `Frozen snapshot (${block.FrozenSnapshot?.FrozenAt ?? 'recorded'}) — Unverified Snapshot (signature missing or invalid)`
+            : Issue?.Code === 'unverified_frozen_snapshot' ? 'Unverified Snapshot (signature missing or invalid)' : 'Frozen snapshot restricted'
           : 'Live MJ Block';
         const markerSuffix = embedMetadata ? ` [${MJ_DOCX_BLOCK_MARKER_PREFIX}${block.BlockID}]` : '';
         children.push(
@@ -514,10 +493,13 @@ export class DocumentImportExportService {
             spacing: { before: 160, after: 80 },
           }),
         );
-        if (IsVisualDiagramOrChartBlock(block)) {
-          let pngBytes = (await options?.RasterizeBlockToPng?.(block)) ?? null;
+        if (Issue) children.push(new Paragraph({ text: Issue.Message }));
+        if (effectiveLiveResult && IsVisualDiagramOrChartBlock(block)) {
+          let pngBytes = (await options?.RasterizeBlockToPng?.(block, effectiveLiveResult)) ?? null;
           if (!pngBytes || pngBytes.byteLength === 0) {
-            pngBytes = RasterizeBlockDiagramToPng(block);
+            pngBytes = RasterizeBlockDiagramToPng(block, {
+              Primary: `#${preset.PrimaryHex}`, Accent: `#${preset.AccentHex}`,
+            }, effectiveLiveResult);
           }
           if (pngBytes && pngBytes.byteLength > 0 && ImageRun) {
             children.push(
@@ -534,17 +516,9 @@ export class DocumentImportExportService {
             );
           }
         }
-        const liveExecResult = !isFrozen ? options?.LiveBlockResults?.get(block.BlockID) : undefined;
-        if (block.FrozenSnapshot && block.FrozenSnapshot.Columns.length > 0) {
-          const colNames = block.FrozenSnapshot.Columns.map((c) => c.Name);
-          children.push(this.buildDocxTable(docx, colNames, block.FrozenSnapshot.Rows, preset));
-        } else if (
-          liveExecResult?.Success &&
-          liveExecResult.Columns.length > 0 &&
-          liveExecResult.Rows.length > 0
-        ) {
-          const colNames = liveExecResult.Columns.map((c) => c.Name);
-          children.push(this.buildDocxTable(docx, colNames, liveExecResult.Rows, preset));
+        if (effectiveLiveResult?.Columns.length && effectiveLiveResult.Rows.length) {
+          const colNames = effectiveLiveResult.Columns.map((c) => c.Name);
+          children.push(this.buildDocxTable(docx, colNames, effectiveLiveResult.Rows, preset));
         }
         lineIdx = blockSeg.EndLine;
         continue;

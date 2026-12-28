@@ -114,6 +114,8 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
   private sortDirection: 'asc' | 'desc' = 'asc';
   private deniedFields: string[] = [];
   private showToolbar = true;
+  private hideToolbarTitle = false;
+  private hideEmptyRows = false;
   private loading = false;
   private ariaLabel = 'Pivot table';
   private emptyMessage = 'Configure row, column, or value fields to compute a pivot table.';
@@ -320,6 +322,28 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
   }
   public get ShowToolbar(): boolean {
     return this.showToolbar;
+  }
+
+  /** Suppress the duplicate title in a card while retaining the controls. */
+  @Input()
+  public set HideToolbarTitle(value: boolean) {
+    if (this.hideToolbarTitle === value) return;
+    this.hideToolbarTitle = value;
+    this.syncController();
+  }
+  public get HideToolbarTitle(): boolean {
+    return this.hideToolbarTitle;
+  }
+
+  /** Hide leaf rows without values, preserving rows with numeric zeroes. */
+  @Input()
+  public set HideEmptyRows(value: boolean) {
+    if (this.hideEmptyRows === value) return;
+    this.hideEmptyRows = value;
+    this.syncController();
+  }
+  public get HideEmptyRows(): boolean {
+    return this.hideEmptyRows;
   }
 
   @Input()
@@ -530,6 +554,7 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
       CollapsedRowKeys: l1State ? [...l1State.collapsedRowKeys] : [...this.collapsedRowKeys],
       SortDirection: this.sortDirection,
       CellVisualization: this.CellVisualization,
+      HideEmptyRows: this.hideEmptyRows,
     };
   }
 
@@ -537,6 +562,7 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
     this.collapsedRowKeys = [...(state.CollapsedRowKeys ?? [])];
     this.sortDirection = state.SortDirection ?? 'asc';
     this.cellVisualization = state.CellVisualization ?? 'heatmap';
+    this.hideEmptyRows = state.HideEmptyRows ?? this.hideEmptyRows;
     if (this.controller) {
       this.controller.Update({ Config: this.buildConfig() });
       this.controller.ApplyState({ collapsedRowKeys: this.collapsedRowKeys });
@@ -618,6 +644,8 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
         decimals: v.Decimals,
       })),
       blankLabel: this.blankLabel,
+      hideToolbarTitle: this.hideToolbarTitle,
+      hideEmptyRows: this.hideEmptyRows,
       showSubtotals: this.showSubtotals,
       showGrandTotals: this.showGrandTotals,
       cellVisualization: this.cellVisualization,
@@ -682,6 +710,9 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
     });
 
     ctrl.On('AfterRefresh', () => {
+      // Keep toolbar choices across subsequent changes to data and display inputs.
+      this.hideEmptyRows = ctrl.Config.hideEmptyRows ?? false;
+      this.cellVisualization = ctrl.CellVisualization;
       this.pruneDisconnectedSlotViews();
     });
   }

@@ -6,33 +6,41 @@ import {
   type IFConnectionBuilderResponse,
 } from '@foblex/flow';
 import {
-  ComputeObstacleAvoidingOrthogonalRoute,
-  type FlowObstacleRect,
-  type OrthogonalSide,
-} from './orthogonal-router.util';
+  ComputeOrthogonalRoute,
+  DEFAULT_ORTHOGONAL_OFFSET,
+  DEFAULT_ORTHOGONAL_RADIUS,
+  DiagramRouteCache,
+  type DiagramObstacleRect,
+  type DiagramSide,
+} from '@memberjunction/diagram-core';
+import type { FlowObstacleRect } from './orthogonal-router.util';
 
 /** Custom Foblex `fType` key for obstacle-avoiding Visio-style orthogonal connections. */
 export const FLOW_ORTHOGONAL_CONNECTION_TYPE = 'orthogonal-avoid';
 
 /**
- * Component-scoped registry tracking live node bounding rectangles for a single
- * `<mj-flow-editor>` canvas instance so the orthogonal connection builder routes
- * around sibling nodes cleanly without cross-canvas bleed.
+ * Component-scoped obstacle & route-cache registry tracking live node bounding
+ * rectangles for a single `<mj-flow-editor>` canvas instance so Foblex connectors
+ * and label placement share one authoritative `@memberjunction/diagram-core` cache.
  */
 @Injectable()
 export class FlowObstacleRegistryService {
-  private obstacles: FlowObstacleRect[] = [];
+  private readonly cache = new DiagramRouteCache();
 
   public SetObstacles(rects: readonly FlowObstacleRect[]): void {
-    this.obstacles = [...rects];
+    this.cache.SetObstacles(rects as readonly DiagramObstacleRect[]);
   }
 
   public GetObstacles(): readonly FlowObstacleRect[] {
-    return this.obstacles;
+    return this.cache.GetObstacles();
+  }
+
+  public GetRouteCache(): DiagramRouteCache {
+    return this.cache;
   }
 }
 
-function mapFoblexSide(side: EFConnectableSide): OrthogonalSide {
+function mapFoblexSide(side: EFConnectableSide): DiagramSide {
   switch (side) {
     case EFConnectableSide.LEFT: return 'left';
     case EFConnectableSide.RIGHT: return 'right';
@@ -43,20 +51,21 @@ function mapFoblexSide(side: EFConnectableSide): OrthogonalSide {
 }
 
 /**
- * Computes obstacle-avoiding orthogonal connector geometry for a Foblex connection request.
+ * Computes obstacle-avoiding orthogonal connector geometry for a Foblex connection
+ * request by delegating straight to `@memberjunction/diagram-core`.
  */
 export class ObstacleAvoidingOrthogonalConnectionBuilder {
   constructor(private readonly registry: FlowObstacleRegistryService) {}
 
   public Handle(request: IFConnectionBuilderRequest): IFConnectionBuilderResponse {
-    const routed = ComputeObstacleAvoidingOrthogonalRoute({
+    const routed = ComputeOrthogonalRoute({
       Source: { X: request.source.x, Y: request.source.y },
       SourceSide: mapFoblexSide(request.sourceSide),
       Target: { X: request.target.x, Y: request.target.y },
       TargetSide: mapFoblexSide(request.targetSide),
       Obstacles: this.registry.GetObstacles(),
-      Radius: request.radius || 10,
-      Offset: request.offset || 22,
+      Radius: request.radius || DEFAULT_ORTHOGONAL_RADIUS,
+      Offset: request.offset || DEFAULT_ORTHOGONAL_OFFSET,
     });
 
     return {

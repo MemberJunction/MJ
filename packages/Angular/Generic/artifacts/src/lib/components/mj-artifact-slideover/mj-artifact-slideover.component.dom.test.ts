@@ -16,7 +16,7 @@ const USER_ID = '44444444-4444-4444-8444-444444444444';
   standalone: true,
   selector: 'mj-artifact-viewer-panel',
   template:
-    '<div data-testid="viewer-panel-dom-stub" [attr.data-artifact-id]="artifactId" [attr.data-maximized]="IsMaximized"></div>',
+    '<div data-testid="viewer-panel-dom-stub" [attr.data-artifact-id]="artifactId" [attr.data-maximized]="IsMaximized"><ng-content></ng-content></div>',
 })
 class ViewerPanelDomStub {
   @Input() Provider: IMetadataProvider | null = null;
@@ -27,6 +27,7 @@ class ViewerPanelDomStub {
   @Input() CanEdit = false;
   @Input() canShare = false;
   @Input() IsMaximized = false;
+  @Input() ShowHeader = false;
   @Input() ShowCloseButton = true;
   @Input() ShowMaximizeButton = true;
   @Output() Closed = new EventEmitter<void>();

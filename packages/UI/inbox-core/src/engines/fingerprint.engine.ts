@@ -219,6 +219,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.PromotionState ?? 'None',
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',
+    thread.FrontDoorContext ? hashTextPayload(JSON.stringify(thread.FrontDoorContext)) : '',
     projectEntityLinks(thread.EntityLinks),
     projectEntityLinks(thread.RecordLinks),
     projectEntityLinks(thread.EntityReferences),
