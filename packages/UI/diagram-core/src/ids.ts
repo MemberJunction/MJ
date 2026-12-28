@@ -141,7 +141,8 @@ export class DiagramIdSet {
 
 // Same structural budget as the wire reader, including opaque data.
 export const DIAGRAM_JSON_DEPTH = 128;
-export const DIAGRAM_JSON_TOKENS = 200_000;
+// Allow 32 wire tokens per minimal placed node at the 10,000 element ceiling.
+export const DIAGRAM_JSON_TOKENS = 320_000;
 const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
 type Fields = Record<string, unknown>;
 function record(value: unknown): value is Fields {
@@ -177,6 +178,8 @@ export function CopyDiagramData(input: Fields): unknown {
             if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation('$', 'invalid date');
             return Date.prototype.toISOString.call(value);
         }
+        if (depth >= DIAGRAM_JSON_DEPTH || ++count > DIAGRAM_JSON_TOKENS)
+            FailDiagramValidation('$', 'JSON complexity limit exceeded'); // Container closing token.
         if (Array.isArray(value)) {
             if (value.length > DIAGRAM_JSON_TOKENS || Object.keys(value).length !== value.length)
                 FailDiagramValidation('$', 'invalid array');
@@ -193,16 +196,65 @@ export function CopyDiagramData(input: Fields): unknown {
         for (const key of Object.keys(value)) {
             const entry = Object.getOwnPropertyDescriptor(value, key);
             if (unsafe.has(key) || !entry || !('value' in entry)) FailDiagramValidation('$', 'unsafe object key or accessor');
-            if (entry.value !== undefined) copy[key] = visit(entry.value, depth + 1);
+            if (entry.value === undefined) continue;
+            count++; // Object key, followed by its value.
+            copy[key] = visit(entry.value, depth + 1);
         }
         return copy;
     }
     return visit(input, 0);
 }
 
+// S02 scoped IDs by kind. Keep node IDs (including derived ports) stable,
+// reserve all original names and rewrite only typed references on the copy.
+function upgradeLegacyIds(doc: DiagramDocument): void {
+    const used = new DiagramIdSet(doc.Nodes.map(n => n.ID));
+    const reserved = new DiagramIdSet([...doc.Nodes, ...doc.Groups, ...doc.Edges, ...(doc.Pages ?? []),
+        ...(doc.Layers ?? []), ...(doc.Annotations ?? [])].map(item => item.ID));
+    function rename(items: { ID: string }[], prefix: string): DiagramIdMap<string> {
+        const replacements = new DiagramIdMap<string>();
+        const local = new DiagramIdSet();
+        let suffix = 0;
+        for (const item of items) {
+            const original = item.ID;
+            if (local.Has(original)) {
+                item.ID = replacements.Get(original) ?? original; // Same-kind duplicates still fail validation.
+                continue;
+            }
+            local.Add(original);
+            if (used.Has(original)) {
+                do item.ID = prefix + '-' + ++suffix; while (reserved.Has(item.ID));
+                replacements.Set(original, item.ID);
+                reserved.Add(item.ID);
+            }
+            used.Add(item.ID);
+        }
+        return replacements;
+    }
+    const groups = rename(doc.Groups, 'group');
+    const edges = rename(doc.Edges, 'edge');
+    for (const n of doc.Nodes) if (n.GroupID) n.GroupID = groups.Get(n.GroupID) ?? n.GroupID;
+    for (const g of doc.Groups) if (g.ParentGroupID) g.ParentGroupID = groups.Get(g.ParentGroupID) ?? g.ParentGroupID;
+    for (const { Anchor: a } of doc.Annotations ?? []) {
+        if (a?.Kind === 'group') a.ElementID = groups.Get(a.ElementID) ?? a.ElementID;
+        if (a?.Kind === 'edge') a.ElementID = edges.Get(a.ElementID) ?? a.ElementID;
+    }
+    const model = doc.SemanticModel;
+    if (model?.Kind === 'sequence') {
+        for (const event of model.Events) if ('EdgeID' in event) event.EdgeID = edges.Get(event.EdgeID) ?? event.EdgeID;
+    }
+    if (model?.Kind === 'state') model.Transitions = model.Transitions.map(id => edges.Get(id) ?? id);
+    function remap<T>(dictionary: Record<string, T>, ids: DiagramIdMap<string>): Record<string, T> {
+        return Object.fromEntries(Object.entries(dictionary).map(([id, value]) => [ids.Get(id) ?? id, value]));
+    }
+    if (model?.Kind === 'class') model.Relationships = remap(model.Relationships, edges);
+    if (model?.Kind === 'flowchart') model.Directions = remap(model.Directions, groups);
+}
+
 /** Materialize implicit legacy placement on a private copy, including for
  * controlled history comparisons against an unmodified host snapshot. */
 export function UpgradeImplicitPlacement(doc: DiagramDocument): void {
+    if (doc.SchemaVersion === undefined || doc.SchemaVersion === 1) upgradeLegacyIds(doc);
     if (doc.Pages && doc.Layers) return;
     const ids = new DiagramIdSet(
         [
@@ -257,7 +309,8 @@ export function CloneDiagramValue<T>(value: T): T {
     ) {
         const doc = CopyDiagramData(value) as DiagramDocument;
         UpgradeImplicitPlacement(doc);
-        doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
+        // Keep legacy records recognizable until the schema validator has
+        // projected their fields and normalized unsupported colors.
         return doc as T;
     }
     const cloneFn = (globalThis as GlobalWithStructuredClone).structuredClone;

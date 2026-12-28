@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    CloneDiagramValue,
     ComputeDiagramPageFit,
     DiffDiagramDocuments,
     DiagramDocumentStore,
@@ -134,7 +135,10 @@ describe('extended graph', () => {
         store.RemoveElements({ NodeIDs: ['A'] });
         expect(store.Document.Edges).toEqual([]);
         expect(store.Document.Annotations![0]!.Anchor).toBeUndefined();
-        expect(store.Document.SemanticModel).toMatchObject({ Participants: ['page'], Events: [{ Kind: 'note', AnnotationID: 'note' }] });
+        expect(store.Document.SemanticModel).toMatchObject({
+            Participants: ['page'],
+            Events: [{ Kind: 'note', AnnotationID: 'note' }],
+        });
         expect(store.Undo()).toBe(true);
         expect(store.Document).toEqual(read(extended));
         expect(store.Redo()).toBe(true);
@@ -241,9 +245,189 @@ describe('extended graph', () => {
             }),
         ).toThrow();
         const store = new DiagramDocumentStore(base);
-        const data = new Proxy({ toJSON() { called = true; } }, {});
+        const data = new Proxy(
+            {
+                toJSON() {
+                    called = true;
+                },
+            },
+            {},
+        );
         expect(() => store.UpdateNode(node.ID, { Data: data })).toThrow();
         expect(store.CanUndo).toBe(false);
         expect(called).toBe(false);
+    });
+});
+
+const group = { ...box, Kind: 'group' as const, ID: 'zone', Label: 'Zone' };
+const legacyGraph = {
+    ...base,
+    Nodes: [
+        { ...node, ID: 'b', GroupID: 'zone' },
+        { ...node, ID: 'c' },
+    ],
+    Groups: [group],
+    Edges: [{ ID: 'a', SourceNodeID: 'b', TargetNodeID: 'c' }],
+};
+
+describe('legacy upgrade and graph regressions', () => {
+    it('paints equal-z groups behind connectors and nodes regardless of ID', () => {
+        const svg = ExportDiagramToSvg(legacyGraph);
+        expect(svg.match(/data-\w+-id="\w+"/g)).toEqual([
+            'data-group-id="zone"',
+            'data-edge-id="a"',
+            'data-node-id="b"',
+            'data-node-id="c"',
+        ]);
+    });
+
+    it.each([
+        'color-mix(in srgb, red 50%, blue)',
+        'var(--a, var(--b))',
+        'var(--a, rgb(1,2,3))',
+        'var(--a, white)',
+        'hsl(210deg 50% 50%)',
+        'oklch(0.7 0.1 200)',
+        'color(display-p3 1 0 0)',
+        '',
+    ])('upgrades CSS color %s', (AccentColor) => {
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 1, Nodes: [{ ...node, AccentColor }] });
+        expect(read(store.Document).Nodes[0]?.AccentColor).toBe(AccentColor || undefined);
+        expect(() => ExportDiagramToSvg(store.Document)).not.toThrow();
+    });
+
+    it.each(['url(x)', 'var(--a, url(x))', 'red;stroke:black', 'red{}', 'var(--a))', 'rgb(1 2 3'])(
+        'drops unsupported legacy colors while rejecting %s in v2',
+        (AccentColor) => {
+            const input = { ...base, Nodes: [{ ...node, AccentColor }] };
+            expect(read(input).Nodes[0]?.AccentColor).toBeUndefined();
+            expect(() => read({ ...input, SchemaVersion: 2 })).toThrow(/color/);
+        },
+    );
+
+    it.each([1, undefined])('repairs cross-kind IDs and ignores extra legacy fields in version %s', (SchemaVersion) => {
+        const input = {
+            ...legacyGraph,
+            SchemaVersion,
+            Extra: true,
+            Nodes: [{ ...node, ID: 'zone', GroupID: 'zone', Extra: 1 }],
+            Edges: [{ ID: 'zone', SourceNodeID: 'zone', TargetNodeID: 'zone' }],
+        };
+        const doc = read(input);
+        expect(doc).not.toHaveProperty('Extra');
+        expect(doc.Nodes[0]).not.toHaveProperty('Extra');
+        expect(doc.Nodes[0]?.GroupID).toBe(doc.Groups[0]?.ID);
+        expect(doc.Edges[0]?.SourceNodeID).toBe('zone');
+        expect(new Set([doc.Nodes[0]?.ID, doc.Edges[0]?.ID, doc.Groups[0]?.ID]).size).toBe(3);
+        expect(read(input)).toEqual(doc);
+        expect(read(CloneDiagramValue(input))).toEqual(doc);
+        expect(() => read({ ...input, SchemaVersion: 2 })).toThrow(/Extra/);
+    });
+
+    it('reserves original names and remaps typed legacy references only', () => {
+        const input = {
+            ...legacyGraph,
+            Nodes: [{ ...node, ID: 'zone', GroupID: 'zone' }],
+            Groups: [
+                { ...group, ParentGroupID: 'group-1' },
+                { ...group, ID: 'group-1' },
+            ],
+            Edges: [{ ID: 'zone', SourceNodeID: 'zone', TargetNodeID: 'zone' }],
+            Metadata: { GroupID: 'zone' },
+            SemanticModel: { Kind: 'sequence', Participants: ['zone'], Events: [{ Kind: 'call', EdgeID: 'zone' }] },
+        };
+        const doc = read(input);
+        expect(doc.Nodes[0]?.GroupID).toBe('group-2');
+        expect(doc.SemanticModel).toMatchObject({ Events: [{ EdgeID: doc.Edges[0]?.ID }] });
+        expect(doc.Metadata).toEqual(input.Metadata);
+        expect(() => read({ ...input, Groups: [group, group] })).toThrow(/duplicate/);
+    });
+
+    it('accepts literal parameters and identifies disallowed names and values', () => {
+        const query = (Parameters: object) =>
+            read({ ...base, Nodes: [{ ...node, Card: { Kind: 'SavedQuery', QueryID: 'q', Display: 'table', Parameters } }] });
+        const literals = {
+            Description: "O'Brien",
+            SubscriptionType: 'Gold',
+            TranscriptID: 1,
+            Email: 'a@b.c',
+            Path: 'a/b',
+            Blank: '',
+            Label: 'Drop Ship',
+        };
+        expect(query(literals).Nodes[0]?.Card).toMatchObject({ Parameters: literals });
+        for (const key of ['UserPassword', 'access_token', 'api-key', 'RedirectURL', 'SQLText'])
+            expect(() => query({ [key]: 'x' })).toThrow('Parameters.' + key);
+        for (const value of ['javascript:run()', 'https://example.com', 'x\n', 'SELECT * FROM Users'])
+            expect(() => query({ Description: value })).toThrow('Parameters.Description');
+    });
+
+    it('reports simultaneous geometry, ID, cycle and reference defects on their elements', () => {
+        const issues = ValidateDiagramDocument({
+            ...legacyGraph,
+            SchemaVersion: 2,
+            Nodes: [node, { ...node, GroupID: 'missing', Size: { Width: 0, Height: -1 } }],
+            Groups: [{ ...group, ParentGroupID: group.ID }],
+        });
+        expect(issues.map((i) => [i.ElementID, i.Code, i.Path])).toEqual(
+            expect.arrayContaining([
+                ['page', 'invalid-geometry', '$.Nodes[1].Size.Width'],
+                ['page', 'invalid-geometry', '$.Nodes[1].Size.Height'],
+                ['page', 'duplicate-id', '$.Nodes[1].ID'],
+                ['page', 'dangling-group-reference', '$.Nodes[1].GroupID'],
+                ['zone', 'cyclic-group-hierarchy', '$.Groups[0].ParentGroupID'],
+                ['a', 'dangling-edge-endpoint', '$.Edges[0].Source'],
+                ['a', 'dangling-edge-endpoint', '$.Edges[0].Target'],
+            ]),
+        );
+    });
+
+    it('round trips 9000 nodes and rejects an over-budget mutation before committing', () => {
+        const Nodes = Array.from({ length: 9000 }, (_, i) => ({ ...node, ID: String(i) }));
+        const store = new DiagramDocumentStore({ ...base, Nodes });
+        expect(ImportDiagramFromJson(ExportDiagramToJson(store.Document)).Nodes).toHaveLength(Nodes.length);
+        expect(() => store.UpdateNode('0', { Data: { large: Array(150000).fill(0) } })).toThrow(/limit/);
+        expect(store.CanUndo).toBe(false);
+    });
+});
+
+describe('implicit placement and mixed moves', () => {
+    const main = extended.Layers![0]!;
+    const doc = {
+        ...base,
+        Pages: extended.Pages,
+        Layers: [{ ...main, Order: -1, ID: 'locked', Locked: true }, main, { ...main, ID: 'second', PageID: 'other' }],
+        Groups: [{ ...group, LayerID: 'second' }],
+    };
+
+    it('defaults to an editable layer, inherits group scope and rebinds page-only patches', () => {
+        const store = new DiagramDocumentStore(doc);
+        store.AddNode({ ...node, ID: 'free' });
+        store.AddNode({ ...node, ID: 'child', GroupID: group.ID });
+        expect(store.Document.Nodes.at(-2)).toMatchObject(placement);
+        expect(store.Document.Nodes.at(-1)).toMatchObject({ PageID: 'other', LayerID: 'second' });
+        store.UpdateNode('free', { PageID: 'other' });
+        expect(store.Document.Nodes.at(-2)?.LayerID).toBe('second');
+    });
+
+    it.each([false, true])('skips layer locks during moves with history %s', (recordHistory) => {
+        const store = new DiagramDocumentStore({
+            ...doc,
+            Nodes: [
+                { ...node, LayerID: 'locked' },
+                { ...node, ID: 'free', ...placement },
+            ],
+            Groups: [
+                { ...group, LayerID: 'locked' },
+                { ...group, ID: 'open', ...placement },
+            ],
+        });
+        const moved = { X: 10, Y: 20 };
+        const positions = new Map(['page', 'free', 'zone', 'open'].map((id) => [id, moved]));
+        store.MoveNodes(positions, recordHistory);
+        expect(store.Document.Nodes.map((n) => n.Position)).toEqual([box.Position, moved]);
+        store.MoveGroups(positions, positions, recordHistory);
+        expect(store.Document.Groups.map((g) => g.Position)).toEqual([box.Position, moved]);
+        expect(store.CanUndo).toBe(recordHistory);
     });
 });

@@ -6,7 +6,7 @@
  * (store manages document mutations, gesture transactions, undo/redo, selection,
  * and copy/paste with canonical ID remapping) architectures.
  */
-import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdsEqual, DiagramIdMap, DiagramIdSet } from './ids.js';
 import {
     AlignDiagramNodes,
     AutoLayoutDiagramDocument,
@@ -318,7 +318,7 @@ export class DiagramDocumentStore {
         this.mutate(
             (doc) => ({
                 ...doc,
-                Nodes: doc.Nodes.map((n) => (CanonicalDiagramKey(n.ID) === key ? CloneDiagramValue({ ...n, ...patch, ID: n.ID }) : n)),
+                Nodes: doc.Nodes.map((n) => (CanonicalDiagramKey(n.ID) === key ? patchElement(n, patch) : n)),
             }),
             'update-node',
         );
@@ -327,10 +327,11 @@ export class DiagramDocumentStore {
     public MoveNodes(positions: ReadonlyMap<string, DiagramPoint>, recordHistory: boolean = true): void {
         const byKey = new DiagramIdMap<DiagramPoint>();
         for (const [id, pt] of positions.entries()) byKey.Set(id, checkedPoint(pt));
+        const locked = lockedLayers(this.document);
         const updater = (doc: DiagramDocument): DiagramDocument => ({
             ...doc,
             Nodes: doc.Nodes.map((n) => {
-                if (n.Locked) return n;
+                if (n.Locked || locked.Has(n.LayerID)) return n;
                 const nextPos = byKey.Get(n.ID);
                 return nextPos ? { ...n, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : n;
             }),
@@ -364,16 +365,17 @@ export class DiagramDocumentStore {
         if (memberPositions) {
             for (const [id, pt] of memberPositions.entries()) nByKey.Set(id, checkedPoint(pt));
         }
+        const locked = lockedLayers(this.document);
         const updater = (doc: DiagramDocument): DiagramDocument => ({
             ...doc,
             Groups: doc.Groups.map((g) => {
-                if (g.Locked) return g;
+                if (g.Locked || locked.Has(g.LayerID)) return g;
                 const nextPos = gByKey.Get(g.ID);
                 return nextPos ? { ...g, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : g;
             }),
             Nodes: nByKey.Size > 0
                 ? doc.Nodes.map((n) => {
-                    if (n.Locked) return n;
+                    if (n.Locked || locked.Has(n.LayerID)) return n;
                     const nextPos = nByKey.Get(n.ID);
                     return nextPos ? { ...n, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : n;
                 })
@@ -419,7 +421,7 @@ export class DiagramDocumentStore {
         this.mutate(
             (doc) => ({
                 ...doc,
-                Edges: doc.Edges.map((e) => (CanonicalDiagramKey(e.ID) === key ? CloneDiagramValue({ ...e, ...patch, ID: e.ID }) : e)),
+                Edges: doc.Edges.map((e) => (CanonicalDiagramKey(e.ID) === key ? patchElement(e, patch) : e)),
             }),
             'update-edge',
         );
@@ -446,7 +448,7 @@ export class DiagramDocumentStore {
         this.mutate(
             (doc) => ({
                 ...doc,
-                Groups: doc.Groups.map((g) => (CanonicalDiagramKey(g.ID) === key ? CloneDiagramValue({ ...g, ...patch, ID: g.ID }) : g)),
+                Groups: doc.Groups.map((g) => (CanonicalDiagramKey(g.ID) === key ? patchElement(g, patch) : g)),
             }),
             'update-group',
         );
@@ -768,6 +770,16 @@ function pruneModel(source: DiagramSemanticModel | undefined, removed: DiagramId
 
 function elements(doc: DiagramDocument) {
     return [...doc.Groups, ...doc.Nodes, ...doc.Edges, ...(doc.Annotations ?? [])];
+}
+
+function patchElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: T, patch: Partial<Omit<T, 'ID'>>): T {
+    const next = { ...item, ...patch, ID: item.ID };
+    if (patch.PageID && !DiagramIdsEqual(item.PageID, patch.PageID) && !patch.LayerID) delete next.LayerID;
+    return CloneDiagramValue(next);
+}
+
+function lockedLayers(doc: DiagramDocument): DiagramIdSet {
+    return new DiagramIdSet(doc.Layers?.filter(layer => layer.Locked).map(layer => layer.ID));
 }
 
 function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): void {

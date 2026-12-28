@@ -132,15 +132,18 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
     const layers = new DiagramIdMap<number>();
     doc.Layers!.forEach((layer, rank) => layers.Set(layer.ID, rank));
     const items = [
-        ...doc.Groups.map(item => ({ item, render: () => renderSvgGroup(item, theme) })),
-        ...doc.Edges.map(item => ({ item, render: () => {
+        ...doc.Groups.map(item => ({ item, rank: 0, render: () => renderSvgGroup(item, theme) })),
+        ...doc.Edges.map(item => ({ item, rank: 1, render: () => {
             const route = routes.Get(item.ID);
             return route ? renderSvgEdge(item, route, theme) : '';
         } })),
-        ...doc.Nodes.map(item => ({ item, render: () => renderSvgNode(item, theme) })),
-        ...notes.map(item => ({ item, render: () => renderSvgNode(item, theme, true) })),
+        ...doc.Nodes.map(item => ({ item, rank: 2, render: () => renderSvgNode(item, theme) })),
+        ...notes.map(item => ({ item, rank: 3, render: () => renderSvgNode(item, theme, true) })),
     ];
-    items.sort(({ item: a }, { item: b }) => layers.Get(a.LayerID)! - layers.Get(b.LayerID)! || CompareDiagramOrder(a, b));
+    // Equal-z paint order is group, edge, node, annotation. IDs only order peers.
+    items.sort(({ item: a, rank: left }, { item: b, rank: right }) =>
+        layers.Get(a.LayerID)! - layers.Get(b.LayerID)! ||
+        (a.ZIndex ?? 0) - (b.ZIndex ?? 0) || left - right || CompareDiagramOrder(a, b));
     for (const entry of items) parts.push(entry.render());
 
     parts.push('</svg>');
@@ -423,7 +426,9 @@ interface SvgPart {
 }
 
 /** L1 hosts inject createElementNS via a factory. No HTML parsing, global document,
- * card parameters or opaque host data enter the rendered subtree. */
+ * card parameters or opaque host data enter the rendered subtree.
+ * MJDiagramCanvasController does not yet use this helper. PR1-S07 owns live
+ * stencil rendering, marker definitions and both endpoint cardinalities. */
 export function RenderDiagramStencil<T extends SvgPart>(
     node: DiagramNode, create: (tag: 'path' | 'text') => T, tokens: Partial<DiagramSvgExportTheme> = {},
 ): T[] {

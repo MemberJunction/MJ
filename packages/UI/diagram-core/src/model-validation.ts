@@ -70,26 +70,53 @@ export function ParseDiagramJson(raw: string): DiagramDocument {
 }
 
 type Fields = Record<string, unknown>;
-type Check = (value: unknown, path: string) => void;
+type Report = (path: string, message?: string, code?: DiagramValidationIssue['Code']) => void;
+type Context = { legacy: boolean; report: Report };
+type Check = (value: unknown, path: string, context?: Context) => void;
 function record(value: unknown): value is Fields {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const legacyRecord = /^\$(?:\.(?:Nodes|Groups|Edges)\[\d+\](?:\.(?:Position|Size|(?:Port|Badges|Waypoints)\[\d+\]))?)?$/;
+const transient = new Set(['Viewport', 'Selection', 'Hover', 'Filters', 'Cursor', 'Routes', 'ResolvedValues']);
+
 function shape(required: Record<string, Check>, optional: Record<string, Check> = {}): Check {
-    return (value, path) => {
+    return (value, path, context) => {
         if (!record(value)) fail(path, 'expected object');
         for (const key of Object.keys(value)) {
-            if (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key)) fail(path + '.' + key, 'unsupported property');
-            (required[key] ?? optional[key])!(value[key], path + '.' + key);
+            const field = path + '.' + key;
+            const check = Object.hasOwn(required, key) ? required[key] : Object.hasOwn(optional, key) ? optional[key] : undefined;
+            // S02 projected known fields only. Keep transient state and new contracts closed.
+            if (!check) {
+                if (!context?.legacy || !legacyRecord.test(path) || transient.has(key)) fail(field, 'unsupported property');
+                delete value[key];
+                continue;
+            }
+            if (
+                context?.legacy &&
+                legacyRecord.test(path) &&
+                check === CheckDiagramColor &&
+                typeof value[key] === 'string' &&
+                !safeColor(value[key])
+            ) {
+                delete value[key];
+                continue;
+            }
+            try {
+                check(value[key], field, context);
+            } catch (error) {
+                if (!context || !(error instanceof DiagramModelError) || error.Code !== 'invalid-geometry') throw error;
+                context.report(error.Path, 'invalid geometry', error.Code);
+            }
         }
         for (const key of Object.keys(required)) if (!Object.hasOwn(value, key)) fail(path + '.' + key, 'missing property');
     };
 }
 
 function list(check: Check): Check {
-    return (value, path) => {
+    return (value, path, context) => {
         if (!Array.isArray(value)) fail(path, 'expected array');
-        value.forEach((item, i) => check(item, path + '[' + i + ']'));
+        value.forEach((item, i) => check(item, path + '[' + i + ']', context));
     };
 }
 
@@ -127,14 +154,51 @@ const finite: Check = (v, p) => {
 const positive: Check = (v, p) => {
     if (typeof v !== 'number' || !(v > 0)) fail(p, 'expected positive number', 'invalid-geometry');
 };
+// Only CSS color functions and inert component tokens. Limit recursion and
+// input length so nested custom-property fallbacks have bounded parsing cost.
+function safeColor(input: string, depth = 0): boolean {
+    if (input.length > 1024 || depth > 12) return false;
+    const color = input.trim();
+    if (/^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+)$/i.test(color)) return true;
+    const call = /^([a-z-]+)\(([\w#.,% +\/()-]+)\)$/i.exec(color);
+    if (!call) return false;
+    const name = call[1]!.toLowerCase();
+    const body = call[2]!.trim();
+    if (name === 'var') {
+        const comma = body.indexOf(',');
+        const property = comma < 0 ? body : body.slice(0, comma).trim();
+        return /^--[\w-]+$/.test(property) && (comma < 0 || safeColor(body.slice(comma + 1), depth + 1));
+    }
+    if (name === 'color-mix') {
+        const parts: string[] = [];
+        let nesting = 0,
+            start = 0;
+        for (let i = 0; i < body.length; i++) {
+            if (body[i] === '(') nesting++;
+            if (body[i] === ')' && --nesting < 0) return false;
+            if (!nesting && body[i] === ',') {
+                parts.push(body.slice(start, i).trim());
+                start = i + 1;
+            }
+        }
+        return (
+            !nesting &&
+            parts.length === 2 &&
+            /^in +[\w-]+(?: +\w+ +hue)?$/i.test(parts[0]!) &&
+            [parts[1]!, body.slice(start)].every((part) => safeColor(part.trim().replace(/ +[\d.]+%$/, ''), depth + 1))
+        );
+    }
+    if (!/^(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color)$/.test(name)) return false;
+    const components = body.split(/[ ,/]+/);
+    if (name === 'color' && !/^[\w-]+$/.test(components.shift() ?? '')) return false;
+    return (
+        (components.length === 3 || components.length === 4) &&
+        components.every((c) => /^(?:none|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:%|deg|grad|rad|turn)?)$/i.test(c))
+    );
+}
+
 export const CheckDiagramColor: Check = (v, p) => {
-    if (
-        typeof v !== 'string' ||
-        !/^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+|(?:rgba?|hsla?)\([\d.,% /+-]+\)|var\(--[\w-]+(?:,\s*#[\da-f]{3,8})?\))$/i.test(
-            v,
-        )
-    )
-        fail(p, 'invalid color');
+    if (typeof v !== 'string' || !safeColor(v)) fail(p, 'invalid color');
 };
 const opaque: Check = (v, p) => {
     if (!record(v)) fail(p);
@@ -179,10 +243,23 @@ const display = one('kpi', 'summary', 'table');
 const parameters: Check = (v, p) => {
     if (!record(v)) fail(p);
     for (const [key, item] of Object.entries(v)) {
-        if (!/^[\w-]+$/.test(key) || /secret|password|token|credential|api.?key|query|sql|script|url/i.test(key)) fail(p);
+        const path = p + '.' + key;
+        const words = key
+            .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+            .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+            .replace(/[_-]+/g, ' ');
+        if (!/^[\w-]+$/.test(key) || /\b(?:secret|password|token|credential|api ?key|query|sql|script|url)\b/i.test(words)) fail(path);
         if (typeof item === 'boolean' || typeof item === 'number') continue;
-        reference(item, p);
-        if (typeof item === 'string' && /\b(select|update|delete|insert|drop|exec|bearer)\b/i.test(item)) fail(p);
+        // Limit a literal to a short filter value, excluding active schemes and query text.
+        if (
+            typeof item !== 'string' ||
+            item.length > 4096 ||
+            /[\x00-\x1f\x7f]|<script\b|\/\/|\b(?:javascript|vbscript|data|https?|file|mailto):/i.test(item) ||
+            /\b(?:select\b.*\bfrom|insert +into|delete +from|update +\S+ +set|drop +(?:table|database)|exec(?:ute)? +\S+|bearer +\S+)/i.test(
+                item,
+            )
+        )
+            fail(path);
     }
 };
 const card = tagged({
@@ -233,7 +310,7 @@ const node = shape(
             'card',
         ),
         Status: one('default', 'success', 'error', 'warning', 'running', 'disabled', 'pending', 'skipped'),
-        Ports: (v, p) => list(port)(v, p.replace(/Ports$/, 'Port')),
+        Ports: (v, p, ctx) => list(port)(v, p.replace(/Ports$/, 'Port'), ctx),
         Badges: list(shape({ Label: nonEmpty, Value: text }, { Tone: tone, Icon: text, Color: CheckDiagramColor })),
         Card: card,
         TargetPageID: id,
@@ -344,23 +421,27 @@ const documentShape = shape(
 );
 
 type Item = { ID: string } & Partial<DiagramPlacement>;
-function index<T extends { ID: string }>(items: T[], path: string, ids = new DiagramIdSet()): DiagramIdMap<T> {
+function index<T extends { ID: string }>(items: T[], path: string, ids: DiagramIdSet, report: Report): DiagramIdMap<T> {
     const result = new DiagramIdMap<T>();
     for (const [i, item] of items.entries()) {
-        if (ids.Has(item.ID)) fail(`${path}[${i}].ID`, 'duplicate ID', 'duplicate-id');
+        if (ids.Has(item.ID)) report(`${path}[${i}].ID`, 'duplicate ID', 'duplicate-id');
         ids.Add(item.ID);
         result.Set(item.ID, item);
     }
     return result;
 }
 
-function checkHierarchy(parents: DiagramIdMap<string>, path: string): void {
+function checkHierarchy(parents: DiagramIdMap<string>, path: string, report: Report = fail, indices?: DiagramIdMap<number>): void {
     const done = new DiagramIdSet();
     for (const start of parents.Keys()) {
         const chain = new DiagramIdSet();
         let key: string | undefined = start;
         while (key && !done.Has(key)) {
-            if (chain.Has(key)) fail(path, 'cyclic hierarchy', 'cyclic-group-hierarchy');
+            if (chain.Has(key)) {
+                const field = indices ? path + '[' + indices.Get(key) + '].ParentGroupID' : path;
+                report(field, 'cyclic hierarchy', 'cyclic-group-hierarchy');
+                break;
+            }
             chain.Add(key);
             key = parents.Get(key);
         }
@@ -368,7 +449,7 @@ function checkHierarchy(parents: DiagramIdMap<string>, path: string): void {
     }
 }
 
-function checkSemantics(doc: DiagramDocument): void {
+function checkSemantics(doc: DiagramDocument, report: Report): void {
     const model = doc.SemanticModel;
     if (!model) return;
     const nodes = new DiagramIdSet(doc.Nodes.map((n) => n.ID));
@@ -377,7 +458,8 @@ function checkSemantics(doc: DiagramDocument): void {
     const path = '$.SemanticModel';
     function keys(map: object, allowed: DiagramIdSet): void {
         for (const key of Object.keys(map)) {
-            if (key !== CanonicalDiagramKey(key) || !allowed.Has(key)) fail(path, 'missing or noncanonical key', 'invalid-reference');
+            if (key !== CanonicalDiagramKey(key) || !allowed.Has(key))
+                report(path, 'missing or noncanonical key', 'invalid-reference');
         }
     }
     switch (model.Kind) {
@@ -393,10 +475,10 @@ function checkSemantics(doc: DiagramDocument): void {
                 new DiagramIdSet(model.Participants).Size !== model.Participants.length ||
                 model.Participants.some((id) => !nodes.Has(id))
             )
-                fail(path + '.Participants');
+                report(path + '.Participants');
             for (const event of model.Events) {
                 if (('EdgeID' in event && !edges.Has(event.EdgeID)) || ('AnnotationID' in event && !notes.Has(event.AnnotationID)))
-                    fail(path + '.Events');
+                    report(path + '.Events');
             }
             return;
         case 'state': {
@@ -404,11 +486,11 @@ function checkSemantics(doc: DiagramDocument): void {
             const parents = new DiagramIdMap<string>();
             for (const [key, state] of Object.entries(model.States)) {
                 if (!state.ParentID) continue;
-                if (model.States[CanonicalDiagramKey(state.ParentID)]?.Kind !== 'composite') fail(path + '.States');
+                if (model.States[CanonicalDiagramKey(state.ParentID)]?.Kind !== 'composite') report(path + '.States');
                 parents.Set(key, state.ParentID);
             }
-            checkHierarchy(parents, path + '.States');
-            if (model.Transitions.some((id) => !edges.Has(id))) fail(path + '.Transitions');
+            checkHierarchy(parents, path + '.States', report);
+            if (model.Transitions.some((id) => !edges.Has(id))) report(path + '.Transitions');
         }
     }
 }
@@ -420,61 +502,86 @@ export function CompareDiagramOrder(a: Item & { Order?: number }, b: Item & { Or
     return delta || (left < right ? -1 : left > right ? 1 : 0);
 }
 
-function place(doc: DiagramDocument, ids: DiagramIdSet): void {
+function place(
+    doc: DiagramDocument,
+    ids: DiagramIdSet,
+    report: Report,
+    groups: DiagramIdMap<DiagramDocument['Groups'][number]>,
+    indices: DiagramIdMap<number>,
+): void {
     if (!doc.Pages?.length) fail('$.Pages', 'missing page');
-    const pages = index(doc.Pages, '$.Pages', ids);
+    const pages = index(doc.Pages, '$.Pages', ids, report);
     doc.Pages.sort(CompareDiagramOrder);
     if (!doc.Layers?.length) fail('$.Layers', 'missing layer');
-    const layers = index(doc.Layers, '$.Layers', ids);
+    const layers = index(doc.Layers, '$.Layers', ids, report);
     const defaults = new DiagramIdMap<string>();
+    const editable = new DiagramIdSet();
     for (const [i, layer] of doc.Layers.sort(CompareDiagramOrder).entries()) {
-        if (!pages.Has(layer.PageID)) fail(`$.Layers[${i}].PageID`, 'missing page', 'invalid-placement');
+        if (!pages.Has(layer.PageID)) report(`$.Layers[${i}].PageID`, 'missing page', 'invalid-placement');
         if (!defaults.Has(layer.PageID)) defaults.Set(layer.PageID, layer.ID);
+        if (layer.Visible && !layer.Locked && !editable.Has(layer.PageID)) {
+            defaults.Set(layer.PageID, layer.ID);
+            editable.Add(layer.PageID);
+        }
     }
-    if (defaults.Size !== pages.Size) fail('$.Layers', 'each page requires a layer', 'invalid-placement');
+    if (defaults.Size !== pages.Size) report('$.Layers', 'each page requires a layer', 'invalid-placement');
     function bind(item: Item, path: string, source?: Item): void {
         item.PageID ??= layers.Get(item.LayerID)?.PageID ?? source?.PageID ?? doc.Pages![0]!.ID;
-        item.LayerID ??= source?.LayerID ?? defaults.Get(item.PageID);
-        if (!DiagramIdsEqual(layers.Get(item.LayerID)?.PageID, item.PageID)) fail(path, 'invalid page/layer', 'invalid-placement');
+        item.LayerID ??= DiagramIdsEqual(item.PageID, source?.PageID) ? source?.LayerID : defaults.Get(item.PageID);
+        if (!DiagramIdsEqual(layers.Get(item.LayerID)?.PageID, item.PageID)) report(path, 'invalid page/layer', 'invalid-placement');
+    }
+    // Resolve ancestors first, including reverse-ordered groups. Report cycles below.
+    const visited = new DiagramIdSet();
+    for (const group of doc.Groups) {
+        const chain = [];
+        let current: typeof group | undefined = group;
+        while (current && !visited.Has(current.ID)) {
+            visited.Add(current.ID);
+            chain.push(current);
+            current = groups.Get(current.ParentGroupID);
+        }
+        for (const g of chain.reverse()) bind(g, '$.Groups[' + indices.Get(g.ID) + ']', groups.Get(g.ParentGroupID));
     }
     const nodes = new DiagramIdMap<Item>();
     doc.Nodes.forEach((n, i) => {
-        bind(n, `$.Nodes[${i}]`);
+        bind(n, `$.Nodes[${i}]`, groups.Get(n.GroupID));
         nodes.Set(n.ID, n);
-        if (n.Kind === 'page-reference' ? !pages.Has(n.TargetPageID) : n.TargetPageID !== undefined) fail(`$.Nodes[${i}].TargetPageID`);
-        if (n.Kind === 'page-reference' && DiagramIdsEqual(n.TargetPageID, n.PageID)) fail(`$.Nodes[${i}].TargetPageID`);
-        if (n.Kind === 'card' && !n.Card) fail(`$.Nodes[${i}].Card`);
+        if (n.Kind === 'page-reference' ? !pages.Has(n.TargetPageID) : n.TargetPageID !== undefined)
+            report(`$.Nodes[${i}].TargetPageID`);
+        if (n.Kind === 'page-reference' && DiagramIdsEqual(n.TargetPageID, n.PageID)) report(`$.Nodes[${i}].TargetPageID`);
+        if (n.Kind === 'card' && !n.Card) report(`$.Nodes[${i}].Card`);
     });
-    doc.Groups.forEach((g, i) => bind(g, `$.Groups[${i}]`));
     doc.Annotations?.forEach((a, i) => bind(a, `$.Annotations[${i}]`));
     doc.Edges.forEach((e, i) => bind(e, `$.Edges[${i}]`, nodes.Get(e.SourceNodeID)));
 }
 
-function validateGraph(doc: DiagramDocument): void {
+function validateGraph(doc: DiagramDocument, report: Report): void {
     const ids = new DiagramIdSet();
-    const nodes = index(doc.Nodes, '$.Nodes', ids);
-    const groups = index(doc.Groups, '$.Groups', ids);
-    const edges = index(doc.Edges, '$.Edges', ids);
-    const annotations = index(doc.Annotations ?? [], '$.Annotations', ids);
-    place(doc, ids);
+    const nodes = index(doc.Nodes, '$.Nodes', ids, report);
+    const groups = index(doc.Groups, '$.Groups', ids, report);
+    const edges = index(doc.Edges, '$.Edges', ids, report);
+    const annotations = index(doc.Annotations ?? [], '$.Annotations', ids, report);
+    const indices = new DiagramIdMap<number>();
+    doc.Groups.forEach((group, i) => indices.Set(group.ID, i));
+    place(doc, ids, report, groups, indices);
     if (ids.Size - doc.Pages!.length - doc.Layers!.length > MAX_ELEMENTS) fail('$', 'geometry element limit exceeded');
     const parents = new DiagramIdMap<string>();
     function membership(item: Item, parent: string | null | undefined, path: string): void {
         if (!parent) return;
         const group = groups.Get(parent);
-        if (!group) fail(path, 'missing group', 'dangling-group-reference');
-        if (!DiagramIdsEqual(group.LayerID, item.LayerID)) fail(path, 'different layer', 'invalid-placement');
+        if (!group) report(path, 'missing group', 'dangling-group-reference');
+        else if (!DiagramIdsEqual(group.LayerID, item.LayerID)) report(path, 'different layer', 'invalid-placement');
     }
     for (const [i, g] of doc.Groups.entries()) {
         membership(g, g.ParentGroupID, `$.Groups[${i}].ParentGroupID`);
         if (g.ParentGroupID) parents.Set(g.ID, g.ParentGroupID);
     }
-    checkHierarchy(parents, '$.Groups');
+    checkHierarchy(parents, '$.Groups', report, indices);
     const ports = new DiagramIdMap<DiagramIdSet>();
     for (const [i, n] of doc.Nodes.entries()) {
         membership(n, n.GroupID, `$.Nodes[${i}].GroupID`);
         const set = new DiagramIdSet();
-        index([...GetEffectiveNodePorts(n)], `$.Nodes[${i}].Ports`, set);
+        index([...GetEffectiveNodePorts(n)], `$.Nodes[${i}].Ports`, set, report);
         ports.Set(n.ID, set);
     }
     for (const [i, e] of doc.Edges.entries()) {
@@ -482,34 +589,43 @@ function validateGraph(doc: DiagramDocument): void {
             const key = e[`${end}NodeID`];
             const port = e[`${end}PortID`];
             if (!DiagramIdsEqual(nodes.Get(key)?.PageID, e.PageID) || (port && !ports.Get(key)?.Has(port))) {
-                fail(`$.Edges[${i}].${end}`, 'missing port, missing node or cross-page endpoint', 'dangling-edge-endpoint');
+                report(`$.Edges[${i}].${end}`, 'missing port, missing node or cross-page endpoint', 'dangling-edge-endpoint');
             }
         }
     }
     const targets = { node: nodes, edge: edges, group: groups, annotation: annotations };
     doc.Annotations?.forEach((a, i) => {
-        if (a.Card && a.Kind !== 'callout') fail(`$.Annotations[${i}].Card`);
+        if (a.Card && a.Kind !== 'callout') report(`$.Annotations[${i}].Card`);
         const ref = a.Anchor;
         if (
             ref &&
             (!DiagramIdsEqual(ref.PageID, a.PageID) ||
                 (ref.Kind !== 'canvas' && !DiagramIdsEqual(targets[ref.Kind].Get(ref.ElementID)?.PageID, a.PageID)))
         ) {
-            fail(`$.Annotations[${i}].Anchor`, 'missing anchor or different page', 'invalid-reference');
+            report(`$.Annotations[${i}].Anchor`, 'missing anchor or different page', 'invalid-reference');
         }
     });
-    checkSemantics(doc);
+    checkSemantics(doc, report);
 }
 
 /** Validate and upgrade without mutating caller-owned records. Preserve live canvas
  * order and direction overrides until the persistence boundary. */
-export function NormalizeDiagramDocument(input: unknown, wire = false): DiagramDocument {
+export function NormalizeDiagramDocument(input: unknown, wire = false, issues?: DiagramValidationIssue[]): DiagramDocument {
     if (!record(input)) fail('$', 'expected diagram object');
     const copy = CopyDiagramData(input);
-    documentShape(copy, '$');
     const doc = copy as DiagramDocument;
+    const legacy = doc.SchemaVersion === undefined || doc.SchemaVersion === 1;
+    const report: Report = issues
+        ? (path, message, code) => {
+              const match = /^\$\.(Nodes|Edges|Groups|Annotations|Pages|Layers)\[(\d+)\]/.exec(path);
+              const collection = match?.[1] as 'Nodes' | 'Edges' | 'Groups' | 'Annotations' | 'Pages' | 'Layers';
+              const ElementID = match ? doc[collection]?.[Number(match[2])]?.ID : undefined;
+              const error = new DiagramModelError(path, message ?? 'invalid value', code);
+              issues.push({ Severity: 'error', Code: error.Code, Path: path, ElementID, Message: error.message });
+          }
+        : fail;
+    documentShape(copy, '$', { legacy, report });
     doc.ID = doc.ID.trim();
-    doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
     doc.Groups ??= [];
     for (const n of doc.Nodes) {
         n.Ports ??= [];
@@ -517,7 +633,18 @@ export function NormalizeDiagramDocument(input: unknown, wire = false): DiagramD
     }
     for (const g of doc.Groups) g.Kind ??= 'group';
     UpgradeImplicitPlacement(doc);
-    validateGraph(doc);
+    doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
+    validateGraph(doc, report);
+    // Defaults and synthesized placement can push a previously small input over
+    // the wire budget. Check the default pretty export before accepting edits.
+    if (!wire)
+        preflight(
+            JSON.stringify(
+                { ...doc, Direction: doc.Direction ?? 'horizontal', DefaultRouting: doc.DefaultRouting ?? 'orthogonal' },
+                null,
+                2,
+            ),
+        );
     if (wire) {
         doc.Direction ??= 'horizontal';
         doc.DefaultRouting ??= 'orthogonal';
@@ -536,11 +663,12 @@ export function SerializeDiagramJson(doc: DiagramDocument, pretty: boolean): str
 }
 
 export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidationIssue[] {
+    const issues: DiagramValidationIssue[] = [];
     try {
-        NormalizeDiagramDocument(doc);
-        return [];
+        NormalizeDiagramDocument(doc, false, issues);
     } catch (error) {
         if (!(error instanceof DiagramModelError)) throw error;
-        return [{ Severity: 'error', Code: error.Code, Path: error.Path, Message: error.message }];
+        issues.push({ Severity: 'error', Code: error.Code, Path: error.Path, Message: error.message });
     }
+    return issues;
 }
