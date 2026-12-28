@@ -2192,7 +2192,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (248 classes)
+// @memberjunction/core-actions (254 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2222,11 +2222,13 @@ import {
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -2280,6 +2282,7 @@ import {
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -2333,6 +2336,7 @@ import {
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -2403,6 +2407,7 @@ import {
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -2429,6 +2434,7 @@ import {
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -4335,11 +4341,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -4393,6 +4401,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -4446,6 +4455,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -4470,14 +4480,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     OAuthFlowAction,
     ObjectExistsAction,
     OpenAgentChannelAction,
-    PDFExtractorAction,
-    ParallelExecuteAction,
-    PasswordStrengthAction,
-    PerplexitySearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    PDFExtractorAction,
+    ParallelExecuteAction,
+    PasswordStrengthAction,
+    PerplexitySearchAction,
     PostalCodeLookupAction,
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
@@ -4520,6 +4530,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -4546,6 +4557,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -4672,16 +4684,16 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsInspectJurisdictionServerOperation,
     CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
@@ -4745,7 +4757,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2042;
+export const CLASS_REGISTRATIONS_COUNT = 2048;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

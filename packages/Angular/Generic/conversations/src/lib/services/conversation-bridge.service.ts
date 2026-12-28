@@ -78,8 +78,8 @@ export class ConversationBridgeService {
     public NotifyOverlayActive(active: boolean): void {
         this.bridge.NotifyOverlayActive(active);
     }
-    public NotifyWorkspaceActive(active: boolean): void {
-        this.bridge.NotifyWorkspaceActive(active);
+    public NotifyWorkspaceActive(active: boolean, surface?: object): void {
+        this.bridge.NotifyWorkspaceActive(active, surface);
     }
     public ShouldResumeInOverlay(): boolean {
         return this.bridge.ShouldResumeInOverlay();

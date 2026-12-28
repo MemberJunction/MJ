@@ -10,6 +10,7 @@
  */
 import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
+import { GetDialect } from '@memberjunction/sql-dialect';
 
 /**
  * Schemas the DATABASE PLATFORM owns. MJ did not create these and cannot recreate what they
@@ -262,6 +263,307 @@ export async function SchemaExists(
  * on Open App schemas.
  */
 const PG_RUNTIME_ROLES: readonly string[] = ['cdp_Developer', 'cdp_Integration', 'cdp_UI'];
+
+/** PostgreSQL role that owns SECURITY DEFINER RLS projection and helper functions. */
+const PG_RLS_BYPASS_ROLE = 'mj_rls_bypass';
+
+/** Minimal SQL execution contract used by the PostgreSQL temporary CREATE grant helpers. */
+export interface PostgreSQLSchemaQueryExecutor {
+  /** Executes a SQL statement against PostgreSQL and returns any result rows. */
+  ExecuteSQL(sql: string): Promise<Array<Record<string, unknown>>>;
+}
+
+/** Options for {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
+export interface TemporaryRlsBypassSchemaCreateOptions {
+  /**
+   * When true, ensures the target schema (`CREATE SCHEMA IF NOT EXISTS`) and the `mj_rls_bypass`
+   * role (`CREATE ROLE mj_rls_bypass NOLOGIN` + membership grant to `current_user`, ignoring
+   * `insufficient_privilege`/`feature_not_supported`) exist before checking and granting
+   * temporary `CREATE`.
+   */
+  CreateSchemaIfMissing?: boolean;
+}
+
+/** Signal subscription and re-raise hooks used to revoke temporary grants on `SIGINT`/`SIGTERM`. */
+export interface ProcessSignalHooks {
+  On(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Reraise(signal: 'SIGINT' | 'SIGTERM'): void;
+}
+
+/** Options for {@link WithPostgreSQLAppSchemaRlsBypassCreate}. */
+export interface WithPostgreSQLAppSchemaRlsBypassCreateOptions {
+  SignalHooks?: ProcessSignalHooks;
+}
+
+const SIGNAL_REVOKE_TIMEOUT_MS = 5000; // Cap signal-triggered revoke wait so Ctrl-C never hangs on an unreachable database.
+
+const DEFAULT_PROCESS_SIGNAL_HOOKS: ProcessSignalHooks = {
+  On: (signal, listener) => {
+    process.on(signal, listener);
+  },
+  Off: (signal, listener) => {
+    process.off(signal, listener);
+  },
+  Reraise: (signal) => {
+    process.kill(process.pid, signal);
+  },
+};
+
+/**
+ * Runs `run()` while ensuring `releaseOnce()` executes both on normal/error completion and when
+ * `SIGINT` or `SIGTERM` interrupts the process, detaching signal listeners immediately so a second
+ * interrupt terminates via default OS handling.
+ */
+export async function RunWithTemporaryGrantSignalCleanup<T>(
+  run: () => Promise<T>,
+  releaseOnce: () => Promise<void>,
+  signalHooks: ProcessSignalHooks = DEFAULT_PROCESS_SIGNAL_HOOKS
+): Promise<T> {
+  let detached = false;
+  const detach = (): void => {
+    if (detached) {
+      return;
+    }
+    detached = true;
+    signalHooks.Off('SIGINT', onSigint);
+    signalHooks.Off('SIGTERM', onSigterm);
+  };
+
+  const handleSignal = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    detach();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const boundedRelease = Promise.race([
+      releaseOnce().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIGNAL_REVOKE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    void boundedRelease.finally(() => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      signalHooks.Reraise(signal);
+    });
+  };
+
+  const onSigint = (): void => handleSignal('SIGINT');
+  const onSigterm = (): void => handleSignal('SIGTERM');
+
+  signalHooks.On('SIGINT', onSigint);
+  signalHooks.On('SIGTERM', onSigterm);
+
+  try {
+    return await run();
+  } finally {
+    detach();
+    await releaseOnce();
+  }
+}
+
+/** Result returned by {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
+export interface AcquireRlsBypassSchemaCreateResult {
+  /** True only when this call granted `CREATE` and the caller should revoke it afterward. */
+  Granted: boolean;
+  /** Canonical lowercase PostgreSQL schema name used for the grant and subsequent revoke. */
+  CanonicalSchema: string;
+  /** Optional non-fatal warning when `GRANT CREATE` could not be applied. */
+  Warning?: string;
+}
+
+/** Result returned by {@link ReleasePostgreSQLRlsBypassSchemaCreate}. */
+export interface ReleaseRlsBypassSchemaCreateResult {
+  /** Optional non-fatal warning when `REVOKE CREATE` could not be applied. */
+  Warning?: string;
+}
+
+function BuildSafeDollarDelimiter(baseTag: string, text: string): string {
+  let tag = baseTag;
+  while (text.includes(`$${tag}$`)) {
+    tag += '_';
+  }
+  return `$${tag}$`;
+}
+
+function ParseBooleanFlag(value: unknown): boolean {
+  return value === true || value === 't' || value === 'true' || value === 1;
+}
+
+/**
+ * Grants temporary `CREATE ON SCHEMA` to `mj_rls_bypass` on PostgreSQL when the role exists,
+ * `current_user` is a member of it, and `mj_rls_bypass` does not already hold `CREATE` on the
+ * target schema. PostgreSQL requires the new owner to hold `CREATE` on a function's schema when
+ * a non-superuser runs `ALTER FUNCTION ... OWNER TO mj_rls_bypass` (as on Aurora and RDS).
+ */
+export async function AcquirePostgreSQLRlsBypassSchemaCreate(
+  schemaName: string,
+  executor: PostgreSQLSchemaQueryExecutor,
+  options: TemporaryRlsBypassSchemaCreateOptions = {}
+): Promise<AcquireRlsBypassSchemaCreateResult> {
+  const canonical = GetDialect('postgresql').CanonicalSchemaName(schemaName);
+  const escapedSchema = EscapeSQLString(canonical);
+  const delimiter = BuildSafeDollarDelimiter('mj_rls_bypass_create', escapedSchema);
+
+  if (options.CreateSchemaIfMissing) {
+    const bootstrapSql = [
+      `DO ${delimiter}`,
+      `BEGIN`,
+      `  BEGIN`,
+      `    EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', '${escapedSchema}');`,
+      `  EXCEPTION WHEN insufficient_privilege THEN NULL;`,
+      `  END;`,
+      `  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}') THEN`,
+      `    BEGIN`,
+      `      CREATE ROLE ${PG_RLS_BYPASS_ROLE} NOLOGIN;`,
+      `    EXCEPTION WHEN insufficient_privilege OR duplicate_object THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
+      `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}')`,
+      `     AND NOT pg_catalog.pg_has_role(current_user, '${PG_RLS_BYPASS_ROLE}', 'MEMBER') THEN`,
+      `    BEGIN`,
+      `      EXECUTE format('GRANT %I TO %I', '${PG_RLS_BYPASS_ROLE}', current_user);`,
+      `    EXCEPTION WHEN insufficient_privilege OR feature_not_supported THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
+      `END ${delimiter};`,
+    ].join('\n');
+    try {
+      await executor.ExecuteSQL(bootstrapSql);
+    } catch {
+      // Leave schema and role creation errors to the migration runner itself.
+    }
+  }
+
+  let rows: Array<Record<string, unknown>>;
+  try {
+    rows = await executor.ExecuteSQL(
+      `SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE') AS "HasCreate" ` +
+      `FROM pg_catalog.pg_roles r ` +
+      `JOIN pg_catalog.pg_namespace n ON n.nspname = '${escapedSchema}' ` +
+      `WHERE r.rolname = '${PG_RLS_BYPASS_ROLE}' ` +
+      `AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')`
+    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Granted: false,
+      CanonicalSchema: canonical,
+      Warning: `Could not check '${PG_RLS_BYPASS_ROLE}' CREATE privilege on schema '${canonical}': ${message}`,
+    };
+  }
+
+  if (rows.length === 0) {
+    return { Granted: false, CanonicalSchema: canonical };
+  }
+
+  const row = rows[0];
+  const alreadyHasCreate = ParseBooleanFlag(row?.HasCreate ?? row?.hascreate);
+  if (alreadyHasCreate) {
+    return { Granted: false, CanonicalSchema: canonical };
+  }
+
+  const grantSql = [
+    `DO ${delimiter}`,
+    `BEGIN`,
+    `  EXECUTE format('GRANT CREATE ON SCHEMA %I TO %I', '${escapedSchema}', '${PG_RLS_BYPASS_ROLE}');`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    await executor.ExecuteSQL(grantSql);
+    return { Granted: true, CanonicalSchema: canonical };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Granted: false,
+      CanonicalSchema: canonical,
+      Warning: `Could not grant temporary CREATE on schema '${canonical}' to '${PG_RLS_BYPASS_ROLE}': ${message}`,
+    };
+  }
+}
+
+/**
+ * Revokes temporary `CREATE ON SCHEMA` from `mj_rls_bypass` after PostgreSQL migrations finish.
+ * Never throws so cleanup cannot mask a migration result or error.
+ */
+export async function ReleasePostgreSQLRlsBypassSchemaCreate(
+  canonicalSchema: string,
+  executor: PostgreSQLSchemaQueryExecutor
+): Promise<ReleaseRlsBypassSchemaCreateResult> {
+  const escapedSchema = EscapeSQLString(canonicalSchema);
+  const delimiter = BuildSafeDollarDelimiter('mj_rls_bypass_create', escapedSchema);
+  const revokeSql = [
+    `DO ${delimiter}`,
+    `BEGIN`,
+    `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = '${escapedSchema}') ` +
+    `AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}') THEN`,
+    `    EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', '${escapedSchema}', '${PG_RLS_BYPASS_ROLE}');`,
+    `  END IF;`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    await executor.ExecuteSQL(revokeSql);
+    return {};
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Warning: `Failed to REVOKE CREATE on schema '${canonicalSchema}' from '${PG_RLS_BYPASS_ROLE}': ${message}`,
+    };
+  }
+}
+
+/**
+ * Runs `run` while temporarily granting `CREATE ON SCHEMA` to `mj_rls_bypass` on PostgreSQL
+ * if the role exists, `current_user` is a member, and `mj_rls_bypass` does not already hold
+ * `CREATE`. Always revokes the temporary grant in `finally`. No-op wrapper on SQL Server.
+ */
+export async function WithPostgreSQLAppSchemaRlsBypassCreate<T>(
+  schemaName: string,
+  provider: DatabaseProviderBase,
+  run: () => Promise<T>,
+  onWarn?: (message: string) => void,
+  options: WithPostgreSQLAppSchemaRlsBypassCreateOptions = {}
+): Promise<T> {
+  if (provider.Dialect.PlatformKey !== 'postgresql') {
+    return await run();
+  }
+
+  const executor: PostgreSQLSchemaQueryExecutor = {
+    ExecuteSQL: (sql: string) => {
+      const opts = MarkInternalRLSSessionStampSkip(
+        { description: `OpenApp temporary ${PG_RLS_BYPASS_ROLE} CREATE grant on ${schemaName}` },
+        'ddl-or-non-tx'
+      );
+      return provider.ExecuteSQL<Record<string, unknown>>(sql, undefined, opts, provider.CurrentUser);
+    },
+  };
+
+  const acquired = await AcquirePostgreSQLRlsBypassSchemaCreate(schemaName, executor);
+  if (acquired.Warning) {
+    onWarn?.(acquired.Warning);
+  }
+
+  if (!acquired.Granted) {
+    return await run();
+  }
+
+  let releasePromise: Promise<void> | undefined;
+  const releaseOnce = (): Promise<void> => {
+    if (!releasePromise) {
+      releasePromise = (async () => {
+        const released = await ReleasePostgreSQLRlsBypassSchemaCreate(acquired.CanonicalSchema, executor);
+        if (released.Warning) {
+          onWarn?.(released.Warning);
+        }
+      })();
+    }
+    return releasePromise;
+  };
+
+  return await RunWithTemporaryGrantSignalCleanup(run, releaseOnce, options.SignalHooks);
+}
 
 /**
  * Ensures standard MJ runtime roles (`cdp_Developer`, `cdp_Integration`, `cdp_UI`) have schema
