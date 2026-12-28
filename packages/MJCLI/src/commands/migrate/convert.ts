@@ -1579,9 +1579,14 @@ export default class MigrateConvert extends Command {
           const preserved = err instanceof BakeApplyError ? err.transpiledBody : '';
           const failBody = BuildConversionFailureArtifact(m.SourceFile, msg, preserved);
           // Same "never clobber on re-run" guard as the normal write path — a human may have
-          // started hand-authoring the file from a prior failed run; don't overwrite their work.
-          if (!flags['dry-run'] && !fs.existsSync(failPath)) {
-            fs.writeFileSync(failPath, failBody);
+          // started hand-authoring the file from a prior failed run; use atomic O_EXCL ('wx')
+          // so there is no check-then-write TOCTOU race.
+          if (!flags['dry-run']) {
+            try {
+              fs.writeFileSync(failPath, failBody, { flag: 'wx' });
+            } catch (writeErr) {
+              if ((writeErr as NodeJS.ErrnoException)?.code !== 'EEXIST') throw writeErr;
+            }
           }
           gapReport.push({
             sourceFile: m.SourceFile,
@@ -1621,9 +1626,18 @@ export default class MigrateConvert extends Command {
       const outName = decision.writeAsNeedsHand ? `${m.OutputFile}.needs-hand` : m.OutputFile;
       const outPath = path.join(outputDir, outName);
       if (!flags['dry-run']) {
-        if (decision.writeAsNeedsHand && fs.existsSync(outPath)) {
-          // Someone may be mid-edit on the artifact — never clobber it on a re-run.
-          this.warn(`${outName} already exists — not overwritten (delete it to regenerate).`);
+        if (decision.writeAsNeedsHand) {
+          // Someone may be mid-edit on the artifact — use atomic O_EXCL ('wx') so a re-run never
+          // clobbers it and avoids a check-then-write TOCTOU race.
+          try {
+            fs.writeFileSync(outPath, result.pgSQL, { flag: 'wx' });
+          } catch (writeErr) {
+            if ((writeErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+              this.warn(`${outName} already exists — not overwritten (delete it to regenerate).`);
+            } else {
+              throw writeErr;
+            }
+          }
         } else {
           fs.writeFileSync(outPath, result.pgSQL);
         }
@@ -1674,8 +1688,8 @@ export default class MigrateConvert extends Command {
           JSON.stringify({ generatedAt: new Date().toISOString(), sourceDir, gaps: gapReport }, null, 2),
         );
         this.log(`\nGap report written: ${reportPath}`);
-      } else if (fs.existsSync(reportPath)) {
-        fs.unlinkSync(reportPath); // clean run — stale report would misreport state
+      } else {
+        fs.rmSync(reportPath, { force: true }); // clean run — stale report would misreport state
       }
     }
 
