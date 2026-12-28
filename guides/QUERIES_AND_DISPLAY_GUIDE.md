@@ -216,13 +216,15 @@ A subtle flaw in naive grid drill-downs is conflating **AG Grid row identity** (
 - On a `GROUP BY` query (e.g., *Monthly Revenue and Order Summary*), there is no primary key column at all — falling back to `row-${index}` breaks expansion the moment a user sorts a column!
 
 `AnalyzeDatasetGrain()` (`@memberjunction/viewing-core`) solves both cleanly:
-- **Row Identity Strategy (`RowIdentityStrategy`):**
+- **Row Identity Strategy (`DatasetGrainAnalysis.IdentityStrategy`, typed `RowIdentityStrategy`):**
   1. `entity-pk` — guaranteed unique primary key on `MJ: User Views`
   2. `query-unique-pk` — query PK column verified unique across the loaded sample
   3. `content-hash` — sort-invariant `qk:<fnv1a64(canonicalNonSummaryTuple)>` (with collision suffix `#<occ>` only when duplicate tuples exist)
-- **Entity Anchors (`DatasetEntityAnchor[]`):** 0, 1, or many named anchors per row (`kind: 'primary-key' | 'foreign-key' | 'polymorphic'`), allowing a single join query row to host tabs anchored to *different* entities simultaneously (e.g., `People`, `Order Headers`, and `Products`)!
+- **Entity Anchors (`DatasetGrainAnalysis.Anchors`, typed `DatasetEntityAnchor[]`):** 0, 1, or many named anchors per row (`Kind: 'primary-key' | 'foreign-key' | 'polymorphic'`), allowing a single join query row to host tabs anchored to *different* entities simultaneously (e.g., `People`, `Order Headers`, and `Products`)!
 
 ### 2. The Four-Grain Row Taxonomy
+
+> **The `G1a` to `G3` labels are this guide's shorthand, not values you will see in code.** `DatasetGrainAnalysis.Grain` (typed `DatasetRowGrain`) is one of `'single-entity'` (G1a), `'multi-entity-join'` (G1b), `'dimension-aggregation'` (G2), or `'computed-projection'` (G3).
 
 | Grain | Formal Condition | More Cheese Examples | Unlocked Outbound Drill-Downs |
 |---|---|---|---|
@@ -256,14 +258,14 @@ sequenceDiagram
     participant User
     participant Grid as "L1 DataGrid / L2A DataViewer"
     participant Composer as "GridRowDetailComposer (L2A)"
-    participant Compiler as "TargetBindingCompiler (L2)"
+    participant Compiler as "target-binding.compiler (L2)"
     participant Engine as "RunView / RunQuery / FormDriver"
 
     User->>Grid: Expand row (or click Chart bar)
     Grid->>Composer: Emit RowData + RowKey + AncestorFrames + ParentQueryParameters
     Composer->>Compiler: Check Cycle Guard (TargetKind::TargetId::BindingFingerprint)
     alt Cycle detected or Depth > maxDepth
-        Compiler-->>Composer: BlockedReason = 'cycle' | 'max-depth'
+        Compiler-->>Composer: DetailPanelBlockedReason = 'cycle' | 'max-depth'
         Composer-->>User: Render safe cycle/depth notice
     else Allowed
         Compiler->>Compiler: Enforce FLS DeniedFieldNames & compile PlatformSQL / RunQuery Params
@@ -293,35 +295,42 @@ import {
   QuerySchemaAdapter,
   AnalyzeDatasetGrain,
   DiscoverDrilldownTargets,
-  CompileQueryBindings,
   CompileViewFilterBindings,
 } from '@memberjunction/viewing-core';
-import { QueryEngine } from '@memberjunction/core-entities';
-import { Metadata } from '@memberjunction/core';
+import type { DisplayRecord } from '@memberjunction/display-core';
+import type { IMetadataProvider } from '@memberjunction/core';
 
-// 1. Build an IMJDatasetSchema from any QueryInfo
-const queryInfo = QueryEngine.Instance.Queries.find(q => q.Name === 'Canonical Member Directory');
-const schema = QuerySchemaAdapter.FromQuery(queryInfo!, Metadata.Provider);
+// `provider` is the IMetadataProvider your component or service was handed
+// (for example the `Provider` input on an Angular component). Do not reach for the global one.
+async function inspectDrilldowns(provider: IMetadataProvider, sampleRows: readonly DisplayRecord[]) {
+  // 1. Build an IMJDatasetSchema from any QueryInfo
+  const queryInfo = provider.Queries.find(q => q.Name === 'Canonical Member Directory');
+  if (!queryInfo) return;
+  const schema = QuerySchemaAdapter.FromQuery(queryInfo, { Provider: provider });
 
-// 2. Analyze row grain (G1a / G1b / G2 / G3) and extract Entity Anchors
-const grain = AnalyzeDatasetGrain(schema, sampleRows);
-console.log(grain.Grain, grain.RowIdentityStrategy, grain.EntityAnchors);
+  // 2. Analyze row grain and extract Entity Anchors
+  const grain = AnalyzeDatasetGrain(schema, sampleRows);
+  console.log(grain.Grain, grain.IdentityStrategy, grain.Anchors);
+  // e.g. 'single-entity', 'query-unique-pk', [{ EntityName: 'MJ_BizApps_Common: People', KeyField: 'PersonID', ... }]
 
-// 3. Discover ranked Views, Parameterized Queries, and Form Contributions
-const discovery = await DiscoverDrilldownTargets({
-  Schema: schema,
-  SampleRows: sampleRows,
-  Provider: Metadata.Provider,
-  ContextUser: Metadata.Provider.CurrentUser,
-});
+  // 3. Discover ranked Views, Parameterized Queries, and Form Contributions
+  //    Signature: (sourceSchema, provider, user?, options?)
+  const discovery = await DiscoverDrilldownTargets(schema, provider, provider.CurrentUser, {
+    SampleRows: sampleRows,
+  });
+  // discovery.RelatedViews, discovery.RelatedQueries, discovery.FormContributions (each ranked by Score)
 
-// 4. Compile bindings for a live row (dual-dialect PlatformSQL or RunQuery params)
-const compiledView = CompileViewFilterBindings({
-  Bindings: discovery.RecommendedViews[0].SuggestedBindings,
-  Row: sampleRows[0],
-  Schema: schema,
-});
-// compiledView.PlatformFilter => { sqlserver: "[BillToPersonID] = '...'", postgresql: '"BillToPersonID" = \'...\'' }
+  // 4. Compile a recommended view panel against a live row
+  //    Signature: (panel, parentRow, options?)
+  const target = discovery.RelatedViews[0];
+  if (!target || sampleRows.length === 0) return;
+  const compiled = CompileViewFilterBindings(target.SuggestedPanel, sampleRows[0], { SourceSchema: schema });
+  if (compiled.Ok) {
+    // compiled.Filter is a PlatformSQL: { default, sqlserver: "[BillToPersonID] = '...'", postgresql: '"BillToPersonID" = \'...\'' }
+  } else {
+    // compiled.Reason is 'missing-key' | 'invalid-config' | 'fls-denied'
+  }
+}
 ```
 
 ### Persisting a View → Query Drill-Down Inside `DisplayState`
@@ -359,15 +368,19 @@ const compiledView = CompileViewFilterBindings({
 
 ```html
 <mj-query-viewer
+  [Provider]="Provider"
   [QueryId]="selectedQueryId"
   [AutoRun]="true"
   [ShowToolbar]="true"
-  [AllowDisplayConfiguration]="true"
+  [ShowViewSwitcher]="true"
+  [AllowViewSwitch]="true"
   (EntityLinkClick)="onOpenEntityRecord($event)"
-  (OpenFullViewRequested)="onOpenFullView($event)"
-  (OpenFullQueryRequested)="onOpenFullQuery($event)">
+  (DrilldownNavigateRequested)="onOpenFullViewOrQuery($event)"
+  (OpenQueryRecord)="onOpenQueryRecord($event)">
 </mj-query-viewer>
 ```
+
+`DrilldownNavigateRequested` fires for both the **Open Full View** and **Open Query** handoffs from a nested detail panel or target-bound drill-down; `OpenQueryRecord` fires when the user asks to open the `MJ: Queries` record itself.
 
 ---
 
