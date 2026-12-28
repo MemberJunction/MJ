@@ -33,7 +33,7 @@
           "configurations": {
             "production": {
               "optimization": {
-                "scripts": false,
+                "scripts": true,
                 "styles": true,
                 "fonts": false
               },
@@ -41,8 +41,8 @@
               "budgets": [
                 {
                   "type": "initial",
-                  "maximumWarning": "40mb",
-                  "maximumError": "80mb"
+                  "maximumWarning": "30mb",
+                  "maximumError": "35mb"
                 },
                 {
                   "type": "anyComponentStyle",
