@@ -723,9 +723,8 @@ describe('Eligibility Policies & Triggers', () => {
         expect(offerOnly?.Tour.TourKey).toBe('Core.Welcome');
         expect(offerOnly?.Delivery).toBe('Offer');
 
-        // ClearDismissedOffers clears in-memory dismissals without resetting session budget
-        coordinator.DismissOffer('core.welcome');
-        coordinator.RecordOfferShown('other.tour', new Date(), 'Offer');
+        // Case-insensitive dismissal blocks offer without an active cooldown, and ClearDismissedOffers restores it
+        coordinator.DismissOffer('CORE.WELCOME');
         expect(
             coordinator.EvaluateForContext({
                 Tours: [offerTour],
@@ -753,8 +752,33 @@ describe('Eligibility Policies & Triggers', () => {
                 PreferredGuideMode: 'Visual',
                 ShowBeacons: true,
             },
-            Now: new Date(Date.now() + 180_000),
         });
         expect(restored?.Tour.TourKey).toBe('Core.Welcome');
+
+        // Exhausting MaxOffersPerSession remains enforced after ClearDismissedOffers() even past cooldown
+        const budgetCoordinator = new TourTriggerCoordinator({
+            MaxOffersPerSession: 1,
+            MinOfferIntervalMs: 120_000,
+        });
+        const t0 = new Date('2026-12-01T10:00:00Z');
+        budgetCoordinator.RecordOfferShown('other.tour', t0, 'Offer');
+        budgetCoordinator.DismissOffer('core.welcome');
+        budgetCoordinator.ClearDismissedOffers();
+
+        expect(
+            budgetCoordinator.EvaluateForContext({
+                Tours: [offerTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: {
+                    OffersEnabled: true,
+                    PreferredGuideMode: 'Visual',
+                    ShowBeacons: true,
+                },
+                Now: new Date(t0.getTime() + 180_000),
+            }),
+        ).toBeNull();
     });
 });

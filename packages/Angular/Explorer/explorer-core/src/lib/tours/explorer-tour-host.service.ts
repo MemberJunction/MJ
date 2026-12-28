@@ -192,14 +192,14 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private inFlightStartTourCount = 0;
   private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
-  private cachedPrefs: {
-    Provider: IMetadataProvider;
-    UserId: string;
-    Prefs: TourPreferences;
-    WriteSeq: number;
-  } | null = null;
+  private activeContextProvider: IMetadataProvider | null = null;
+  private activeContextUserId = '';
+  private readonly pendingPrefCaches = new WeakMap<
+    IMetadataProvider,
+    Map<string, { Prefs: TourPreferences; WriteSeq: number }>
+  >();
+  private readonly prefSaveQueues = new WeakMap<IMetadataProvider, Map<string, Promise<void>>>();
   private prefWriteSeq = 0;
-  private prefSaveInFlight: Promise<void> | null = null;
   private sessionViewSub: Subscription | null = null;
   private locationSub: Subscription | null = null;
   private realtimeActiveSub: Subscription | null = null;
@@ -338,13 +338,10 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
    * `TourEngine`, `UserInfoEngine`, and `RunView` lookups respect multi-provider trees.
    */
   public SetProvider(provider: IMetadataProvider): void {
-    if (this.provider !== provider) {
-      this.provider = provider;
-      this.toolkit = null;
-      this.cachedPrefs = null;
-      this.prefWriteSeq++;
-      this.triggerCoordinator.ResetSessionBudget();
-      this.pendingOfferSubject.next(null);
+    const providerChanged = this.provider !== provider;
+    this.provider = provider;
+    const contextChanged = this.syncActiveContext();
+    if (providerChanged || contextChanged) {
       this.preferencesSubject.next(this.GetPreferences());
       if (this.agentBridge) {
         void this.ensureToolkitAndAttachBridge();
@@ -704,6 +701,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     SignalPayload?: Record<string, unknown>;
     EntityEvent?: TourEntityEventPayload;
   }): Promise<void> {
+    if (this.syncActiveContext()) {
+      this.preferencesSubject.next(this.GetPreferences());
+    }
     const md = this.providerToUse;
     if (
       !this.tourHostComponent ||
@@ -816,6 +816,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /** Dismisses the pending proactive tour offer and persists dismissal suppression across sessions. */
   public DismissPendingOffer(tourKey?: string): void {
+    if (this.syncActiveContext()) {
+      this.preferencesSubject.next(this.GetPreferences());
+    }
     const current = this.pendingOfferSubject.getValue();
     const targetKey = (tourKey ?? current?.TourKey)?.trim();
     const matchesCurrent =
@@ -845,11 +848,14 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /** Clears all dismissed tour offers in memory and in persisted user preferences. */
   public ResetDismissedOffers(): void {
+    if (this.syncActiveContext()) {
+      this.preferencesSubject.next(this.GetPreferences());
+    }
     this.triggerCoordinator.ClearDismissedOffers();
     const currentPrefs = this.GetPreferences();
     const nextPrefs: TourPreferences = { ...currentPrefs };
     delete nextPrefs.DismissedTourKeys;
-    this.SavePreferences(nextPrefs);
+    this.savePreferencesInternal(nextPrefs, true);
   }
 
   /** Expands the embedded Sage voice bar back into the full realtime session overlay. */
@@ -1566,11 +1572,24 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return summaries;
   }
 
+  /** Returns `true` when `UserInfoEngine` has finished loading preferences for the active provider. */
+  public IsPreferencesLoaded(): boolean {
+    const md = this.providerToUse;
+    if (!md) {
+      return false;
+    }
+    const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(md, UserInfoEngine) as UserInfoEngine;
+    return Boolean(engine.Loaded);
+  }
+
   /**
    * Ensures `UserInfoEngine` is loaded for the active user and returns the latest
    * persisted `TourPreferences`, publishing them to `Preferences$`.
    */
   public async EnsurePreferencesLoaded(): Promise<TourPreferences> {
+    if (this.syncActiveContext()) {
+      this.preferencesSubject.next(this.GetPreferences());
+    }
     const md = this.providerToUse;
     if (!md) {
       const defaults = this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
@@ -1578,9 +1597,16 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       return defaults;
     }
     const userId = (md.CurrentUser?.ID ?? '').trim().toLowerCase();
-    await this.ensureUserInfoLoaded(md);
+    const loaded = await this.ensureUserInfoLoaded(md);
+    if (this.providerToUse !== md || (md.CurrentUser?.ID ?? '').trim().toLowerCase() !== userId) {
+      if (this.syncActiveContext()) {
+        this.preferencesSubject.next(this.GetPreferences());
+      }
+      return this.GetPreferences();
+    }
     const prefs = this.GetPreferences();
-    if (this.providerToUse === md && (md.CurrentUser?.ID ?? '').trim().toLowerCase() === userId) {
+    if (loaded) {
+      this.clearSuppressedPendingOffer(prefs);
       this.preferencesSubject.next(prefs);
     }
     return prefs;
@@ -1588,14 +1614,74 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /** Reads per-user tour preferences from `UserInfoEngine` (`mj.tours.preferences.v1`). */
   public GetPreferences(): TourPreferences {
+    this.syncActiveContext();
     const ctx = this.getCurrentPrefContext();
     if (!ctx) {
       return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
     }
-    if (this.hasActiveCacheFor(ctx.Provider, ctx.UserId)) {
-      return this.clonePreferences(this.cachedPrefs!.Prefs);
+    const pending = this.getPendingPrefCache(ctx.Provider, ctx.UserId);
+    if (pending) {
+      return this.clonePreferences(pending.Prefs);
     }
-    const raw = this.userInfoEngine.GetSetting(TOUR_PREFERENCES_SETTING_KEY);
+    const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(ctx.Provider, UserInfoEngine) as UserInfoEngine;
+    return this.readPersistedPreferences(engine);
+  }
+
+  /** Persists per-user tour preferences immediately via `UserInfoEngine.SetSetting`. */
+  public SavePreferences(prefs: TourPreferences): void {
+    this.savePreferencesInternal(prefs, false);
+  }
+
+  private savePreferencesInternal(prefs: TourPreferences, forceClearDismissed: boolean): void {
+    this.syncActiveContext();
+    const normalized = this.clonePreferences(prefs);
+    this.clearSuppressedPendingOffer(normalized);
+
+    const ctx = this.getCurrentPrefContext();
+    if (!ctx) {
+      this.preferencesSubject.next(normalized);
+      return;
+    }
+
+    const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(ctx.Provider, UserInfoEngine) as UserInfoEngine;
+    const requiresColdMerge = !engine.Loaded;
+    const coldPatch = requiresColdMerge
+      ? this.computeColdPreferencePatch(this.GetPreferences(), normalized, forceClearDismissed)
+      : null;
+
+    const writeSeq = ++this.prefWriteSeq;
+    this.setPendingPrefCache(ctx.Provider, ctx.UserId, {
+      Prefs: normalized,
+      WriteSeq: writeSeq,
+    });
+    this.preferencesSubject.next(this.clonePreferences(normalized));
+
+    this.enqueuePreferencePersist(
+      ctx.Provider,
+      ctx.UserId,
+      ctx.CurrentUser,
+      normalized,
+      coldPatch,
+      writeSeq,
+    );
+  }
+
+  private syncActiveContext(): boolean {
+    const md = this.providerToUse ?? null;
+    const userId = (md?.CurrentUser?.ID ?? '').trim().toLowerCase();
+    if (this.activeContextProvider === md && this.activeContextUserId === userId) {
+      return false;
+    }
+    this.activeContextProvider = md;
+    this.activeContextUserId = userId;
+    this.toolkit = null;
+    this.triggerCoordinator.ResetSessionBudget();
+    this.pendingOfferSubject.next(null);
+    return true;
+  }
+
+  private readPersistedPreferences(engine: UserInfoEngine): TourPreferences {
+    const raw = engine.GetSetting(TOUR_PREFERENCES_SETTING_KEY);
     if (!raw) {
       return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
     }
@@ -1619,43 +1705,151 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     }
   }
 
-  /** Persists per-user tour preferences immediately via `UserInfoEngine.SetSetting`. */
-  public SavePreferences(prefs: TourPreferences): void {
-    const normalized = this.clonePreferences(prefs);
-    this.clearSuppressedPendingOffer(normalized);
+  private computeColdPreferencePatch(
+    baseline: TourPreferences,
+    next: TourPreferences,
+    forceClearDismissed: boolean,
+  ): {
+    OffersEnabled?: boolean;
+    ShowBeacons?: boolean;
+    PreferredGuideMode?: TourGuideMode;
+    PreferredVoice?: string | null;
+    Pace?: TourPreferences['Pace'] | null;
+    Locale?: string | null;
+    AddedDismissedKeys: string[];
+    RemovedDismissedKeys: string[];
+    ClearDismissed: boolean;
+  } {
+    const baselineDismissed = new Set(
+      (baseline.DismissedTourKeys ?? []).map((k) => k.trim().toLowerCase()),
+    );
+    const nextDismissed = new Set(
+      (next.DismissedTourKeys ?? []).map((k) => k.trim().toLowerCase()),
+    );
+    const addedDismissedKeys = (next.DismissedTourKeys ?? []).filter(
+      (k) => !baselineDismissed.has(k.trim().toLowerCase()),
+    );
+    const removedDismissedKeys = (baseline.DismissedTourKeys ?? []).filter(
+      (k) => !nextDismissed.has(k.trim().toLowerCase()),
+    );
 
-    const ctx = this.getCurrentPrefContext();
-    if (!ctx) {
-      this.preferencesSubject.next(normalized);
-      return;
-    }
-
-    const writeSeq = ++this.prefWriteSeq;
-    this.cachedPrefs = {
-      Provider: ctx.Provider,
-      UserId: ctx.UserId,
-      Prefs: normalized,
-      WriteSeq: writeSeq,
+    return {
+      ...(next.OffersEnabled !== baseline.OffersEnabled ? { OffersEnabled: next.OffersEnabled } : {}),
+      ...(next.ShowBeacons !== baseline.ShowBeacons ? { ShowBeacons: next.ShowBeacons } : {}),
+      ...(next.PreferredGuideMode !== baseline.PreferredGuideMode
+        ? { PreferredGuideMode: next.PreferredGuideMode }
+        : {}),
+      ...(next.PreferredVoice !== baseline.PreferredVoice
+        ? { PreferredVoice: next.PreferredVoice ?? null }
+        : {}),
+      ...(next.Pace !== baseline.Pace ? { Pace: next.Pace ?? null } : {}),
+      ...(next.Locale !== baseline.Locale ? { Locale: next.Locale ?? null } : {}),
+      AddedDismissedKeys: addedDismissedKeys,
+      RemovedDismissedKeys: removedDismissedKeys,
+      ClearDismissed: forceClearDismissed,
     };
-    this.preferencesSubject.next(this.clonePreferences(normalized));
+  }
 
-    const payload = JSON.stringify(normalized);
-    this.enqueuePreferencePersist(ctx.Provider, ctx.CurrentUser, payload, writeSeq);
+  private applyColdPreferencePatch(
+    hydrated: TourPreferences,
+    patch: ReturnType<ExplorerTourHost['computeColdPreferencePatch']>,
+  ): TourPreferences {
+    const merged: TourPreferences = { ...hydrated };
+    if (patch.OffersEnabled !== undefined) {
+      merged.OffersEnabled = patch.OffersEnabled;
+    }
+    if (patch.ShowBeacons !== undefined) {
+      merged.ShowBeacons = patch.ShowBeacons;
+    }
+    if (patch.PreferredGuideMode !== undefined) {
+      merged.PreferredGuideMode = patch.PreferredGuideMode;
+    }
+    if (patch.PreferredVoice !== undefined) {
+      merged.PreferredVoice = patch.PreferredVoice ?? undefined;
+    }
+    if (patch.Pace !== undefined) {
+      merged.Pace = patch.Pace ?? undefined;
+    }
+    if (patch.Locale !== undefined) {
+      merged.Locale = patch.Locale ?? undefined;
+    }
+    if (patch.ClearDismissed) {
+      delete merged.DismissedTourKeys;
+    } else {
+      const removed = new Set(patch.RemovedDismissedKeys.map((k) => k.trim().toLowerCase()));
+      const kept = (hydrated.DismissedTourKeys ?? []).filter(
+        (k) => !removed.has(k.trim().toLowerCase()),
+      );
+      merged.DismissedTourKeys = NormalizeDismissedTourKeys([
+        ...kept,
+        ...patch.AddedDismissedKeys,
+      ]);
+    }
+    return this.clonePreferences(merged);
+  }
+
+  private getPendingPrefCache(
+    provider: IMetadataProvider,
+    userId: string,
+  ): { Prefs: TourPreferences; WriteSeq: number } | undefined {
+    return this.pendingPrefCaches.get(provider)?.get(userId);
+  }
+
+  private setPendingPrefCache(
+    provider: IMetadataProvider,
+    userId: string,
+    entry: { Prefs: TourPreferences; WriteSeq: number },
+  ): void {
+    let byUser = this.pendingPrefCaches.get(provider);
+    if (!byUser) {
+      byUser = new Map<string, { Prefs: TourPreferences; WriteSeq: number }>();
+      this.pendingPrefCaches.set(provider, byUser);
+    }
+    byUser.set(userId, entry);
+  }
+
+  private deletePendingPrefCacheIfSeq(
+    provider: IMetadataProvider,
+    userId: string,
+    writeSeq: number,
+  ): boolean {
+    const byUser = this.pendingPrefCaches.get(provider);
+    const current = byUser?.get(userId);
+    if (!current || current.WriteSeq !== writeSeq) {
+      return false;
+    }
+    byUser!.delete(userId);
+    if (byUser!.size === 0) {
+      this.pendingPrefCaches.delete(provider);
+    }
+    return true;
   }
 
   private enqueuePreferencePersist(
     provider: IMetadataProvider,
+    userId: string,
     currentUser: IMetadataProvider['CurrentUser'],
-    payload: string,
+    prefs: TourPreferences,
+    coldPatch: ReturnType<ExplorerTourHost['computeColdPreferencePatch']> | null,
     writeSeq: number,
   ): void {
+    let byUser = this.prefSaveQueues.get(provider);
+    if (!byUser) {
+      byUser = new Map<string, Promise<void>>();
+      this.prefSaveQueues.set(provider, byUser);
+    }
+    const existing = byUser.get(userId);
     const run = (): Promise<void> =>
-      this.persistPreferences(provider, currentUser, payload, writeSeq);
-    const next = this.prefSaveInFlight ? this.prefSaveInFlight.then(run, run) : run();
-    this.prefSaveInFlight = next;
+      this.persistPreferences(provider, userId, currentUser, prefs, coldPatch, writeSeq);
+    const next = existing ? existing.then(run, run) : run();
+    byUser.set(userId, next);
     void next.finally(() => {
-      if (this.prefSaveInFlight === next) {
-        this.prefSaveInFlight = null;
+      const currentMap = this.prefSaveQueues.get(provider);
+      if (currentMap?.get(userId) === next) {
+        currentMap.delete(userId);
+        if (currentMap.size === 0) {
+          this.prefSaveQueues.delete(provider);
+        }
       }
     });
   }
@@ -1674,14 +1868,6 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       UserId: (md.CurrentUser?.ID ?? '').trim().toLowerCase(),
       CurrentUser: md.CurrentUser,
     };
-  }
-
-  private hasActiveCacheFor(provider: IMetadataProvider, userId: string): boolean {
-    return (
-      this.cachedPrefs !== null &&
-      this.cachedPrefs.Provider === provider &&
-      this.cachedPrefs.UserId === userId
-    );
   }
 
   private parseGuideMode(mode: unknown): TourGuideMode {
@@ -1746,44 +1932,85 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return Boolean(engine.Loaded);
   }
 
+  private isSameProviderUser(provider: IMetadataProvider, userId: string): boolean {
+    return (provider.CurrentUser?.ID ?? '').trim().toLowerCase() === userId;
+  }
+
+  private isActivePrefContext(provider: IMetadataProvider, userId: string): boolean {
+    return this.providerToUse === provider && this.isSameProviderUser(provider, userId);
+  }
+
   private async persistPreferences(
     provider: IMetadataProvider,
+    userId: string,
     currentUser: IMetadataProvider['CurrentUser'],
-    payload: string,
+    prefs: TourPreferences,
+    coldPatch: ReturnType<ExplorerTourHost['computeColdPreferencePatch']> | null,
     writeSeq: number,
   ): Promise<void> {
+    if (!this.isSameProviderUser(provider, userId)) {
+      this.deletePendingPrefCacheIfSeq(provider, userId, writeSeq);
+      return;
+    }
+
     const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine) as UserInfoEngine;
     try {
       if (!engine.Loaded) {
         const loaded = await this.ensureUserInfoLoaded(provider);
         if (!loaded) {
           LogError('ExplorerTourHost.SavePreferences: Unable to load UserInfoEngine before saving preferences.');
-          this.clearStalePrefCache(writeSeq);
+          this.retirePrefCache(provider, userId, writeSeq, true);
           return;
         }
       }
-      const saved = await engine.SetSetting(TOUR_PREFERENCES_SETTING_KEY, payload, currentUser);
-      if (!saved) {
-        LogError('ExplorerTourHost.SavePreferences: UserInfoEngine.SetSetting returned false.');
-        this.clearStalePrefCache(writeSeq);
+
+      if (!this.isSameProviderUser(provider, userId)) {
+        this.deletePendingPrefCacheIfSeq(provider, userId, writeSeq);
         return;
       }
-      if (this.cachedPrefs?.WriteSeq === writeSeq && engine.GetSetting(TOUR_PREFERENCES_SETTING_KEY) === payload) {
-        this.cachedPrefs = null;
+
+      const prefsToPersist = coldPatch
+        ? this.applyColdPreferencePatch(this.readPersistedPreferences(engine), coldPatch)
+        : prefs;
+
+      if (coldPatch && this.getPendingPrefCache(provider, userId)?.WriteSeq === writeSeq) {
+        this.setPendingPrefCache(provider, userId, { Prefs: prefsToPersist, WriteSeq: writeSeq });
+        if (this.isActivePrefContext(provider, userId)) {
+          this.clearSuppressedPendingOffer(prefsToPersist);
+          this.preferencesSubject.next(this.clonePreferences(prefsToPersist));
+        }
       }
+
+      const saved = await engine.SetSetting(
+        TOUR_PREFERENCES_SETTING_KEY,
+        JSON.stringify(prefsToPersist),
+        currentUser,
+      );
+      if (!saved) {
+        LogError('ExplorerTourHost.SavePreferences: UserInfoEngine.SetSetting returned false.');
+        this.retirePrefCache(provider, userId, writeSeq, true);
+        return;
+      }
+
+      this.retirePrefCache(provider, userId, writeSeq, false);
     } catch (error) {
       LogError(
         `ExplorerTourHost.SavePreferences: Failed to persist tour preferences: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      this.clearStalePrefCache(writeSeq);
+      this.retirePrefCache(provider, userId, writeSeq, true);
     }
   }
 
-  private clearStalePrefCache(writeSeq: number): void {
-    if (this.cachedPrefs?.WriteSeq === writeSeq) {
-      this.cachedPrefs = null;
+  private retirePrefCache(
+    provider: IMetadataProvider,
+    userId: string,
+    writeSeq: number,
+    emitOnActive: boolean,
+  ): void {
+    const removed = this.deletePendingPrefCacheIfSeq(provider, userId, writeSeq);
+    if (removed && emitOnActive && this.isActivePrefContext(provider, userId)) {
       this.preferencesSubject.next(this.GetPreferences());
     }
   }

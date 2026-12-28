@@ -522,17 +522,26 @@
             <div class="tours-popover-prefs">
               <div class="tours-section-title">Preferences</div>
               <label class="tours-pref-toggle">
-                <input type="checkbox" [checked]="TourPrefs.OffersEnabled" (change)="ToggleTourOffersPref()" />
+                <input
+                  type="checkbox"
+                  [checked]="TourPrefs.OffersEnabled"
+                  [disabled]="!TourPrefsLoaded"
+                  (change)="ToggleTourOffersPref()" />
                 <span>Show proactive tour offers</span>
               </label>
               <label class="tours-pref-toggle">
-                <input type="checkbox" [checked]="TourPrefs.ShowBeacons" (change)="ToggleTourBeaconsPref()" />
+                <input
+                  type="checkbox"
+                  [checked]="TourPrefs.ShowBeacons"
+                  [disabled]="!TourPrefsLoaded"
+                  (change)="ToggleTourBeaconsPref()" />
                 <span>Show feature hints &amp; beacons</span>
               </label>
               @if ((TourPrefs.DismissedTourKeys?.length ?? 0) > 0) {
                 <button
                   type="button"
                   class="tours-pref-reset-link"
+                  [disabled]="!TourPrefsLoaded"
                   (click)="ResetDismissedTours()">
                   Reset dismissed tours
                 </button>
@@ -546,6 +555,7 @@
                         type="button"
                         class="tours-mode-pill"
                         [class.active]="TourPrefs.PreferredGuideMode === mode"
+                        [disabled]="!TourPrefsLoaded"
                         (click)="SetPreferredGuideMode(mode)">
                         {{ mode }}
                       </button>

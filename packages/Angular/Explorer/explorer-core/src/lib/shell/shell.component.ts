@@ -1646,6 +1646,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public LauncherLearningPaths: ExplorerLearningPathSummary[] = [];
   public ExpandedLearningPathIds = new Set<string>();
   public TourPrefs: TourPreferences = { ...DEFAULT_TOUR_PREFERENCES };
+  public TourPrefsLoaded = false;
   public readonly TourGuideModeOptions: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
   public TourVoiceGuideAvailable = false;
   public TourVoiceGuideActive = false;
@@ -1845,10 +1846,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     if (this.tourHost) {
       this.tourHost.SetProvider(md);
       this.TourPrefs = this.tourHost.GetPreferences();
+      this.TourPrefsLoaded = this.tourHost.IsPreferencesLoaded();
       this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
       this.subscriptions.push(
         this.tourHost.Preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
           this.TourPrefs = prefs;
+          this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
           this.cdr.markForCheck();
         }),
         this.tourHost.ActiveSessionView$.pipe(takeUntil(this.destroy$)).subscribe((view) => {
@@ -1875,7 +1878,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           }
         }),
       );
-      void this.tourHost.EnsurePreferencesLoaded();
+      void this.tourHost.EnsurePreferencesLoaded().then(() => {
+        this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+        this.cdr.markForCheck();
+      });
     }
 
     // Check the current URL to determine if we're loading from a URL-based navigation
@@ -5869,15 +5875,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.ToursLoading = true;
     this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
     this.TourPrefs = this.tourHost.GetPreferences();
+    this.TourPrefsLoaded = this.tourHost.IsPreferencesLoaded();
     this.cdr.markForCheck();
     try {
-      const [loadedPrefs, suggested, allGroups, paths] = await Promise.all([
-        this.tourHost.EnsurePreferencesLoaded(),
+      const prefsPromise = this.tourHost.EnsurePreferencesLoaded().then(() => {
+        this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+        this.TourPrefs = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+        this.cdr.markForCheck();
+      });
+      const [, suggested, allGroups, paths] = await Promise.all([
+        prefsPromise,
         this.tourHost.GetEligibleTours(true),
         this.tourHost.GetAllToursByApplication(),
         this.tourHost.GetLearningPathSummaries(),
       ]);
-      this.TourPrefs = loadedPrefs;
       const statusByTourKey = new Map<string, { Completed: boolean; InProgress: boolean }>();
       for (const grp of allGroups) {
         for (const item of grp.Tours) {
@@ -5962,6 +5973,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ToggleTourOffersPref(): void {
+    if (this.tourHost && !this.TourPrefsLoaded) {
+      return;
+    }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
     this.TourPrefs = { ...current, OffersEnabled: !current.OffersEnabled };
     this.tourHost?.SavePreferences(this.TourPrefs);
@@ -5969,6 +5983,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ToggleTourBeaconsPref(): void {
+    if (this.tourHost && !this.TourPrefsLoaded) {
+      return;
+    }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
     this.TourPrefs = { ...current, ShowBeacons: !current.ShowBeacons };
     this.tourHost?.SavePreferences(this.TourPrefs);
@@ -5976,6 +5993,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public SetPreferredGuideMode(mode: TourSessionGuideMode): void {
+    if (this.tourHost && !this.TourPrefsLoaded) {
+      return;
+    }
     const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
     this.TourPrefs = { ...current, PreferredGuideMode: mode };
     this.tourHost?.SavePreferences(this.TourPrefs);
@@ -5983,6 +6003,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ResetDismissedTours(): void {
+    if (this.tourHost && !this.TourPrefsLoaded) {
+      return;
+    }
     this.tourHost?.ResetDismissedOffers();
     this.TourPrefs = this.tourHost?.GetPreferences() ?? {
       ...this.TourPrefs,
