@@ -2447,10 +2447,16 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (4 classes)
+// @memberjunction/actions-content-autotag (10 classes)
 import {
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
+    KnowledgeHubFinalizeCycleAction,
+    KnowledgeHubIngestSourcesAction,
+    KnowledgeHubRouteStewardReviewAction,
+    KnowledgeHubRunIngestionWorkflowAction,
+    KnowledgeHubSweepContradictionsAction,
+    KnowledgeHubSyncVectorsAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
@@ -4566,6 +4572,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     XMLParserAction,
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
+    KnowledgeHubFinalizeCycleAction,
+    KnowledgeHubIngestSourcesAction,
+    KnowledgeHubRouteStewardReviewAction,
+    KnowledgeHubRunIngestionWorkflowAction,
+    KnowledgeHubSweepContradictionsAction,
+    KnowledgeHubSyncVectorsAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
     ApplyInboxTriagePlanAction,
@@ -4674,16 +4686,16 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -4749,7 +4761,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2044;
+export const CLASS_REGISTRATIONS_COUNT = 2050;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
