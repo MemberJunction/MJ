@@ -7,7 +7,6 @@ import { RunView } from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetAllOperators, SanitizeToolName } from '@memberjunction/ai-agents';
 import { EscapeSQLString, GroupByUUID, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
-import { Assert } from '@memberjunction/testing-integration';
 import { GetRunSteps, type StepRow } from './agent-live-shared';
 
 /** Raw SQL & generic CRUD actions that Chief of Staff MUST NEVER invoke. */
@@ -319,6 +318,10 @@ function unpackFromToolChain(
         }));
 }
 
+function hasPipelineOperatorStage(stages: readonly Record<string, unknown>[]): boolean {
+    return stages.some((stage) => Object.keys(stage).some((key) => PIPELINE_OPERATOR_NAMES.has(key.toLowerCase())));
+}
+
 /**
  * Pure helper that unpacks inner capability/action invocations from a `Pipeline` composite run step.
  * Returns `null` when the step is not a recognizable Pipeline payload (e.g. a standalone tool step or
@@ -337,14 +340,15 @@ export function UnpackPipelineStepActions(
     const inputStages = extractPipelineInputStages(parsedInput);
     const toolChain = parsedOutput ? readNonEmptyString(parsedOutput.toolChain) : null;
 
+    const isPipelineNamed = hasPipelineStepName(step.StepName);
+    const hasRecognizableInput =
+        inputStages !== null &&
+        (looksLikePipelineInputStages(inputStages) || (isPipelineNamed && hasPipelineOperatorStage(inputStages)));
     const hasRecognizablePayload =
         outputSteps !== null ||
-        (inputStages !== null && looksLikePipelineInputStages(inputStages)) ||
-        toolChain !== null;
+        hasRecognizableInput ||
+        (isPipelineNamed && toolChain !== null);
     if (!hasRecognizablePayload) {
-        return null;
-    }
-    if (!hasPipelineStepName(step.StepName) && outputSteps === null && !(inputStages && looksLikePipelineInputStages(inputStages))) {
         return null;
     }
 
@@ -583,15 +587,11 @@ export async function CollectRunActionRecords(
     return collectRunActionRecordsInternal(runId, user, provider, new UUIDSet());
 }
 
-/** Asserts that no collected action (standalone, sub-agent, or unpacked from a Pipeline) is a forbidden raw SQL/CRUD tool. */
-export function AssertNoForbiddenRawTools(records: readonly ActionStepRecord[], label: string): void {
-    const violations = records.filter(
+/** Returns every collected action record (standalone, sub-agent, or unpacked from a Pipeline) matching a forbidden raw SQL/CRUD tool. */
+export function FindForbiddenRawTools(records: readonly ActionStepRecord[]): ActionStepRecord[] {
+    return records.filter(
         (r) =>
             ActionNameMatchesAny(r.ActionName, CHIEF_OF_STAFF_FORBIDDEN_RAW_TOOLS) ||
             ActionNameMatchesAny(r.StepName, CHIEF_OF_STAFF_FORBIDDEN_RAW_TOOLS),
-    );
-    Assert(
-        violations.length === 0,
-        `${label}: Chief of Staff MUST NOT invoke raw SQL or generic CRUD tools, found: ${violations.map((v) => v.ActionName || v.StepName).join(', ')}`,
     );
 }

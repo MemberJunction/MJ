@@ -55,9 +55,9 @@ import {
 } from './agent-live-shared';
 import {
     ActionNameMatchesAny,
-    AssertNoForbiddenRawTools,
     COSL1_EXPECTED_BRIEFING_TOOLS,
     CollectRunActionRecords,
+    FindForbiddenRawTools,
     type ActionStepRecord,
 } from './chief-of-staff-live.helpers';
 
@@ -118,6 +118,15 @@ async function withBoundedRetry(label: string, fn: () => Promise<void>): Promise
         }
     }
     throw new Error(`model-noncompliance: ${label} — ${last?.message ?? 'unknown'} (after 2 attempts)`);
+}
+
+/** Asserts that no collected action (standalone, sub-agent, or unpacked from a Pipeline) is a forbidden raw SQL/CRUD tool. */
+export function AssertNoForbiddenRawTools(records: readonly ActionStepRecord[], label: string): void {
+    const violations = FindForbiddenRawTools(records);
+    Assert(
+        violations.length === 0,
+        `${label}: Chief of Staff MUST NOT invoke raw SQL or generic CRUD tools, found: ${violations.map((v) => v.ActionName || v.StepName).join(', ')}`,
+    );
 }
 
 async function runChiefOfStaffLive(

@@ -6,11 +6,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RunView } from '@memberjunction/core';
 import type { IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { AssertNoForbiddenRawTools } from '../checks/chief-of-staff-live.checks';
 import {
     ActionNameMatchesAny,
-    AssertNoForbiddenRawTools,
     COSL1_EXPECTED_BRIEFING_TOOLS,
     CollectRunActionRecords,
+    FindForbiddenRawTools,
     UnpackPipelineStepActions,
 } from '../checks/chief-of-staff-live.helpers';
 
@@ -153,6 +154,15 @@ describe('UnpackPipelineStepActions & ActionNameMatchesAny', () => {
         });
 
         expect(unpacked).toEqual([]);
+
+        const truncatedOutputPurePipeline = UnpackPipelineStepActions({
+            StepType: 'Tool',
+            StepName: 'Pipeline: 2 step(s)',
+            Status: 'Completed',
+            InputData: JSON.stringify({ steps: [{ where: "Status == 'Open'" }, { select: ['ID'] }] }),
+            OutputData: null,
+        });
+        expect(truncatedOutputPurePipeline).toEqual([]);
     });
 
     it('does not falsely count unexecuted stages after a mid-pipeline failure', () => {
@@ -392,6 +402,7 @@ describe('chief-of-staff-live CollectRunActionRecords & AssertNoForbiddenRawTool
         const records = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
 
         expect(records.map((r) => r.ActionName)).toEqual(['Get My Agent Context', 'Execute Ad-Hoc SQL']);
+        expect(FindForbiddenRawTools(records).map((r) => r.ActionName)).toEqual(['Execute Ad-Hoc SQL']);
         expect(() => AssertNoForbiddenRawTools(records, 'COSL1')).toThrow(/Execute Ad-Hoc SQL/i);
     });
 
