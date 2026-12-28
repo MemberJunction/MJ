@@ -10510,7 +10510,8 @@ export class MarkdownArtifactViewerComponent
 
   public GetTablePreview(seg: DocumentRenderSegment): string {
     const lines = seg.RawMarkdown.split('\n');
-    if (!/^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[1] ?? '')) {
+    const separatorLine = (lines[1] ?? '').trim();
+    if (!separatorLine.includes('|') || !separatorLine.includes('-') || /[^\s:|-]/.test(separatorLine)) {
       return seg.RawMarkdown;
     }
     const table = this.GetDisplayTable(seg);
