@@ -1235,4 +1235,144 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             c6.Destroy();
         }
     });
+
+    it('guards against unrelated layout arrivals, sync-echo-then-cancel, marquee veto, controlled AfterGroupMove replacement, and cross-document history DOM/selection carry-over (R6-M1, M3, M5, L1)', () => {
+        // R6-M1a: Pending or throwing controlled AutoLayout('horizontal') must NOT let unrelated document B overwrite vertical override
+        const c1 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+        });
+        try {
+            c1.AutoLayout('horizontal'); // pending, no sync SetDocument
+            c1.SetDocument({ ...createFixtureDocument(), ID: 'UNRELATED-B', Direction: 'horizontal' });
+            expect(c1.ExportMermaid()).toContain('flowchart TD');
+
+            // R6-M1b: Synchronous SetDocument(proposed) followed by e.Cancel = true restores vertical override
+            c1.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'auto-layout') {
+                    c1.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+                    e.Cancel = true;
+                }
+            });
+            c1.AutoLayout('horizontal');
+            expect(c1.ExportMermaid()).toContain('flowchart TD');
+        } finally {
+            c1.Destroy();
+        }
+
+        // R6-L1 marquee guard: one-shot switch on pointerdown clears listener so reverting startMarquee guard WOULD select B's nodes on pointerup
+        const h2 = document.createElement('div');
+        const c2 = new MJDiagramCanvasController(h2, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            let switched = false;
+            c2.On('BeforeSelectionChange', () => {
+                if (!switched) {
+                    switched = true;
+                    c2.SetDocument({ ...createFixtureDocument(), ID: 'B-MARQUEE' });
+                }
+            });
+            const stage = h2.querySelector<HTMLElement>('.mj-diagram-stage')!;
+            stage.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 400, clientY: 400 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 400, clientY: 400 }));
+            expect(c2.Document.ID).toBe('B-MARQUEE');
+            expect(c2.Selection.NodeIDs).toEqual([]);
+        } finally {
+            c2.Destroy();
+        }
+
+        // R6-M3: Controlled & uncontrolled group drag where AfterGroupMove switches to B suppresses AfterNodeMove & stale DocumentChanged
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const h3 = document.createElement('div');
+        const c3 = new MJDiagramCanvasController(h3, {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        try {
+            const afterNodes = vi.fn();
+            c3.On('BeforeGroupMove', (e) => {
+                const next = JSON.parse(c3.ExportJson(false)) as DiagramDocument;
+                for (const gm of e.GroupMoves) {
+                    const g = next.Groups.find((x) => x.ID === gm.GroupID);
+                    if (g) g.Position = { ...gm.To };
+                }
+                for (const mm of e.MemberMoves) {
+                    const n = next.Nodes.find((x) => x.ID === mm.NodeID);
+                    if (n) n.Position = { ...mm.To };
+                }
+                c3.SetDocument(next, { PreserveHistory: true });
+            });
+            c3.On('AfterGroupMove', () => c3.SetDocument({ ID: 'B-GRP', Nodes: [], Edges: [], Groups: [] }));
+            c3.On('AfterNodeMove', afterNodes);
+            const handle = h3.querySelector<HTMLElement>('[data-group-drag-handle="lane-1"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 0 }));
+            expect(c3.Document.ID).toBe('B-GRP');
+            expect(afterNodes).not.toHaveBeenCalled();
+        } finally {
+            c3.Destroy();
+        }
+
+        const h3u = document.createElement('div');
+        const c3u = new MJDiagramCanvasController(h3u, {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        try {
+            const changes: Array<[string, string]> = [];
+            c3u.On('DocumentChanged', (e) => changes.push([e.Reason, e.Document.ID]));
+            c3u.On('AfterGroupMove', () => c3u.SetDocument({ ID: 'B-GRP-U', Nodes: [], Edges: [], Groups: [] }));
+            const handle = h3u.querySelector<HTMLElement>('[data-group-drag-handle="lane-1"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 0 }));
+            expect(changes).toEqual([['move-group', 'dom-test-diagram']]);
+        } finally {
+            c3u.Destroy();
+            vi.unstubAllGlobals();
+        }
+
+        // R6-M5: Cross-document Undo/Redo clears selection and resets stateful custom node DOM inputs
+        const h4 = document.createElement('div');
+        const dA = createFixtureDocument();
+        dA.ID = 'HIST-A';
+        dA.Nodes[0]!.Kind = 'custom';
+        const dB = createFixtureDocument();
+        dB.ID = 'HIST-B';
+        dB.Nodes[0]!.Kind = 'custom';
+        const c4 = new MJDiagramCanvasController(h4, {
+            Document: dA,
+            AutoFitOnMount: false,
+            RenderCustomNode: (_n, container) => {
+                const input = document.createElement('input');
+                input.className = 'hist-draft';
+                container.appendChild(input);
+            },
+        });
+        try {
+            c4.SetDocument(dB, { PreserveHistory: true, HistoryAction: 'record' });
+            c4.Select({ NodeIDs: ['n1'] });
+            h4.querySelector<HTMLInputElement>('.hist-draft')!.value = 'draft on B';
+
+            expect(c4.Undo()).toBe(true);
+            expect(c4.Document.ID).toBe('HIST-A');
+            expect(c4.Selection.NodeIDs).toEqual([]);
+            expect(h4.querySelector<HTMLInputElement>('.hist-draft')!.value).toBe('');
+
+            c4.Select({ NodeIDs: ['n1'] });
+            h4.querySelector<HTMLInputElement>('.hist-draft')!.value = 'draft on A';
+            expect(c4.Redo()).toBe(true);
+            expect(c4.Document.ID).toBe('HIST-B');
+            expect(c4.Selection.NodeIDs).toEqual([]);
+            expect(h4.querySelector<HTMLInputElement>('.hist-draft')!.value).toBe('');
+        } finally {
+            c4.Destroy();
+        }
+    });
 });

@@ -212,13 +212,18 @@ export class DiagramDocumentStore {
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
+        const sameDocument = CanonicalDiagramKey(this.document.ID) === CanonicalDiagramKey(acceptedDocument.ID);
         if (kind === 'undo') {
             this.history.Undo(this.document);
         } else {
             this.history.Redo(this.document);
         }
         this.document = normalizeDocument(acceptedDocument);
-        this.pruneSelection();
+        if (!sameDocument) {
+            this.selection = emptySelection();
+        } else {
+            this.pruneSelection();
+        }
         this.notify(kind);
     }
 
@@ -630,10 +635,15 @@ export class DiagramDocumentStore {
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
+        const prevDocID = this.document.ID;
         const previous = this.history.Undo(this.document);
         if (!previous) return false;
         this.document = previous;
-        this.pruneSelection();
+        if (CanonicalDiagramKey(prevDocID) !== CanonicalDiagramKey(previous.ID)) {
+            this.selection = emptySelection();
+        } else {
+            this.pruneSelection();
+        }
         this.notify('undo');
         return true;
     }
@@ -642,10 +652,15 @@ export class DiagramDocumentStore {
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
+        const prevDocID = this.document.ID;
         const restored = this.history.Redo(this.document);
         if (!restored) return false;
         this.document = restored;
-        this.pruneSelection();
+        if (CanonicalDiagramKey(prevDocID) !== CanonicalDiagramKey(restored.ID)) {
+            this.selection = emptySelection();
+        } else {
+            this.pruneSelection();
+        }
         this.notify('redo');
         return true;
     }

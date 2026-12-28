@@ -220,7 +220,10 @@ export class MJDiagramCanvasController {
     } | null = null;
     private pendingExplicitLayoutDirection: {
         Direction: DiagramLayoutDirection;
+        ExpectedDocumentJson: string;
         BeforeArgs: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>;
+        PreviousOverride?: DiagramLayoutDirection;
+        AppliedOverride: boolean;
     } | null = null;
 
     private readonly rootEl: HTMLElement;
@@ -377,13 +380,18 @@ export class MJDiagramCanvasController {
         const pendingLayout = this.pendingExplicitLayoutDirection;
         this.pendingHistoryTransition = null;
         this.pendingExplicitLayoutDirection = null;
+        const incomingJson = serializeDiagramDocumentForHistory(document);
 
         if (
             pendingLayout !== null &&
             !pendingLayout.BeforeArgs.Cancel &&
+            sameDocument &&
             this.hostOverrides.LayoutDirection !== undefined &&
-            document.Direction === pendingLayout.Direction
+            document.Direction === pendingLayout.Direction &&
+            incomingJson === pendingLayout.ExpectedDocumentJson
         ) {
+            pendingLayout.PreviousOverride = this.hostOverrides.LayoutDirection;
+            pendingLayout.AppliedOverride = true;
             this.hostOverrides.LayoutDirection = pendingLayout.Direction;
         }
 
@@ -394,7 +402,6 @@ export class MJDiagramCanvasController {
         } else if (explicitAction === 'none') {
             this.store.ReplaceDocument(document, { PreserveHistory: true, RecordInHistory: false });
         } else if (options?.PreserveHistory) {
-            const incomingJson = serializeDiagramDocumentForHistory(document);
             const matchesPendingHistory =
                 pending !== null &&
                 !pending.BeforeArgs.Cancel &&
@@ -415,9 +422,7 @@ export class MJDiagramCanvasController {
 
         if (!sameDocument) {
             // Switching to a different diagram ID tears down cached DOM nodes/edges so no stateful inputs carry across documents
-            this.nodesLayerEl.replaceChildren();
-            this.edgesSvgEl.replaceChildren();
-            this.edgeLabelsEl.replaceChildren();
+            this.clearRenderedWorldLayers();
         }
 
         this.refreshDocumentDerivedSettings();
@@ -564,12 +569,43 @@ export class MJDiagramCanvasController {
         const versionBefore = this.documentVersion;
         const proposed = AutoLayoutDiagramDocument(this.store.Document, { Direction: dir });
         const before = new BeforeDiagramDocumentMutationEventArgs(this, 'auto-layout', proposed, this.store.Selection);
-        const explicitTransition = direction !== undefined ? { Direction: direction, BeforeArgs: before } : null;
+        const explicitTransition: {
+            Direction: DiagramLayoutDirection;
+            ExpectedDocumentJson: string;
+            BeforeArgs: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>;
+            PreviousOverride?: DiagramLayoutDirection;
+            AppliedOverride: boolean;
+        } | null =
+            direction !== undefined
+                ? {
+                      Direction: direction,
+                      ExpectedDocumentJson: serializeDiagramDocumentForHistory(proposed),
+                      BeforeArgs: before,
+                      AppliedOverride: false,
+                  }
+                : null;
         this.pendingExplicitLayoutDirection = explicitTransition;
-        this.emit('BeforeDocumentMutation', before);
+        try {
+            this.emit('BeforeDocumentMutation', before);
+        } catch (err) {
+            if (this.pendingExplicitLayoutDirection === explicitTransition) {
+                this.pendingExplicitLayoutDirection = null;
+            }
+            if (explicitTransition?.AppliedOverride) {
+                this.hostOverrides.LayoutDirection = explicitTransition.PreviousOverride;
+                this.refreshDocumentDerivedSettings();
+                if (!this.destroyed) this.Render();
+            }
+            throw err;
+        }
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingExplicitLayoutDirection === explicitTransition) {
                 this.pendingExplicitLayoutDirection = null;
+            }
+            if (explicitTransition?.AppliedOverride) {
+                this.hostOverrides.LayoutDirection = explicitTransition.PreviousOverride;
+                this.refreshDocumentDerivedSettings();
+                if (!this.destroyed) this.Render();
             }
             return;
         }
@@ -705,7 +741,14 @@ export class MJDiagramCanvasController {
             BeforeArgs: before,
         };
         this.pendingHistoryTransition = transition;
-        this.emit('BeforeDocumentMutation', before);
+        try {
+            this.emit('BeforeDocumentMutation', before);
+        } catch (err) {
+            if (this.pendingHistoryTransition === transition) {
+                this.pendingHistoryTransition = null;
+            }
+            throw err;
+        }
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingHistoryTransition === transition) {
                 this.pendingHistoryTransition = null;
@@ -716,8 +759,12 @@ export class MJDiagramCanvasController {
         if (this.options.Controlled) return true;
         this.pendingHistoryTransition = null;
         if (this.documentVersion !== versionBefore) return true;
+        const prevDocID = this.store.Document.ID;
         this.documentVersion++;
         if (!this.store.Undo()) return false;
+        if (CanonicalDiagramKey(this.store.Document.ID) !== CanonicalDiagramKey(prevDocID)) {
+            this.clearRenderedWorldLayers();
+        }
         this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
@@ -742,7 +789,14 @@ export class MJDiagramCanvasController {
             BeforeArgs: before,
         };
         this.pendingHistoryTransition = transition;
-        this.emit('BeforeDocumentMutation', before);
+        try {
+            this.emit('BeforeDocumentMutation', before);
+        } catch (err) {
+            if (this.pendingHistoryTransition === transition) {
+                this.pendingHistoryTransition = null;
+            }
+            throw err;
+        }
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingHistoryTransition === transition) {
                 this.pendingHistoryTransition = null;
@@ -753,8 +807,12 @@ export class MJDiagramCanvasController {
         if (this.options.Controlled) return true;
         this.pendingHistoryTransition = null;
         if (this.documentVersion !== versionBefore) return true;
+        const prevDocID = this.store.Document.ID;
         this.documentVersion++;
         if (!this.store.Redo()) return false;
+        if (CanonicalDiagramKey(this.store.Document.ID) !== CanonicalDiagramKey(prevDocID)) {
+            this.clearRenderedWorldLayers();
+        }
         this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
@@ -1016,8 +1074,9 @@ export class MJDiagramCanvasController {
                 if (replacedOrMutated) {
                     const sameDocument = CanonicalDiagramKey(this.store.Document.ID) === docIdBefore;
                     if (this.options.Controlled && sameDocument) {
+                        const afterGroupVersion = this.documentVersion;
                         this.emit('AfterGroupMove', new AfterDiagramGroupMoveEventArgs(this, groupMoves, memberMoves));
-                        if (memberMoves.length > 0) {
+                        if (memberMoves.length > 0 && !this.destroyed && this.documentVersion === afterGroupVersion) {
                             this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, memberMoves));
                         }
                     }
@@ -1105,6 +1164,12 @@ export class MJDiagramCanvasController {
             },
             Announce: (msg) => this.announce(msg),
         });
+    }
+
+    private clearRenderedWorldLayers(): void {
+        this.nodesLayerEl.replaceChildren();
+        this.edgesSvgEl.replaceChildren();
+        this.edgeLabelsEl.replaceChildren();
     }
 
     private abortGestureAndTransaction(): void {
