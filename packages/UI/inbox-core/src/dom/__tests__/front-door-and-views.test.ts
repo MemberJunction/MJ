@@ -177,10 +177,14 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     expect(railToggle).not.toBeNull();
     expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(railToggle?.textContent).toContain('1 field note');
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
-    // Clicking disclosure expands the full detailed amber card inside the right rail
+    const railPanel = inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railPanel).not.toBeNull();
+    expect(railPanel?.id).toBe(railToggle?.getAttribute('aria-controls'));
+    expect(railPanel?.hidden).toBe(true);
+    // Clicking disclosure expands the full detailed amber card inside the right rail in-place
     railToggle!.click();
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')?.textContent).toContain('LMS says "8" vs AMS says "12"');
+    expect(railPanel?.hidden).toBe(false);
+    expect(railPanel?.textContent).toContain('LMS says "8" vs AMS says "12"');
     expect(inspectorHost.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(1);
 
     // 3. Click Maya #1 -> confirms and swaps picker for 1-line verified sender fact strip!
@@ -1024,17 +1028,28 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     expect(Boolean(recordList!.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     const railToggle = inspectorHost.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    const railPanelInitial = inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
     expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(railToggle?.textContent).toBe('2 field notes');
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+    expect(railPanelInitial).not.toBeNull();
+    expect(railPanelInitial?.id).toBe(railToggle?.getAttribute('aria-controls'));
+    expect(railPanelInitial?.hidden).toBe(true);
 
-    // Clicking the right-rail disclosure toggles expand -> collapse cleanly
+    // Direct disclosure activation updates in-place: preserves keyboard focus on toggle AND keeps mounted record card intact!
+    const recordSlotBeforeToggle = inspectorHost.querySelector<HTMLElement>('.mj-inbox-record-card-slot');
+    railToggle!.focus();
+    expect(document.activeElement).toBe(railToggle);
     railToggle!.click();
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
-    expect(inspectorHost.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
-    inspectorHost.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]')!.click();
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies-toggle"]')?.getAttribute('aria-expanded')).toBe('false');
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+    expect(railToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(railPanelInitial?.hidden).toBe(false);
+    expect(railPanelInitial?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(document.activeElement).toBe(railToggle);
+    expect(inspectorHost.querySelector('.mj-inbox-record-card-slot')).toBe(recordSlotBeforeToggle);
+    railToggle!.click();
+    expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(railPanelInitial?.hidden).toBe(true);
+    expect(document.activeElement).toBe(railToggle);
+    expect(inspectorHost.querySelector('.mj-inbox-record-card-slot')).toBe(recordSlotBeforeToggle);
 
     // Collapse the right rail, then click center header compact pill -> opens rail, auto-expands disclosure, and focuses cards
     ctrl.Update({ InspectorCollapsed: true });
@@ -1050,23 +1065,25 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     expect(toggleCalls).toEqual([false]);
     const railDiscrepancies = inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
     expect(railDiscrepancies).not.toBeNull();
+    expect(railDiscrepancies?.hidden).toBe(false);
     expect(railDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
     expect(railDiscrepancies?.textContent).toContain('Director of Congress Operations');
     expect(document.activeElement).toBe(railDiscrepancies);
     expect(host.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
 
-    // Clicking pill again while rail is ALREADY open and disclosure collapsed re-expands and focuses without toggling inspector
+    // Clicking pill again while rail is ALREADY open and disclosure collapsed re-expands in-place (preserving mounted record cards) and focuses without toggling inspector
+    const recordSlotBeforePillExpand = inspectorHost.querySelector<HTMLElement>('.mj-inbox-record-card-slot');
     inspectorHost.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]')!.click();
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+    expect(railDiscrepancies?.hidden).toBe(true);
     const openPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
     expect(openPill?.getAttribute('aria-label')).toContain('inspect in Connected Records');
     openPill!.focus();
     expect(document.activeElement).toBe(openPill);
     openPill!.click();
     expect(toggleCalls).toEqual([false]);
-    const reExpandedRail = inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
-    expect(reExpandedRail).not.toBeNull();
-    expect(document.activeElement).toBe(reExpandedRail);
+    expect(railDiscrepancies?.hidden).toBe(false);
+    expect(document.activeElement).toBe(railDiscrepancies);
+    expect(inspectorHost.querySelector('.mj-inbox-record-card-slot')).toBe(recordSlotBeforePillExpand);
 
     // Case 2: Update to 1 discrepancy -> singular copy in both center pill and rail disclosure
     ctrl.Update({
@@ -1101,7 +1118,7 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
       }),
     });
     expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies-toggle"]')?.getAttribute('aria-expanded')).toBe('false');
-    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+    expect(inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]')?.hidden).toBe(true);
 
     // Case 3: Update to 0 discrepancies -> 0px (neither pill nor rail disclosure)
     ctrl.Update({
@@ -1193,7 +1210,31 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
       deferExpand!();
       expect(document.activeElement).toBe(externalInput);
 
-      // M2b: If sync OnInspectorToggle switches to a different thread, original click must NOT focus new thread's discrepancies
+      // M2b: If OnInspectorToggle synchronously moves focus to another input while deferring expansion,
+      // later expansion must NOT steal focus from that input!
+      let deferExpandWithSyncFocus: (() => void) | null = null;
+      const ctrlSyncFocus = new MJInboxThreadDetailController({
+        Thread: makeConflictThread('thr-sync-focus'),
+        InspectorCollapsed: true,
+        OnInspectorToggle: (collapsed) => {
+          externalInput.focus();
+          deferExpandWithSyncFocus = () => ctrlSyncFocus.Update({ InspectorCollapsed: collapsed });
+        },
+      });
+      const hostSyncFocus = document.createElement('div');
+      document.body.appendChild(hostSyncFocus);
+      ctrlSyncFocus.Mount(hostSyncFocus);
+      const syncFocusPill = hostSyncFocus.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]')!;
+      syncFocusPill.focus();
+      expect(document.activeElement).toBe(syncFocusPill);
+      syncFocusPill.click();
+      expect(document.activeElement).toBe(externalInput);
+      deferExpandWithSyncFocus!();
+      expect(document.activeElement).toBe(externalInput);
+      ctrlSyncFocus.Destroy();
+      hostSyncFocus.remove();
+
+      // M2c: If sync OnInspectorToggle switches to a different thread, original click must NOT focus new thread's discrepancies
       const ctrl2 = new MJInboxThreadDetailController({
         Thread: makeConflictThread('thr-origin'),
         InspectorCollapsed: true,
@@ -1206,8 +1247,8 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
       ctrl2.Mount(host2);
       externalInput.focus();
       host2.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]')!.click();
-      expect(host2.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
-      expect(document.activeElement).not.toBe(host2.querySelector('[data-testid="inbox-rail-discrepancies"]'));
+      expect(host2.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]')?.hidden).toBe(true);
+      expect(document.activeElement).toBe(externalInput);
       ctrl2.Destroy();
       host2.remove();
     } finally {

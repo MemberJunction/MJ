@@ -1967,18 +1967,22 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(disclosure).not.toBeNull();
     expect(Boolean(recordList!.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     const railToggle = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    const initialRailPanel = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
     expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(railToggle?.textContent).toBe('2 field notes');
-    expect(inspectorPane?.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+    expect(initialRailPanel).not.toBeNull();
+    expect(initialRailPanel?.hidden).toBe(true);
+    expect(initialRailPanel?.id).toBe(railToggle?.getAttribute('aria-controls'));
 
-    // Expanding the disclosure directly shows both full amber discrepancy cards
+    // Expanding the disclosure directly shows both full amber discrepancy cards in-place
     railToggle!.click();
-    const expandedRail = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
-    expect(expandedRail?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
-    expect(expandedRail?.textContent).toContain('Director of Congress Operations');
+    expect(initialRailPanel?.hidden).toBe(false);
+    expect(initialRailPanel?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(initialRailPanel?.textContent).toContain('Director of Congress Operations');
 
     // Collapse the disclosure and the right rail, then click the compact center pill -> re-opens rail, expands & focuses discrepancies!
-    inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]')?.click();
+    railToggle!.click();
+    expect(initialRailPanel?.hidden).toBe(true);
     const collapseBtn = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-inspector"]');
     expect(collapseBtn).not.toBeNull();
     collapseBtn!.click();
@@ -1992,6 +1996,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(inspectorPane?.hidden).toBe(false);
     const reopenedRailDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
     expect(reopenedRailDiscrepancies).not.toBeNull();
+    expect(reopenedRailDiscrepancies?.hidden).toBe(false);
     expect(reopenedRailDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
     expect(document.activeElement).toBe(reopenedRailDiscrepancies);
     const liveCenterPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');

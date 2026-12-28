@@ -232,6 +232,7 @@ export class MJInboxThreadDetailController {
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
   private railDiscrepanciesExpanded = false;
+  private isExpandingInspectorFromPill = false;
   private pendingFocusDiscrepanciesThreadId: string | null = null;
   private pendingFocusCancelCleanup: (() => void) | null = null;
   private readonly railDiscrepanciesPanelId = `mj-inbox-rail-discrepancies-${Math.random().toString(36).slice(2, 9)}`;
@@ -411,7 +412,6 @@ export class MJInboxThreadDetailController {
       this.openMessageActionsMenuId ?? '',
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
-      this.railDiscrepanciesExpanded,
       isDarkTheme,
     ]);
   }
@@ -568,6 +568,7 @@ export class MJInboxThreadDetailController {
       scrollEl.scrollTop = threadChanged ? 0 : prevScrollTop;
     }
     if (
+      !this.isExpandingInspectorFromPill &&
       this.pendingFocusDiscrepanciesThreadId &&
       !this.options.InspectorCollapsed &&
       InboxIdsEqual(thread.ID, this.pendingFocusDiscrepanciesThreadId)
@@ -1459,39 +1460,57 @@ export class MJInboxThreadDetailController {
       '',
       'inbox-rail-discrepancies-toggle',
     );
-    toggle.setAttribute('aria-expanded', String(this.railDiscrepanciesExpanded));
     toggle.setAttribute('aria-controls', this.railDiscrepanciesPanelId);
-    toggle.setAttribute(
-      'aria-label',
-      `${label} — ${this.railDiscrepanciesExpanded ? 'collapse' : 'expand'} cross-system discrepancies`,
-    );
 
     const warnIcon = CreateEl(doc, 'i', 'fa-solid fa-triangle-exclamation');
     warnIcon.setAttribute('aria-hidden', 'true');
     const text = CreateEl(doc, 'span', 'mj-inbox-rail-discrepancies-toggle-label', label);
-    const caret = CreateEl(
-      doc,
-      'i',
-      this.railDiscrepanciesExpanded
-        ? 'fa-solid fa-caret-down mj-inbox-rail-discrepancies-toggle-caret'
-        : 'fa-solid fa-caret-right mj-inbox-rail-discrepancies-toggle-caret',
-    );
+    const caret = CreateEl(doc, 'i');
     caret.setAttribute('aria-hidden', 'true');
-
     toggle.append(warnIcon, text, caret);
+
+    const panel = this.buildDiscrepancyBadges(doc, discrepancies, 'inbox-rail-discrepancies');
+    panel.id = this.railDiscrepanciesPanelId;
+
+    this.applyRailDiscrepancyDisclosureState(toggle, caret, panel, label);
     this.listeners.Add(toggle, 'click', () => {
       this.clearPendingDiscrepancyFocus();
       this.railDiscrepanciesExpanded = !this.railDiscrepanciesExpanded;
-      this.Render();
+      this.applyRailDiscrepancyDisclosureState(toggle, caret, panel, label);
     });
-    disclosure.appendChild(toggle);
 
-    if (this.railDiscrepanciesExpanded) {
-      const badges = this.buildDiscrepancyBadges(doc, discrepancies, 'inbox-rail-discrepancies');
-      badges.id = this.railDiscrepanciesPanelId;
-      disclosure.appendChild(badges);
-    }
+    disclosure.append(toggle, panel);
     return disclosure;
+  }
+
+  private applyRailDiscrepancyDisclosureState(
+    toggle: HTMLButtonElement,
+    caret: HTMLElement | null,
+    panel: HTMLElement,
+    label: string,
+  ): void {
+    const expanded = this.railDiscrepanciesExpanded;
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.setAttribute(
+      'aria-label',
+      `${label} — ${expanded ? 'collapse' : 'expand'} cross-system discrepancies`,
+    );
+    if (caret) {
+      caret.className = expanded
+        ? 'fa-solid fa-caret-down mj-inbox-rail-discrepancies-toggle-caret'
+        : 'fa-solid fa-caret-right mj-inbox-rail-discrepancies-toggle-caret';
+    }
+    panel.hidden = !expanded;
+  }
+
+  private syncRailDiscrepancyDisclosureDom(): void {
+    const host = this.options.InspectorHost ?? this.contentHostEl;
+    const toggle = host?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    const panel = host?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    if (!toggle || !panel) return;
+    const label = toggle.querySelector('.mj-inbox-rail-discrepancies-toggle-label')?.textContent ?? '';
+    const caret = toggle.querySelector<HTMLElement>('.mj-inbox-rail-discrepancies-toggle-caret');
+    this.applyRailDiscrepancyDisclosureState(toggle, caret, panel, label);
   }
 
   private armPendingDiscrepancyFocus(threadId: string): void {
@@ -1519,23 +1538,32 @@ export class MJInboxThreadDetailController {
   private openAndFocusRailDiscrepancies(): void {
     const originatingThreadId = this.options.Thread?.ID ?? null;
     if (!originatingThreadId) return;
-    const needsExpandDisclosure = !this.railDiscrepanciesExpanded;
     this.railDiscrepanciesExpanded = true;
     if (this.options.InspectorCollapsed) {
-      this.toggleInspector(false);
-      if (this.isDestroyed || !InboxIdsEqual(this.options.Thread?.ID, originatingThreadId)) {
+      // Arm cancellation BEFORE invoking host callback so synchronous focus moves or
+      // thread switches inside OnInspectorToggle immediately invalidate pending focus.
+      this.armPendingDiscrepancyFocus(originatingThreadId);
+      this.isExpandingInspectorFromPill = true;
+      try {
+        this.toggleInspector(false);
+      } finally {
+        this.isExpandingInspectorFromPill = false;
+      }
+      if (
+        this.isDestroyed ||
+        !InboxIdsEqual(this.options.Thread?.ID, originatingThreadId) ||
+        !InboxIdsEqual(this.pendingFocusDiscrepanciesThreadId, originatingThreadId)
+      ) {
         this.clearPendingDiscrepancyFocus();
         return;
       }
       if (this.options.InspectorCollapsed) {
-        // Host opens the inspector asynchronously; focus once Render() runs uncollapsed for this thread.
-        this.armPendingDiscrepancyFocus(originatingThreadId);
+        // Host opens the inspector asynchronously; Render() will focus once uncollapsed for this thread.
         return;
       }
-    } else if (needsExpandDisclosure) {
-      this.Render();
     }
     this.clearPendingDiscrepancyFocus();
+    this.syncRailDiscrepancyDisclosureDom();
     this.focusRailDiscrepanciesElement();
   }
 
@@ -1543,7 +1571,7 @@ export class MJInboxThreadDetailController {
     const host = this.options.InspectorHost ?? this.contentHostEl;
     const railDiscrepancies =
       host?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]') ?? null;
-    if (!railDiscrepancies) return;
+    if (!railDiscrepancies || railDiscrepancies.hidden) return;
     if (typeof railDiscrepancies.scrollIntoView === 'function') {
       railDiscrepancies.scrollIntoView({ block: 'nearest' });
     }
