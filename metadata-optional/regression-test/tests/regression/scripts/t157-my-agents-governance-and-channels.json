@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "64a2917c",
-  "RecordedAt": "2026-12-26T23:52:33.079Z",
+  "RecordedAt": "2026-12-28T10:18:10.867Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "A 'Welcome to MemberJunction' tour modal is open and blocking interaction. I will click 'Not now' to dismiss it so I can access the navigation tabs.",
+      "Instruction": "The Welcome to MemberJunction tour modal is open. I will dismiss it by clicking 'Not now' (index 30) and then click the 'Agents' nav tab (index 5).",
       "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed and the Overview page is loaded cleanly. Now I will click the 'Agents' nav tab to inspect the agent personalization/governance surface.",
+      "Instruction": "The Welcome to MemberJunction tour modal is open. I will dismiss it by clicking 'Not now' (index 30) and then click the 'Agents' nav tab (index 5).",
       "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
@@ -48,49 +51,23 @@
           "Name": "Agents",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 406,
+            "XMin": 394,
             "YMin": 13,
-            "XMax": 518,
+            "XMax": 506,
             "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
       }
     },
     {
-      "Instruction": "The Agents tab has loaded cleanly with no errors, showing the Chief of Staff agent personalization/governance surface (Approvals & Wakes, Persona & Instructions, Governance Policy, Connected Accounts,",
-      "UrlBefore": "http://localhost:4200/app/my-agents/Agents",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
-          "BoundingBox": {
-            "XMin": 635,
-            "YMin": 13,
-            "XMax": 752,
-            "YMax": 47
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
-      }
-    },
-    {
-      "Instruction": "The 'More' dropdown is open and displays the 'Agent Channels' link (index 8). Clicking it will navigate to the Agent Channels view so I can inspect it and verify it loads cleanly without errors.",
+      "Instruction": "The Agents view has loaded cleanly with Chief of Staff selected and no error messages. Next, I will click the 'Agent Channels' nav tab (index 7) to inspect the coordination channels view.",
       "UrlBefore": "http://localhost:4200/app/my-agents/Agents",
       "Action": {
         "Method": "click",
@@ -99,12 +76,12 @@
         "Target": {
           "Role": "link",
           "Name": "Agent Channels",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 573,
-            "YMin": 60,
-            "XMax": 771,
-            "YMax": 98
+            "XMin": 623,
+            "YMin": 13,
+            "XMax": 800,
+            "YMax": 47
           }
         }
       },
