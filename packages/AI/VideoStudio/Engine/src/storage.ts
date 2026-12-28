@@ -360,20 +360,50 @@ async function findExistingFileEntityRecordLink(
     return existing.Results[0]?.ID;
 }
 
-/**
- * Links an `MJ: Files` record to an owning entity record (such as `MJ: Artifacts` or
- * `MJ: Artifact Renditions`) by creating (or returning an existing) `MJ: File Entity Record Links`
- * row.
- *
- * Always verifies `ContextUser` authorization on the owning record before writing. When
- * `UseTrustedSystemUser` is `true`, persists the link under the MJ system user (failing closed
- * if no system user is configured) so `UI`-only users can bind primary renders and sidecars
- * without holding direct `CanCreate` on `MJ: File Entity Record Links`.
- *
- * @returns The `MJ: File Entity Record Links` record ID.
- */
-export async function LinkStoredFileToEntityRecord(
+async function assertCallerCanReadFile(
+    fileId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!contextUser || !contextUser.ID) {
+        throw new Error('A valid ContextUser is required to verify file read access.');
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const fileResult = await rv.RunView<StorageFileLocation>(
+        {
+            EntityName: 'MJ: Files',
+            ExtraFilter: `ID = '${EscapeSQLString(fileId)}'`,
+            Fields: ['ProviderID', 'ProviderKey', 'Name'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!fileResult.Success || fileResult.Results.length === 0) {
+        throw new Error(
+            fileResult.ErrorMessage
+                ? `Caller cannot read MJ: Files record '${fileId}': ${fileResult.ErrorMessage}`
+                : `Caller does not have read access to MJ: Files record '${fileId}'.`,
+        );
+    }
+    const file = fileResult.Results[0];
+    const resolved = await FileStorageEngine.Instance.ResolveFileObject(
+        file,
+        contextUser,
+        'Read',
+        provider,
+    );
+    if (!resolved) {
+        throw new Error(
+            `Caller read access could not be verified for MJ: Files record '${fileId}' (ProviderID '${file.ProviderID}').`,
+        );
+    }
+}
+
+async function linkFileToEntityRecordInternal(
     input: LinkStoredFileToEntityRecordInput,
+    skipCallerFileReadCheck: boolean,
 ): Promise<string> {
     if (!IsValidUUID(input.FileID)) {
         throw new Error(`Invalid FileID for entity record link: '${input.FileID}'.`);
@@ -385,6 +415,9 @@ export async function LinkStoredFileToEntityRecord(
         provider,
     );
     await assertCallerAuthorizedForOwningRecord(entityInfo, recordKey, input.ContextUser, provider);
+    if (!skipCallerFileReadCheck) {
+        await assertCallerCanReadFile(input.FileID, input.ContextUser, provider);
+    }
 
     let execUser = input.ContextUser;
     if (input.UseTrustedSystemUser) {
@@ -425,6 +458,26 @@ export async function LinkStoredFileToEntityRecord(
         );
     }
     return link.ID;
+}
+
+/**
+ * Links an `MJ: Files` record to an owning entity record (such as `MJ: Artifacts` or
+ * `MJ: Artifact Renditions`) by creating (or returning an existing) `MJ: File Entity Record Links`
+ * row.
+ *
+ * Always verifies `ContextUser` authorization on BOTH the owning record AND read access to the
+ * target `MJ: Files` record (via `MJ: Files` RLS + `FileStorageEngine.ResolveFileObject(..., 'Read')`)
+ * before writing, failing closed on any unreadable file. When `UseTrustedSystemUser` is `true`,
+ * persists the link under the MJ system user (failing closed if no system user is configured) so
+ * `UI`-only users can bind readable media and sidecars without holding direct `CanCreate` on
+ * `MJ: File Entity Record Links`.
+ *
+ * @returns The `MJ: File Entity Record Links` record ID.
+ */
+export async function LinkStoredFileToEntityRecord(
+    input: LinkStoredFileToEntityRecordInput,
+): Promise<string> {
+    return linkFileToEntityRecordInternal(input, false);
 }
 
 async function uploadWithTrustedSystemUser(
@@ -480,14 +533,17 @@ async function uploadWithTrustedSystemUser(
         provider,
     });
 
-    await LinkStoredFileToEntityRecord({
-        FileID: result.FileID,
-        EntityName: entityInfo.Name,
-        RecordID: recordKey,
-        ContextUser: input.ContextUser,
-        Provider: provider,
-        UseTrustedSystemUser: true,
-    });
+    await linkFileToEntityRecordInternal(
+        {
+            FileID: result.FileID,
+            EntityName: entityInfo.Name,
+            RecordID: recordKey,
+            ContextUser: input.ContextUser,
+            Provider: provider,
+            UseTrustedSystemUser: true,
+        },
+        true,
+    );
 
     return result.FileID;
 }
@@ -527,14 +583,17 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
         });
 
         if (input.OwningEntityName && input.OwningRecordID) {
-            await LinkStoredFileToEntityRecord({
-                FileID: result.FileID,
-                EntityName: input.OwningEntityName,
-                RecordID: input.OwningRecordID,
-                ContextUser: input.ContextUser,
-                Provider: provider,
-                UseTrustedSystemUser: false,
-            });
+            await linkFileToEntityRecordInternal(
+                {
+                    FileID: result.FileID,
+                    EntityName: input.OwningEntityName,
+                    RecordID: input.OwningRecordID,
+                    ContextUser: input.ContextUser,
+                    Provider: provider,
+                    UseTrustedSystemUser: false,
+                },
+                true,
+            );
         }
         return result.FileID;
     } catch (error) {

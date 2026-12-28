@@ -21,6 +21,7 @@
  */
 
 import express, { type Router, type Request, type Response } from 'express';
+import type { Readable } from 'node:stream';
 import { LogError, Metadata, UserInfo } from '@memberjunction/core';
 import type { MJFileEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
@@ -32,8 +33,9 @@ import { UploadTokenManager } from './UploadTokenManager.js';
 import {
   ClampOpenRangeToMaxBytes,
   ClampRangeToMaxBytes,
+  ClassifyMediaRangeHeader,
   ParseRange,
-  ParseRangeHeaderLoose,
+  ResolveSuffixRange,
 } from './mediaRange.js';
 import { ContentDispositionFor } from './mediaContentDisposition.js';
 import { CreateRouteRateLimiter } from './routeRateLimit.js';
@@ -66,6 +68,11 @@ export class MediaPermissionCache {
   public constructor(ttlMs: number = MEDIA_PERMISSION_CACHE_TTL_MS, now: () => number = () => Date.now()) {
     this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : MEDIA_PERMISSION_CACHE_TTL_MS;
     this.now = now;
+  }
+
+  /** Configured cache entry lifetime in milliseconds. */
+  public get TtlMs(): number {
+    return this.ttlMs;
   }
 
   /** Returns `true` when a non-expired positive grant is cached for `(userId, fileId)`, else `null`. */
@@ -481,7 +488,7 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
       res.status(404).end();
       return;
     }
-    await streamOrBuffer(req, res, source, config.MaxRangeChunkBytes);
+    await streamOrBuffer(req, res, source, claims.userId, fileId, config);
   } catch (error) {
     LogError(`[MediaStream] Failed to serve file ${fileId}: ${error instanceof Error ? error.message : String(error)}`);
     if (!res.headersSent) {
@@ -573,32 +580,252 @@ async function streamOrBuffer(
   req: Request,
   res: Response,
   source: FileBytesSource,
-  maxRangeChunkBytes: number
+  userId: string,
+  fileId: string,
+  config: MediaReadRuntimeConfig
 ): Promise<void> {
   const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
   if (source.driver.SupportsStreaming) {
-    await serveViaStream(res, source, rangeHeader, maxRangeChunkBytes);
+    await serveViaStream(res, source, rangeHeader, userId, fileId, config);
   } else {
-    await serveViaBuffer(res, source, rangeHeader, maxRangeChunkBytes);
+    await serveViaBuffer(res, source, rangeHeader, config.MaxRangeChunkBytes);
   }
 }
 
-/** True-streaming path: `GetObjectStream` + pipe, with bounded 206 Range windows capped at `maxRangeChunkBytes`. */
+type StreamingRangeResolution =
+  | { Kind: 'full' }
+  | { Kind: 'range'; Range: ByteRange }
+  | { Kind: 'unsatisfiable'; TotalBytes?: number };
+
+async function resolveObjectTotalBytes(source: FileBytesSource): Promise<number | undefined> {
+  if (typeof source.driver.GetObjectMetadata !== 'function') {
+    return undefined;
+  }
+  try {
+    const metadata = await source.driver.GetObjectMetadata({ fullPath: source.providerKey });
+    if (metadata && Number.isFinite(metadata.size) && metadata.size >= 0) {
+      return Math.floor(metadata.size);
+    }
+  } catch (error) {
+    LogError(
+      `[MediaStream] GetObjectMetadata failed while resolving suffix range for '${source.providerKey}': ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+  }
+  return undefined;
+}
+
+async function resolveStreamingRange(
+  source: FileBytesSource,
+  rangeHeader: string | undefined,
+  maxRangeChunkBytes: number
+): Promise<StreamingRangeResolution> {
+  if (!rangeHeader) {
+    return { Kind: 'full' };
+  }
+  const classified = ClassifyMediaRangeHeader(rangeHeader);
+  if (classified.Kind === 'single') {
+    const clamped = ClampOpenRangeToMaxBytes({ start: classified.Start, end: classified.End }, maxRangeChunkBytes);
+    return { Kind: 'range', Range: { Start: clamped.start, End: clamped.end } };
+  }
+  if (classified.Kind === 'suffix') {
+    const totalBytes = await resolveObjectTotalBytes(source);
+    if (totalBytes === undefined) {
+      return { Kind: 'unsatisfiable' };
+    }
+    const resolved = ResolveSuffixRange(classified.SuffixLength, totalBytes, maxRangeChunkBytes);
+    if (!resolved) {
+      return { Kind: 'unsatisfiable', TotalBytes: totalBytes };
+    }
+    return { Kind: 'range', Range: { Start: resolved.start, End: resolved.end } };
+  }
+  return { Kind: 'unsatisfiable' };
+}
+
+/**
+ * Pumps `sourceStream` directly into `res` with native backpressure while re-checking
+ * per-(user, file) permission whenever the TTL expires (both between chunks and via a
+ * periodic TTL timer for stalled streams), destroying both streams immediately on denial.
+ */
+function pumpStreamWithPermissionRevalidation(
+  sourceStream: Readable,
+  res: Response,
+  userId: string,
+  fileId: string,
+  config: MediaReadRuntimeConfig
+): void {
+  let stopped = false;
+  let checking = false;
+  let sourceEnded = false;
+  let inFlightCheck: Promise<boolean> | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const pendingChunks: Buffer[] = [];
+
+  const cleanup = (): void => {
+    stopped = true;
+    pendingChunks.length = 0;
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const abortOnRevocation = (): void => {
+    cleanup();
+    if (!sourceStream.destroyed) {
+      sourceStream.destroy();
+    }
+    if (!res.destroyed) {
+      res.destroy();
+    }
+  };
+
+  const verifyStillAllowed = (): Promise<boolean> => {
+    if (config.PermissionCache.GetAllowed(userId, fileId) === true) {
+      return Promise.resolve(true);
+    }
+    if (!inFlightCheck) {
+      inFlightCheck = checkCachedMediaPermission(userId, fileId, config).finally(() => {
+        inFlightCheck = null;
+      });
+    }
+    return inFlightCheck;
+  };
+
+  const flushPending = (): void => {
+    if (stopped || res.destroyed || checking) {
+      return;
+    }
+    while (pendingChunks.length > 0) {
+      if (config.PermissionCache.GetAllowed(userId, fileId) !== true) {
+        sourceStream.pause();
+        checking = true;
+        void verifyStillAllowed().then(
+          (allowed) => {
+            checking = false;
+            if (stopped || res.destroyed) {
+              return;
+            }
+            if (!allowed) {
+              abortOnRevocation();
+              return;
+            }
+            flushPending();
+          },
+          () => {
+            checking = false;
+            abortOnRevocation();
+          }
+        );
+        return;
+      }
+      const chunk = pendingChunks.shift()!;
+      if (!res.write(chunk)) {
+        sourceStream.pause();
+        return;
+      }
+    }
+    if (sourceEnded) {
+      cleanup();
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    } else if (!sourceStream.destroyed && sourceStream.isPaused()) {
+      sourceStream.resume();
+    }
+  };
+
+  res.once('close', () => {
+    cleanup();
+    if (!sourceStream.destroyed) {
+      sourceStream.destroy();
+    }
+  });
+  res.once('finish', cleanup);
+  res.on('drain', () => {
+    if (!stopped && !checking) {
+      flushPending();
+    }
+  });
+
+  sourceStream.on('data', (chunk: Buffer | string) => {
+    if (stopped || res.destroyed) {
+      return;
+    }
+    pendingChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    if (!checking) {
+      flushPending();
+    }
+  });
+  sourceStream.once('end', () => {
+    sourceEnded = true;
+    if (!stopped && !checking && pendingChunks.length === 0) {
+      cleanup();
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+  sourceStream.once('close', () => {
+    if (!sourceEnded) {
+      cleanup();
+    }
+  });
+  sourceStream.on('error', (err) => {
+    LogError(`[MediaStream] Source stream error: ${err instanceof Error ? err.message : String(err)}`);
+    cleanup();
+    res.destroy();
+  });
+
+  const checkIntervalMs = Math.max(1, config.PermissionCache.TtlMs);
+  timer = setInterval(() => {
+    if (stopped || res.destroyed || res.writableEnded) {
+      cleanup();
+      return;
+    }
+    void verifyStillAllowed().then(
+      (allowed) => {
+        if (!allowed && !stopped) {
+          abortOnRevocation();
+        }
+      },
+      () => {
+        if (!stopped) {
+          abortOnRevocation();
+        }
+      }
+    );
+  }, checkIntervalMs);
+  timer.unref?.();
+}
+
+/**
+ * True-streaming path: `GetObjectStream` + permission-guarded pump, enforcing bounded 206 Range
+ * windows (including resolved suffix ranges), rejecting unsupported multi-range/malformed Range
+ * headers with 416, and re-checking permission on the TTL during full 200 (and slow 206) transfers.
+ */
 async function serveViaStream(
   res: Response,
   source: FileBytesSource,
   rangeHeader: string | undefined,
-  maxRangeChunkBytes: number
+  userId: string,
+  fileId: string,
+  config: MediaReadRuntimeConfig
 ): Promise<void> {
-  const parsedRange = rangeHeader ? ParseRangeHeaderLoose(rangeHeader) : undefined;
-  // Clamp both open-ended (`bytes=start-`) and oversized closed ranges to `maxRangeChunkBytes`
-  // so clients issue bounded chunk requests and re-check permissions between chunks.
-  const clampedRange = parsedRange ? ClampOpenRangeToMaxBytes(parsedRange, maxRangeChunkBytes) : undefined;
-  const streamRange: ByteRange | undefined = clampedRange
-    ? { Start: clampedRange.start, End: clampedRange.end }
-    : undefined;
+  const rangeResolution = await resolveStreamingRange(source, rangeHeader, config.MaxRangeChunkBytes);
+  if (rangeResolution.Kind === 'unsatisfiable') {
+    res.setHeader(
+      'Content-Range',
+      rangeResolution.TotalBytes !== undefined ? `bytes */${rangeResolution.TotalBytes}` : 'bytes */*'
+    );
+    res.status(416).end();
+    return;
+  }
 
+  const streamRange: ByteRange | undefined =
+    rangeResolution.Kind === 'range' ? rangeResolution.Range : undefined;
   const result = await source.driver.GetObjectStream({ fullPath: source.providerKey, Range: streamRange });
 
   // A seek or closed tab can end the response while the storage request is opening.
@@ -606,11 +833,6 @@ async function serveViaStream(
     result.Stream.destroy();
     return;
   }
-  res.once('close', () => result.Stream.destroy());
-  result.Stream.on('error', (err) => {
-    LogError(`[MediaStream] Source stream error: ${err instanceof Error ? err.message : String(err)}`);
-    res.destroy();
-  });
 
   const streamContentType = result.ContentType ?? source.contentType;
   res.setHeader('Accept-Ranges', 'bytes');
@@ -631,7 +853,7 @@ async function serveViaStream(
   // Commit only after a successful open. This also tells response middleware to
   // pass every file type straight to the socket with native backpressure.
   res.flushHeaders();
-  result.Stream.pipe(res);
+  pumpStreamWithPermissionRevalidation(result.Stream, res, userId, fileId, config);
 }
 
 /** Fallback path: full buffered `GetObject`, slicing the buffer for bounded Range (206) or sending whole (200). */
@@ -656,15 +878,22 @@ async function serveViaBuffer(
     return;
   }
 
-  const parsedRange = ParseRange(rangeHeader, total);
-  if (!parsedRange) {
-    // Unsatisfiable range — per RFC 7233, 416 + Content-Range with the total size.
+  const classified = ClassifyMediaRangeHeader(rangeHeader);
+  let range: { start: number; end: number } | undefined;
+  if (classified.Kind === 'single') {
+    const parsedRange = ParseRange(rangeHeader, total);
+    range = parsedRange ? ClampRangeToMaxBytes(parsedRange, maxRangeChunkBytes) : undefined;
+  } else if (classified.Kind === 'suffix') {
+    range = ResolveSuffixRange(classified.SuffixLength, total, maxRangeChunkBytes);
+  }
+
+  if (!range) {
+    // Unsatisfiable or unsupported range — per RFC 7233, 416 + Content-Range with the total size.
     res.setHeader('Content-Range', `bytes */${total}`);
     res.status(416).end();
     return;
   }
 
-  const range = ClampRangeToMaxBytes(parsedRange, maxRangeChunkBytes);
   const slice = buffer.subarray(range.start, range.end + 1);
   res.status(206);
   res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${total}`);

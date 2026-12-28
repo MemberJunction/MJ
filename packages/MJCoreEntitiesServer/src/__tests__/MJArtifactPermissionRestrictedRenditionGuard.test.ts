@@ -202,6 +202,72 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
             expect(parsed?.RestrictedFields?.[0].EntityName).toBe('ICF: Compensation Records');
             expect(parsed?.PublisherPolicy?.AllowWidening).toBe(true);
         });
+
+        it('rejects malformed allowlist and Fields shapes at parse time', () => {
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: true, AllowedRoleNames: 'ICF Publisher' }
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: true, AllowedRoleIDs: 123 }
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: true, AllowedUserIDs: [''] }
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: true, AllowedEmails: [null] }
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: 'true' }
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: 'Salary' }]
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: [] }]
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary', '   '] }]
+                    })
+                )
+            ).toBeNull();
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        EntitledRoleNames: 'ICF HR Analyst'
+                    })
+                )
+            ).toBeNull();
+        });
     });
 
     describe('IsArtifactPermissionWidening', () => {
@@ -303,6 +369,54 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
             expect(EvaluateRestrictedRenditionEntitlement(requireGranteePolicy, claireHr, provider, claireHr).Allowed).toBe(
                 true
             );
+        });
+
+        it('fails closed for non-array and present-but-empty allowlists and malformed RestrictedFields.Fields', () => {
+            const provider = createMockProvider(async () => ({ Success: true, Results: [] } as RunViewResult), [
+                compensationEntity
+            ]);
+
+            // String instead of array on PublisherPolicy.AllowedRoleNames must deny (never fail open)
+            const stringRoleNames = JSON.stringify({
+                PublisherPolicy: { AllowWidening: true, AllowedRoleNames: 'ICF Publisher' }
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(stringRoleNames, claireHr, provider).Allowed).toBe(false);
+            expect(EvaluateRestrictedRenditionEntitlement(stringRoleNames, restrictedAnalyst, provider).Allowed).toBe(false);
+
+            // Present-but-empty publisher allowlists must match nobody
+            for (const emptyPublisherPolicy of [
+                { PublisherPolicy: { AllowWidening: true, AllowedRoleNames: [] } },
+                { PublisherPolicy: { AllowWidening: true, AllowedRoleIDs: [] } },
+                { PublisherPolicy: { AllowWidening: true, AllowedUserIDs: [] } },
+                { PublisherPolicy: { AllowWidening: true, AllowedEmails: [] } }
+            ]) {
+                expect(
+                    EvaluateRestrictedRenditionEntitlement(JSON.stringify(emptyPublisherPolicy), claireHr, provider).Allowed
+                ).toBe(false);
+                expect(
+                    EvaluateRestrictedRenditionEntitlement(JSON.stringify(emptyPublisherPolicy), restrictedAnalyst, provider)
+                        .Allowed
+                ).toBe(false);
+            }
+
+            // RestrictedFields[].Fields as string or empty array must deny instead of falling back to entity-level read
+            const stringFields = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: 'Salary' }]
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(stringFields, restrictedAnalyst, provider).Allowed).toBe(false);
+            expect(EvaluateRestrictedRenditionEntitlement(stringFields, claireHr, provider).Allowed).toBe(false);
+
+            const emptyFields = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: [] }]
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(emptyFields, restrictedAnalyst, provider).Allowed).toBe(false);
+
+            // Present-but-empty direct EntitledRoleNames alongside RestrictedFields must match nobody
+            const emptyEntitledRoles = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }],
+                EntitledRoleNames: []
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(emptyEntitledRoles, claireHr, provider).Allowed).toBe(false);
         });
     });
 

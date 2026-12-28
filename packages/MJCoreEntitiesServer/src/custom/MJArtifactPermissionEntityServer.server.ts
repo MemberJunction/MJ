@@ -132,31 +132,155 @@ interface PrincipalAllowlist {
 
 const SHARE_FLAG_NAMES = ['CanRead', 'CanEdit', 'CanDelete', 'CanShare'] as const;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseOptionalStringArray(
+    obj: Record<string, unknown>,
+    key: string,
+    requireNonEmpty = false
+): { Valid: boolean; Value?: string[] } {
+    if (!(key in obj) || obj[key] === undefined) {
+        return { Valid: true };
+    }
+    const raw = obj[key];
+    if (!Array.isArray(raw)) {
+        return { Valid: false };
+    }
+    if (requireNonEmpty && raw.length === 0) {
+        return { Valid: false };
+    }
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string' || item.trim().length === 0) {
+            return { Valid: false };
+        }
+        out.push(item.trim());
+    }
+    return { Valid: true, Value: out };
+}
+
+function parseRestrictedFieldRequirements(
+    raw: unknown
+): { Valid: boolean; Value?: RestrictedFieldRequirement[] } {
+    if (raw === undefined) {
+        return { Valid: true };
+    }
+    if (!Array.isArray(raw)) {
+        return { Valid: false };
+    }
+    const parsed: RestrictedFieldRequirement[] = [];
+    for (const entry of raw) {
+        if (!isPlainObject(entry)) {
+            return { Valid: false };
+        }
+        if (typeof entry.EntityName !== 'string' || entry.EntityName.trim().length === 0) {
+            return { Valid: false };
+        }
+        const fields = parseOptionalStringArray(entry, 'Fields', true);
+        if (!fields.Valid) {
+            return { Valid: false };
+        }
+        parsed.push({
+            EntityName: entry.EntityName.trim(),
+            ...(fields.Value !== undefined ? { Fields: fields.Value } : {})
+        });
+    }
+    return { Valid: true, Value: parsed };
+}
+
+function parsePublisherPolicy(
+    raw: unknown
+): { Valid: boolean; Value?: RenditionPublisherPolicy } {
+    if (raw === undefined) {
+        return { Valid: true };
+    }
+    if (!isPlainObject(raw)) {
+        return { Valid: false };
+    }
+    if ('AllowWidening' in raw && raw.AllowWidening !== undefined && typeof raw.AllowWidening !== 'boolean') {
+        return { Valid: false };
+    }
+    if (
+        'RequireGranteeEntitlement' in raw &&
+        raw.RequireGranteeEntitlement !== undefined &&
+        typeof raw.RequireGranteeEntitlement !== 'boolean'
+    ) {
+        return { Valid: false };
+    }
+    const allowedRoleNames = parseOptionalStringArray(raw, 'AllowedRoleNames');
+    const allowedRoleIds = parseOptionalStringArray(raw, 'AllowedRoleIDs');
+    const allowedUserIds = parseOptionalStringArray(raw, 'AllowedUserIDs');
+    const allowedEmails = parseOptionalStringArray(raw, 'AllowedEmails');
+    if (!allowedRoleNames.Valid || !allowedRoleIds.Valid || !allowedUserIds.Valid || !allowedEmails.Valid) {
+        return { Valid: false };
+    }
+    return {
+        Valid: true,
+        Value: {
+            ...(raw.AllowWidening !== undefined ? { AllowWidening: raw.AllowWidening as boolean } : {}),
+            ...(allowedRoleNames.Value !== undefined ? { AllowedRoleNames: allowedRoleNames.Value } : {}),
+            ...(allowedRoleIds.Value !== undefined ? { AllowedRoleIDs: allowedRoleIds.Value } : {}),
+            ...(allowedUserIds.Value !== undefined ? { AllowedUserIDs: allowedUserIds.Value } : {}),
+            ...(allowedEmails.Value !== undefined ? { AllowedEmails: allowedEmails.Value } : {}),
+            ...(raw.RequireGranteeEntitlement !== undefined
+                ? { RequireGranteeEntitlement: raw.RequireGranteeEntitlement as boolean }
+                : {})
+        }
+    };
+}
+
 /**
- * Parses `ArtifactRendition.DataPolicyJSON` into a typed {@link RenditionDataPolicy},
- * returning `null` when missing, blank, malformed, or not a plain JSON object.
+ * Parses and validates `ArtifactRendition.DataPolicyJSON` into a typed {@link RenditionDataPolicy},
+ * returning `null` (fail closed) when missing, blank, malformed, not a plain JSON object, or when
+ * any allowlist / `RestrictedFields` / `PublisherPolicy` property violates its expected schema.
  */
 export function ParseRenditionDataPolicy(rawJson: string | null | undefined): RenditionDataPolicy | null {
     if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
         return null;
     }
+    let parsed: unknown;
     try {
-        const parsed: unknown = JSON.parse(rawJson);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return null;
-        }
-        return parsed as RenditionDataPolicy;
+        parsed = JSON.parse(rawJson);
     } catch {
         return null;
     }
+    if (!isPlainObject(parsed)) {
+        return null;
+    }
+
+    const restrictedFields = parseRestrictedFieldRequirements(parsed.RestrictedFields);
+    const entitledRoleNames = parseOptionalStringArray(parsed, 'EntitledRoleNames');
+    const entitledRoleIds = parseOptionalStringArray(parsed, 'EntitledRoleIDs');
+    const entitledUserIds = parseOptionalStringArray(parsed, 'EntitledUserIDs');
+    const publisherPolicy = parsePublisherPolicy(parsed.PublisherPolicy);
+
+    if (
+        !restrictedFields.Valid ||
+        !entitledRoleNames.Valid ||
+        !entitledRoleIds.Valid ||
+        !entitledUserIds.Valid ||
+        !publisherPolicy.Valid
+    ) {
+        return null;
+    }
+
+    return {
+        ...(restrictedFields.Value !== undefined ? { RestrictedFields: restrictedFields.Value } : {}),
+        ...(entitledRoleNames.Value !== undefined ? { EntitledRoleNames: entitledRoleNames.Value } : {}),
+        ...(entitledRoleIds.Value !== undefined ? { EntitledRoleIDs: entitledRoleIds.Value } : {}),
+        ...(entitledUserIds.Value !== undefined ? { EntitledUserIDs: entitledUserIds.Value } : {}),
+        ...(publisherPolicy.Value !== undefined ? { PublisherPolicy: publisherPolicy.Value } : {})
+    };
 }
 
-function hasAnyAllowlistEntries(list: PrincipalAllowlist): boolean {
+function hasDefinedAllowlistProperty(list: PrincipalAllowlist): boolean {
     return (
-        (Array.isArray(list.UserIDs) && list.UserIDs.length > 0) ||
-        (Array.isArray(list.RoleIDs) && list.RoleIDs.length > 0) ||
-        (Array.isArray(list.RoleNames) && list.RoleNames.length > 0) ||
-        (Array.isArray(list.Emails) && list.Emails.length > 0)
+        list.UserIDs !== undefined ||
+        list.RoleIDs !== undefined ||
+        list.RoleNames !== undefined ||
+        list.Emails !== undefined
     );
 }
 
@@ -244,7 +368,7 @@ function evaluateDirectEntitlement(
         RoleNames: policy.EntitledRoleNames
     };
     const hasFields = restrictedFields.length > 0;
-    const hasPrincipals = hasAnyAllowlistEntries(entitledAllowlist);
+    const hasPrincipals = hasDefinedAllowlistProperty(entitledAllowlist);
 
     if (!hasFields && !hasPrincipals) {
         return {
@@ -294,7 +418,7 @@ function evaluatePublisherPolicy(
         RoleNames: publisherPolicy.AllowedRoleNames,
         Emails: publisherPolicy.AllowedEmails
     };
-    if (hasAnyAllowlistEntries(publisherScope) && !matchesPrincipalAllowlist(actor, publisherScope)) {
+    if (hasDefinedAllowlistProperty(publisherScope) && !matchesPrincipalAllowlist(actor, publisherScope)) {
         return {
             Allowed: false,
             Reason: 'Caller is not authorized by the rendition publisher policy to widen sharing grants.'

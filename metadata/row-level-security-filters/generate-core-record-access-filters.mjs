@@ -375,8 +375,8 @@ export async function BuildSlice4CoreFilterOutputs() {
     'MJ: Comments',
     'MJ: Field Suggestions',
   ]);
-  const ART_EXCLUDES_READ = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts']);
-  const ART_EXCLUDES_CREATE = excludeIds(EXCLUDE_COMMON_CHILD_NAMES);
+  const ART_EXCLUDES_READ = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts', 'MJ: Artifact Renditions']);
+  const ART_EXCLUDES_CREATE = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifact Renditions']);
   const FILE_EXCLUDES = excludeIds(['MJ: Files', ...EXCLUDE_COMMON_CHILD_NAMES]);
   const REC_ART_EXCLUDES = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts']);
 
@@ -555,7 +555,53 @@ export async function BuildSlice4CoreFilterOutputs() {
           OuterFKColumn: 'FileID',
           TargetFKColumn: 'ArtifactID',
         },
+        ViaTwoHopJoin: {
+          LeafSchema: '__mj',
+          LeafTable: 'ArtifactRendition',
+          LeafAlias: 'ar_src_f',
+          LeafOuterFKColumn: 'FileID',
+          LeafParentFKColumn: 'SourceArtifactVersionID',
+          ParentSchema: '__mj',
+          ParentTable: 'ArtifactVersion',
+          ParentAlias: 'av_rs_f',
+          ParentPKColumn: 'ID',
+          ParentTargetFKColumn: 'ArtifactID',
+        },
         TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
+      },
+      {
+        Kind: 'NestedAttachmentTarget',
+        OuterMatchColumn: 'ID',
+        TargetSchema: '__mj',
+        TargetTable: 'Artifact',
+        TargetAlias: 'a_ro_f',
+        TargetPKColumn: 'ID',
+        ViaTwoHopJoin: {
+          LeafSchema: '__mj',
+          LeafTable: 'ArtifactRendition',
+          LeafAlias: 'ar_out_f',
+          LeafOuterFKColumn: 'FileID',
+          LeafParentFKColumn: 'OutputArtifactVersionID',
+          ParentSchema: '__mj',
+          ParentTable: 'ArtifactVersion',
+          ParentAlias: 'av_ro_f',
+          ParentPKColumn: 'ID',
+          ParentTargetFKColumn: 'ArtifactID',
+        },
+        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true, omitCollection: true }),
+      },
+      {
+        Kind: 'OwnerChain',
+        OuterMatchColumn: 'ID',
+        Hops: [
+          {
+            SchemaName: '__mj',
+            TableName: 'ArtifactRendition',
+            Alias: 'ar_own_f',
+            MatchLeftColumn: 'FileID',
+          },
+        ],
+        OwnerColumn: 'RequestedByUserID',
       },
       {
         Kind: 'NestedAttachmentTarget',
@@ -922,7 +968,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     makeFilterRecord(
       '4A10F2E1-6C11-4A10-9F11-111111110009',
       'UI: Accessible Files',
-      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, MeetingRecordingSegment (Host or unbanned MeetingParticipant), or CatalogReadCheck links.',
+      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, ArtifactRendition, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, MeetingRecordingSegment (Host or unbanned MeetingParticipant), or CatalogReadCheck links.',
       fileCompiled.SqlServerFilterText,
       fileCompiled.PostgresFilterText,
       fileCompiled.PlatformVariantsJSON

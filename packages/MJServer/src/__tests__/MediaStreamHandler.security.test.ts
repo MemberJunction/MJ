@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     driver: {
         SupportsStreaming: true,
         GetObjectStream: vi.fn(),
+        GetObjectMetadata: vi.fn(),
         GetObject: vi.fn(),
     },
     fileLoad: vi.fn(),
@@ -65,7 +66,12 @@ vi.mock('../auth/index.js', () => ({
     GetUserByID: vi.fn(async (id: string) => mocks.userById(id)),
 }));
 
-import { ClampOpenRangeToMaxBytes, ClampRangeToMaxBytes } from '../rest/mediaRange.js';
+import {
+    ClampOpenRangeToMaxBytes,
+    ClampRangeToMaxBytes,
+    ClassifyMediaRangeHeader,
+    ResolveSuffixRange,
+} from '../rest/mediaRange.js';
 import {
     CreateMediaStreamRouter,
     MAX_MEDIA_RANGE_CHUNK_BYTES,
@@ -95,6 +101,20 @@ describe('mediaRange chunk clamping helpers', () => {
     it('clamps closed buffered ranges to maxChunkBytes', () => {
         expect(ClampRangeToMaxBytes({ start: 0, end: 9999 }, 1024)).toEqual({ start: 0, end: 1023 });
         expect(ClampRangeToMaxBytes({ start: 100, end: 500 }, 1024)).toEqual({ start: 100, end: 500 });
+    });
+
+    it('classifies single, suffix, multi-range, and invalid Range headers and resolves clamped suffix ranges', () => {
+        expect(ClassifyMediaRangeHeader('bytes=0-100')).toEqual({ Kind: 'single', Start: 0, End: 100 });
+        expect(ClassifyMediaRangeHeader('bytes=500-')).toEqual({ Kind: 'single', Start: 500 });
+        expect(ClassifyMediaRangeHeader('bytes=-500')).toEqual({ Kind: 'suffix', SuffixLength: 500 });
+        expect(ClassifyMediaRangeHeader('bytes=0-100, 200-300')).toEqual({ Kind: 'multi' });
+        expect(ClassifyMediaRangeHeader('bytes=-0')).toEqual({ Kind: 'invalid' });
+        expect(ClassifyMediaRangeHeader('bytes=500-100')).toEqual({ Kind: 'invalid' });
+        expect(ClassifyMediaRangeHeader('items=0-100')).toEqual({ Kind: 'invalid' });
+
+        expect(ResolveSuffixRange(500, 16_384, 4096)).toEqual({ start: 15_884, end: 16_383 });
+        expect(ResolveSuffixRange(10_000, 16_384, 4096)).toEqual({ start: 6_384, end: 10_479 });
+        expect(ResolveSuffixRange(500, 0, 4096)).toBeUndefined();
     });
 });
 
@@ -165,6 +185,7 @@ describe('GET /media/:fileId Range cap and 60s cached revocation hook', () => {
     beforeEach(() => {
         mocks.driver.SupportsStreaming = true;
         mocks.driver.GetObjectStream.mockReset();
+        mocks.driver.GetObjectMetadata.mockReset();
         mocks.driver.GetObject.mockReset();
         mocks.fileLoad.mockReset().mockResolvedValue(true);
         mocks.resolveFileObject.mockReset().mockResolvedValue({ Driver: mocks.driver, ObjectKey: 'media/icf-briefing.mp4' });
@@ -308,5 +329,190 @@ describe('GET /media/:fileId Range cap and 60s cached revocation hook', () => {
         const okRes = await getMedia(FILE_A, token, 'bytes=0-4');
         expect(okRes.status).toBe(206);
         expect(okRes.body.toString()).toBe('media');
+    });
+
+    it('resolves and clamps suffix Range requests (bytes=-N) against object size on the streaming path', async () => {
+        const chunkCap = 4096;
+        const fullPayload = Buffer.alloc(16_384, 0x6b);
+        mocks.driver.GetObjectMetadata.mockResolvedValue({
+            name: 'icf-briefing.mp4',
+            path: 'media',
+            fullPath: 'media/icf-briefing.mp4',
+            size: fullPayload.length,
+            contentType: 'video/mp4',
+            lastModified: new Date(),
+            isDirectory: false,
+        });
+        mocks.driver.GetObjectStream.mockImplementation(async ({ Range }: { Range?: { Start: number; End?: number } }) => {
+            const start = Range?.Start ?? 0;
+            const end = Math.min(Range?.End ?? fullPayload.length - 1, fullPayload.length - 1);
+            const slice = fullPayload.subarray(start, end + 1);
+            const s = new PassThrough();
+            s.end(slice);
+            return {
+                Stream: s,
+                ContentType: 'video/mp4',
+                ContentLength: slice.length,
+                ContentRange: { Start: start, End: end, Total: fullPayload.length },
+            };
+        });
+
+        await startRouter({
+            MaxRangeChunkBytes: chunkCap,
+            CheckFilePermission: async () => true,
+        });
+
+        const token = MediaAccessKeyManager.Instance.Sign(FILE_A, CLAIRE_ID).Token;
+
+        // Suffix within cap: bytes=-500 -> exact tail 15884-16383/16384
+        const smallSuffix = await getMedia(FILE_A, token, 'bytes=-500');
+        expect(smallSuffix.status).toBe(206);
+        expect(smallSuffix.headers['content-range']).toBe('bytes 15884-16383/16384');
+        expect(smallSuffix.body.length).toBe(500);
+        expect(mocks.driver.GetObjectStream).toHaveBeenLastCalledWith({
+            fullPath: 'media/icf-briefing.mp4',
+            Range: { Start: 15_884, End: 16_383 },
+        });
+
+        // Suffix exceeding cap: bytes=-10000 -> starts at 6384, clamped to 4096 bytes (6384-10479/16384)
+        const largeSuffix = await getMedia(FILE_A, token, 'bytes=-10000');
+        expect(largeSuffix.status).toBe(206);
+        expect(largeSuffix.headers['content-range']).toBe('bytes 6384-10479/16384');
+        expect(largeSuffix.body.length).toBe(chunkCap);
+        expect(mocks.driver.GetObjectStream).toHaveBeenLastCalledWith({
+            fullPath: 'media/icf-briefing.mp4',
+            Range: { Start: 6_384, End: 10_479 },
+        });
+
+        // Unsatisfiable bytes=-0 -> 416 without opening stream
+        mocks.driver.GetObjectStream.mockClear();
+        const zeroSuffix = await getMedia(FILE_A, token, 'bytes=-0');
+        expect(zeroSuffix.status).toBe(416);
+        expect(mocks.driver.GetObjectStream).not.toHaveBeenCalled();
+    });
+
+    it('rejects unsupported multi-range headers on the streaming path with 416 instead of falling back to 200', async () => {
+        await startRouter({
+            MaxRangeChunkBytes: 4096,
+            CheckFilePermission: async () => true,
+        });
+
+        const token = MediaAccessKeyManager.Instance.Sign(FILE_A, CLAIRE_ID).Token;
+        const multiRes = await getMedia(FILE_A, token, 'bytes=0-100, 200-300');
+        expect(multiRes.status).toBe(416);
+        expect(multiRes.body.length).toBe(0);
+        expect(mocks.driver.GetObjectStream).not.toHaveBeenCalled();
+    });
+
+    it('re-checks permission on TTL and destroys an active full 200 stream when access is revoked mid-stream', async () => {
+        let nowMs = 50_000;
+        let hasAccess = true;
+        const checkPermission = vi.fn(async () => hasAccess);
+        const sourceStream = new PassThrough();
+
+        mocks.driver.GetObjectStream.mockResolvedValue({
+            Stream: sourceStream,
+            ContentType: 'video/mp4',
+            ContentLength: 2048,
+        });
+
+        await startRouter({
+            MaxRangeChunkBytes: 4096,
+            PermissionCacheTtlMs: MEDIA_PERMISSION_CACHE_TTL_MS,
+            CheckFilePermission: checkPermission,
+            Now: () => nowMs,
+        });
+
+        const token = MediaAccessKeyManager.Instance.Sign(FILE_A, CLAIRE_ID).Token;
+        const firstChunk = Buffer.alloc(1024, 0x41);
+        const secretSecondChunk = Buffer.alloc(1024, 0x5a);
+
+        const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+            http.get({ host: '127.0.0.1', port, path: `/media/${FILE_A}?token=${token}` })
+                .once('response', resolve)
+                .once('error', reject);
+        });
+        expect(res.statusCode).toBe(200);
+        expect(checkPermission).toHaveBeenCalledTimes(1);
+
+        const received: Buffer[] = [];
+        const firstReceived = new Promise<void>((resolve) => {
+            res.on('data', (chunk: Buffer) => {
+                received.push(chunk);
+                if (Buffer.concat(received).length >= firstChunk.length) {
+                    resolve();
+                }
+            });
+        });
+
+        sourceStream.write(firstChunk);
+        await firstReceived;
+
+        // Revoke access and advance clock past 60s TTL before the next chunk arrives
+        hasAccess = false;
+        nowMs += MEDIA_PERMISSION_CACHE_TTL_MS;
+
+        const streamDestroyed = once(sourceStream, 'close');
+        const resClosed = new Promise<void>((resolve) => {
+            res.once('close', () => resolve());
+            res.once('error', () => resolve());
+        });
+
+        sourceStream.write(secretSecondChunk);
+        await Promise.all([streamDestroyed, resClosed]);
+
+        expect(checkPermission).toHaveBeenCalledTimes(2);
+        expect(sourceStream.destroyed).toBe(true);
+        const delivered = Buffer.concat(received);
+        expect(delivered.equals(firstChunk)).toBe(true);
+        expect(delivered.includes(0x5a)).toBe(false);
+    });
+
+    it('destroys a stalled full 200 stream via the TTL timer when permission is revoked while idle', async () => {
+        let hasAccess = true;
+        const checkPermission = vi.fn(async () => hasAccess);
+        const sourceStream = new PassThrough();
+
+        mocks.driver.GetObjectStream.mockResolvedValue({
+            Stream: sourceStream,
+            ContentType: 'video/mp4',
+            ContentLength: 2048,
+        });
+
+        await startRouter({
+            MaxRangeChunkBytes: 4096,
+            PermissionCacheTtlMs: 40,
+            CheckFilePermission: checkPermission,
+        });
+
+        const token = MediaAccessKeyManager.Instance.Sign(FILE_A, CLAIRE_ID).Token;
+        const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+            http.get({ host: '127.0.0.1', port, path: `/media/${FILE_A}?token=${token}` })
+                .once('response', resolve)
+                .once('error', reject);
+        });
+        expect(res.statusCode).toBe(200);
+
+        const received: Buffer[] = [];
+        const firstReceived = new Promise<void>((resolve) => {
+            res.on('data', (chunk: Buffer) => {
+                received.push(chunk);
+                resolve();
+            });
+        });
+        sourceStream.write(Buffer.from('head'));
+        await firstReceived;
+
+        // Revoke permission while no more chunks are arriving; TTL timer must destroy the stream
+        hasAccess = false;
+        const streamDestroyed = once(sourceStream, 'close');
+        const resClosed = new Promise<void>((resolve) => {
+            res.once('close', () => resolve());
+            res.once('error', () => resolve());
+        });
+        await Promise.all([streamDestroyed, resClosed]);
+
+        expect(sourceStream.destroyed).toBe(true);
+        expect(checkPermission.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 });

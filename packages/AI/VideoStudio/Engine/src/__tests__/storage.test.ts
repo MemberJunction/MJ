@@ -115,9 +115,15 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
     const otherUser = makeUser(OTHER_USER_ID, 'viewer@icf.example');
     const artifactEntityInfo = makeEntityInfo(ARTIFACT_ENTITY_ID, 'MJ: Artifacts', false);
     const renditionEntityInfo = makeEntityInfo(RENDITION_ENTITY_ID, 'MJ: Artifact Renditions', false);
+    const PROVIDER_ID = 'ffffffff-ffff-4fff-8fff-fffffffffff1';
 
     beforeEach(() => {
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            Account: { ID: ACCOUNT_ID } as unknown as MJFileStorageAccountEntity,
+            Driver: {} as unknown as never,
+            ObjectKey: 'media/icf-briefing.mp4',
+        });
     });
 
     afterEach(() => {
@@ -125,7 +131,7 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
     });
 
     describe('LinkStoredFileToEntityRecord', () => {
-        it('links a stored media file to an MJ: Artifacts record when caller has CanEdit', async () => {
+        it('links a stored media file to an MJ: Artifacts record when caller has CanEdit and can read the file', async () => {
             vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
                 ArtifactID: ARTIFACT_ID,
                 CanRead: true,
@@ -140,7 +146,15 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             const provider = createMockProvider({
                 entities: [artifactEntityInfo, renditionEntityInfo],
                 savedLinks,
-                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/icf-briefing.mp4', Name: 'icf-briefing.mp4' }],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
             });
 
             const linkId = await LinkStoredFileToEntityRecord({
@@ -162,12 +176,18 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             });
         });
 
-        it('links a sidecar file to an MJ: Artifact Renditions record when caller is RequestedByUserID', async () => {
+        it('links a sidecar file to an MJ: Artifact Renditions record when caller is RequestedByUserID and can read the file', async () => {
             const savedLinks: SavedLinkCapture[] = [];
             const provider = createMockProvider({
                 entities: [artifactEntityInfo, renditionEntityInfo],
                 savedLinks,
                 runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/captions.vtt', Name: 'captions.vtt' }],
+                        } as RunViewResult;
+                    }
                     if (params.EntityName === 'MJ: Artifact Renditions') {
                         return {
                             Success: true,
@@ -214,6 +234,12 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
                 entities: [artifactEntityInfo],
                 savedLinks,
                 runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/icf-briefing.mp4', Name: 'icf-briefing.mp4' }],
+                        } as RunViewResult;
+                    }
                     if (params.EntityName === 'MJ: File Entity Record Links') {
                         return { Success: true, Results: [{ ID: EXISTING_LINK_ID }] } as RunViewResult;
                     }
@@ -230,6 +256,101 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             });
 
             expect(linkId).toBe(EXISTING_LINK_ID);
+            expect(savedLinks).toHaveLength(0);
+        });
+
+        it('refuses linking an unreadable FileID even when caller has CanEdit on the artifact and UseTrustedSystemUser is true', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+
+            const victimFileId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc9';
+            const savedLinks: SavedLinkCapture[] = [];
+            const runViewUsers: Array<{ entity: string; userId?: string }> = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks,
+                runViewHandler: async (params, contextUser) => {
+                    runViewUsers.push({ entity: params.EntityName ?? '', userId: contextUser?.ID });
+                    // MJ: Files RLS hides another user's file from Claire
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: victimFileId,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/read access/i);
+
+            expect(savedLinks).toHaveLength(0);
+            expect(runViewUsers).toContainEqual({ entity: 'MJ: Files', userId: CLAIRE_USER_ID });
+        });
+
+        it('fails closed when MJ: Files row resolves but FileStorageEngine.ResolveFileObject refuses Read access', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockRejectedValue(
+                new Error('Storage account read denied'),
+            );
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'private/secret.mp4', Name: 'secret.mp4' }],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/Storage account read denied/i);
+
+            expect(savedLinks).toHaveLength(0);
+
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue(null);
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: ARTIFACT_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/could not be verified/i);
             expect(savedLinks).toHaveLength(0);
         });
 

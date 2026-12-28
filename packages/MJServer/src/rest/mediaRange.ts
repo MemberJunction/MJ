@@ -116,3 +116,79 @@ export function ClampOpenRangeToMaxBytes(range: ParsedOpenRange, maxChunkBytes: 
     end: Math.max(range.start, end),
   };
 }
+
+/** Classified HTTP `Range` header for bounded media streaming. */
+export type ClassifiedMediaRange =
+  | { Kind: 'single'; Start: number; End?: number }
+  | { Kind: 'suffix'; SuffixLength: number }
+  | { Kind: 'multi' }
+  | { Kind: 'invalid' };
+
+/**
+ * Classifies an HTTP `Range` header into a single byte range (`bytes=start-end` / `bytes=start-`),
+ * a suffix byte range (`bytes=-N`), an unsupported multi-range header (`bytes=a-b,c-d`), or
+ * `invalid` so streaming and buffered handlers never fall through to an unbounded 200 on
+ * suffix/multi/malformed `Range` headers.
+ */
+export function ClassifyMediaRangeHeader(rangeHeader: string): ClassifiedMediaRange {
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) {
+    return { Kind: 'invalid' };
+  }
+  const spec = trimmed.slice('bytes='.length).trim();
+  if (!spec) {
+    return { Kind: 'invalid' };
+  }
+  if (spec.includes(',')) {
+    return { Kind: 'multi' };
+  }
+  const suffixMatch = /^-(\d+)$/.exec(spec);
+  if (suffixMatch) {
+    const suffixLength = Number(suffixMatch[1]);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { Kind: 'invalid' };
+    }
+    return { Kind: 'suffix', SuffixLength: suffixLength };
+  }
+  const singleMatch = /^(\d+)-(\d*)$/.exec(spec);
+  if (!singleMatch) {
+    return { Kind: 'invalid' };
+  }
+  const start = Number(singleMatch[1]);
+  if (!Number.isSafeInteger(start)) {
+    return { Kind: 'invalid' };
+  }
+  if (singleMatch[2] === '') {
+    return { Kind: 'single', Start: start };
+  }
+  const end = Number(singleMatch[2]);
+  if (!Number.isSafeInteger(end) || end < start) {
+    return { Kind: 'invalid' };
+  }
+  return { Kind: 'single', Start: start, End: end };
+}
+
+/**
+ * Resolves an HTTP suffix byte range (`bytes=-N`) against a known object size (`totalBytes`)
+ * and clamps the resulting byte window to at most `maxChunkBytes`. Returns `undefined` when
+ * the suffix range is unsatisfiable (empty object or non-positive suffix length).
+ */
+export function ResolveSuffixRange(
+  suffixLength: number,
+  totalBytes: number,
+  maxChunkBytes: number
+): ParsedRange | undefined {
+  if (
+    !Number.isFinite(suffixLength) ||
+    suffixLength <= 0 ||
+    !Number.isFinite(totalBytes) ||
+    totalBytes <= 0
+  ) {
+    return undefined;
+  }
+  const total = Math.floor(totalBytes);
+  const effectiveLength = Math.min(Math.floor(suffixLength), total);
+  const start = total - effectiveLength;
+  const end = total - 1;
+  return ClampRangeToMaxBytes({ start, end }, maxChunkBytes);
+}
