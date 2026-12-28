@@ -2,7 +2,6 @@ import { LogError, ToPlainJSON } from '@memberjunction/core';
 import { ChatMessage } from '@memberjunction/ai';
 import {
     AgentAction,
-    type AgentChatMessage,
     AgentPayloadChangeRequest,
     ApplyOutputMapping,
     BaseAgentNextStep,
@@ -479,13 +478,10 @@ export class AgentStepDispatcher {
         return this.buildRelatedSubAgentContextMessage(contextLines.join('\n\n'));
     }
 
-    private buildRelatedSubAgentContextMessage(body: string): AgentChatMessage {
+    private buildRelatedSubAgentContextMessage(body: string): ChatMessage {
         return {
             role: 'user',
             content: `${SUB_AGENT_CONTEXT_PREFIX}${body}`,
-            metadata: {
-                messageType: 'sub-agent-context',
-            },
         };
     }
 

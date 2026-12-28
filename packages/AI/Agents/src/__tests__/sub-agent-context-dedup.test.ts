@@ -10,6 +10,7 @@ import {
 import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentStepDispatcher } from '../AgentStepDispatcher';
+import { SUB_AGENT_CONTEXT_PREFIX } from '../constants';
 import { AgentSubAgentHelper } from '../helpers/subagents/AgentSubAgentHelper';
 import { BuildToolResultTurn } from '../native-tools/tool-result-turns';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
@@ -73,11 +74,14 @@ function createHelperWithContext(): {
 }
 
 function isParentContextMessage(msg: ChatMessage): boolean {
-    const meta = (msg as AgentChatMessage).metadata;
-    if (meta?.messageType === 'sub-agent-context') {
-        return true;
+    if (msg.role !== 'user' && msg.role !== 'system') {
+        return false;
     }
-    return typeof msg.content === 'string' && msg.content.startsWith('Parent Agent Context:\n\n');
+    const meta = (msg as AgentChatMessage).metadata;
+    if (meta?.conversationDetailId || meta?.userId) {
+        return false;
+    }
+    return typeof msg.content === 'string' && msg.content.startsWith(SUB_AGENT_CONTEXT_PREFIX);
 }
 
 describe('SubAgentContextPaths context message deduplication in PrepareSubAgentMessages (#6715)', () => {
@@ -86,31 +90,29 @@ describe('SubAgentContextPaths context message deduplication in PrepareSubAgentM
     });
 
     describe('PrepareRelatedSubAgentContextMessage marker and shape', () => {
-        it('stamps sub-agent-context metadata and Parent Agent Context prefix for wildcard and specific paths', () => {
+        it('formats wildcard and specific paths with the shared Parent Agent Context prefix', () => {
             const { helper, ctx } = createHelperWithContext();
 
             const wildcardMsg = helper.PrepareRelatedSubAgentContextMessage(
                 ctx,
                 { customer: { tier: 'Enterprise' } },
                 ['*']
-            ) as AgentChatMessage | null;
+            );
             expect(wildcardMsg).not.toBeNull();
             expect(wildcardMsg?.role).toBe('user');
             expect(String(wildcardMsg?.content)).toMatch(/^Parent Agent Context:\n\n/);
             expect(String(wildcardMsg?.content)).toContain('"tier": "Enterprise"');
-            expect(wildcardMsg?.metadata?.messageType).toBe('sub-agent-context');
 
             const pathMsg = helper.PrepareRelatedSubAgentContextMessage(
                 ctx,
                 { customer: { tier: 'Enterprise' }, request: { version: 1 } },
                 ['customer.tier', 'request.version']
-            ) as AgentChatMessage | null;
-            expect(pathMsg).not.toBeNull();
-            expect(pathMsg?.role).toBe('user');
-            expect(String(pathMsg?.content)).toBe(
-                'Parent Agent Context:\n\ncustomer.tier:\nEnterprise\n\nrequest.version:\n1'
             );
-            expect(pathMsg?.metadata?.messageType).toBe('sub-agent-context');
+            expect(pathMsg).not.toBeNull();
+            expect(pathMsg).toEqual({
+                role: 'user',
+                content: `${SUB_AGENT_CONTEXT_PREFIX}customer.tier:\nEnterprise\n\nrequest.version:\n1`,
+            });
         });
     });
 
@@ -325,7 +327,7 @@ describe('SubAgentContextPaths context message deduplication in PrepareSubAgentM
             ]);
         });
 
-        it('deduplicates prior Parent Agent Context messages even when metadata was stripped (user or system role)', () => {
+        it('deduplicates prior Parent Agent Context messages for both user and system roles', () => {
             const { helper, ctx } = createHelperWithContext();
             vi.spyOn(AIEngine.Instance, 'AgentRelationships', 'get').mockReturnValue([
                 makeRelationship({ MessageMode: 'All', MaxMessages: null }),
@@ -417,18 +419,26 @@ describe('SubAgentContextPaths context message deduplication in PrepareSubAgentM
                 role: 'user',
                 content: [{ type: 'text', content: 'Look at this chart' }],
             };
+            const persistedUserQuotingPrefix: AgentChatMessage = {
+                role: 'user',
+                content: 'Parent Agent Context:\n\nI copied this example from the docs.',
+                metadata: {
+                    conversationDetailId: '40000000-0000-4000-8000-000000000004',
+                    userId: '50000000-0000-4000-8000-000000000005',
+                },
+            };
             const unrelatedHistory: ChatMessage[] = [
                 { role: 'system', content: 'Always respond with verified metrics.' },
                 { role: 'user', content: 'Can you explain what Parent Agent Context: means?' },
                 { role: 'assistant', content: 'Parent Agent Context:\n\nThat is an example quote.' },
+                persistedUserQuotingPrefix,
                 multimodalUser,
                 pairedAssistant,
                 pairedTool,
                 {
                     role: 'user',
                     content: 'Parent Agent Context:\n\noldKey:\noldValue',
-                    metadata: { messageType: 'sub-agent-context' },
-                } as AgentChatMessage,
+                },
             ];
 
             const params = makeParams(unrelatedHistory);
@@ -450,16 +460,17 @@ describe('SubAgentContextPaths context message deduplication in PrepareSubAgentM
             // Original params.conversationMessages was not mutated
             expect(JSON.stringify(params.conversationMessages)).toBe(snapshot);
 
-            // All 6 unrelated messages are preserved intact, stale context replaced by freshContext
-            expect(result).toHaveLength(8);
+            // All 7 unrelated messages are preserved intact, stale context replaced by freshContext
+            expect(result).toHaveLength(9);
             expect(result[0]).toEqual({ role: 'system', content: 'Always respond with verified metrics.' });
             expect(result[1]).toEqual({ role: 'user', content: 'Can you explain what Parent Agent Context: means?' });
             expect(result[2]).toEqual({ role: 'assistant', content: 'Parent Agent Context:\n\nThat is an example quote.' });
-            expect(result[3]).toEqual(multimodalUser);
-            expect(result[4]).toEqual(pairedAssistant);
-            expect(result[5]).toEqual(pairedTool);
-            expect(result[6]).toEqual(freshContext);
-            expect(result[7]).toEqual({ role: 'user', content: 'Continue' });
+            expect(result[3]).toEqual(persistedUserQuotingPrefix);
+            expect(result[4]).toEqual(multimodalUser);
+            expect(result[5]).toEqual(pairedAssistant);
+            expect(result[6]).toEqual(pairedTool);
+            expect(result[7]).toEqual(freshContext);
+            expect(result[8]).toEqual({ role: 'user', content: 'Continue' });
         });
 
         it('does not strip existing Parent Agent Context messages when contextMessage is not provided', () => {
@@ -468,10 +479,9 @@ describe('SubAgentContextPaths context message deduplication in PrepareSubAgentM
                 makeRelationship({ MessageMode: 'All', MaxMessages: null }),
             ]);
             const subAgent = makeAgent({ ID: SUB_AGENT_ID, Name: 'RelatedSpecialist' });
-            const inheritedContext: AgentChatMessage = {
+            const inheritedContext: ChatMessage = {
                 role: 'user',
                 content: 'Parent Agent Context:\n\ninherited:\ntrue',
-                metadata: { messageType: 'sub-agent-context' },
             };
 
             const result = helper.PrepareSubAgentMessages(

@@ -169,11 +169,12 @@ export class AgentSubAgentExecutionHelper {
      * a fresh `contextMessage` replaces it instead of accumulating duplicates across consult rounds.
      */
     private isPriorSubAgentContextMessage(message: ChatMessage, incomingContextMessage: ChatMessage): boolean {
-        const agentMessage = message as AgentChatMessage;
-        if (agentMessage.metadata?.messageType === 'sub-agent-context') {
-            return true;
-        }
         if (message.role !== 'user' && message.role !== 'system') {
+            return false;
+        }
+        const meta = (message as AgentChatMessage).metadata;
+        // Never strip persisted human conversation messages even if they quote the prefix verbatim.
+        if (meta?.conversationDetailId || meta?.userId) {
             return false;
         }
         if (typeof message.content === 'string' && message.content.startsWith(SUB_AGENT_CONTEXT_PREFIX)) {
