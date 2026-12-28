@@ -16842,6 +16842,9 @@ importers:
       '@inquirer/prompts':
         specifier: ^8.2.0
         version: 8.2.0(@types/node@24.10.11)
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/CorePlus
       '@memberjunction/cli-core':
         specifier: 6.3.0-edge.7
         version: link:../CLICore
