@@ -1,5 +1,5 @@
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseRemotableOperation, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, RemoteOperationError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { AgentSpecSync, ComputeAgentSpecDiff, DiagnoseAgentSpec, FLOW_AGENT_TYPE_ID } from '@memberjunction/ai-agent-manager';
 import {
     CompileWorkflowSpec,
@@ -26,7 +26,7 @@ import {
 } from '@memberjunction/workflow-studio-core';
 import { RebaseWorkflowDraft } from './workflow-rebase';
 import { WorkflowSpecSync } from '../WorkflowSpecSync';
-import { WorkflowDraftStore, type StoredWorkflowDraft } from './workflow-draft-store';
+import { WorkflowContentHash, WorkflowDraftStore, type StoredWorkflowDraft } from './workflow-draft-store';
 import { WorkflowEventTriggerDiagnostics, type WorkflowState, type WorkflowCatalog } from './workflow-live-state';
 
 type Review = {
@@ -64,21 +64,61 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
                 Status: 'Disabled',
             });
             if (BaseAgentID) await store.ValidateInstantiation(draft);
-            return store.Atomic(() => store.Create(draft));
+            const created = await store.Atomic(() => store.Create(draft));
+            return { ...created, ReadOnly: false, CanEdit: true, CanPreview: true, CanClone: true };
+        }
+        const initialCatalog = await store.Catalog();
+        const initialAccess = initialCatalog.AgentAccess(input.AgentID);
+        if (!initialAccess.CanView) {
+            throw new RemoteOperationError('FORBIDDEN', 'Insufficient workflow permissions for View.');
+        }
+        if (!initialAccess.CanEdit) {
+            return openReadOnlyLiveSnapshot(store, initialCatalog, initialAccess);
         }
         return store.Locked(input.AgentID, async () => {
             const current = await store.Catalog();
-            const agent = current.Agent(input.AgentID, 'Edit');
+            const access = current.AgentAccess(input.AgentID!);
+            if (!access.CanView) {
+                throw new RemoteOperationError('FORBIDDEN', 'Insufficient workflow permissions for View.');
+            }
+            if (!access.CanEdit) {
+                return openReadOnlyLiveSnapshot(store, current, access);
+            }
+            const agent = access.Agent;
             const link = await store.Link('RecordID', agent.ID);
             const existing = link && await store.Read(link.ArtifactID, 'Edit');
             const live = await store.Live(agent.ID);
             const warnings = await current.LiveBindingDiagnostics(live, existing?.Draft);
-            if (existing) return { ...existing, ...warnings };
+            const capabilities = {
+                ReadOnly: false,
+                CanEdit: true,
+                CanPreview: access.CanPreview,
+                CanClone: current.CanInstantiateTemplate(),
+            };
+            if (existing) return { ...existing, ...warnings, ...capabilities };
             const version = await store.Create(live.Draft);
             await store.Pin(agent.ID, version);
-            return { ...version, ...warnings };
+            return { ...version, ...warnings, ...capabilities };
         });
     }
+}
+
+async function openReadOnlyLiveSnapshot(
+    store: WorkflowDraftStore,
+    catalog: WorkflowCatalog,
+    access: ReturnType<WorkflowCatalog['AgentAccess']>
+): Promise<WorkflowOpenDraftOutput> {
+    const live = await store.Live(access.Agent.ID);
+    return {
+        ArtifactID: '',
+        ArtifactVersionID: '',
+        ContentHash: WorkflowContentHash(JSON.stringify(live.Draft)),
+        Draft: live.Draft,
+        ReadOnly: true,
+        CanEdit: false,
+        CanPreview: access.CanPreview,
+        CanClone: catalog.CanInstantiateTemplate(),
+    };
 }
 
 function materialize(draft: WorkflowDraftDocument, live: WorkflowState | undefined, catalog: WorkflowCatalog): MaterializedWorkflow {

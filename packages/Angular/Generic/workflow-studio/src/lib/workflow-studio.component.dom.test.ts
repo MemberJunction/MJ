@@ -283,4 +283,96 @@ describe('Workflow Studio', () => {
         expect(session.Save).toHaveBeenCalledOnce();
         expect(nav).toHaveBeenCalledOnce();
     });
+
+    it('opens read-only live workflow for non-admin viewers with Safe Preview and Clone to Edit', async () => {
+        const liveDraft = CreateWorkflowDraft({ Name: 'Quarterly Brief', Status: 'Active' });
+        liveDraft.StepsByID = {
+            brief: { StepType: 'Prompt', Name: 'Brief', StartingStep: true, OwnedPromptID: 'owned-p1', PromptText: 'Draft summary.' },
+            review: { StepType: 'Human', Name: 'Approve', StartingStep: false },
+        };
+        liveDraft.PathsByID = { p1: { OriginStepID: 'brief', DestinationStepID: 'review', Sequence: 0, Priority: 0 } };
+        const emptyClone = CreateWorkflowDraft({ Name: 'Quarterly Brief (Copy)', TypeID: 'flow-type', BaseAgentID: 'base-tmpl', Status: 'Disabled' });
+        const cloneVersion = { VersionID: 'v-clone-1', Number: 1, Draft: emptyClone, Published: false, AgentID: null };
+        const room = {
+            Connect: vi.fn().mockResolvedValue(undefined), SetContent: vi.fn(), SetActiveBlock: vi.fn(), Destroy: vi.fn(),
+            AdoptOutOfBandCommittedContent: vi.fn(), CollaboratorsChanged$: new Subject(), RemoteContent$: new Subject(),
+            VersionSaved$: new Subject(), MergeConflict$: new Subject(),
+        };
+        const session = {
+            OpenDraft: vi.fn()
+                .mockResolvedValueOnce({
+                    ArtifactID: '', ArtifactVersionID: '', ContentHash: 'live-hash', Draft: liveDraft,
+                    ReadOnly: true, CanEdit: false, CanPreview: true, CanClone: true,
+                })
+                .mockResolvedValueOnce({
+                    ArtifactID: 'cloned-art', ArtifactVersionID: 'v-clone-1', ContentHash: 'clone-hash', Draft: emptyClone,
+                    ReadOnly: false, CanEdit: true, CanPreview: true, CanClone: true,
+                }),
+            Latest: vi.fn().mockResolvedValue(cloneVersion),
+            Save: vi.fn().mockImplementation(async (_id, doc) => ({
+                VersionID: 'v-clone-2', Number: 2, Draft: doc, Published: false, AgentID: null,
+            })),
+            Preview: vi.fn().mockResolvedValue({
+                Status: 'NeedsAIConsent', UnpinnedAIStepIDs: ['brief'], Trace: [], EstimatedCostUSD: 0.02, ActualCostUSD: 0,
+            }),
+            Room: vi.fn().mockReturnValue(room),
+            Prompts: vi.fn().mockResolvedValue([]),
+            RebaseDraft: vi.fn(),
+            PreparePublish: vi.fn(),
+            Publish: vi.fn(),
+        };
+        TestBed.configureTestingModule({ imports: [WorkflowStudioModule] });
+        TestBed.overrideComponent(WorkflowStudioComponent, { set: { providers: [{ provide: WorkflowStudioSessionService, useValue: session }] } });
+        const fixture = TestBed.createComponent(WorkflowStudioComponent);
+        fixture.componentRef.setInput('Provider', CreateFakeProvider());
+        fixture.componentRef.setInput('AgentID', 'agent-ro');
+        const component = fixture.componentInstance;
+        const root: HTMLElement = fixture.nativeElement;
+        fixture.detectChanges();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        expect(component.ReadOnly).toBe(true);
+        expect(component.CanWrite).toBe(false);
+        expect(component.CanPreview).toBe(true);
+        expect(component.CanCloneReadOnly).toBe(true);
+        expect(component.Error).toBe('');
+        expect(session.Latest).not.toHaveBeenCalled();
+        expect(session.Room).not.toHaveBeenCalled();
+        expect(root.textContent).toContain('Read-only');
+        expect(root.textContent).toContain('Clone to Edit');
+        expect(root.textContent).not.toContain('Publish');
+
+        // Safe Preview works by AgentID in read-only mode without saving or offering paid AI budget
+        await component.Preview();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(session.Preview).toHaveBeenCalledWith(expect.objectContaining({
+            AgentID: 'agent-ro',
+            AllowAIExecution: false,
+            MaxBudgetUSD: 0,
+        }));
+        expect(session.Save).not.toHaveBeenCalled();
+        expect(root.textContent).toContain('Use Sample Fixtures');
+        expect(root.textContent).not.toContain('Run with AI Budget');
+
+        // Clone to Edit creates an editable draft copy, strips OwnedPromptID, and transitions out of read-only
+        const clonedEvents: unknown[] = [];
+        component.DraftCloned.subscribe((e) => clonedEvents.push(e));
+        await component.CloneToEdit();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(session.OpenDraft).toHaveBeenLastCalledWith({ Name: 'Quarterly Brief (Copy)' });
+        expect(session.Save).toHaveBeenCalledOnce();
+        const savedDoc = session.Save.mock.calls[0][1];
+        expect(savedDoc.Agent.Name).toBe('Quarterly Brief (Copy)');
+        expect(savedDoc.Agent.Status).toBe('Disabled');
+        expect(savedDoc.StepsByID.brief.OwnedPromptID).toBeUndefined();
+        expect(savedDoc.StepsByID.brief.PromptText).toBe('Draft summary.');
+        expect(component.ReadOnly).toBe(false);
+        expect(component.CanWrite).toBe(true);
+        expect(component.ArtifactID).toBe('cloned-art');
+        expect(clonedEvents).toHaveLength(1);
+    });
 });

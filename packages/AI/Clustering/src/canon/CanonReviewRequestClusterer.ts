@@ -467,7 +467,7 @@ async function assembleReadableQueueItems(
 
     const readableCache = new UUIDMap<boolean>();
     const approvableCache = new UUIDMap<boolean>();
-    const isOwner = (viewerUser.Type ?? '').toLowerCase() === 'owner';
+    const isOwner = viewerUser.IsOwner;
     const items: CanonReviewQueueItem[] = [];
 
     for (const prop of matchedProposals) {

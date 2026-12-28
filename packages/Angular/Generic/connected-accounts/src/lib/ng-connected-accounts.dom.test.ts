@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
 import type { BindingRequestCardModel } from '@memberjunction/connected-accounts-core';
 import {
     HasActionableCommandRenderer,
@@ -123,12 +124,12 @@ describe('@memberjunction/ng-connected-accounts (L2 Widgets)', () => {
         const svc = new ConnectedAccountsClientService();
         expect(
             svc.IsCurrentUserOrgAdmin({
-                CurrentUser: { Type: 'Owner', UserRoles: [] },
+                CurrentUser: new UserInfo(undefined, { Type: 'Owner          ', UserRoles: [] }),
             } as unknown as Parameters<ConnectedAccountsClientService['IsCurrentUserOrgAdmin']>[0])
         ).toBe(true);
         expect(
             svc.IsCurrentUserOrgAdmin({
-                CurrentUser: { Type: 'User', UserRoles: [{ Role: 'Standard' }] },
+                CurrentUser: new UserInfo(undefined, { Type: 'User           ', UserRoles: [{ Role: 'Standard' }] }),
             } as unknown as Parameters<ConnectedAccountsClientService['IsCurrentUserOrgAdmin']>[0])
         ).toBe(false);
     });
