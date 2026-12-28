@@ -1110,10 +1110,12 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
         artifactId: artifact.ID,
         userId: 'user-row-1',
         userName: 'Row One',
-        userEmail: 'row1@example.com',
         canRead: true,
         canShare: false,
         canEdit: false,
+        sharedByUserId: TEST_USER.ID,
+        sharedByUserName: 'Amith',
+        sharedAt: new Date('2026-01-01T00:00:00.000Z'),
       },
     ];
     const permissionServiceMock = {

@@ -1522,8 +1522,10 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             // R13-M1: Once the grant has persisted on the server, ALWAYS reload the access list
             // and emit Saved when the modal is still open on the same artifact/scope, even if the
             // user clicked Cancel after the write was already sent (so granted access is never hidden).
+            // Pass manageLoading = false when this add was already cancelled so a background refresh
+            // does not flip IsLoadingPermissions = true and abort a newly started action (R14-L1).
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
-            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope, isAddStillActive());
             // Revalidate after final reload so switching artifacts/closing mid-reload never emits Saved (M3).
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             // R12-M13: Only clear selection if this add operation was not cancelled or superseded by
@@ -1669,7 +1671,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             // R13-M1: Once the update persisted on the server, ALWAYS reload and emit Saved while
             // on the same artifact/scope so cancelled-in-flight edits never display stale rights.
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
-            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope, isEditStillActive());
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
         } catch (error) {
@@ -1729,7 +1731,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 return;
             }
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
-            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope, isRevokeStillActive());
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
         } catch (error) {

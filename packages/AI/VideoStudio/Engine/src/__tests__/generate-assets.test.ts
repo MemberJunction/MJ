@@ -2032,7 +2032,7 @@ describe('GenerateRequestedAssets (VS-GEN-6)', () => {
             },
             {
                 ...kfSpec.Assets.Generate![0],
-                Keyframes: [{ Key: 'ambient-bg-still', Seconds: 0 }],
+                Keyframes: [{ AssetKey: 'ambient-bg-still', Seconds: 0 }],
                 Status: 'Generated',
             },
         ];

@@ -786,20 +786,32 @@ describe('VideoStudio gates', () => {
         it('keeps G3 and G6 Passed when re-evaluating a finalized zero-storage inline Delivered spec (Round 12 M12)', () => {
             const spec = CreateDeliveredSpecFixture();
             spec.Status = 'Delivered';
-            spec.Audio = { Narration: { Enabled: false, Script: [] }, Captions: 'None' };
-            spec.Deliverables = { Formats: ['16:9'], Poster: true };
+            spec.Audio = {
+                ...spec.Audio,
+                Narration: spec.Audio.Narration
+                    ? { ...spec.Audio.Narration, Enabled: false, Script: [] }
+                    : undefined,
+                Captions: 'None',
+            };
+            spec.Deliverables = { ...spec.Deliverables, Formats: ['16:9'], Poster: true };
             spec.Output = {
+                ...spec.Output,
                 Videos: {
                     '16:9': {
+                        Format: '16:9',
+                        Width: 1920,
+                        Height: 1080,
+                        DurationSeconds: 15,
+                        FileSizeBytes: 16,
                         InlineBase64: Buffer.from('mp4-inline-bytes').toString('base64'),
                         MimeType: 'video/mp4',
-                        DurationSeconds: 15,
                     },
                 },
+                PosterFileID: undefined,
+                ContactSheetFileIDs: undefined,
                 RenderMetadata: {
+                    ...spec.Output.RenderMetadata,
                     RenderedAt: '2026-10-17T00:01:00.000Z',
-                    EngineVersion: '1.0.0',
-                    DurationSeconds: 15,
                 },
                 // Finalized inline delivery intentionally strips ephemeral `inline:` PosterFileID & ContactSheetFileIDs.
             };
