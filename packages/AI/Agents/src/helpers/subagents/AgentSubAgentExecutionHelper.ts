@@ -25,6 +25,7 @@ import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/co
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner.js';
+import { SUB_AGENT_CONTEXT_PREFIX } from '../../constants';
 import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
@@ -100,6 +101,7 @@ export class AgentSubAgentExecutionHelper {
 
         const history = params.conversationMessages
             .filter((m) => (m as AgentChatMessage).metadata?.volatileState !== true)
+            .filter((m) => !contextMessage || !this.isPriorSubAgentContextMessage(m, contextMessage))
             .map((m) => this.CloneMessageForSubAgent(m));
 
         switch (messageMode) {
@@ -142,7 +144,7 @@ export class AgentSubAgentExecutionHelper {
         }
 
         if (contextMessage) {
-            messages.push(contextMessage);
+            messages.push(this.CloneMessageForSubAgent(contextMessage));
         }
 
         if (consultQuestion) {
@@ -160,6 +162,24 @@ export class AgentSubAgentExecutionHelper {
         }
 
         return messages;
+    }
+
+    /**
+     * Identifies a prior `SubAgentContextPaths` context message in conversation history so
+     * a fresh `contextMessage` replaces it instead of accumulating duplicates across consult rounds.
+     */
+    private isPriorSubAgentContextMessage(message: ChatMessage, incomingContextMessage: ChatMessage): boolean {
+        const agentMessage = message as AgentChatMessage;
+        if (agentMessage.metadata?.messageType === 'sub-agent-context') {
+            return true;
+        }
+        if (message.role !== 'user' && message.role !== 'system') {
+            return false;
+        }
+        if (typeof message.content === 'string' && message.content.startsWith(SUB_AGENT_CONTEXT_PREFIX)) {
+            return true;
+        }
+        return message.role === incomingContextMessage.role && _.isEqual(message.content, incomingContextMessage.content);
     }
 
     public CloneMessageForSubAgent(msg: ChatMessage): ChatMessage {

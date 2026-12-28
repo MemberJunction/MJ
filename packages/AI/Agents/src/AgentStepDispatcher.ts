@@ -2,6 +2,7 @@ import { LogError, ToPlainJSON } from '@memberjunction/core';
 import { ChatMessage } from '@memberjunction/ai';
 import {
     AgentAction,
+    type AgentChatMessage,
     AgentPayloadChangeRequest,
     ApplyOutputMapping,
     BaseAgentNextStep,
@@ -22,6 +23,7 @@ import { CrushCode, type CodeLang } from '@memberjunction/context-crush/code';
 import { FormatResponseFormSummary } from './sub-agent-consult';
 import { WrapUntrustedExternalData } from './client-tool-results';
 import { BuildSubAgentInputPayload, BuildSubAgentOutputChangeRequest } from './sub-agent-payload-mapping';
+import { SUB_AGENT_CONTEXT_PREFIX } from './constants';
 import { ConversationMessageResolver } from './utils/ConversationMessageResolver';
 import {
     ExtractWholeTemplateExpression,
@@ -445,10 +447,7 @@ export class AgentStepDispatcher {
         }
 
         if (contextPaths.includes('*')) {
-            return {
-                role: 'user',
-                content: `Parent Agent Context:\n\n${JSON.stringify(parentPayload, null, 2)}`,
-            };
+            return this.buildRelatedSubAgentContextMessage(JSON.stringify(parentPayload, null, 2));
         }
 
         const pathGetter = getPathFn ?? GetValueFromPath;
@@ -477,9 +476,16 @@ export class AgentStepDispatcher {
             return `${key}:\n${valueStr}`;
         });
 
+        return this.buildRelatedSubAgentContextMessage(contextLines.join('\n\n'));
+    }
+
+    private buildRelatedSubAgentContextMessage(body: string): AgentChatMessage {
         return {
             role: 'user',
-            content: `Parent Agent Context:\n\n${contextLines.join('\n\n')}`,
+            content: `${SUB_AGENT_CONTEXT_PREFIX}${body}`,
+            metadata: {
+                messageType: 'sub-agent-context',
+            },
         };
     }
 
