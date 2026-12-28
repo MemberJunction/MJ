@@ -99,6 +99,7 @@ export interface DiagramPage {
     Name: string;
     Order: number;
     Size?: DiagramSize;
+    /** CSS custom property (e.g. '--mj-bg-canvas') or semantic role token name. */
     BackgroundToken?: string;
 }
 export interface DiagramLayer {

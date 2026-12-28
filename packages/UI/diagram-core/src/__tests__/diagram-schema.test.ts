@@ -632,3 +632,118 @@ describe('inert legacy fields', () => {
         expect(() => read({ ...doc, SchemaVersion: 2 })).toThrow(key);
     });
 });
+
+describe('PR1-S03 Cycle 6 review regressions (F-1..F-4)', () => {
+    it('round-trips class members named constructor and ER fields named prototype (F-1)', () => {
+        const classDoc = ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'class-ctor-doc',
+            Nodes: [{ ID: 'a', Label: 'Widget', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 } }],
+            Edges: [],
+            Groups: [],
+            SemanticModel: {
+                Kind: 'class',
+                Classes: { a: [{ Name: 'constructor', Method: true }, { Name: 'prototype', Type: 'object' }] },
+                Relationships: {},
+            },
+        }));
+        const reClass = ImportDiagramFromJson(ExportDiagramToJson(classDoc));
+        expect(reClass.SemanticModel?.Kind).toBe('class');
+        if (reClass.SemanticModel?.Kind === 'class') {
+            expect(reClass.SemanticModel.Classes.a.map(m => m.Name)).toEqual(['constructor', 'prototype']);
+        }
+
+        const erDoc = ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'er-proto-doc',
+            Nodes: [{ ID: 'e1', Label: 'Specimen', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 } }],
+            Edges: [],
+            Groups: [],
+            SemanticModel: {
+                Kind: 'er',
+                Entities: { e1: [{ Name: 'prototype', Type: 'constructor', PK: true }] },
+            },
+        }));
+        const reEr = ImportDiagramFromJson(ExportDiagramToJson(erDoc));
+        expect(reEr.SemanticModel?.Kind).toBe('er');
+        if (reEr.SemanticModel?.Kind === 'er') {
+            expect(reEr.SemanticModel.Entities.e1[0]?.Name).toBe('prototype');
+        }
+    });
+
+    it('upgrades legacy v1 and unversioned documents with null Ports or Groups while keeping v2 strict (F-2)', () => {
+        for (const extra of [{}, { SchemaVersion: 1 }]) {
+            const upgraded = ImportDiagramFromJson(JSON.stringify({
+                ...extra,
+                ID: 'legacy-nulls',
+                Nodes: [{ ID: 'n1', Label: 'Step', Position: { X: 10, Y: 20 }, Size: { Width: 140, Height: 60 }, Ports: null }],
+                Edges: [],
+                Groups: null,
+            }));
+            expect(upgraded.SchemaVersion).toBe(2);
+            expect(upgraded.Groups).toEqual([]);
+            expect(upgraded.Nodes[0]?.Ports).toEqual([]);
+        }
+        expect(() => ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'strict-nulls',
+            Nodes: [{ ID: 'n1', Label: 'Step', Position: { X: 10, Y: 20 }, Size: { Width: 140, Height: 60 }, Ports: null }],
+            Edges: [],
+            Groups: [],
+        }))).toThrow();
+    });
+
+    it('accepts MJ CSS custom property tokens in Page BackgroundToken while rejecting URLs and CSS expressions (F-3)', () => {
+        const doc = ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'page-token-doc',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0, BackgroundToken: '--mj-bg-canvas' }],
+            Layers: [{ ID: 'l1', Name: 'Base', PageID: 'p1', Order: 0, Visible: true, Locked: false }],
+            Nodes: [],
+            Edges: [],
+            Groups: [],
+        }));
+        expect(ImportDiagramFromJson(ExportDiagramToJson(doc)).Pages?.[0]?.BackgroundToken).toBe('--mj-bg-canvas');
+        expect(() => ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'bad-token-doc',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0, BackgroundToken: 'url(javascript:alert(1))' }],
+            Layers: [{ ID: 'l1', Name: 'Base', PageID: 'p1', Order: 0, Visible: true, Locked: false }],
+            Nodes: [],
+            Edges: [],
+            Groups: [],
+        }))).toThrow();
+    });
+
+    it('accepts custom EntityName punctuation on EntityView cards while still rejecting markup/schemes (F-4)', () => {
+        const doc = ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'card-punct-doc',
+            Nodes: [{
+                ID: 'n1',
+                Label: 'KPI',
+                Kind: 'process',
+                Position: { X: 0, Y: 0 },
+                Size: { Width: 220, Height: 120 },
+                Card: { Kind: 'EntityView', ViewID: 'view-1', EntityName: 'Sales & Marketing (EMEA)', Display: 'kpi', ValueField: 'Net Revenue / Q4' },
+            }],
+            Edges: [],
+            Groups: [],
+        }));
+        expect(doc.Nodes[0]?.Card?.Kind).toBe('EntityView');
+        expect(() => ImportDiagramFromJson(JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'card-xss-doc',
+            Nodes: [{
+                ID: 'n1',
+                Label: 'KPI',
+                Kind: 'process',
+                Position: { X: 0, Y: 0 },
+                Size: { Width: 220, Height: 120 },
+                Card: { Kind: 'EntityView', ViewID: 'view-1', EntityName: '<script>alert(1)</script>', Display: 'kpi' },
+            }],
+            Edges: [],
+            Groups: [],
+        }))).toThrow();
+    });
+});
