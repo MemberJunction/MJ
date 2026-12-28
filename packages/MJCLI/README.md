@@ -1070,6 +1070,7 @@ After a successful run, also when nothing was pending, `mj migrate` rebuilds the
 
 - If a policy or a permission row cannot be rebuilt, the command exits non-zero. The migrations stay applied.
 - If the migration login is not in the RLS bypass role, the command prints a warning and exits zero. This is normal for the first migration of a SQL Server database: it creates `mj_rls_bypass` but adds no login to it. Add the login to the role, then run `mj migrate` again or `mj rls reconcile`.
+- If the migrations stop at an older version than the CLI (for example with `--tag`), the command rebuilds nothing, prints a warning and exits zero.
 
 #### mj migrate create
 

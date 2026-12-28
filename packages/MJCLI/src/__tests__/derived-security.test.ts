@@ -14,6 +14,8 @@ const mockCheckDBLoginRLSExemption = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolClose = vi.fn(async () => undefined);
 const mockEntities = vi.hoisted(() => ({ list: [] as Array<{ Name: string; EnableFieldLevelSecurity: boolean }> }));
+/** Metadata of core entities, by name. `beforeEach` fills it from the generated schemas. */
+const mockCoreFields = vi.hoisted(() => ({ byEntity: new Map<string, string[]>() }));
 const mockConfigInfo = vi.hoisted(() => ({
   rlsEnforcement: { mode: 'sensitive' as 'off' | 'sensitive' | 'all', bypassRoleName: 'mj_rls_bypass' } as
     | { mode: 'off' | 'sensitive' | 'all'; bypassRoleName: string }
@@ -31,7 +33,14 @@ vi.mock('@memberjunction/codegen-lib', () => ({
   RunCodeGenBase: class {
     async SetupDataSource() {
       return {
-        provider: { Entities: mockEntities.list, Dispose: mockDispose },
+        provider: {
+          Entities: mockEntities.list,
+          EntityByName: (name: string) => {
+            const fields = mockCoreFields.byEntity.get(name);
+            return fields && { Name: name, Fields: fields.map((Name) => ({ Name })) };
+          },
+          Dispose: mockDispose,
+        },
         connection: { Pool: { close: mockPoolClose } },
         currentUser: { ID: 'owner' },
         connectionInfo: 'test',
@@ -45,6 +54,7 @@ vi.mock('@memberjunction/core-entities-server', () => ({
 }));
 
 import {
+  DERIVED_SECURITY_SCHEMAS,
   ReconcileDerivedSecurity,
   ReconcileDerivedSecurityAfterAppChange,
   ReconcileDerivedSecurityAfterMigrate,
@@ -66,6 +76,7 @@ function rlsResult(overrides: Partial<{ Success: boolean; FailedApplyEntities: s
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockCoreFields.byEntity = new Map(Object.entries(DERIVED_SECURITY_SCHEMAS).map(([name, schema]) => [name, Object.keys(schema.shape)]));
   mockEntities.list = [
     { Name: 'People', EnableFieldLevelSecurity: true },
     { Name: 'Tasks', EnableFieldLevelSecurity: false },
@@ -285,5 +296,18 @@ describe('ReconcileDerivedSecurityAfterMigrate', () => {
 
     expect((await ReconcileDerivedSecurityAfterMigrate(out, failing)).Outcome).toBe('failed');
     expect(out.Warn).toHaveBeenCalledWith(expect.stringContaining('connection lost'));
+  });
+
+  it('changes nothing and warns when the database is older than the CLI', async () => {
+    const out = output();
+    const current = mockCoreFields.byEntity.get('MJ: Entities') ?? [];
+    mockCoreFields.byEntity.set('MJ: Entities', current.filter((field) => field !== 'RecordAccessModel'));
+
+    expect(await ReconcileDerivedSecurityAfterMigrate(out)).toEqual({ Outcome: 'database-older', RowsChanged: false });
+
+    expect(mockReconcileFieldPermissions).not.toHaveBeenCalled();
+    expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
+    expect(mockDispose).toHaveBeenCalled();
+    expect(String(out.Warn.mock.calls[0][0])).toContain('MJ: Entities.RecordAccessModel');
   });
 });
