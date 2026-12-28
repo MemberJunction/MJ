@@ -947,7 +947,7 @@ describe('GetBusinessCentralGLAccountsAction', () => {
     expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(1);
   });
 
-  it('should filter AccountTypes and Categories with escaped OData literals', async () => {
+  it('should filter AccountTypes and Categories with encoded enum and escaped OData literals', async () => {
     const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
 
     await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Posting, Total', Categories: "Assets, Owner's Equity" }));
@@ -955,7 +955,61 @@ describe('GetBusinessCentralGLAccountsAction', () => {
     const endpoint = String(spy.mock.calls[0][0]);
     expect(endpoint).toMatch(/^accounts\?/);
     expect(endpoint).toContain("(accountType eq 'Posting' or accountType eq 'Total')");
-    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s Equity')");
+    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s_x0020_Equity')");
+  });
+
+  it('should OData-encode Cost of Goods Sold and Begin/End total filters without double-encoding', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Cost of Goods Sold', AccountTypes: 'Begin-Total, End-Total' }));
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Cost_x0020_of_x0020_Goods_x0020_Sold', AccountTypes: 'Begin Total, End Total' }));
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Assets, Cost of Goods Sold', AccountTypes: 'Begin_x002D_Total, End_x0020_Total' }));
+
+    const endpoints = spy.mock.calls.map((c) => String(c[0]));
+    expect(endpoints[0]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[0]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+    expect(endpoints[1]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[1]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+    expect(endpoints[2]).toContain("(category eq 'Assets' or category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[2]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+  });
+
+  it('should round-trip decoded category and accountType output back into OData-encoded filters', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'acct-cogs-begin',
+          number: '50000',
+          displayName: 'COGS Begin',
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          subCategory: '',
+          accountType: 'Begin_x002D_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 0,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+      ],
+    } as never);
+
+    const readParams = inputs({ CompanyID: 'comp-1' });
+    await run(action, readParams);
+    const [firstAccount] = readParams.find((p) => p.Name === 'GLAccounts')?.Value as Array<{
+      category: string;
+      accountType: string;
+    }>;
+    expect(firstAccount.category).toBe('Cost of Goods Sold');
+    expect(firstAccount.accountType).toBe('Begin-Total');
+
+    await run(action, inputs({
+      CompanyID: 'comp-1',
+      Categories: firstAccount.category,
+      AccountTypes: firstAccount.accountType,
+    }));
+
+    const filterEndpoint = String(spy.mock.calls[1][0]);
+    expect(filterEndpoint).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(filterEndpoint).toContain("(accountType eq 'Begin_x002D_Total')");
   });
 
   it('should scan past MaxResults before applying MinBalance and cap matches at MaxResults', async () => {
@@ -1679,13 +1733,26 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
     expect(balances[0].currentBalance).toBe(250);
   });
 
-  it('should escape OData single quotes in AccountTypes category filters', async () => {
+  it('should encode spaces and escape OData single quotes in AccountTypes category filters', async () => {
     const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
 
     await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: "Assets, Owner's Equity" }));
 
     const endpoint = String(spy.mock.calls[0][0]);
-    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s Equity')");
+    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s_x0020_Equity')");
+  });
+
+  it('should OData-encode plain and already-encoded Cost of Goods Sold category filters', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Cost of Goods Sold' }));
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Cost_x0020_of_x0020_Goods_x0020_Sold' }));
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Assets, Cost of Goods Sold' }));
+
+    const endpoints = spy.mock.calls.map((c) => String(c[0]));
+    expect(endpoints[0]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[1]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[2]).toContain("(category eq 'Assets' or category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
   });
 
   it('should map OData-encoded and plain Cost of Goods Sold categories to Expense', async () => {
@@ -1805,7 +1872,7 @@ class TestBusinessCentralAction extends BusinessCentralBaseAction {
   }
 }
 
-describe('BusinessCentralBaseAction enum decoding and mapping', () => {
+describe('BusinessCentralBaseAction enum encoding, decoding, and mapping', () => {
   let action: TestBusinessCentralAction;
 
   beforeEach(() => {
@@ -1819,6 +1886,34 @@ describe('BusinessCentralBaseAction enum decoding and mapping', () => {
     expect(action['DecodeBCODataEnumValue']('_x0020_')).toBe(' ');
     expect(action['DecodeBCODataEnumValue']('Assets')).toBe('Assets');
     expect(action['DecodeBCODataEnumValue']('Cost of Goods Sold')).toBe('Cost of Goods Sold');
+  });
+
+  it('should encode spaces and hyphens to OData enum tokens without double-encoding', () => {
+    expect(action['EncodeBCODataEnumValue']('Cost of Goods Sold')).toBe('Cost_x0020_of_x0020_Goods_x0020_Sold');
+    expect(action['EncodeBCODataEnumValue']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Cost_x0020_of_x0020_Goods_x0020_Sold');
+    expect(action['EncodeBCODataEnumValue']('Begin-Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('Begin_x002D_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('End_x002d_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('Begin Total')).toBe('Begin_x0020_Total');
+    expect(action['EncodeBCODataEnumValue'](' ')).toBe('_x0020_');
+    expect(action['EncodeBCODataEnumValue']('_x0020_')).toBe('_x0020_');
+    expect(action['EncodeBCODataEnumValue']('Assets')).toBe('Assets');
+    expect(action['EncodeBCODataEnumValue']('G_x002F_L Account')).toBe('G_x002F_L_x0020_Account');
+  });
+
+  it('should normalize both hyphenated and spaced Begin/End Total accountType filter values', () => {
+    expect(action['EncodeBCAccountTypeEnumValue']('Posting')).toBe('Posting');
+    expect(action['EncodeBCAccountTypeEnumValue']('Heading')).toBe('Heading');
+    expect(action['EncodeBCAccountTypeEnumValue']('Total')).toBe('Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin-Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin_x002D_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin_x0020_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End-Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x002D_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x002d_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x0020_Total')).toBe('End_x002D_Total');
   });
 
   it('should map both plain and OData-encoded account categories', () => {

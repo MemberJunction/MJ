@@ -167,7 +167,7 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
         const categories = this.getOptionalStringParam(params, 'AccountTypes');
         if (categories) {
             const cats = categories.split(',').map(c => c.trim()).filter(c => c.length > 0);
-            const catFilters = cats.map(cat => `category eq '${EscapeODataString(cat)}'`);
+            const catFilters = cats.map(cat => `category eq '${EscapeODataString(this.EncodeBCODataEnumValue(cat))}'`);
             if (catFilters.length > 0) {
                 filters.push(`(${catFilters.join(' or ')})`);
             }

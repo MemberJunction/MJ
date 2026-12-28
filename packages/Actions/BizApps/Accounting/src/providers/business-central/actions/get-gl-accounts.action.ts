@@ -210,7 +210,7 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
         const accountTypes = this.getOptionalStringParam(params, 'AccountTypes');
         if (accountTypes) {
             const types = accountTypes.split(',').map(t => t.trim()).filter(t => t.length > 0);
-            const typeFilters = types.map(type => `accountType eq '${EscapeODataString(type)}'`);
+            const typeFilters = types.map(type => `accountType eq '${EscapeODataString(this.EncodeBCAccountTypeEnumValue(type))}'`);
             if (typeFilters.length > 0) {
                 filters.push(`(${typeFilters.join(' or ')})`);
             }
@@ -219,7 +219,7 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
         const categories = this.getOptionalStringParam(params, 'Categories');
         if (categories) {
             const cats = categories.split(',').map(c => c.trim()).filter(c => c.length > 0);
-            const catFilters = cats.map(cat => `category eq '${EscapeODataString(cat)}'`);
+            const catFilters = cats.map(cat => `category eq '${EscapeODataString(this.EncodeBCODataEnumValue(cat))}'`);
             if (catFilters.length > 0) {
                 filters.push(`(${catFilters.join(' or ')})`);
             }

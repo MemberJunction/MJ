@@ -490,6 +490,39 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     }
 
     /**
+     * Encodes plain or already-encoded Business Central enum values for OData `$filter`
+     * literals by decoding `_x0020_` / `_x002D_` tokens first (preventing double-encoding
+     * and normalizing hex case while preserving other pre-encoded `_xHHHH_` tokens) and
+     * then encoding spaces as `_x0020_` and hyphens as `_x002D_`.
+     */
+    protected EncodeBCODataEnumValue(value: string): string {
+        const decoded = value.replace(/_x(0020|002[dD])_/g, token =>
+            this.DecodeBCODataEnumValue(token)
+        );
+        return decoded
+            .replace(/ /g, '_x0020_')
+            .replace(/-/g, '_x002D_');
+    }
+
+    /**
+     * Normalizes and encodes a Business Central `accountType` filter value for OData `$filter`
+     * literals. In Business Central `APIV2 - Accounts` (`G/L Account."API Account Type"` ->
+     * `Enum 16 "G/L Account Type"`), subtotal members are `Begin-Total` and `End-Total`
+     * (`Begin_x002D_Total` / `End_x002D_Total` on the wire), while Microsoft's REST docs list
+     * spaced `Begin Total` / `End Total`; accepts both spellings and already-encoded forms.
+     */
+    protected EncodeBCAccountTypeEnumValue(value: string): string {
+        const aliasKey = this.DecodeBCODataEnumValue(value).trim().toLowerCase();
+        if (aliasKey === 'begin total' || aliasKey === 'begin-total') {
+            return this.EncodeBCODataEnumValue('Begin-Total');
+        }
+        if (aliasKey === 'end total' || aliasKey === 'end-total') {
+            return this.EncodeBCODataEnumValue('End-Total');
+        }
+        return this.EncodeBCODataEnumValue(value);
+    }
+
+    /**
      * Maps Business Central account types to standard categories.
      * Handles both plain captions and OData/XML-encoded enum names (e.g. `Begin-Total`,
      * `Begin Total`, `Begin_x002D_Total`, `Begin_x0020_Total`).
