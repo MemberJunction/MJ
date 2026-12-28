@@ -2,6 +2,7 @@ import {
   ChangeDetectorRef,
   Component,
   DestroyRef,
+  DoCheck,
   EventEmitter,
   Input,
   OnDestroy,
@@ -18,6 +19,7 @@ import {
   ArtifactPermissionEngine,
   CONVERSATIONS_RESOURCE_TYPE_ID,
   FileStorageEngineBase,
+  GetPosterFileIdFromConfig,
   MJArtifactEntity,
   MJArtifactPermissionEntity,
   MJArtifactTypeEntity,
@@ -39,6 +41,7 @@ import {
   ArtifactViewerPanelComponent,
   type ArtifactVersionSavedEvent,
 } from '@memberjunction/ng-artifacts';
+import { MintMediaAccessUrl } from '@memberjunction/ng-media-player';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   FilterFieldConfig,
@@ -147,7 +150,7 @@ export interface LibraryExternalRouteParams {
   templateUrl: './library-workspace.component.html',
   styleUrls: ['./library-workspace.component.css'],
 })
-export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, DoCheck, OnDestroy {
   @Input() CurrentUser!: UserInfo;
   @Input() EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
   @Input() InitialMode: LibrarySurfaceMode | null = null;
@@ -1469,6 +1472,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     const nextThumb = allowPreview
       ? event.ThumbnailDataUrl ?? parsedConfig?.thumbnailDataUrl ?? existing.ThumbnailDataUrl ?? null
       : null;
+    const nextPosterFileId =
+      event.Configuration !== undefined
+        ? GetPosterFileIdFromConfig(event.Configuration)
+        : existing.PosterFileId ?? null;
+    const nextPosterUrl = this.getFreshCachedPosterUrl(nextPosterFileId);
     const updated: LibraryItemSummary = {
       ...existing,
       LatestVersionId: event.VersionID ?? existing.LatestVersionId,
@@ -1476,6 +1484,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       VersionCount: Math.max(existing.VersionCount, event.VersionNumber),
       PreviewSnapshot: nextSnapshot,
       ThumbnailDataUrl: nextThumb,
+      PosterFileId: nextPosterFileId,
+      PosterUrl: nextPosterUrl,
       ThumbnailPolicyMode: thumbPolicy.Mode,
       UpdatedAt: event.UpdatedAt,
     };
@@ -1484,6 +1494,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       updated,
       ...this.AllItems.slice(idx + 1),
     ];
+    if (this.ShowCardThumbnails && nextPosterFileId && !nextPosterUrl) {
+      void this.resolvePosterThumbnailsForItems([updated]);
+    }
     this.cdr.detectChanges();
   }
 
@@ -2789,6 +2802,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         driverClass,
       );
       const allowPreview = thumbPolicy.Enabled && thumbPolicy.Mode === 'Rendered';
+      const posterFileId = GetPosterFileIdFromConfig(latest?.Configuration);
+      const cachedPosterUrl = this.getFreshCachedPosterUrl(posterFileId);
 
       items.push({
         Id: art.ID,
@@ -2809,6 +2824,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         ContentSnippet: art.Description || latest?.Description || typeEntity?.Description || '',
         PreviewSnapshot: allowPreview ? parsedConfig?.previewSnapshot ?? null : null,
         ThumbnailDataUrl: allowPreview ? parsedConfig?.thumbnailDataUrl ?? null : null,
+        PosterFileId: posterFileId,
+        PosterUrl: cachedPosterUrl,
         ThumbnailPolicyMode: thumbPolicy.Mode,
         UpdatedAt: art.__mj_UpdatedAt instanceof Date ? art.__mj_UpdatedAt : new Date(art.__mj_UpdatedAt),
         OwnerUserId: art.UserID,
@@ -2826,6 +2843,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
       this.AllItems = items;
+    if (this.ShowCardThumbnails) {
+      void this.resolvePosterThumbnailsForItems(items);
+    }
     this.syncArtifactSharedWithMeEntries(data.ArtifactPerms);
 
     // Build Collection tree
@@ -3077,10 +3097,369 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
+  private static readonly POSTER_URL_EXPIRY_MARGIN_MS = 60_000; // re-mint signed poster URLs 60s before token expiry
+  private static readonly MAX_CONCURRENT_POSTER_MINTS = 6; // bounded concurrency to avoid request storms on large libraries
+  private static nextProviderScopeId = 1;
+  private static readonly providerScopeIds = new WeakMap<object, number>();
+
+  private readonly posterUrlCache = new Map<string, { url: string; expiresAtMs: number | null }>();
+  private readonly posterUrlInFlight = new Map<string, Promise<void>>();
+  private readonly failedPosterKeys = new Set<string>();
+  private lastPosterScopeKey: string | null = null;
+  private posterRefreshScheduledScope: string | null = null;
+  private activePosterMints = 0;
+  private readonly posterMintWaiters: Array<{ scopeKey: string; resolve: (acquired: boolean) => void }> = [];
+
+  /**
+   * Acquires one slot from the strict component-wide poster mint semaphore (`MAX_CONCURRENT_POSTER_MINTS`).
+   * Returns `false` if the scope changed or component was destroyed while queued so obsolete waiters
+   * release immediately without dispatching a request (R10-M14, R11-M14).
+   */
+  private async acquirePosterMintSlot(scopeKey: string): Promise<boolean> {
+    if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey) {
+      return false;
+    }
+    if (this.activePosterMints < LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS) {
+      this.activePosterMints++;
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      this.posterMintWaiters.push({ scopeKey, resolve });
+    });
+  }
+
+  private releasePosterMintSlot(): void {
+    while (this.posterMintWaiters.length > 0) {
+      const next = this.posterMintWaiters.shift()!;
+      if (this.isDestroyed || this.getPosterScopeKey() !== next.scopeKey) {
+        // Stale waiter: wake with `acquired=false` without transferring the active slot.
+        next.resolve(false);
+        continue;
+      }
+      // Transfer slot ownership directly to the next active waiter (R10-M14, R11-M14).
+      next.resolve(true);
+      return;
+    }
+    this.activePosterMints = Math.max(0, this.activePosterMints - 1);
+  }
+
+  private getPosterScopeKey(): string {
+    let providerScope = 'default';
+    let providerUserTag = 'anon';
+    let providerTenantTag = 'default-tenant';
+    if (this.ProviderToUse && typeof this.ProviderToUse === 'object') {
+      let id = LibraryWorkspaceComponent.providerScopeIds.get(this.ProviderToUse);
+      if (id === undefined) {
+        id = LibraryWorkspaceComponent.nextProviderScopeId++;
+        LibraryWorkspaceComponent.providerScopeIds.set(this.ProviderToUse, id);
+      }
+      providerScope = `p${id}`;
+      if (
+        'CurrentUser' in this.ProviderToUse &&
+        this.ProviderToUse.CurrentUser &&
+        typeof this.ProviderToUse.CurrentUser === 'object'
+      ) {
+        const provUser = this.ProviderToUse.CurrentUser as {
+          ID?: unknown;
+          TenantContext?: { TenantID?: unknown } | null;
+        };
+        if (typeof provUser.ID === 'string' && provUser.ID.trim().length > 0) {
+          providerUserTag = NormalizeUUID(provUser.ID);
+        }
+        if (typeof provUser.TenantContext?.TenantID === 'string' && provUser.TenantContext.TenantID.trim().length > 0) {
+          providerTenantTag = provUser.TenantContext.TenantID.trim().toLowerCase();
+        }
+      }
+    }
+    const effectiveUserTag = this.EffectiveUser?.ID ? NormalizeUUID(this.EffectiveUser.ID) : 'anon';
+    const effectiveTenantTag =
+      typeof this.EffectiveUser?.TenantContext?.TenantID === 'string' &&
+      this.EffectiveUser.TenantContext.TenantID.trim().length > 0
+        ? this.EffectiveUser.TenantContext.TenantID.trim().toLowerCase()
+        : 'default-tenant';
+    // R11-H10: Include tenant identity alongside provider + user ID so tenant switches purge cached posters.
+    return `${providerScope}:${effectiveUserTag}:${effectiveTenantTag}:${providerUserTag}:${providerTenantTag}`;
+  }
+
+  private getPosterCacheKey(fileId: string): string {
+    return `${this.getPosterScopeKey()}:${NormalizeUUID(fileId)}`;
+  }
+
+  private isPosterCacheEntryFresh(entry: { url: string; expiresAtMs: number | null } | undefined): boolean {
+    if (!entry) return false;
+    if (entry.expiresAtMs == null) return true;
+    return Date.now() < entry.expiresAtMs - LibraryWorkspaceComponent.POSTER_URL_EXPIRY_MARGIN_MS;
+  }
+
+  private getFreshCachedPosterUrl(fileId: string | null | undefined): string | null {
+    const trimmed = fileId?.trim();
+    if (!trimmed) return null;
+    const entry = this.posterUrlCache.get(this.getPosterCacheKey(trimmed));
+    return entry && this.isPosterCacheEntryFresh(entry) ? entry.url : null;
+  }
+
+  private hasExecuteGQL(provider: unknown): boolean {
+    return (
+      typeof provider === 'object' &&
+      provider !== null &&
+      'ExecuteGQL' in provider &&
+      typeof (provider as { ExecuteGQL?: unknown }).ExecuteGQL === 'function'
+    );
+  }
+
   public ToggleCardThumbnails(): void {
     this.ShowCardThumbnails = !this.ShowCardThumbnails;
     this.saveSettingSafe(SETTING_SHOW_CARD_THUMBNAILS, this.ShowCardThumbnails ? 'true' : 'false');
+    if (this.ShowCardThumbnails) {
+      void this.resolvePosterThumbnailsForItems(this.AllItems);
+    }
     this.cdr.detectChanges();
+  }
+
+  /** Falls back cleanly to the card's preview/icon when a poster image fails to load (M8). */
+  public OnPosterThumbError(item: LibraryItemSummary): void {
+    const posterId = item.PosterFileId?.trim();
+    if (!posterId) {
+      return;
+    }
+    const cacheKey = this.getPosterCacheKey(posterId);
+    const cached = this.posterUrlCache.get(cacheKey);
+    // If the cached token expired before load, clear cache and trigger one refresh; otherwise fall back to icon.
+    if (cached && !this.isPosterCacheEntryFresh(cached)) {
+      this.posterUrlCache.delete(cacheKey);
+      this.AllItems = this.AllItems.map((row) =>
+        UUIDsEqual(row.Id, item.Id) ? { ...row, PosterUrl: null } : row,
+      );
+      void this.resolvePosterThumbnailsForItems([item]);
+    } else {
+      this.failedPosterKeys.add(cacheKey);
+      this.posterUrlCache.delete(cacheKey);
+      this.AllItems = this.AllItems.map((row) =>
+        UUIDsEqual(row.Id, item.Id) ? { ...row, PosterUrl: null } : row,
+      );
+    }
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Resolves authenticated streaming URLs for Library items carrying a verified `PosterFileId`
+   * (such as Video Production artifacts) with bounded concurrency, principal/provider-scoped expiry
+   * caching, and generation checks so obsolete async responses are discarded (M7, M8).
+   */
+  /**
+   * Detects in-place `Provider.CurrentUser` mutations once poster batches have settled so
+   * stale signed poster URLs are purged from cards immediately on change detection (R7-M2).
+   */
+  public ngDoCheck(): void {
+    if (this.isDestroyed || this.lastPosterScopeKey === null) {
+      return;
+    }
+    const currentScope = this.getPosterScopeKey();
+    if (currentScope !== this.lastPosterScopeKey) {
+      this.handlePosterScopeChange(currentScope);
+    }
+  }
+
+  private clearStalePosters(): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    this.failedPosterKeys.clear();
+    const hadAnyPosterUrl = this.AllItems.some((item) => Boolean(item.PosterUrl));
+    if (hadAnyPosterUrl) {
+      this.AllItems = this.AllItems.map((item) =>
+        item.PosterUrl ? { ...item, PosterUrl: null } : item,
+      );
+      this.cdr.markForCheck();
+    }
+  }
+
+  private handlePosterScopeChange(currentScope: string): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
+      this.clearStalePosters();
+    }
+    this.lastPosterScopeKey = currentScope;
+    if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+      void this.resolvePosterThumbnailsForItems(this.AllItems);
+    }
+  }
+
+  private clearStalePostersIfScopeChanged(currentScope: string): boolean {
+    if (this.isDestroyed) {
+      return false;
+    }
+    const scopeChanged = this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope;
+    if (scopeChanged) {
+      this.clearStalePosters();
+    }
+    this.lastPosterScopeKey = currentScope;
+    return scopeChanged;
+  }
+
+  private scheduleSinglePosterRefreshForScope(currentScope: string): void {
+    if (this.isDestroyed || !this.ShowCardThumbnails) {
+      return;
+    }
+    if (this.posterRefreshScheduledScope === currentScope) {
+      return;
+    }
+    if (!this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+      return;
+    }
+    this.posterRefreshScheduledScope = currentScope;
+    this.lastPosterScopeKey = currentScope;
+    void this.resolvePosterThumbnailsForItems(this.AllItems).finally(() => {
+      if (this.posterRefreshScheduledScope === currentScope) {
+        this.posterRefreshScheduledScope = null;
+      }
+    });
+  }
+
+  private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
+    if (this.isDestroyed || !this.hasExecuteGQL(this.ProviderToUse) || !this.ShowCardThumbnails) {
+      return;
+    }
+
+    const scopeKey = this.getPosterScopeKey();
+    const scopeChanged = this.clearStalePostersIfScopeChanged(scopeKey);
+    // R9-M13: If a targeted single-card update (e.g. OnViewerVersionSaved) observes a new principal
+    // before ngDoCheck(), clearing all cards' posters requires refreshing ALL cards, not just `items`.
+    const effectiveItems = scopeChanged ? this.AllItems : items;
+    const provider = this.ProviderToUse;
+    const pendingEntries: Array<{ fileId: string; cacheKey: string }> = [];
+    const awaitedExisting: Promise<void>[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const item of effectiveItems) {
+      const posterId = item.PosterFileId?.trim();
+      if (!posterId) continue;
+      const cacheKey = `${scopeKey}:${NormalizeUUID(posterId)}`;
+      if (seenKeys.has(cacheKey) || this.failedPosterKeys.has(cacheKey)) continue;
+      seenKeys.add(cacheKey);
+
+      const cached = this.posterUrlCache.get(cacheKey);
+      if (this.isPosterCacheEntryFresh(cached)) {
+        continue;
+      }
+      const inFlightPromise = this.posterUrlInFlight.get(cacheKey);
+      if (inFlightPromise) {
+        // Share the existing in-flight mint promise instead of skipping & stranding (M8).
+        awaitedExisting.push(inFlightPromise);
+        continue;
+      }
+      pendingEntries.push({ fileId: posterId, cacheKey });
+    }
+
+    if (pendingEntries.length > 0) {
+      // R9-M14: Enforce component-wide concurrency across ALL overlapping/replacement batches via
+      // the shared slot semaphore rather than spawning independent per-batch worker pools.
+      const tasks = pendingEntries.map((entry) => {
+        const existingPromise = this.posterUrlInFlight.get(entry.cacheKey);
+        if (existingPromise) {
+          return existingPromise;
+        }
+        const mintPromise = (async (): Promise<void> => {
+          const acquired = await this.acquirePosterMintSlot(scopeKey);
+          if (!acquired) {
+            this.posterUrlInFlight.delete(entry.cacheKey);
+            return;
+          }
+          try {
+            if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
+              return;
+            }
+            const result = await MintMediaAccessUrl(provider, entry.fileId);
+            if (this.isDestroyed) {
+              return;
+            }
+            if (result?.Success && result.Url) {
+              const parsedExpiry = result.ExpiresAt ? Date.parse(result.ExpiresAt) : NaN;
+              const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
+              // Cache under the provider+user-scoped key so overlapping batches reuse valid results (M8).
+              this.posterUrlCache.set(entry.cacheKey, { url: result.Url, expiresAtMs });
+            } else {
+              // Evict stale/near-expiry cache entry on denied or failed replacement mint (R7-M3).
+              this.posterUrlCache.delete(entry.cacheKey);
+            }
+          } finally {
+            this.releasePosterMintSlot();
+            this.posterUrlInFlight.delete(entry.cacheKey);
+          }
+          if (this.isDestroyed) {
+            return;
+          }
+          // Apply settled poster update progressively so one slow card never blocks another card's update/eviction (R7-M3).
+          this.applyCachedPostersForScope(scopeKey);
+        })();
+        this.posterUrlInFlight.set(entry.cacheKey, mintPromise);
+        return mintPromise;
+      });
+      await Promise.all(tasks);
+    }
+
+    if (this.isDestroyed) {
+      return;
+    }
+
+    if (awaitedExisting.length > 0) {
+      await Promise.all(awaitedExisting);
+    }
+
+    if (this.isDestroyed) {
+      return;
+    }
+
+    this.applyCachedPostersForScope(scopeKey);
+  }
+
+  private applyCachedPostersForScope(scopeKey: string): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    // Only discard if provider/principal scope changed or thumbnails were turned off (R4-M4:
+    // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
+    const currentScopeKey = this.getPosterScopeKey();
+    if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
+      if (currentScopeKey !== scopeKey && this.lastPosterScopeKey !== currentScopeKey) {
+        // Clear stale posters immediately AND deduplicate replacement scheduling to AT MOST ONE
+        // refresh per scope transition; once transitioned (`lastPosterScopeKey === currentScopeKey`),
+        // late obsolete workers must NOT clear or re-trigger the new scope's posters (R8-M4, R9-M14, R10-M15).
+        this.clearStalePosters();
+        this.scheduleSinglePosterRefreshForScope(currentScopeKey);
+      }
+      return;
+    }
+
+    let appliedChange = false;
+    const nextItems = this.AllItems.map((item) => {
+      const posterId = item.PosterFileId?.trim();
+      if (!posterId) {
+        return item;
+      }
+      const cacheKey = this.getPosterCacheKey(posterId);
+      const cached = this.posterUrlCache.get(cacheKey);
+      const isUsable = Boolean(cached && (cached.expiresAtMs == null || Date.now() < cached.expiresAtMs));
+      if (cached && isUsable) {
+        if (item.PosterUrl !== cached.url) {
+          appliedChange = true;
+          return { ...item, PosterUrl: cached.url };
+        }
+        return item;
+      }
+      // Never retain a previous principal's or denied poster URL on cards (R6-M2, R7-M3).
+      if (item.PosterUrl) {
+        appliedChange = true;
+        return { ...item, PosterUrl: null };
+      }
+      return item;
+    });
+    if (appliedChange) {
+      this.AllItems = nextItems;
+      this.cdr.detectChanges();
+    }
   }
 
   private saveSettingSafe(key: string, value: string): void {
@@ -3238,6 +3617,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         driverClass,
       );
       const allowPreview = thumbPolicy.Enabled && thumbPolicy.Mode === 'Rendered';
+      const offPagePosterFileId = GetPosterFileIdFromConfig(latest?.Configuration);
 
       this.offPageActiveItem = {
         Id: artifact.ID,
@@ -3258,6 +3638,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         ContentSnippet: artifact.Description || latest?.Description || typeEntity?.Description || '',
         PreviewSnapshot: allowPreview ? parsedConfig?.previewSnapshot ?? null : null,
         ThumbnailDataUrl: allowPreview ? parsedConfig?.thumbnailDataUrl ?? null : null,
+        PosterFileId: offPagePosterFileId,
+        PosterUrl: this.getFreshCachedPosterUrl(offPagePosterFileId),
         ThumbnailPolicyMode: thumbPolicy.Mode,
         UpdatedAt:
           artifact.__mj_UpdatedAt instanceof Date

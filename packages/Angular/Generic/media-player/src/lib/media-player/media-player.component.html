@@ -139,6 +139,7 @@
                     class="mj-media-video"
                     [src]="track.Url"
                     [poster]="track.PosterUrl || null"
+                    [attr.crossorigin]="track.CaptionsUrl ? 'anonymous' : null"
                     playsinline
                     preload="metadata"
                     (loadstart)="OnMediaLoadStart($any($event.target))"
@@ -158,7 +159,18 @@
                     (pause)="OnMediaPause($any($event.target))"
                     (ended)="OnMediaEnded($any($event.target))"
                     (error)="OnMediaError($any($event.target))"
-                  ></video>
+                  >
+                    @if (track.CaptionsUrl) {
+                      <track
+                        kind="captions"
+                        [src]="track.CaptionsUrl"
+                        [attr.srclang]="track.CaptionsLang || 'en'"
+                        [attr.label]="track.CaptionsLabel || 'Captions'"
+                        [attr.default]="track.CaptionsDefault !== false ? '' : null"
+                        (error)="OnCaptionsError()"
+                      />
+                    }
+                  </video>
                 } @else {
                   <!-- Secondary videos follow the leader's timeline; no own controls -->
                   <video

@@ -2902,6 +2902,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             }
                         },
                     );
+                    txItem.OnCancel = (): void => {
+                        resumeRefresh();
+                        entityResult.EndedAt = new Date();
+                    };
                     txItem.OnAfterCommit = (): void => {
                         if (!saveCallbackSucceeded) {
                             return;
