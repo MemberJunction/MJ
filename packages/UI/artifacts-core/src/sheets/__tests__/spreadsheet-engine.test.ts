@@ -65,6 +65,23 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
             return { workbook, sheet, table, live };
         }
 
+        it.each([{ Formula: '=A2*1.15' }, { Value: 0 }, { Value: false }])(
+            'rejects expansion into an independently authored A3 containing %o', input => {
+                const { workbook, sheet, table, live } = frozenTable('A1');
+                engine.SetCell(workbook, sheet.SheetID, 'A3', input);
+                const before = structuredClone(sheet);
+                expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow(/A3/);
+                expect(sheet).toEqual(before);
+            }
+        );
+
+        it('allows expansion into an empty row below the frozen table', () => {
+            const { workbook, sheet, table, live } = frozenTable('A1');
+            engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live);
+            expect(table.Mode).toBe('Live');
+            expect(sheet.Cells.A3.RawValue).toBe(30);
+        });
+
         it.each(['row limit', 'column limit', 'protected range', 'formatting failure'])(
             'leaves the original sheet and snapshot intact on %s', failure => {
                 // SR is the last dense column (512), and 10,000 is the last dense row.

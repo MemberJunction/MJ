@@ -15,10 +15,12 @@ import {
 } from '@memberjunction/core';
 import {
   ArtifactPermissionEngine,
+  DocumentLiveBlockEngine,
   MJArtifactVersionEntity,
   MJUserViewEntityExtended,
   type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
+import { CompareSnapshotRows } from '@memberjunction/artifacts-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import type {
@@ -772,7 +774,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(f.componentInstance.IsLoading).toBe(false);
   });
 
-  it('P1 #7: frozen Chart, Kanban, and Pivot honor signed DisplayState and compute full 7x1=7 Pivot totals BEFORE capping columns', () => {
+  function frozenChartFixture() {
     const { provider } = createMockProvider();
 
     // 1. Frozen Chart honoring signed DisplayState (avg Margin by Region, NOT sum of Sales by Name)
@@ -826,6 +828,42 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     });
     f.detectChanges();
 
+    return { f, provider, chartSnap };
+  }
+
+  it('uses the authenticated legacy Orders binding to compare hidden primary keys', () => {
+    const { provider, chartSnap } = frozenChartFixture();
+    const engine = DocumentLiveBlockEngine.Instance;
+    const legacy = {
+      ...chartSnap,
+      EntityName: undefined,
+      Binding: { SourceTargetID: 'orders' },
+      Columns: [{ Name: 'Region', DisplayName: 'Region' }],
+      Rows: [{ OrderNo: 'A', Region: 'West' }],
+      TotalRowCount: 1,
+    };
+    vi.spyOn(provider, 'EntityByName').mockReturnValue(new EntityInfo({
+      Name: 'Orders',
+      Fields: [{ Name: 'OrderNo', IsPrimaryKey: true, Type: 'nvarchar' }],
+    }));
+    const projected = engine.ProjectFrozenSnapshotForViewer(
+      { Kind: 'EntityView', EntityName: 'Orders', FrozenSnapshot: legacy },
+      provider.CurrentUser, provider,
+    );
+    const snapshot = projected.Snapshot!;
+    const diff = CompareSnapshotRows(
+      snapshot,
+      { ...snapshot, Rows: [{ OrderNo: 'B', Region: 'West' }] },
+      engine.GetSnapshotPrimaryKeyFields(snapshot, provider),
+    );
+    expect.soft(diff.Complete && diff.UnchangedRows === 1).toBe(false);
+    expect(snapshot.EntityName).toBe('Orders');
+    expect(diff).toMatchObject({ Complete: true, AddedRows: 1, RemovedRows: 1 });
+    expect(engine.GetSnapshotPrimaryKeyFields(legacy, provider)).toEqual(['OrderNo']);
+  });
+
+  it('P1 #7: frozen Chart, Kanban, and Pivot honor signed DisplayState and compute full 7x1=7 Pivot totals BEFORE capping columns', () => {
+    const { f, chartSnap } = frozenChartFixture();
     const bars = f.componentInstance.FrozenChartBars;
     expect(bars.map((b) => ({ Label: b.Label, Value: b.Value }))).toEqual([
       { Label: 'West', Value: 50 },
@@ -851,6 +889,51 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(f, '.mj-chart-reference-line')).not.toBeNull();
     const v = f.componentInstance;
     const combo = v.FrozenSnapshot!;
+
+    v.FrozenSnapshot = {
+      ...combo,
+      Rows: [combo.Rows[0], { Region: 'East', Margin: 20 }],
+      TotalRowCount: 2,
+    };
+    expect.soft(v.FrozenAnalyticsWarning).toContain('Sales');
+    v.FrozenSnapshot = {
+      ...combo,
+      Rows: [combo.Rows[0], { Region: 'East', Margin: 20, Sales: null }],
+      TotalRowCount: 2,
+    };
+    expect(v.FrozenAnalyticsWarning).toBeNull();
+
+    v.FrozenSnapshot = {
+      ...combo,
+      ViewTypeID: 'vt-grid',
+      ViewTypeName: 'Grid',
+      ViewTypeOverride: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          { viewTypeId: 'Chart', config: { chartType: 'bar', categoryField: 'Region', valueField: 'Margin' } },
+          {
+            viewTypeId: 'aaaaaaaa-1111-4111-8111-111111111111',
+            config: {
+              chartType: 'combo', categoryField: 'Region', valueField: 'Sales', secondaryValueField: 'Margin',
+              op: 'sum', secondaryOp: 'avg',
+            },
+          },
+        ],
+      }),
+    };
+    f.detectChanges();
+    expect.soft(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+
+    v.FrozenSnapshot = {
+      ...combo, ViewTypeID: 'vt-grid', ViewTypeName: 'Grid', ViewTypeOverride: 'Pivot',
+      DisplayState: JSON.stringify({ viewTypeConfigs: {
+        Pivot: { rowFields: ['Region'], values: [{ field: 'Margin', op: 'sum' }] },
+        'bbbbbbbb-1111-4111-8111-111111111111': { rowFields: ['Region'], values: [{ field: 'Sales', op: 'sum' }] },
+      } }),
+    };
+    expect.soft(v.FrozenPivotMatrix?.RawGrandTotal).toBe(8000);
+    v.FrozenSnapshot = { ...v.FrozenSnapshot, Rows: [combo.Rows[0], { Region: 'East', Margin: 20 }], TotalRowCount: 2 };
+    expect.soft(v.FrozenAnalyticsWarning).toContain('Sales');
 
     v.FrozenSnapshot = {
       ...combo,

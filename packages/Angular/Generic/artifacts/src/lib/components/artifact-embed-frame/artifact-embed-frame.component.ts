@@ -691,10 +691,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     if (!snap.Rows.length) return null;
     const required = this.requiredAnalyticsFields(snap, visual);
-    // A projected key can be hidden from Columns. Conversely a stale column header
-    // alone cannot supply a measure if no materialized record contains that key.
+    // Hidden keys can be present in rows. An explicit null is valid, a missing property is not.
     const missing = required.filter(field => field && field !== '*' &&
-      !snap.Rows.some(row => Object.hasOwn(row, field)));
+      !snap.Rows.every(row => Object.prototype.hasOwnProperty.call(row, field)));
     return missing.length
       ? `Required measure or dimension unavailable in this snapshot (${missing.join(', ')}). Switch to Live or capture a complete snapshot.`
       : null;
@@ -1589,10 +1588,15 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
 
     // An override retains the original view ID. Only prefer that ID when its
     // saved type matches, and never let an empty Grid config mask a real metric.
-    const targetId = this.viewTypeIdByName.get(viewType.toLowerCase()) ??
-      (NormalizeBuiltInViewTypeName(snap.ViewTypeName) === viewType ? snap.ViewTypeID : undefined);
+    const mappedId = this.viewTypeIdByName.get(viewType.toLowerCase());
+    const targetId = mappedId ?? (NormalizeBuiltInViewTypeName(snap.ViewTypeName) === viewType ? snap.ViewTypeID : undefined);
     const candidates = entries.filter(entry => this.matchesViewTypeConfigShape(entry?.config, viewType));
-    const matched = candidates.find(entry => targetId && typeof entry.viewTypeId === 'string' && UUIDsEqual(entry.viewTypeId, targetId)) ??
+    // A fresh frozen frame has no ID map. Prefer a canonical config over legacy name aliases.
+    const canonical = !mappedId && viewType !== 'Kanban'
+      ? candidates.find(entry => typeof entry.viewTypeId === 'string' && UUID_PATTERN.test(entry.viewTypeId))
+      : undefined;
+    const exact = candidates.find(entry => targetId && typeof entry.viewTypeId === 'string' && UUIDsEqual(entry.viewTypeId, targetId));
+    const matched = (exact && targetId && UUID_PATTERN.test(targetId) ? exact : canonical) ?? exact ??
       candidates.find(entry => typeof entry.viewTypeName === 'string' && NormalizeBuiltInViewTypeName(entry.viewTypeName) === viewType) ??
       candidates[0];
     if (matched?.config) return matched.config as T;

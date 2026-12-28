@@ -14030,6 +14030,44 @@ export class SpreadsheetEngine {
         return table;
     }
 
+    /** Stage each eligible replacement independently, then publish the batch only
+     * after isolated recalculation succeeds, including formulas on other sheets. */
+    public async UnfreezeLiveTablesIsolated(
+        workbook: WorkbookSpec, sheet: WorksheetSpec, results: DocumentBlockExecutionResult[],
+        editContext: SpreadsheetCellEditContext = {}
+    ): Promise<DocumentBlockExecutionResult[]> {
+        if (!results.length) return [];
+        const draft = this.stageUnfreezeWorkbook(workbook, sheet, true);
+        const target = draft.Worksheets[workbook.Worksheets.indexOf(sheet)];
+        target.LiveTables = sheet.LiveTables.map(table => ({ ...table }));
+        const replacements = new Map<SpreadsheetLiveTableSpec, SpreadsheetLiveTableSpec>();
+        const switched: DocumentBlockExecutionResult[] = [];
+        for (const live of results) {
+            const table = sheet.LiveTables.find(item => item.TableID === live.BlockID);
+            if (table?.Mode !== 'Frozen') continue;
+            try {
+                const staged = this.UnfreezeLiveTable(draft, sheet.SheetID, live.BlockID, false, live, editContext);
+                replacements.set(table, staged);
+                switched.push(live);
+            } catch (error) {
+                this.hostAdapter?.LogError?.(error instanceof Error ? error.message : String(error));
+            }
+        }
+        if (!switched.length) return [];
+        const revision = workbook.UpdatedAt;
+        await this.EvaluateWorkbookIsolated(draft, editContext);
+        if (workbook.UpdatedAt !== revision || !workbook.Worksheets.includes(sheet)) {
+            throw new Error('Workbook changed during recalculation.');
+        }
+        this.commitUnfreezeCells(workbook, draft);
+        for (const [table, staged] of replacements) {
+            Object.assign(table, staged);
+            delete table.FrozenSnapshot;
+        }
+        workbook.UpdatedAt = draft.UpdatedAt;
+        return switched;
+    }
+
     /** Validate both rectangles and any stale table stamps outside the previous bounds. */
     private validateUnfreezeFootprint(
         sheet: WorksheetSpec, table: SpreadsheetLiveTableSpec, live: DocumentBlockExecutionResult | undefined,
@@ -14066,6 +14104,9 @@ export class SpreadsheetEngine {
                 const check = this.CheckCellWritePermission(sheet, address, editContext);
                 if (!check.Allowed) throw new Error(check.Reason);
                 removals.push(address);
+            } else if (anchored && pos.row <= endRow && pos.col <= endCol &&
+                (cell.Formula || (cell.RawValue != null && cell.RawValue !== ''))) {
+                throw new Error(`Live table expansion would overwrite cell ${address}.`);
             }
         }
         return removals;

@@ -18,7 +18,8 @@ export interface DocumentToken {
     BlockSpec?: DocumentBlockSpec;
 }
 
-const openingPattern = /^(\s*(?:`{3,}|~{3,})[ \t]*)(\S*)([^\n]*)$/;
+// Backtick fences cannot contain another backtick anywhere in the info string.
+const openingPattern = /^(\s*(?:`{3,}(?=[^`]*$)|~{3,})[ \t]*)(\S*)([^\n]*)$/;
 
 /** Preserve the exact delimiter runs, indentation and metadata when editing fenced content. */
 export function EditDocumentFence(fence: DocumentCodeFence, code: string, language?: string): string {

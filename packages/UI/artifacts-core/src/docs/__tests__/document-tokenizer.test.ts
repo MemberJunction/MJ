@@ -16,6 +16,17 @@ it.each(['Use `<!--` to begin a comment.', 'Use ``a ` <!--`` in code.', 'Use \\<
     },
 );
 
+it('keeps triple-backtick inline prose separate from comments, directives and headings', () => {
+    const prose = '```<!--``` is an opener.';
+    const tokens = [...TokenizeDocument(prose + '\n<!-- private -->\n' + directive + '\n# More')];
+    expect(tokens).toMatchObject([
+        { Kind: 'markdown', VisibleText: prose },
+        { Kind: 'comment' },
+        { Kind: 'mj-block', BlockSpec: { BlockID: 'a' } },
+        { Kind: 'markdown', VisibleText: '# More' },
+    ]);
+});
+
 it('still recognizes real comments after inline code and unmatched backticks', () => {
     const tokens = [...TokenizeDocument('A `<!--` <!-- hidden --> B\n`unmatched <!-- hidden --> C')];
     expect(tokens.map(token => token.VisibleText)).toEqual(['A `<!--`  B', '`unmatched  C']);

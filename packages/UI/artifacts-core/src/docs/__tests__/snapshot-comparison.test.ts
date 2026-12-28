@@ -27,6 +27,23 @@ it('does not collapse repeated keys, equate null with empty text or certify part
     expect(CompareSnapshotRows(input, { ...live, Rows: [{}, frozen.Rows[0]] }).Complete).toBe(false);
 });
 
+it('matches by primary key and compares nullable companion IDs as values', () => {
+    const data = (OwnerID: string | null) => ({
+        Columns: [
+            { Name: 'OrderNo', DisplayName: 'Order', IsPrimaryKey: true },
+            { Name: 'Owner', DisplayName: 'Owner', RecordIDFieldName: 'OwnerID' },
+        ],
+        Rows: [{ OrderNo: 'A', Owner: 'West', OwnerID }],
+        TotalRowCount: 1,
+    });
+    expect.soft(CompareSnapshotRows(data('x'), data('y'))).toMatchObject({
+        Complete: true, AddedRows: 0, RemovedRows: 0, ModifiedCells: 1, UnchangedRows: 0,
+    });
+    expect(CompareSnapshotRows(data(null), data(null))).toMatchObject({
+        Complete: true, ModifiedCells: 0, UnchangedRows: 1,
+    });
+});
+
 it('detects replacement of a linked record', () => {
     const data = (ID: string) => ({
         Columns: [{

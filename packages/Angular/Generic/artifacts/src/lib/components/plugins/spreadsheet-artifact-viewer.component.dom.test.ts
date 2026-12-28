@@ -640,6 +640,41 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       };
     }
 
+    it('preserves frozen state on recalculation failure', async () => {
+      const v = frozenBudget().componentInstance;
+      const sheet = v.ActiveSheet;
+      const t = sheet.LiveTables[0];
+      const original = t.FrozenSnapshot;
+      const engine = SpreadsheetEngine.Instance;
+      engine.SetCell(v.Workbook, sheet.SheetID, 'A2', { Value: 10 });
+      const before = structuredClone(sheet);
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(liveBudgetResult(t.TableID));
+      const evaluate = vi.spyOn(engine, 'EvaluateWorkbookIsolated')
+        .mockRejectedValueOnce(new Error('Recalculation failed'));
+
+      await Promise.allSettled([v.UnfreezeLiveTable(t)]);
+      expect(evaluate).toHaveBeenCalledOnce();
+      expect.soft(t.Mode).toBe('Frozen');
+      expect.soft(t.FrozenSnapshot).toBe(original);
+      expect(sheet).toEqual(before);
+    });
+
+    it('preserves independently authored adjacent formulas', async () => {
+      const v = frozenBudget().componentInstance;
+      const sheet = v.ActiveSheet;
+      const t = sheet.LiveTables[0];
+      SpreadsheetEngine.Instance.SetCell(v.Workbook, sheet.SheetID, 'A3', { Formula: '=A2*1.15' });
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue({
+        ...liveBudgetResult(t.TableID),
+        Rows: [{ Amount: 20 }, { Amount: 30 }],
+        TotalRowCount: 2,
+      });
+
+      await v.UnfreezeLiveTable(t);
+      expect(sheet.Cells.A3.Formula).toBe('=A2*1.15');
+      expect(t.Mode).toBe('Frozen');
+    });
+
     it('preserves frozen state when replacement exceeds capacity', async () => {
       const v = frozenBudget().componentInstance;
       const table = v.ActiveSheet.LiveTables[0];

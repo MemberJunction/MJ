@@ -13704,7 +13704,7 @@ export class SpreadsheetArtifactViewerComponent
     }));
     if (this.isComponentDestroyed || this.Workbook !== workbook || !workbook.Worksheets.includes(sheet)) return;
     const before = this.snapshotWorkbookCells();
-    let switched = 0;
+    const eligible: DocumentBlockExecutionResult[] = [];
     for (const { table, snapshot, live } of results) {
       if (!this.CanEdit || !this.CanManageDocumentLocks || !sheet.LiveTables.includes(table) ||
           table.Mode !== 'Frozen' || table.FrozenSnapshot !== snapshot || !live) continue;
@@ -13712,18 +13712,19 @@ export class SpreadsheetArtifactViewerComponent
         skipped++;
         continue;
       }
-      try {
-        SpreadsheetEngine.Instance.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live, this.buildCellEditContext());
-        this.lastTableResults[table.TableID] = live;
-        switched++;
-      } catch (error) {
-        LogError(error);
-      }
+      eligible.push(live);
     }
+    let committed: DocumentBlockExecutionResult[] = [];
+    try {
+      committed = await SpreadsheetEngine.Instance.UnfreezeLiveTablesIsolated(workbook, sheet, eligible, this.buildCellEditContext());
+    } catch (error) {
+      LogError(error);
+    }
+    if (this.isComponentDestroyed || this.Workbook !== workbook) return;
+    const switched = committed.length;
     if (switched) {
+      for (const live of committed) this.lastTableResults[live.BlockID] = live;
       this.ClearFrozenDriftComparisons();
-      await SpreadsheetEngine.Instance.EvaluateWorkbookIsolated(workbook);
-      if (this.isComponentDestroyed || this.Workbook !== workbook) return;
       this.withLocalSessionSync(() => {
         this.syncWorkbookCellDiffsToSession(before, true);
         this.CollaborationSession?.UpdateWorkbookMetadata(workbook);
