@@ -566,4 +566,31 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
       expect(box?.classList.contains('wb-tag-heading')).toBe(true);
     });
   });
+
+  // ── Pen flyout Escape isolation with host keydown listener (MJ#7456) ────────────────
+  describe('pen flyout Escape isolation', () => {
+    it('closes only the pen flyout on Escape without reverting the host tool to select, then reverts on a second Escape', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const penBtn = f.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      expect(penBtn).not.toBeNull();
+      expect(swatch).not.toBeNull();
+
+      swatch.focus();
+      swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.nativeElement.querySelector('.pen-flyout')).toBeNull();
+      expect(f.componentInstance.Tool).toBe('pen');
+      expect(document.activeElement).toBe(penBtn);
+
+      // Second Escape from the Pen trigger button bubbles to host and reverts to select
+      penBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+  });
 });
