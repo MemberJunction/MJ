@@ -17,6 +17,7 @@ const mockNavigationService = {
   OpenEntityRecord: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   SwitchToApp: vi.fn(async () => true),
   QueryParamChanged$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
+  ResourceReattached$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
   ObserveTabQueryParams: () => ({ pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) }),
   IsTabShowingResource: vi.fn(() => true),
 };

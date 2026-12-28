@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612272035__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.sql
+-- MemberJunction PostgreSQL Migration — V202612280605__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.sql
 -- Backfill Legacy Enriched senderCandidates Snapshots (R2-M1):
 -- Strips previously persisted non-opaque attributes (DisplayName, Subtitle,
 -- MatchedEmail, EntityName, Email, Fields, etc.) from __mj."InboxMessage"."MetadataJSON"

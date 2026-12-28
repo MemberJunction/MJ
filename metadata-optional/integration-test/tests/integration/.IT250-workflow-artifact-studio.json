@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT250 - Workflow Artifact Studio",
+    "Description": "Edit an ICF workflow with Agent Manager tools, preview it in memory and exercise the server publication checks with an isolated provider. No database writes or model calls.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Draft edits preserve the v1 graph. Preview simulates external actions, honors fixtures and gates AI calls. Restricted filters, preview-only events and action permissions are enforced before publication."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "workflow-artifact-studio"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "99E65FDD-38D1-4FD4-A0F2-952DCB77491B"
+  }
+}

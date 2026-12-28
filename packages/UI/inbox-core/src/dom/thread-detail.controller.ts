@@ -37,6 +37,7 @@ import type {
   InboxConfirmSenderCandidateResult,
   InboxCrossSystemDiscrepancyModel,
   InboxEntityLinkModel,
+  InboxExecuteMessageActionResult,
   InboxSenderDisambiguationModel,
   InboxSenderFactStripModel,
   InboxExecuteProviderActionRequest,
@@ -45,6 +46,8 @@ import type {
   InboxHovercardModel,
   InboxHtmlEmailCanvasMode,
   InboxLinkFeedbackKind,
+  InboxListMessageActionsResult,
+  InboxMessageActionOfferModel,
   InboxMessageModel,
   InboxMessageReactionModel,
   InboxParticipantModel,
@@ -83,6 +86,7 @@ import {
   SplitPlainTextBodySegments,
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
+import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -154,6 +158,24 @@ export interface InboxThreadDetailControllerOptions {
   ) => Promise<InboxConfirmSenderCandidateResult>;
   /** Optional notification hook surfaced when a reaction toggle fails (e.g. missing ChatMessage.Send). */
   OnNotifyError?: (message: string) => void;
+  /** Eligible Axis 5 contextual message actions evaluated server-side for the active thread. */
+  MessageActionOffers?: ReadonlyArray<InboxMessageActionOfferModel>;
+  /** True while Axis 5 contextual actions are refreshing for the active thread. */
+  IsLoadingMessageActions?: boolean;
+  /** `OfferID` of a contextual action currently executing (for inline spinner feedback). */
+  ExecutingMessageActionOfferID?: string | null;
+  /** Optional per-message contextual action discovery (`Inbox.ListMessageActions`) for multi-sender dropdowns. */
+  OnListMessageActions?: (
+    threadID: string,
+    messageID?: string | null,
+  ) => Promise<InboxListMessageActionsResult>;
+  /** Execute an eligible Axis 5 contextual message action offer (1-click or with popover inputs). */
+  OnExecuteMessageAction?: (
+    threadID: string,
+    offer: InboxMessageActionOfferModel,
+    messageID?: string | null,
+    inputs?: Record<string, unknown>,
+  ) => Promise<InboxExecuteMessageActionResult>;
 }
 
 /** Standalone L1 Vanilla DOM Thread Detail controller backed by MJ's universal Record Preview popover. */
@@ -166,6 +188,13 @@ export class MJInboxThreadDetailController {
   private previewHost: InboxRecordPreviewHost | null = null;
   private standaloneAttachmentModal: MJInboxAttachmentPreviewModalController | null = null;
   private standaloneAttachmentModalHost: HTMLElement | null = null;
+  private actionPopoverCtrl: MJInboxMessageActionPopoverController | null = null;
+  private actionPopoverHost: HTMLElement | null = null;
+  private openMessageActionsMenuId: string | null = null;
+  private readonly messageOffersByMsgId = new Map<string, InboxMessageActionOfferModel[]>();
+  private loadingMessageOffersId: string | null = null;
+  private messageOffersCacheSignature = '';
+  private messageOffersRequestSeq = 0;
   private options: InboxThreadDetailControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
   private isDestroyed = false;
@@ -256,6 +285,14 @@ export class MJInboxThreadDetailController {
     });
     this.previewHost.Mount(container);
 
+    this.actionPopoverHost = CreateEl(doc, 'div');
+    container.appendChild(this.actionPopoverHost);
+    this.actionPopoverCtrl = new MJInboxMessageActionPopoverController({
+      OnSubmit: (offer, threadID, messageID, inputs) =>
+        this.invokeMessageAction(threadID, offer, messageID, inputs),
+    });
+    this.actionPopoverCtrl.Mount(this.actionPopoverHost);
+
     this.attachThemeObserver(doc);
     this.Render();
   }
@@ -289,7 +326,16 @@ export class MJInboxThreadDetailController {
       this.isAddingTag = false;
       this.tagInputDraft = '';
       this.isSavingTags = false;
+      this.openMessageActionsMenuId = null;
+      this.clearPerMessageOffersCache();
+      this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
+    }
+    const nextOffersCacheSig = this.computePerMessageOffersCacheSignature();
+    if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
+      this.clearPerMessageOffersCache();
+      this.messageOffersCacheSignature = nextOffersCacheSig;
+      this.reloadOpenMessageMenu();
     }
     const nextFingerprint = this.computeDetailRenderFingerprint();
     const nextInspectorHost = this.options.InspectorHost ?? null;
@@ -333,6 +379,30 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.OnResolveParticipantAvatar),
       Boolean(this.options.OnConfirmSenderCandidate),
       this.confirmingSenderCandidateKey ?? '',
+      Boolean(this.options.OnExecuteMessageAction),
+      Boolean(this.options.IsLoadingMessageActions),
+      this.options.ExecutingMessageActionOfferID ?? '',
+      (this.options.MessageActionOffers ?? []).map((o) => [
+        o.ActionKey,
+        o.OfferID,
+        o.Label,
+        o.Subtitle ?? '',
+        o.AppName,
+        o.Group,
+        o.Priority,
+        o.IconClass,
+        (o.InputFields ?? []).map((f) => [
+          f.Name,
+          f.Label,
+          f.Type,
+          Boolean(f.Required),
+          f.DefaultValue ?? null,
+          (f.Options ?? []).map((opt) => [opt.Value, opt.Label, opt.Subtitle ?? '']),
+        ]),
+      ]),
+      this.openMessageActionsMenuId ?? '',
+      this.loadingMessageOffersId ?? '',
+      this.messageOffersByMsgId.size,
       isDarkTheme,
     ]);
   }
@@ -377,6 +447,11 @@ export class MJInboxThreadDetailController {
         this.Render();
       }
     }
+  }
+
+  /** True when the Axis 5 typed-input action popover is currently open. */
+  public IsActionPopoverOpen(): boolean {
+    return this.actionPopoverCtrl?.GetIsOpen() ?? false;
   }
 
   /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
@@ -491,6 +566,12 @@ export class MJInboxThreadDetailController {
     this.standaloneAttachmentModal = null;
     this.standaloneAttachmentModalHost?.remove();
     this.standaloneAttachmentModalHost = null;
+    this.actionPopoverCtrl?.Destroy();
+    this.actionPopoverCtrl = null;
+    this.actionPopoverHost?.remove();
+    this.actionPopoverHost = null;
+    this.openMessageActionsMenuId = null;
+    this.clearPerMessageOffersCache();
     this.listeners.Clear();
     this.discardingMessageIds.clear();
     this.downloadingAttachmentKeys.clear();
@@ -592,7 +673,317 @@ export class MJInboxThreadDetailController {
       }
       section.appendChild(cardsWrap);
     }
+    const offers = this.options.MessageActionOffers ?? [];
+    if (thread && !this.options.InspectorCollapsed && offers.length > 0) {
+      section.appendChild(this.buildSuggestedActionsSection(doc, offers));
+    }
     host.appendChild(section);
+  }
+
+  private buildSuggestedActionsSection(
+    doc: Document,
+    offers: ReadonlyArray<InboxMessageActionOfferModel>,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'section', 'mj-inbox-suggested-actions');
+    wrap.dataset['testid'] = 'inbox-suggested-actions';
+    wrap.setAttribute('aria-label', 'Suggested Actions');
+
+    const head = CreateEl(doc, 'header', 'mj-inbox-suggested-actions-head');
+    head.append(
+      CreateEl(doc, 'h4', 'mj-inbox-suggested-actions-title', 'Suggested Actions'),
+      CreateEl(doc, 'span', 'mj-inbox-pill', String(offers.length)),
+    );
+    wrap.appendChild(head);
+
+    const list = CreateEl(doc, 'div', 'mj-inbox-suggested-actions-list');
+    for (const offer of offers) {
+      list.appendChild(this.buildSuggestedActionButton(doc, offer));
+    }
+    wrap.appendChild(list);
+    return wrap;
+  }
+
+  private buildSuggestedActionButton(
+    doc: Document,
+    offer: InboxMessageActionOfferModel,
+  ): HTMLButtonElement {
+    const isExecuting = this.options.ExecutingMessageActionOfferID === offer.OfferID;
+    const isBusy = Boolean(this.options.ExecutingMessageActionOfferID);
+    const hasInputs = Boolean(offer.InputFields && offer.InputFields.length > 0);
+
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mj-inbox-suggested-action-btn';
+    btn.dataset['testid'] = `inbox-suggested-action-${offer.OfferID}`;
+    btn.dataset['actionKey'] = offer.ActionKey;
+    btn.dataset['actionGroup'] = offer.Group;
+    btn.disabled = isBusy || !this.options.OnExecuteMessageAction;
+    btn.title = offer.Subtitle ? `${offer.Label} — ${offer.Subtitle}` : offer.Label;
+
+    const iconWrap = CreateEl(doc, 'span', 'mj-inbox-suggested-action-icon');
+    const icon = CreateEl(
+      doc,
+      'i',
+      isExecuting ? 'fa-solid fa-circle-notch fa-spin' : offer.IconClass || 'fa-solid fa-bolt',
+    );
+    icon.setAttribute('aria-hidden', 'true');
+    iconWrap.appendChild(icon);
+
+    const copy = CreateEl(doc, 'span', 'mj-inbox-suggested-action-copy');
+    const topLine = CreateEl(doc, 'span', 'mj-inbox-suggested-action-top');
+    topLine.appendChild(CreateEl(doc, 'span', 'mj-inbox-suggested-action-label', offer.Label));
+    const appBadge = CreateEl(doc, 'span', 'mj-inbox-action-app-badge', offer.AppName);
+    appBadge.dataset['testid'] = `inbox-suggested-action-app-${offer.OfferID}`;
+    topLine.appendChild(appBadge);
+    copy.appendChild(topLine);
+    if (offer.Subtitle) {
+      copy.appendChild(CreateEl(doc, 'span', 'mj-inbox-suggested-action-sub', offer.Subtitle));
+    }
+
+    const trailing = CreateEl(
+      doc,
+      'i',
+      hasInputs ? 'fa-solid fa-sliders mj-inbox-suggested-action-caret' : 'fa-solid fa-arrow-right mj-inbox-suggested-action-caret',
+    );
+    trailing.setAttribute('aria-hidden', 'true');
+
+    btn.append(iconWrap, copy, trailing);
+    this.listeners.Add(btn, 'click', () => {
+      this.triggerMessageActionOffer(offer, null);
+    });
+    return btn;
+  }
+
+  private buildMessageActionsDropdown(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    threadOffers: ReadonlyArray<InboxMessageActionOfferModel>,
+  ): HTMLElement {
+    const isOpen = InboxIdsEqual(this.openMessageActionsMenuId, message.ID);
+    const isBusy = Boolean(this.options.ExecutingMessageActionOfferID);
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-msg-actions-wrap');
+
+    const trigger = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle mj-inbox-msg-actions-trigger',
+      '',
+      `inbox-msg-actions-trigger-${message.ID}`,
+    );
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', String(isOpen));
+    trigger.title = 'Contextual message actions';
+    const boltIcon = CreateEl(doc, 'i', 'fa-solid fa-bolt');
+    boltIcon.setAttribute('aria-hidden', 'true');
+    const caretIcon = CreateEl(doc, 'i', 'fa-solid fa-chevron-down');
+    caretIcon.setAttribute('aria-hidden', 'true');
+    trigger.append(boltIcon, CreateEl(doc, 'span', undefined, 'Actions'), caretIcon);
+    this.listeners.Add(trigger, 'click', (evt) => {
+      evt.stopPropagation();
+      if (isOpen) {
+        this.openMessageActionsMenuId = null;
+        this.Render();
+        return;
+      }
+      this.openMessageActionsMenuId = message.ID;
+      this.ensurePerMessageOffersLoaded(thread, message);
+      this.Render();
+    });
+    wrap.appendChild(trigger);
+
+    if (isOpen) {
+      const menu = CreateEl(doc, 'div', 'mj-inbox-msg-actions-menu');
+      menu.setAttribute('role', 'menu');
+      menu.dataset['testid'] = `inbox-msg-actions-menu-${message.ID}`;
+
+      const resolvedOffers = this.resolveOffersForMessage(thread, message, threadOffers);
+      const isLoadingThisMsg = InboxIdsEqual(this.loadingMessageOffersId, message.ID);
+
+      if (isLoadingThisMsg) {
+        menu.appendChild(CreateEl(doc, 'div', 'mj-inbox-msg-actions-empty', 'Loading actions…'));
+      } else if (resolvedOffers.length === 0) {
+        menu.appendChild(
+          CreateEl(doc, 'div', 'mj-inbox-msg-actions-empty', 'No actions available for this message.'),
+        );
+      } else {
+        for (const offer of resolvedOffers) {
+          const item = doc.createElement('button');
+          item.type = 'button';
+          item.className = 'mj-inbox-msg-actions-item';
+          item.setAttribute('role', 'menuitem');
+          item.dataset['testid'] = `inbox-msg-action-${message.ID}-${offer.OfferID}`;
+          item.disabled = isBusy || !this.options.OnExecuteMessageAction;
+
+          const itemIcon = CreateEl(doc, 'i', offer.IconClass || 'fa-solid fa-bolt');
+          itemIcon.setAttribute('aria-hidden', 'true');
+          const textWrap = CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-text');
+          textWrap.appendChild(
+            CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-label', offer.Label),
+          );
+          if (offer.Subtitle) {
+            textWrap.appendChild(
+              CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-sub', offer.Subtitle),
+            );
+          }
+          const badge = CreateEl(doc, 'span', 'mj-inbox-action-app-badge', offer.AppName);
+          item.append(itemIcon, textWrap, badge);
+
+          this.listeners.Add(item, 'click', (evt) => {
+            evt.stopPropagation();
+            this.openMessageActionsMenuId = null;
+            this.Render();
+            this.triggerMessageActionOffer(offer, message.ID);
+          });
+          menu.appendChild(item);
+        }
+      }
+      wrap.appendChild(menu);
+
+      this.listeners.Add(doc, 'click', (evt) => {
+        const target = evt.target as Node | null;
+        if (target && !wrap.contains(target)) {
+          this.openMessageActionsMenuId = null;
+          this.Render();
+        }
+      });
+      this.listeners.Add(doc, 'keydown', (evt) => {
+        if ((evt as KeyboardEvent).key === 'Escape') {
+          this.openMessageActionsMenuId = null;
+          this.Render();
+        }
+      });
+    }
+
+    return wrap;
+  }
+
+  private clearPerMessageOffersCache(): void {
+    this.messageOffersRequestSeq += 1;
+    this.messageOffersByMsgId.clear();
+    this.loadingMessageOffersId = null;
+  }
+
+  private computePerMessageOffersCacheSignature(): string {
+    const thread = this.options.Thread;
+    if (!thread) return '';
+    const linksSig = (thread.EntityLinks ?? [])
+      .filter((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')
+      .map((l) => `${l.EntityName.toLowerCase()}:${l.RecordID.toLowerCase()}:${l.State}`)
+      .sort()
+      .join(',');
+    return `${thread.ID.toLowerCase()}|${linksSig}`;
+  }
+
+  private getDefaultActionMessageId(thread: InboxThreadModel): string | null {
+    const realMessages = thread.Messages.filter((m) => IsRealInboxMessage(m));
+    const latestInbound = [...realMessages].reverse().find((m) => m.Direction === 'Inbound');
+    const chosen = latestInbound ?? realMessages[realMessages.length - 1] ?? null;
+    return chosen?.ID ?? null;
+  }
+
+  private resolveOffersForMessage(
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    threadOffers: ReadonlyArray<InboxMessageActionOfferModel>,
+  ): ReadonlyArray<InboxMessageActionOfferModel> {
+    const cacheKey = message.ID.trim().toLowerCase();
+    const cached = this.messageOffersByMsgId.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const defaultMsgId = this.getDefaultActionMessageId(thread);
+    if (!this.options.OnListMessageActions || InboxIdsEqual(defaultMsgId, message.ID)) {
+      return threadOffers;
+    }
+    return [];
+  }
+
+  private ensurePerMessageOffersLoaded(
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): void {
+    if (!this.options.OnListMessageActions) return;
+    const defaultMsgId = this.getDefaultActionMessageId(thread);
+    if (InboxIdsEqual(defaultMsgId, message.ID)) {
+      return;
+    }
+    const cacheKey = message.ID.trim().toLowerCase();
+    if (this.messageOffersByMsgId.has(cacheKey)) {
+      return;
+    }
+    const seq = ++this.messageOffersRequestSeq;
+    const targetThreadId = thread.ID;
+    const targetMessageId = message.ID;
+    this.loadingMessageOffersId = targetMessageId;
+
+    void this.options
+      .OnListMessageActions(targetThreadId, targetMessageId)
+      .then((res) => {
+        if (this.isDestroyed || seq !== this.messageOffersRequestSeq) return;
+        if (!InboxIdsEqual(this.options.Thread?.ID, targetThreadId)) return;
+        if (res.Success && Array.isArray(res.Offers)) {
+          this.messageOffersByMsgId.set(cacheKey, [...res.Offers]);
+        }
+        if (InboxIdsEqual(this.loadingMessageOffersId, targetMessageId)) {
+          this.loadingMessageOffersId = null;
+        }
+        this.Render();
+      })
+      .catch(() => {
+        if (this.isDestroyed || seq !== this.messageOffersRequestSeq) return;
+        if (InboxIdsEqual(this.loadingMessageOffersId, targetMessageId)) {
+          this.loadingMessageOffersId = null;
+        }
+        this.Render();
+      });
+  }
+
+  private triggerMessageActionOffer(
+    offer: InboxMessageActionOfferModel,
+    messageID: string | null,
+  ): void {
+    const threadID = this.options.Thread?.ID;
+    if (!threadID || !this.options.OnExecuteMessageAction) return;
+    if (offer.InputFields && offer.InputFields.length > 0) {
+      this.actionPopoverCtrl?.Open(offer, threadID, messageID);
+      return;
+    }
+    void this.invokeMessageAction(threadID, offer, messageID, undefined);
+  }
+
+  private reloadOpenMessageMenu(): void {
+    if (!this.openMessageActionsMenuId || !this.options.Thread) return;
+    const openMsg = this.options.Thread.Messages.find((m) =>
+      InboxIdsEqual(m.ID, this.openMessageActionsMenuId),
+    );
+    if (openMsg) {
+      this.ensurePerMessageOffersLoaded(this.options.Thread, openMsg);
+    }
+  }
+
+  private async invokeMessageAction(
+    threadID: string,
+    offer: InboxMessageActionOfferModel,
+    messageID: string | null,
+    inputs?: Record<string, unknown>,
+  ): Promise<InboxExecuteMessageActionResult> {
+    if (!this.options.OnExecuteMessageAction) {
+      return {
+        Success: false,
+        ActionKey: offer.ActionKey,
+        OfferID: offer.OfferID,
+        ErrorMessage: 'Message actions are unavailable.',
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
+    const res = await this.options.OnExecuteMessageAction(threadID, offer, messageID, inputs);
+    if (!this.isDestroyed && InboxIdsEqual(this.options.Thread?.ID, threadID)) {
+      this.clearPerMessageOffersCache();
+      this.reloadOpenMessageMenu();
+      this.Render();
+    }
+    return res;
   }
 
   private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {
@@ -1938,6 +2329,16 @@ export class MJInboxThreadDetailController {
         this.Render();
       });
       headRight.appendChild(collapseMsgBtn);
+    }
+    const offers = this.options.MessageActionOffers ?? [];
+    const realMessageCount = thread.Messages.filter((m) => IsRealInboxMessage(m)).length;
+    const canShowMsgActions =
+      Boolean(this.options.OnExecuteMessageAction) &&
+      !isPersistedDraft &&
+      !isNotSent &&
+      (offers.length > 0 || (Boolean(this.options.OnListMessageActions) && realMessageCount > 1));
+    if (canShowMsgActions) {
+      headRight.appendChild(this.buildMessageActionsDropdown(doc, thread, message, offers));
     }
     const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(message.SentOrReceivedAt));
     time.title = message.SentOrReceivedAt;

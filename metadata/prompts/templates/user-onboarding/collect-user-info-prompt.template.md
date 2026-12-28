@@ -47,14 +47,14 @@ You MUST return ONLY this JSON structure with NO additional text:
 }
 
 ## Example
-If the admin says: "Can you add a new user with the name 'Jordan Fanapour' with the email address 'jjfanapour@gmail.com'. Assign them a UI role only."
+If the admin says: "Can you add a new user with the name 'Alex Rivera' with the email address 'alex.rivera@example.com'. Assign them a UI role only."
 
 You MUST respond with EXACTLY:
 {
   "userData": {
-    "firstName": "Jordan",
-    "lastName": "Fanapour", 
-    "email": "jjfanapour@gmail.com",
+    "firstName": "Alex",
+    "lastName": "Rivera",
+    "email": "alex.rivera@example.com",
     "title": null,
     "type": "User",
     "isEmployee": false,

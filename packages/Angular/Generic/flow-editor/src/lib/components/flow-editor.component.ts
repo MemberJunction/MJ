@@ -1,23 +1,37 @@
 import {
-  Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy,
+  Component, Input, Output, EventEmitter, ViewChild, OnInit, AfterViewInit, OnDestroy,
   ChangeDetectorRef, ElementRef, ViewEncapsulation, ChangeDetectionStrategy, HostListener
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { FFlowComponent, FCanvasComponent, FZoomDirective, FCreateConnectionEvent,
-         FCreateNodeEvent, FSelectionChangeEvent, FCanvasChangeEvent, FMoveNodesEvent,
-         FReassignConnectionEvent } from '@foblex/flow';
+import {
+  F_CONNECTION_BUILDERS,
+  FFlowComponent, FCanvasComponent, FZoomDirective, FCreateConnectionEvent,
+  FCreateNodeEvent, FSelectionChangeEvent, FCanvasChangeEvent, FMoveNodesEvent,
+  FReassignConnectionEvent,
+} from '@foblex/flow';
 import {
   FlowNode, FlowConnection, FlowNodeTypeConfig, FlowNodeAddedEvent,
   FlowNodeMovedEvent, FlowConnectionCreatedEvent, FlowConnectionReassignedEvent,
   FlowSelectionChangedEvent,
-  FlowCanvasClickEvent, FlowPosition, FlowLayoutDirection,
+  FlowCanvasClickEvent, FlowPosition, FlowLayoutDirection, FlowRoutingStyle,
   FlowContextMenuTarget, FlowContextMenuAction, FlowContextMenuItem,
   FlowBeforeContextMenuEventArgs, FlowAfterContextMenuActionEventArgs,
   FlowToolbarAlign, FlowToolbarVisibility,
 } from '../interfaces/flow-types';
 import { FlowStateService } from '../services/flow-state.service';
 import { FlowLayoutService } from '../services/flow-layout.service';
+import { EstimateEdgeLabelSize } from '../services/flow-layout.util';
+import {
+  CreateObstacleAvoidingOrthogonalBuilder,
+  FLOW_ORTHOGONAL_CONNECTION_TYPE,
+  FlowObstacleRegistryService,
+} from '../services/orthogonal-connection-builder.service';
+import {
+  ComputeObstacleAvoidingOrthogonalRoute,
+  type FlowObstacleRect,
+  type OrthogonalSide,
+} from '../services/orthogonal-router.util';
 import {
   ComputeCappedFitViewport,
   FlowViewportStore,
@@ -47,12 +61,43 @@ import { UUIDsEqual, UUIDMap, UUIDSet, FilterByUUIDs, ExcludeByUUIDs, IndexByUUI
   styleUrls: ['./flow-editor.component.css'],
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.Default,
-  providers: [FlowStateService, FlowLayoutService]
+  providers: [
+    FlowStateService,
+    FlowLayoutService,
+    FlowObstacleRegistryService,
+    {
+      provide: F_CONNECTION_BUILDERS,
+      deps: [FlowObstacleRegistryService],
+      useFactory: (registry: FlowObstacleRegistryService) => ({
+        [FLOW_ORTHOGONAL_CONNECTION_TYPE]: CreateObstacleAvoidingOrthogonalBuilder(registry),
+      }),
+    },
+  ]
 })
-export class FlowEditorComponent implements OnInit, OnDestroy {
+export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
+  /** Foblex connection builder key for Visio-style obstacle-avoiding orthogonal routing. */
+  public readonly OrthogonalConnectionType = FLOW_ORTHOGONAL_CONNECTION_TYPE;
+
   // ── Inputs ──────────────────────────────────────────────────
-  @Input() Nodes: FlowNode[] = [];
-  @Input() Connections: FlowConnection[] = [];
+  private _nodes: FlowNode[] = [];
+  @Input()
+  set Nodes(value: FlowNode[]) {
+    this._nodes = value ?? [];
+    this.syncObstacleRects();
+    this.scheduleDomMeasure();
+  }
+  get Nodes(): FlowNode[] {
+    return this._nodes;
+  }
+  private _connections: FlowConnection[] = [];
+  @Input()
+  set Connections(value: FlowConnection[]) {
+    this._connections = value ?? [];
+    this.recomputeLabelPositions();
+  }
+  get Connections(): FlowConnection[] {
+    return this._connections;
+  }
   @Input() NodeTypes: FlowNodeTypeConfig[] = [];
   @Input() ReadOnly = false;
   @Input() ShowMinimap = true;
@@ -68,9 +113,11 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   @Input() ToolbarVisibility: FlowToolbarVisibility = 'shown';
   /** Left / center / right along the top of the canvas. */
   @Input() ToolbarAlign: FlowToolbarAlign = 'center';
-  @Input() ShowLegend = true;
+  @Input() ShowLegend = false;
   @Input() GridSize = 20;
   @Input() AutoLayoutDirection: FlowLayoutDirection = 'vertical';
+  /** Edge routing style: Visio-style obstacle-avoiding right-angle arrows ('orthogonal') or smooth Bézier ('curved'). */
+  @Input() RoutingStyle: FlowRoutingStyle = 'orthogonal';
   /** Expand inline X-Ray telemetry slots on nodes that supply telemetry. */
   @Input() XRayEnabled = false;
   /** Enable left-gutter breakpoint clicking directly on nodes. */
@@ -99,9 +146,9 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   // dark canvas made the least important element the most visually dominant thing on screen.
   @Input() ConnectionLabelBackground = 'var(--mj-bg-surface)';
   /** Border color for connection labels */
-  @Input() ConnectionLabelBorderColor = 'var(--mj-border-default)';
+  @Input() ConnectionLabelBorderColor = 'var(--mj-border-strong)';
   /** Text color for connection labels */
-  @Input() ConnectionLabelTextColor = 'var(--mj-text-secondary)';
+  @Input() ConnectionLabelTextColor = 'var(--mj-text-primary)';
 
   /** Only draggable/authorable node types appear in the authoring palette sidebar. */
   public get PaletteNodeTypes(): FlowNodeTypeConfig[] {
@@ -138,6 +185,8 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   @Output() LegendToggled = new EventEmitter<boolean>();
   /** Emitted when the user flips layout orientation (LR ⇄ TB) from the canvas toolbar. */
   @Output() LayoutDirectionChanged = new EventEmitter<FlowLayoutDirection>();
+  /** Emitted when the user switches arrow routing between Orthogonal and Curved. */
+  @Output() RoutingStyleChanged = new EventEmitter<FlowRoutingStyle>();
   /** Emitted when the user clicks a node's left-gutter breakpoint dot. */
   @Output() NodeBreakpointClicked = new EventEmitter<FlowNode>();
   /** Emitted when the user clicks the `+` quick-add affordance on a node's output port. */
@@ -214,11 +263,159 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     },
   });
 
+  private measuredSizes = new Map<string, { Width: number; Height: number }>();
+  private observedNodeElements = new Set<Element>();
+  private labelPositions = new Map<string, number>();
+  private nodeResizeObserver: ResizeObserver | null = null;
+  private measureRafId: number | null = null;
+
   constructor(
     private cdr: ChangeDetectorRef,
     private stateService: FlowStateService,
-    private layoutService: FlowLayoutService
+    private layoutService: FlowLayoutService,
+    private obstacleRegistry?: FlowObstacleRegistryService
   ) {}
+
+  private syncObstacleRects(): void {
+    if (!this.obstacleRegistry) return;
+    const rects: FlowObstacleRect[] = this._nodes.map((node) => {
+      const measured = this.measuredSizes.get(node.ID);
+      return {
+        ID: node.ID,
+        X: node.Position.X,
+        Y: node.Position.Y,
+        Width: measured?.Width ?? node.Size?.Width ?? 232,
+        Height: measured?.Height ?? node.Size?.Height ?? 96,
+      };
+    });
+    this.obstacleRegistry.SetObstacles(rects);
+    this.recomputeLabelPositions();
+  }
+
+  private scheduleDomMeasure(): void {
+    if (this.destroyed || typeof requestAnimationFrame !== 'function') return;
+    if (this.measureRafId !== null) cancelAnimationFrame(this.measureRafId);
+    this.measureRafId = requestAnimationFrame(() => {
+      this.measureRafId = null;
+      if (!this.destroyed) {
+        this.syncNodeResizeObservations();
+        this.readMeasuredNodeSizes();
+      }
+    });
+  }
+
+  /** Syncs ResizeObserver subscriptions ONLY when the DOM node set changes — never inside the callback. */
+  private syncNodeResizeObservations(): void {
+    const container = this.canvasArea?.nativeElement;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!this.nodeResizeObserver) {
+      this.nodeResizeObserver = new ResizeObserver(() => {
+        if (!this.destroyed) this.readMeasuredNodeSizes();
+      });
+    }
+    const currentElements = new Set<Element>(Array.from(container.querySelectorAll('mj-flow-node[data-node-id]')));
+    for (const prev of this.observedNodeElements) {
+      if (!currentElements.has(prev)) {
+        this.nodeResizeObserver.unobserve(prev);
+        this.observedNodeElements.delete(prev);
+      }
+    }
+    for (const el of currentElements) {
+      if (!this.observedNodeElements.has(el)) {
+        this.nodeResizeObserver.observe(el);
+        this.observedNodeElements.add(el);
+      }
+    }
+  }
+
+  /** Pure size read (never mutates ResizeObserver subscriptions) so callbacks never re-trigger themselves. */
+  private readMeasuredNodeSizes(): void {
+    const container = this.canvasArea?.nativeElement;
+    if (!container) return;
+    const elements = container.querySelectorAll<HTMLElement>('mj-flow-node[data-node-id]');
+    let changed = false;
+
+    elements.forEach((el) => {
+      const id = el.getAttribute('data-node-id');
+      if (!id) return;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      if (width > 0 && height > 0) {
+        const prev = this.measuredSizes.get(id);
+        if (!prev || Math.abs(prev.Width - width) > 1 || Math.abs(prev.Height - height) > 1) {
+          this.measuredSizes.set(id, { Width: width, Height: height });
+          changed = true;
+        }
+      }
+    });
+
+    if (changed) {
+      this.syncObstacleRects();
+      this.fFlow?.redraw();
+      this.cdr.markForCheck();
+    }
+  }
+
+  private recomputeLabelPositions(): void {
+    this.labelPositions.clear();
+    if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry || this._connections.length === 0) return;
+    const obstacles = this.obstacleRegistry.GetObstacles();
+    if (obstacles.length === 0) return;
+
+    const nodeByID = IndexByUUID(this._nodes);
+    const rectByID = new UUIDMap<FlowObstacleRect>();
+    for (const r of obstacles) rectByID.Set(r.ID, r);
+
+    const portSideByNode = new UUIDMap<UUIDMap<OrthogonalSide>>();
+    for (const node of this._nodes) {
+      const sideMap = new UUIDMap<OrthogonalSide>();
+      for (const port of node.Ports) {
+        if (port.Side) sideMap.Set(port.ID, port.Side);
+      }
+      portSideByNode.Set(node.ID, sideMap);
+    }
+
+    for (const conn of this._connections) {
+      if (!conn.Label) continue;
+      const srcNode = nodeByID.Get(conn.SourceNodeID);
+      const tgtNode = nodeByID.Get(conn.TargetNodeID);
+      const srcRect = srcNode ? rectByID.Get(srcNode.ID) : undefined;
+      const tgtRect = tgtNode ? rectByID.Get(tgtNode.ID) : undefined;
+      if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
+
+      const srcSide: OrthogonalSide = portSideByNode.Get(srcNode.ID)?.Get(conn.SourcePortID)
+        ?? (this.AutoLayoutDirection === 'horizontal' ? 'right' : 'bottom');
+      const tgtSide: OrthogonalSide = portSideByNode.Get(tgtNode.ID)?.Get(conn.TargetPortID)
+        ?? (this.AutoLayoutDirection === 'horizontal' ? 'left' : 'top');
+      const sourcePt = this.portPoint(srcRect, srcSide);
+      const targetPt = this.portPoint(tgtRect, tgtSide);
+
+      const routed = ComputeObstacleAvoidingOrthogonalRoute({
+        Source: sourcePt,
+        SourceSide: srcSide,
+        Target: targetPt,
+        TargetSide: tgtSide,
+        Obstacles: obstacles,
+        LabelWidth: EstimateEdgeLabelSize(conn.Label).Width,
+      });
+      this.labelPositions.set(conn.ID, routed.LabelPosition);
+    }
+  }
+
+  private portPoint(rect: FlowObstacleRect, side: OrthogonalSide): { X: number; Y: number } {
+    switch (side) {
+      case 'left': return { X: rect.X, Y: rect.Y + rect.Height / 2 };
+      case 'right': return { X: rect.X + rect.Width, Y: rect.Y + rect.Height / 2 };
+      case 'top': return { X: rect.X + rect.Width / 2, Y: rect.Y };
+      case 'bottom': return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height };
+      default: return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 };
+    }
+  }
+
+  protected getConnectionLabelPosition(conn: FlowConnection): number {
+    if (this.RoutingStyle !== 'orthogonal') return 0.5;
+    return this.labelPositions.get(conn.ID) ?? 0.5;
+  }
 
   // ── Lifecycle ───────────────────────────────────────────────
 
@@ -226,8 +423,19 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     this.initialized = true;
   }
 
+  ngAfterViewInit(): void {
+    this.scheduleDomMeasure();
+  }
+
   ngOnDestroy(): void {
     this.destroyed = true;
+    if (this.measureRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.measureRafId);
+      this.measureRafId = null;
+    }
+    this.nodeResizeObserver?.disconnect();
+    this.nodeResizeObserver = null;
+    this.observedNodeElements.clear();
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -257,7 +465,7 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     const el = this.canvasArea?.nativeElement;
     const vw = el?.clientWidth ?? 0;
     const vh = el?.clientHeight ?? 0;
-    const fitted = ComputeCappedFitViewport(this.Nodes, vw, vh);
+    const fitted = ComputeCappedFitViewport(this.Nodes, vw, vh, { padding: 36 });
     if (fitted) {
       this.applyProgrammaticViewport(fitted.x, fitted.y, fitted.scale);
       this.hasAutoFitted = true;
@@ -310,13 +518,16 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     this.AutoLayoutDirection = dir;
     this.pushUndoState();
     this.syncPortSidesToDirection(dir);
-    const result = this.layoutService.CalculateLayout(this.Nodes, this.Connections, dir);
+    const result = this.layoutService.CalculateLayout(this.Nodes, this.Connections, dir, {
+      Get: (id) => this.measuredSizes.get(id),
+    });
     for (const node of this.Nodes) {
       const newPos = result.Positions.get(node.ID);
       if (newPos) {
         node.Position = { ...newPos };
       }
     }
+    this.syncObstacleRects();
     this.NodesChanged.emit(this.Nodes);
     this.cdr.detectChanges();
     setTimeout(() => this.ZoomToFit(), 100);
@@ -723,10 +934,22 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
         });
       }
     }
+    this.syncObstacleRects();
     this.NodesChanged.emit(this.Nodes);
   }
 
   // ── Toolbar Event Handlers ─────────────────────────────────
+
+  protected onRoutingStyleToggled(style: FlowRoutingStyle): void {
+    this.RoutingStyle = style;
+    this.syncObstacleRects();
+    this.RoutingStyleChanged.emit(style);
+    this.cdr.detectChanges();
+  }
+
+  protected trackConnectionByStyle(_index: number, conn: FlowConnection): string {
+    return `${conn.ID}:${this.RoutingStyle}`;
+  }
 
   protected onGridToggled(show: boolean): void {
     this.ShowGrid = show;

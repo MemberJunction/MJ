@@ -258,3 +258,4 @@ RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
+export * from './custom/MJRecordArtifactEntityServer.server';

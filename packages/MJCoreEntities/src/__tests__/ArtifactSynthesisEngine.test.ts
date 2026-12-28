@@ -1,3 +1,4 @@
+import { GetSlideDensityBudget, SLIDE_LAYOUT_CATALOG } from '@memberjunction/artifacts-core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -202,6 +203,8 @@ describe('ArtifactSynthesisEngine', () => {
                                 Kind: 'Artifact',
                                 Mode: 'Frozen',
                                 ArtifactID: allowedId,
+                                SheetID: 'ARR',
+                                SheetRange: 'A1:B4',
                                 SheetChartID: 'chart-arr-1',
                                 Title: 'ARR Chart',
                             },
@@ -226,6 +229,10 @@ describe('ArtifactSynthesisEngine', () => {
         const normalizedDeck = engine.NormalizeSynthesizedOutput({
             TargetKind: 'presentation',
             RawOutput: rawDeckJson,
+            AvailableChartRefs: [{
+                ArtifactID: allowedId, ArtifactName: 'Revenue', WorksheetName: 'ARR', ChartID: 'chart-arr-1',
+                ChartTitle: 'ARR Chart', RangeAddress: 'A1:B4',
+            }],
             AllowedSourceArtifactIds: [allowedId],
         });
 
@@ -330,6 +337,12 @@ describe('ArtifactSynthesisEngine', () => {
             'Summarize Q1 performance',
             true,
         );
+        const cover = SlideDeckEngine.Instance.ParseDeckSpec(fallbackDeck.Content).Slides[0];
+        expect(cover.Title).toBe('Executive Rollup');
+        expect(cover.Subtitle).not.toContain('Summarize Q1 performance');
+        expect(cover.Regions[0].MarkdownContent).toBe('1 source artifact');
+        expect(cover.SpeakerNotes).toContain('Q1 Metrics');
+        expect(cover.SpeakerNotes).toContain('Summarize Q1 performance');
         expect(fallbackDeck.LinkedChartCount).toBe(1);
         expect(fallbackDeck.ArtifactTypeName).toBe('Presentation');
 
@@ -392,5 +405,108 @@ describe('ArtifactSynthesisEngine', () => {
         );
         expect(res.Success).toBe(true);
         expect(res.Output?.ArtifactID).toBe('art-out');
+    });
+});
+
+describe('presentation synthesis contracts', () => {
+    const engine = ArtifactSynthesisEngine.Instance;
+    const source = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const chart = {
+        ArtifactID: source, ArtifactName: 'Financial statements', WorksheetName: 'Overview',
+        ChartID: 'arr', ChartTitle: 'ARR', RangeAddress: 'A1:B3',
+    };
+
+    it('preserves an intentional blank title and qualifications on a verified block', () => {
+        const block = { BlockID: 'data', Kind: 'Artifact', Mode: 'Live', ArtifactID: source };
+        const directive = ':::mj-block\n' + JSON.stringify(block) + '\n:::';
+        const output = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'presentation', AllowedSourceArtifactIds: [source],
+            RawOutput: JSON.stringify([{ Layout: 'Blank', Title: '', Regions: [
+                { Kind: 'mj-block', BlockSpec: block, MarkdownContent: 'Totals exclude returns.' },
+                { Kind: 'mj-block', BlockSpec: { ...block, BlockID: 'trend' },
+                    MarkdownContent: 'Before\n' + directive.replace('data', 'trend') + '\nAfter' },
+            ] }]),
+        });
+        const slide = SlideDeckEngine.Instance.ParseDeckSpec(output.Content).Slides[0];
+        expect(slide.Title).toBe('');
+        expect(slide.Regions[0].MarkdownContent).toContain('Totals exclude returns.');
+        expect(slide.Regions[1].MarkdownContent).toMatch(/Before[\s\S]*:::mj-block[\s\S]*After/);
+        expect(output.LinkedChartCount).toBe(2);
+    });
+
+    it('retains all layouts and uses the same budgets for model instructions and density analysis', () => {
+        const slides = SLIDE_LAYOUT_CATALOG.map(({ Kind }) => ({ Title: Kind, Layout: Kind }));
+        const output = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'presentation', AllowedSourceArtifactIds: [], RawOutput: JSON.stringify({ slides }),
+        });
+        const deck = SlideDeckEngine.Instance.ParseDeckSpec(output.Content);
+        expect(deck.Slides.map((slide) => slide.Layout)).toEqual(slides.map((slide) => slide.Layout));
+        expect(deck.Slides).toHaveLength(16);
+        expect(output.Content).not.toMatch(/\$14\.8M|98\.4%|3\.4x/);
+        expect(output.Warnings.join(' ')).not.toContain('unknown layout');
+        const prompt = engine.BuildSynthesisPrompts({ TargetKind: 'presentation', Goal: 'Review', Digests: [] });
+        for (const { Kind } of SLIDE_LAYOUT_CATALOG) {
+            expect(prompt.UserPrompt).toContain(Kind);
+            expect(prompt.UserPrompt).toContain(JSON.stringify(GetSlideDensityBudget(Kind)));
+        }
+    });
+
+    it('reports unknown layouts and pacing problems without losing slides', () => {
+        const slides = ['Unlisted', 'TitleAndBody', 'TitleAndBody'].map((Layout) => ({ Layout, Title: 'Headline' }));
+        const result = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'presentation', RawOutput: JSON.stringify(slides), AllowedSourceArtifactIds: [],
+        });
+        const deck = SlideDeckEngine.Instance.ParseDeckSpec(result.Content);
+        expect(deck.Slides).toHaveLength(3);
+        expect(deck.Slides[0].Layout).toBe('TitleAndBody');
+        expect(result.Warnings.join(' ')).toMatch(/Unlisted.*TitleAndBody/);
+        expect(result.Warnings.join(' ')).toMatch(/consecutive/i);
+    });
+
+    it('preserves valid presentation and region styling, safe images and reveal order', () => {
+        const image = { Kind: 'image', ImageUrl: 'https://example.org/plan.png', ImageAlt: 'Floor plan', RevealStep: 2,
+            Visual: { Role: 'evidence', Alignment: 'center', Emphasis: 'primary' } };
+        const slide = { Layout: 'TwoColumn', Visual: { Surface: 'dark', Motif: 'minimal' },
+            Regions: [image, { Kind: 'callout', CalloutTone: 'TIP', ImageUrl: 'javascript:alert(1)' }] };
+        const result = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'presentation', RawOutput: JSON.stringify([slide]), AllowedSourceArtifactIds: [],
+        });
+        const stored = SlideDeckEngine.Instance.ParseDeckSpec(result.Content).Slides[0];
+        expect(stored.Visual).toMatchObject(slide.Visual);
+        expect(stored.Regions[0]).toMatchObject(image);
+        expect(stored.Regions[1].CalloutTone).toBe('TIP');
+        expect(stored.Regions[1].ImageUrl).toBeUndefined();
+    });
+
+    it.each([
+        { SheetID: 'Elsewhere' }, { SheetChartID: 'expenses' }, { SheetRange: 'A2:B3' }, { SheetRange: undefined },
+        { ArtifactID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+    ])('rejects mismatched chart tuples in structured and Markdown output (%o)', async (patch) => {
+        const valid = { Kind: 'Artifact', Mode: 'Frozen', BlockID: 'chart', ArtifactID: source.toUpperCase(),
+            SheetID: 'Overview', SheetChartID: 'arr', SheetRange: 'A1:B3', FrozenSnapshot: { Rows: [{ secret: true }] } };
+        const invalid = { ...valid, ...patch };
+        const options = {
+            TargetKind: 'presentation' as const, AllowedSourceArtifactIds: [source, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+            AvailableChartRefs: [chart], RawOutput: JSON.stringify([{ Layout: 'ChartAndText', Regions: [
+                { Kind: 'mj-block', BlockSpec: valid }, { Kind: 'mj-block', BlockSpec: invalid },
+                { Kind: 'rich-text', MarkdownContent: `:::mj-block\n${JSON.stringify(invalid)}\n:::` },
+            ] }]),
+        };
+        for (const result of [engine.NormalizeSynthesizedOutput(options), await engine.NormalizeSynthesizedOutputIsolated(options)]) {
+            expect(result.LinkedChartCount).toBe(1);
+            expect(result.Content).not.toContain('FrozenSnapshot');
+            expect(result.Warnings.filter((warning) => warning.includes('unverified chart'))).toHaveLength(2);
+            const block = SlideDeckEngine.Instance.ParseDeckSpec(result.Content).Slides[0].Regions[0].BlockSpec;
+            expect(block).toMatchObject({ ArtifactID: source, Mode: 'Live', SheetChartID: 'arr', SheetRange: 'A1:B3' });
+        }
+        expect(engine.NormalizeSynthesizedOutput({ ...options, AvailableChartRefs: [] }).LinkedChartCount).toBe(0);
+    });
+
+    it('returns a neutral cover even if the model provides no usable slide objects', () => {
+        for (const RawOutput of ['{}', '[]', '[null, 2]']) {
+            const result = engine.NormalizeSynthesizedOutput({ TargetKind: 'presentation', RawOutput, AllowedSourceArtifactIds: [] });
+            expect(SlideDeckEngine.Instance.ParseDeckSpec(result.Content).Slides).toHaveLength(1);
+            expect(result.Warnings.join(' ')).toContain('neutral title');
+        }
     });
 });

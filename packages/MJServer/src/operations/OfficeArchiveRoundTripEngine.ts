@@ -620,21 +620,17 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                       Comments,
                   });
         }
+        const engine = SlideDeckEngine.Instance;
+        const { FrozenDeck, Verification } = engine.PreparePptxExport(
+            deck, params.ContextUser, params.Provider, params.HostArtifactID
+        );
+        const options = { ...Verification, IncludeHiddenSlides: params.IncludeHiddenSlides };
         if (OriginalBytes) {
-            return SlideDeckEngine.Instance.PatchDeckPptxBytes(OriginalBytes, deck, {
-                FileName,
-                ExportMode,
-                IncludeHiddenSlides: params.IncludeHiddenSlides,
-                Comments,
-                Author,
+            return engine.PatchDeckPptxBytes(OriginalBytes, FrozenDeck, {
+                ...options, FileName, ExportMode, Comments, Author
             });
         }
-        const pptxBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, {
-            IncludeHiddenSlides: params.IncludeHiddenSlides,
-            ContextUser: params.ContextUser,
-            Provider: params.Provider,
-            HostArtifactID: params.HostArtifactID,
-        });
+        const pptxBytes = engine.ExportDeckToPptxBytes(FrozenDeck, options);
         return {
             Bytes: pptxBytes,
             Report: {

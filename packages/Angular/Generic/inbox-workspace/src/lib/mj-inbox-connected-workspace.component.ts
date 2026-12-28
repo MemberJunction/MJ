@@ -1797,6 +1797,15 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnListMessageActions: (threadID, messageID) =>
+        getAdapter().ListMessageActions(threadID, messageID),
+      OnExecuteMessageAction: async (request) => {
+        const res = await getAdapter().ExecuteMessageAction(request);
+        if (res.Success && res.RefreshConnectedRecords && request.ThreadID) {
+          await this.hydrateOrFetchThreadByID(request.ThreadID, true);
+        }
+        return res;
+      },
       OnSimulateTriagePlan: (request) => getAdapter().SimulateTriagePlan(request),
       OnApplyTriagePlan: async (request) => {
         const adapter = getAdapter();

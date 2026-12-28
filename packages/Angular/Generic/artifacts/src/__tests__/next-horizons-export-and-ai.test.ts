@@ -162,7 +162,7 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
     const whiteboardBlock: DocumentBlockSpec = {
       BlockID: 'slide-blk-wb',
       Kind: 'Artifact',
-      Mode: 'Frozen',
+      Mode: 'Live',
       Title: 'Architecture Whiteboard',
       ArtifactID: 'wb-art-1',
       ArtifactType: 'Whiteboard',
@@ -215,6 +215,10 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
         },
       ],
     ]);
+    resultsMap.set(whiteboardBlock.BlockID, {
+      Success: true, Kind: 'Artifact', Mode: 'Live', BlockID: whiteboardBlock.BlockID,
+      ArtifactType: 'Whiteboard', ArtifactContent: '{"Items":[]}', Columns: [], Rows: [], TotalRowCount: 0,
+    });
     const pkg = slideExportService.ExportToPptxPackage(deck, resultsMap, fakeUser);
     const textEntries = slideExportService.InspectPptxArchiveEntries(pkg.Bytes);
     const binEntries = slideExportService.InspectPptxArchiveBinaryEntries(pkg.Bytes);

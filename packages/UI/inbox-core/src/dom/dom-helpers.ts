@@ -439,7 +439,7 @@ export function CreateInboxIconButton(
   return btn;
 }
 
-/** Determine whether the active DOM target is an editable form element. */
+/** Determine whether the active DOM target is an editable form element or rich text surface. */
 export function IsEditableDomTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) {
     return false;
@@ -449,7 +449,9 @@ export function IsEditableDomTarget(target: EventTarget | null): boolean {
     tag === 'INPUT' ||
     tag === 'TEXTAREA' ||
     tag === 'SELECT' ||
-    target.isContentEditable
+    target.isContentEditable ||
+    target.getAttribute('contenteditable') === 'true' ||
+    Boolean(target.closest('[contenteditable="true"]'))
   );
 }
 
@@ -611,7 +613,7 @@ export function NormalizeVendorChannelDisplayName(
 
 /**
  * Format a connected account clearly for Settings & Capabilities lists as
- * `Provider — address` (e.g. `Outlook — amith@bluecypress.io`), falling back
+ * `Provider — address` (e.g. `Outlook — claire@cheese-federation.org`), falling back
  * to `DisplayLabel` when no address/handle is present.
  */
 export function FormatAccountProviderAddressLabel(

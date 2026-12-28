@@ -166,6 +166,7 @@ export function BuildSandboxedHtmlDocument(options: {
   TrustedPrintCss?: string;
   ScriptNonce?: string;
   TrustedPrintId?: string;
+  AbortOnAssetFailure?: boolean;
 }): string {
   const escapedTitle = EscapeHtml(options.Title);
   const safeCss = options.TrustedPrintCss ? `<style>${options.TrustedPrintCss}</style>` : '';
@@ -175,7 +176,36 @@ export function BuildSandboxedHtmlDocument(options: {
     : STRICT_PREVIEW_CSP;
   const printScript =
     safeNonce && options.TrustedPrintId
-      ? `<script nonce="${safeNonce}">window.addEventListener('load', () => { window.focus(); window.print(); }); window.addEventListener('afterprint', () => parent.postMessage({ type: 'mj-print-done', id: ${serializeJsonForInlineScript(options.TrustedPrintId)} }, '*'));</script>`
+      // Keep all readiness checks inside the opaque-origin frame. Five seconds bounds
+      // the delay for inaccessible fonts or images, well inside the host's cleanup timer.
+      ? `<script nonce="${safeNonce}">
+window.addEventListener('afterprint', () => parent.postMessage({ type: 'mj-print-done', id: ${serializeJsonForInlineScript(options.TrustedPrintId)} }, '*'));
+window.addEventListener('DOMContentLoaded', async () => {
+  const images = Array.from(document.images).filter(img => img.getClientRects().length && getComputedStyle(img).visibility !== 'hidden');
+  // FontFaceSet.ready resolves even if a particular face failed to load.
+  const loaded = new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+  const resources = images.map(async img => {
+    if (img.decode) await img.decode();
+    else await loaded;
+    if (img.naturalWidth === 0) throw new Error('Image failed to load');
+  });
+  resources.push(loaded, document.fonts?.ready);
+  const readiness = Promise.allSettled(resources).then(results => {
+    const failedFace = Array.from(document.fonts || []).some(face => face.status === 'error');
+    return failedFace || results.some(result => result.status === 'rejected') ? 'partial-asset-failure' : 'ready';
+  });
+  let timer;
+  const outcome = await Promise.race([
+    readiness,
+    new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), 5000); })
+  ]);
+  clearTimeout(timer);
+  parent.postMessage({ type: 'mj-print-readiness', id: ${serializeJsonForInlineScript(options.TrustedPrintId)}, outcome }, '*');
+  if (${options.AbortOnAssetFailure === true} && outcome !== 'ready') return;
+  window.focus();
+  window.print();
+}, { once: true });
+</script>`
       : '';
   return `<!DOCTYPE html>
 <html>
@@ -219,6 +249,9 @@ export function OpenHtmlInSandboxedWindow(rawHtml: string, title = 'Artifact Pre
   return true;
 }
 
+/** Resource status reported before the bounded print attempt. */
+export type PrintReadinessOutcome = 'ready' | 'partial-asset-failure' | 'timeout';
+
 /**
  * Prints sanitized HTML inside an ephemeral `<iframe sandbox="allow-modals allow-scripts">`
  * (never `allow-same-origin`), using a per-call random CSP nonce (`script-src 'nonce-<nonce>';
@@ -231,6 +264,8 @@ export function PrintHtmlInSandboxedIframe(
     TrustedPrintCss?: string;
     AlreadyPlainText?: boolean;
     DocumentRef?: Document;
+    AbortOnAssetFailure?: boolean;
+    OnReadinessOutcome?: (outcome: PrintReadinessOutcome) => void;
   },
 ): HTMLIFrameElement | null {
   const doc = options?.DocumentRef ?? (typeof document !== 'undefined' ? document : null);
@@ -253,6 +288,7 @@ export function PrintHtmlInSandboxedIframe(
       'body { font-family: sans-serif; padding: 20px; } pre { background: #f5f5f5; padding: 10px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }',
     ScriptNonce: nonce,
     TrustedPrintId: printId,
+    AbortOnAssetFailure: options?.AbortOnAssetFailure,
   });
 
   const iframe = doc.createElement('iframe');
@@ -268,14 +304,22 @@ export function PrintHtmlInSandboxedIframe(
 
   const hostWindow = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
   let cleaned = false;
+  let reported = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== iframe.contentWindow) {
       return;
     }
-    const payload = event.data as { type?: string; id?: string } | null;
-    if (payload && payload.type === 'mj-print-done' && payload.id === printId) {
+    const payload = event.data as { type?: string; id?: string; outcome?: PrintReadinessOutcome } | null;
+    if (!payload || payload.id !== printId) return;
+    if (!reported && payload.type === 'mj-print-readiness' &&
+      (payload.outcome === 'ready' || payload.outcome === 'partial-asset-failure' || payload.outcome === 'timeout')) {
+      reported = true;
+      if (options?.AbortOnAssetFailure && payload.outcome !== 'ready') cleanup();
+      options?.OnReadinessOutcome?.(payload.outcome);
+    }
+    if (payload.type === 'mj-print-done') {
       cleanup();
     }
   };
@@ -300,7 +344,10 @@ export function PrintHtmlInSandboxedIframe(
   if (hostWindow) {
     hostWindow.addEventListener('message', onMessage);
   }
-  fallbackTimer = setTimeout(cleanup, 60_000);
+  fallbackTimer = setTimeout(() => {
+    cleanup();
+    if (!reported) options?.OnReadinessOutcome?.('timeout');
+  }, 60_000);
 
   iframe.srcdoc = srcdoc;
   doc.body.appendChild(iframe);

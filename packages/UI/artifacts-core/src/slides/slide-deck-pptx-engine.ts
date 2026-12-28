@@ -1,96 +1,76 @@
-import { UuidsEqual } from '../common/uuid.js';
+import { HasSlidePngSignature, ReadSlideRaster } from './slide-raster.js';
+import { NormalizeUuid } from '../common/uuid.js';
+import { SlideIdentityErrors } from './slide-json-input.js';
 import {
-    BuildBlockIdentityBinding,
-    BuildFrozenSnapshotCacheKey,
-    DocumentBlockColumn,
-    DocumentBlockSpec,
-    ParseDocumentBlocks,
-    ValidateFrozenBlockSnapshot
+    PptxPageIdentities, ReadPptxMetadata, type CustomPptxMeta, type CustomPptxMetaSlide, type CustomPptxRegion
+} from './slide-pptx-metadata.js';
+import { PlanSlideTextFit, SlideBodyFontSize } from './slide-text-fit.js';
+import { EstimateSlideTableRowHeight, ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
+import { HasSlideChartConfiguration, ExtractSlideChartDataFromSnapshot, type ExtractedBlockChartData } from './slide-chart-model.js';
+import { ParseColorRgb } from '../brand/brand-kit-theme.js';
+import { NormalizeSlideRegionVisual, NormalizeSlideVisual, VerifyAndProjectFrozenBlockForExport } from './slide-deck-engine.js';
+import {
+    ComputeSlideGeometry,
+    ComputeImageFrames,
+    ResolveSlideAxisLabels,
+    ComputeMetricFrames,
+    EMU_PER_LOGICAL_PIXEL,
+    LogicalPxToEmu,
+    LogicalPxToHundredthsPt,
+    SLIDE_LOGICAL_HEIGHT,
+    SLIDE_LOGICAL_WIDTH_16_9,
+    SLIDE_LOGICAL_WIDTH_4_3,
+    SlideRegionHeadingType,
+    type SlideGeometry,
+    type SlideRect,
+    type SlideRegionPlacement
+} from './slide-geometry.js';
+import { ResolveSlideTokens, type ResolvedSlideTokens } from './slide-visual-tokens.js';
+import { GroupPptxRegionContent, PptxProseParagraphs, PptxProseShapeName } from './slide-pptx-content.js';
+import { ExtractSlideMarkdownParagraphsForPptx, SerializeSlideMarkdownRun, type SlideMarkdownNode, type SlideMarkdownParagraph, type SlideMarkdownRun } from './slide-markdown.js';
+import {
+    DocumentBlockColumnLabel,
+    ResolveDocumentBlockTitle,
+    type DocumentBlockSpec
 } from '../docs/document-blocks.js';
 import {
     BuildSafeZipArchive,
+    EscapeMarkdownTableCell,
+    ReadOfficeXmlAttr,
     ExtractSafeZipArchive,
     type OfficeZipLimits
 } from '../office/office-zip-util.js';
-import {
-    ProjectSlideFrozenSnapshotForViewer,
-    type SlideDeckHostAdapter,
-    type SlideDeckHostProvider,
-    type SlideDeckHostUser
-} from './slide-deck-host-adapter.js';
 import type {
+    FrozenBlockExportVerificationOptions,
     SlideMasterSpec,
     SlideDeckSpec,
     SlideDeckThemeSpec,
-    SlideLayoutKind,
     SlideRegionSpec,
-    SlideSpec,
-    SlideTransitionKind
+    SlideSpec
 } from './slide-deck-engine.js';
 
 /**
  * Options controlling headless `.pptx` export from {@link SlideDeckEngine.ExportDeckToPptxBytes}.
  */
-export interface SlideDeckPptxExportOptions {
+export interface SlideDeckPptxExportOptions extends FrozenBlockExportVerificationOptions {
     /** When `true`, slides with `Hidden: true` are exported with `<p:sld show="0">`; defaults to `false` (excluded). */
     IncludeHiddenSlides?: boolean;
+    /** Metadata order and native presentation positions, used only to patch an unchanged set of pages. */
+    PatchPageOrder?: readonly { SlideID: string; Position: number }[];
     /** Function validating image/logo URLs; injected from `SlideDeckEngine.SanitizeImageUrl`. */
     SanitizeImageUrl?: (raw: string | undefined | null) => string | undefined;
-    /**
-     * Optional set of server-verified block/region IDs (`block.BlockID`, `region.RegionID`, or
-     * `${slide.SlideID}:${region.RegionID}`) whose `FrozenSnapshot` was already authenticated via
-     * host+payload server verification or guest-share provenance.
-     */
-    VerifiedBlockIds?: ReadonlySet<string>;
-    /**
-     * Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`)
-     * authenticated on the server. When provided alongside `HostArtifactID`, authorizes only
-     * snapshots whose exact current payload + host binding match a verified key.
-     */
-    VerifiedSnapshotKeys?: ReadonlySet<string>;
-    /** Optional host artifact ID used to validate `VerifiedSnapshotKeys` and `Binding.ArtifactID`. */
-    HostArtifactID?: string | null;
-    /**
-     * Viewer user context used to project entity-backed frozen block snapshots through
-     * field-level security before rendering PPTX tables, native charts, or summary text.
-     */
-    ContextUser?: SlideDeckHostUser | null;
-    /** Optional metadata provider used for viewer-scoped FLS projection. */
-    Provider?: SlideDeckHostProvider | null;
-    /** Optional host adapter override for viewer-scoped FLS projection. */
-    HostAdapter?: SlideDeckHostAdapter | null;
-    /**
-     * Optional set of block IDs that were freshly frozen from live viewer-scoped results during
-     * export where offline synthetic callers may not supply an `IMetadataProvider`. When `ContextUser`
-     * or `Provider` is supplied, FLS projection still runs on every entity-backed snapshot.
-     */
-    PreProjectedBlockIds?: ReadonlySet<string>;
-}
-
-interface CustomPptxMetaSlide {
-    SlideID: string;
-    Layout: SlideLayoutKind;
-    Transition?: SlideTransitionKind;
-    Hidden?: boolean;
-}
-
-interface CustomPptxMeta {
-    DeckID?: string;
-    Subtitle?: string;
-    Master?: SlideMasterSpec;
-    Theme?: Partial<SlideDeckThemeSpec>;
-    Slides?: CustomPptxMetaSlide[];
 }
 
 interface PptxRelEntry {
     Id: string;
     Type: string;
     Target: string;
+    External?: boolean;
 }
 
-const SLIDE_W_16_9 = 12192000;
-const SLIDE_W_4_3 = 9144000;
-const SLIDE_H_STD = 6858000;
+const SLIDE_W_16_9 = LogicalPxToEmu(SLIDE_LOGICAL_WIDTH_16_9);
+const SLIDE_W_4_3 = LogicalPxToEmu(SLIDE_LOGICAL_WIDTH_4_3);
+const SLIDE_H_STD = LogicalPxToEmu(SLIDE_LOGICAL_HEIGHT);
 
 const REL_TYPE_SLIDE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide';
 const REL_TYPE_SLIDE_LAYOUT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout';
@@ -99,16 +79,12 @@ const REL_TYPE_NOTES_SLIDE = 'http://schemas.openxmlformats.org/officeDocument/2
 const REL_TYPE_NOTES_MASTER = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster';
 const REL_TYPE_THEME = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme';
 const REL_TYPE_CHART = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart';
+const REL_TYPE_HYPERLINK = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink';
 const REL_TYPE_IMAGE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
 const REL_TYPE_OFFICE_DOC = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
 const REL_TYPE_CORE_PROPS = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties';
 const REL_TYPE_EXT_PROPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties';
 const REL_TYPE_CUSTOM_PROPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties';
-
-// Maximum brand logo header dimensions in OOXML EMU (1.4 in wide x 0.42 in tall; 914400 EMU = 1 inch).
-const MAX_BRAND_LOGO_WIDTH_EMU = 1280160;
-// Maximum brand logo header height in OOXML EMU (0.42 in) so top-right logos stay clear of slide body regions.
-const MAX_BRAND_LOGO_HEIGHT_EMU = 384048;
 
 /**
  * Strips illegal XML 1.0 control characters (`U+0000`–`U+0008`, `U+000B`, `U+000C`,
@@ -172,20 +148,14 @@ function toDrawingHexColor(cssColor: string | undefined, fallbackHex: string): s
     return raw;
 }
 
-function isHexColorDark(hex6: string): boolean {
-    if (!/^[0-9A-F]{6}$/i.test(hex6)) {
-        return false;
-    }
-    const r = parseInt(hex6.slice(0, 2), 16);
-    const g = parseInt(hex6.slice(2, 4), 16);
-    const b = parseInt(hex6.slice(4, 6), 16);
-    return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+function hex(css: string): string {
+    const rgb = ParseColorRgb(css);
+    return rgb ? [rgb.R, rgb.G, rgb.B].map(value => value.toString(16).padStart(2, '0')).join('').toUpperCase() : '000000';
 }
 
 interface DecodedPngMedia {
     Bytes: Uint8Array;
-    WidthEmu: number;
-    HeightEmu: number;
+    Aspect: number;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array | null {
@@ -225,16 +195,6 @@ function encodeBytesToBase64(bytes: Uint8Array): string | undefined {
     }
 }
 
-function hasPngSignature(bytes: Uint8Array): boolean {
-    return (
-        bytes.byteLength >= 4 &&
-        bytes[0] === 0x89 &&
-        bytes[1] === 0x50 &&
-        bytes[2] === 0x4e &&
-        bytes[3] === 0x47
-    );
-}
-
 /**
  * Checks whether `raw` is a syntactically valid `data:image/png;base64,...` URI whose decoded
  * bytes begin with the PNG magic signature.
@@ -257,30 +217,34 @@ function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | 
         return null;
     }
     const bytes = decodeBase64ToBytes(payload);
-    if (!bytes || bytes.length < 8 || !hasPngSignature(bytes)) {
-        return null;
-    }
-    let widthEmu = 1097280;
-    let heightEmu = 365760;
-    // Read PNG IHDR width/height when full header chunk is present
-    if (bytes.length >= 24 && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52) {
-        const pxW = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
-        const pxH = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
-        if (pxW > 0 && pxH > 0) {
-            const aspect = pxW / pxH;
-            if (MAX_BRAND_LOGO_HEIGHT_EMU * aspect <= MAX_BRAND_LOGO_WIDTH_EMU) {
-                heightEmu = MAX_BRAND_LOGO_HEIGHT_EMU;
-                widthEmu = Math.max(182880, Math.round(MAX_BRAND_LOGO_HEIGHT_EMU * aspect));
-            } else {
-                widthEmu = MAX_BRAND_LOGO_WIDTH_EMU;
-                heightEmu = Math.max(137160, Math.round(MAX_BRAND_LOGO_WIDTH_EMU / aspect));
-            }
-        }
-    }
-    return { Bytes: bytes, WidthEmu: widthEmu, HeightEmu: heightEmu };
+    const media = bytes && ReadSlideRaster(bytes);
+    return bytes && media?.Format === 'png' ? { Bytes: bytes, Aspect: media.Aspect } : null;
+}
+
+function containRect(bounds: SlideRect, aspect: number): SlideRect {
+    const width = Math.min(bounds.Width, bounds.Height * aspect);
+    const height = width / aspect;
+    return {
+        X: bounds.X,
+        Y: bounds.Y + (bounds.Height - height) / 2,
+        Width: width, Height: height
+    };
+}
+
+// Keep the shape at the exact scene rectangle. Crop the source, or inset the picture fill, never stretch pixels.
+function pictureFitXml(bounds: SlideRect, aspect: number, cover: boolean, focal?: { X: number; Y: number }): string {
+    const target = bounds.Width / bounds.Height;
+    const x = Math.round(Math.max(0, 1 - (cover ? target / aspect : aspect / target)) * 100000);
+    const y = Math.round(Math.max(0, 1 - (cover ? aspect / target : target / aspect)) * 100000);
+    const left = Math.round(x * (focal?.X ?? 0.5));
+    const top = Math.round(y * (focal?.Y ?? 0.5));
+    const offsets = `l="${left}" r="${x - left}" t="${top}" b="${y - top}"`;
+    return cover ? `<a:srcRect ${offsets}/><a:stretch><a:fillRect/></a:stretch>`
+        : `<a:stretch><a:fillRect ${offsets}/></a:stretch>`;
 }
 
 function buildPictureShapeXml(params: {
+    fitXml: string;
     shapeId: number;
     name: string;
     relId: string;
@@ -298,7 +262,7 @@ function buildPictureShapeXml(params: {
         '</p:nvPicPr>',
         '<p:blipFill>',
         `<a:blip r:embed="${escapePptxXml(params.relId)}"/>`,
-        '<a:stretch><a:fillRect/></a:stretch>',
+        params.fitXml,
         '</p:blipFill>',
         '<p:spPr>',
         `<a:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></a:xfrm>`,
@@ -316,7 +280,10 @@ function buildAccentBarShapeXml(params: {
     cx: number;
     cy: number;
     fillHex: string;
+    alpha?: number;
+    rounded?: boolean;
 }): string {
+    const alpha = params.alpha ? `<a:alpha val="${params.alpha}"/>` : '';
     return [
         '<p:sp>',
         '<p:nvSpPr>',
@@ -326,11 +293,10 @@ function buildAccentBarShapeXml(params: {
         '</p:nvSpPr>',
         '<p:spPr>',
         `<a:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></a:xfrm>`,
-        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>',
-        `<a:solidFill><a:srgbClr val="${params.fillHex}"/></a:solidFill>`,
+        `<a:prstGeom prst="${params.rounded ? 'roundRect' : 'rect'}"><a:avLst/></a:prstGeom>`,
+        `<a:solidFill><a:srgbClr val="${params.fillHex}">${alpha}</a:srgbClr></a:solidFill>`,
         '<a:ln><a:noFill/></a:ln>',
         '</p:spPr>',
-        '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>',
         '</p:sp>'
     ].join('');
 }
@@ -379,188 +345,190 @@ function parseRelsXml(xml: string): PptxRelEntry[] {
             rels.push({
                 Id: unescapePptxXml(id),
                 Type: unescapePptxXml(type),
-                Target: unescapePptxXml(target)
+                Target: unescapePptxXml(target),
+                External: /\bTargetMode="External"/i.test(attrs)
             });
         }
     }
     return rels;
 }
 
-function buildTextParagraphsXml(
-    text: string,
-    options: {
-        fontSizeHundredthsPt: number;
-        bold?: boolean;
-        italic?: boolean;
-        colorHex: string;
-        fontFace: string;
-        align?: 'l' | 'ctr' | 'r';
-        bullet?: boolean;
+function safeHyperlink(raw: string): boolean {
+    if (!/^(https?:\/\/|mailto:)/i.test(raw) || /[\s\u0000-\u001f\u007f\\]/u.test(raw)) return false;
+    try {
+        const url = new URL(raw);
+        return url.protocol === 'mailto:' ? !!url.pathname : !!url.hostname;
+    } catch {
+        return false;
     }
-): string {
-    const lines = String(text ?? '')
-        .replace(/\r\n/g, '\n')
-        .split('\n');
-    if (lines.length === 0) {
-        return `<a:p><a:pPr algn="${options.align ?? 'l'}"/><a:endParaRPr lang="en-US" sz="${options.fontSizeHundredthsPt}"/></a:p>`;
-    }
-    return lines
-        .map((line) => {
-            const trimmed = line.trim();
-            const isBullet = options.bullet && /^[-*]\s+/.test(trimmed);
-            const cleanLine = isBullet ? trimmed.replace(/^[-*]\s+/, '') : line;
-            const boldFlag = options.bold ? ' b="1"' : '';
-            const italicFlag = options.italic ? ' i="1"' : '';
-            const bulletXml = isBullet ? '<a:buChar char="•"/>' : '<a:buNone/>';
-            const rPr =
-                `<a:rPr lang="en-US" sz="${options.fontSizeHundredthsPt}"${boldFlag}${italicFlag} dirty="0">` +
-                `<a:solidFill><a:srgbClr val="${options.colorHex}"/></a:solidFill>` +
-                `<a:latin typeface="${escapePptxXml(options.fontFace)}"/>` +
-                `</a:rPr>`;
-            if (!cleanLine) {
-                return `<a:p><a:pPr algn="${options.align ?? 'l'}">${bulletXml}</a:pPr><a:endParaRPr lang="en-US" sz="${options.fontSizeHundredthsPt}"/></a:p>`;
-            }
-            return (
-                `<a:p>` +
-                `<a:pPr algn="${options.align ?? 'l'}">${bulletXml}</a:pPr>` +
-                `<a:r>${rPr}<a:t>${escapePptxXml(cleanLine)}</a:t></a:r>` +
-                `<a:endParaRPr lang="en-US" sz="${options.fontSizeHundredthsPt}"/>` +
-                `</a:p>`
-            );
-        })
-        .join('');
 }
 
-function buildTextShapeXml(params: {
-    shapeId: number;
-    name: string;
+interface ParagraphOptions {
+    fontSizeHundredthsPt: number;
+    bold?: boolean;
+    italic?: boolean;
+    colorHex: string;
+    fontFace: string;
+    align?: 'l' | 'ctr' | 'r';
+    markdown?: boolean;
+    paragraphs?: SlideMarkdownParagraph[];
+    registerLink?: (href: string) => string;
+}
+
+function buildRunXml(run: SlideMarkdownRun, options: ParagraphOptions): string {
+    const bold = options.bold || run.Bold ? ' b="1"' : '';
+    const italic = options.italic || run.Italic ? ' i="1"' : '';
+    const strike = run.Strike ? ' strike="sngStrike"' : '';
+    const id = run.Href && safeHyperlink(run.Href) ? options.registerLink?.(run.Href) : undefined;
+    const click = id ? `<a:hlinkClick r:id="${id}"/>` : '';
+    const face = run.Code ? 'Consolas' : options.fontFace;
+    return '<a:r>' +
+        `<a:rPr lang="en-US" sz="${options.fontSizeHundredthsPt}"${bold}${italic}${strike} dirty="0">` +
+        `<a:solidFill><a:srgbClr val="${options.colorHex}"/></a:solidFill>` +
+        `<a:latin typeface="${escapePptxXml(face)}"/>${click}</a:rPr>` +
+        `<a:t>${escapePptxXml(run.Text)}</a:t></a:r>`;
+}
+
+// All Markdown heading levels share one DrawingML style.
+const headingSize = LogicalPxToHundredthsPt(SlideRegionHeadingType.Size);
+const headingSpacing = LogicalPxToHundredthsPt(SlideRegionHeadingType.MarginBottom);
+
+function buildParagraphXml(paragraph: SlideMarkdownParagraph, options: ParagraphOptions): string {
+    // DrawingML supports nine paragraph levels and a numbered-list start value from 1 to 32767.
+    const level = Math.min(8, paragraph.Level);
+    const indent = paragraph.Bullet ? ` marL="${LogicalPxToEmu(28 * (level + 1))}" indent="-${LogicalPxToEmu(24)}"` : '';
+    const bullet = paragraph.Bullet === 'ordered'
+        ? `<a:buAutoNum type="arabicPeriod" startAt="${Math.max(1, Math.min(32767, paragraph.Ordinal ?? 1))}"/>`
+        : paragraph.Bullet ? '<a:buChar char="•"/>' : '<a:buNone/>';
+    const style = {
+        ...options,
+        fontSizeHundredthsPt: paragraph.Attribution ? LogicalPxToHundredthsPt(19) :
+            paragraph.Heading ? headingSize : options.fontSizeHundredthsPt,
+        bold: options.bold || !!paragraph.Heading || paragraph.Header, italic: options.italic || paragraph.Quote
+    };
+    // Mixed prose and tables retain row boundaries even when they cannot occupy a separate frame.
+    const spacing = paragraph.Heading ? `<a:spcAft><a:spcPts val="${headingSpacing}"/></a:spcAft>` : '';
+    const runs = paragraph.TableRow ? [{ Text: paragraph.TableRow.join('    ') }] : paragraph.Runs;
+    return `<a:p><a:pPr lvl="${level}" algn="${options.align ?? 'l'}"${indent}>${spacing}${bullet}</a:pPr>` +
+        runs.map(run => buildRunXml(run, style)).join('') +
+        `<a:endParaRPr lang="en-US" sz="${style.fontSizeHundredthsPt}"/></a:p>`;
+}
+
+function buildTextParagraphsXml(text: string, options: ParagraphOptions): string {
+    if (options.paragraphs) return options.paragraphs.map(p => buildParagraphXml(p, options)).join('') || '<a:p/>';
+    const paragraphs: SlideMarkdownParagraph[] = options.markdown
+        ? ExtractSlideMarkdownParagraphsForPptx(text)
+        : text.split(/\r?\n/).map(line => ({ Level: 0, Runs: [{ Text: line }] }));
+    return paragraphs.map(paragraph => buildParagraphXml(paragraph, options)).join('') || '<a:p/>';
+}
+
+interface EmuRect {
     x: number;
     y: number;
     cx: number;
     cy: number;
+}
+
+function emuBounds(rect: SlideRect): EmuRect {
+    return {
+        x: LogicalPxToEmu(rect.X), y: LogicalPxToEmu(rect.Y),
+        cx: LogicalPxToEmu(rect.Width), cy: LogicalPxToEmu(rect.Height)
+    };
+}
+
+interface TextShapeOptions extends EmuRect {
+    shapeId: number;
+    name: string;
     text: string;
-    fontSizePt: number;
+    fontSizePx: number;
     bold?: boolean;
     italic?: boolean;
     colorHex: string;
     fontFace: string;
     fillHex?: string;
-    borderHex?: string;
     placeholderType?: 'title' | 'subTitle' | 'body';
     align?: 'l' | 'ctr' | 'r';
-    bullet?: boolean;
-}): string {
+    markdown?: boolean;
+    paragraphs?: SlideMarkdownParagraph[];
+    registerLink?: (href: string) => string;
+    geometry?: 'ellipse' | 'roundRect';
+    vertical?: boolean;
+}
+
+function buildTextShapeXml(params: TextShapeOptions): string {
     const phXml = params.placeholderType ? `<p:nvPr><p:ph type="${params.placeholderType}"/></p:nvPr>` : '<p:nvPr/>';
-    const fillXml = params.fillHex
+    const fill = params.fillHex
         ? `<a:solidFill><a:srgbClr val="${params.fillHex}"/></a:solidFill>`
         : '<a:noFill/>';
-    const lnXml = params.borderHex
-        ? `<a:ln w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:ln>`
-        : '<a:ln><a:noFill/></a:ln>';
-    const bodyXml = buildTextParagraphsXml(params.text, {
-        fontSizeHundredthsPt: Math.round(params.fontSizePt * 100),
-        bold: params.bold,
-        italic: params.italic,
-        colorHex: params.colorHex,
-        fontFace: params.fontFace,
-        align: params.align,
-        bullet: params.bullet
+    const direction = params.vertical ? ' vert="vert270"' : '';
+    const body = buildTextParagraphsXml(params.text, {
+        ...params, fontSizeHundredthsPt: LogicalPxToHundredthsPt(params.fontSizePx)
     });
-
     return [
-        '<p:sp>',
-        '<p:nvSpPr>',
+        '<p:sp><p:nvSpPr>',
         `<p:cNvPr id="${params.shapeId}" name="${escapePptxXml(params.name)}"/>`,
-        '<p:cNvSpPr/>',
-        phXml,
-        '</p:nvSpPr>',
-        '<p:spPr>',
-        `<a:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></a:xfrm>`,
-        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>',
-        fillXml,
-        lnXml,
-        '</p:spPr>',
-        '<p:txBody>',
-        '<a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>',
-        '<a:lstStyle/>',
-        bodyXml,
-        '</p:txBody>',
-        '</p:sp>'
+        '<p:cNvSpPr/>', phXml, '</p:nvSpPr><p:spPr>',
+        `<a:xfrm><a:off x="${params.x}" y="${params.y}"/><a:ext cx="${params.cx}" cy="${params.cy}"/></a:xfrm>`,
+        `<a:prstGeom prst="${params.geometry ?? 'rect'}"><a:avLst/></a:prstGeom>`,
+        fill, '<a:ln><a:noFill/></a:ln></p:spPr><p:txBody>',
+        `<a:bodyPr wrap="square"${direction} anchor="${params.geometry || params.vertical ? 'ctr' : 't'}" lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr>`,
+        '<a:lstStyle/>', body, '</p:txBody></p:sp>'
     ].join('');
 }
 
-function parseMarkdownTableRows(markdown: string): string[][] | null {
-    const lines = String(markdown ?? '')
-        .replace(/\r\n/g, '\n')
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0);
-    if (lines.length < 2) return null;
-    if (!lines.every((l) => l.startsWith('|'))) return null;
-    if (!/^\|[\s:|-]+\|?$/.test(lines[1])) return null;
-    const rows: string[][] = [];
-    for (let i = 0; i < lines.length; i++) {
-        if (i === 1 && /^\|[\s:|-]+\|?$/.test(lines[i])) continue;
-        const cells = lines[i]
-            .replace(/^\|/, '')
-            .replace(/\|$/, '')
-            .split('|')
-            .map((c) => c.trim());
-        rows.push(cells);
-    }
-    return rows.length > 0 ? rows : null;
-}
-
-function buildTableGraphicFrameXml(params: {
+interface TableOptions extends EmuRect {
     shapeId: number;
     name: string;
-    x: number;
-    y: number;
-    cx: number;
-    cy: number;
     headers: string[];
     rows: string[][];
-    primaryHex: string;
-    bgHex: string;
-    surfaceHex: string;
-    textHex: string;
+    runs?: SlideMarkdownRun[][][];
+    registerLink: (href: string) => string;
+    tokens: ResolvedSlideTokens;
     fontFace: string;
-}): string {
+}
+
+function tableCellXml(params: TableOptions, text: string, row: number, col: number, cellWidth: number, rowHeight: number): string {
+    const tokens = params.tokens;
+    const background = row === 0 ? tokens.Primary : row % 2 ? tokens.Background : tokens.Surface;
+    const ink = row === 0 ? tokens.OnPrimary : row % 2 ? tokens.OnBackground : tokens.OnSurface;
+    // Disable Office shrink-to-fit so the 10pt floor holds on open.
+    const px = Math.min(row ? 16 : 17, 0.68 * rowHeight, cellWidth / (Math.max(1, Array.from(text).length) * 0.65));
+    const runs = params.runs?.[row]?.[col];
+    const paragraph = buildTextParagraphsXml(text, {
+        registerLink: params.registerLink,
+        paragraphs: runs ? [{ Level: 0, Runs: runs }] : undefined,
+        fontSizeHundredthsPt: Math.max(1000, LogicalPxToHundredthsPt(px)),
+        bold: row === 0 || /^(sub)?total\b/i.test(params.rows[row - 1]?.[0] ?? ''),
+        colorHex: hex(ink), fontFace: params.fontFace,
+        align: /^[\s(+$£€¥−-]*\d/.test(text) ? 'r' : 'l'
+    });
+    return '<a:tc>' +
+        `<a:txBody><a:bodyPr wrap="square"><a:noAutofit/></a:bodyPr><a:lstStyle/>${paragraph}</a:txBody>` +
+        `<a:tcPr marL="${LogicalPxToEmu(5)}" marR="${LogicalPxToEmu(5)}" marT="${LogicalPxToEmu(3)}" marB="${LogicalPxToEmu(3)}" anchor="ctr"><a:solidFill><a:srgbClr val="${hex(background)}"/></a:solidFill></a:tcPr>` +
+        '</a:tc>';
+}
+
+function buildTableGraphicFrameXml(params: TableOptions): string {
     const colCount = Math.max(1, params.headers.length);
-    const colWidth = Math.max(457200, Math.floor(params.cx / colCount));
-    const gridColsXml = Array.from({ length: colCount }, () => `<a:gridCol w="${colWidth}"/>`).join('');
-    const headerFgHex = isHexColorDark(params.primaryHex) ? 'FFFFFF' : '0F172A';
-
-    const buildCell = (cellText: string, isHeader: boolean, rowIdx: number): string => {
-        const bgHex = isHeader ? params.primaryHex : rowIdx % 2 === 0 ? params.bgHex : params.surfaceHex;
-        const fgHex = isHeader ? headerFgHex : params.textHex;
-        const pXml = buildTextParagraphsXml(cellText, {
-            fontSizeHundredthsPt: isHeader ? 1200 : 1100,
-            bold: isHeader,
-            colorHex: fgHex,
-            fontFace: params.fontFace
-        });
-        return (
-            `<a:tc>` +
-            `<a:txBody><a:bodyPr/><a:lstStyle/>${pXml}</a:txBody>` +
-            `<a:tcPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></a:tcPr>` +
-            `</a:tc>`
+    const colWidth = Math.floor(params.cx / colCount);
+    const gridColsXml = Array.from({ length: colCount }, (_, col) =>
+        `<a:gridCol w="${colWidth + (col === 0 ? params.cx % colCount : 0)}"/>`
+    ).join('');
+    const allRows = [params.headers, ...params.rows];
+    const rowHeights = allRows.map(row => EstimateSlideTableRowHeight(row, params.cx / EMU_PER_LOGICAL_PIXEL));
+    const total = rowHeights.reduce((sum, height) => sum + height, 0);
+    let offset = 0, progress = 0;
+    const rowsXml = allRows.map((row, rowIndex) => {
+        // Round cumulative EMU offsets to avoid one rounding error per row.
+        progress += rowHeights[rowIndex];
+        const end = Math.round(progress * params.cy / total);
+        const height = end - offset;
+        offset = end;
+        const cells = Array.from({ length: colCount }, (_, col) =>
+            tableCellXml(params, row[col] ?? '', rowIndex, col, colWidth / EMU_PER_LOGICAL_PIXEL, height / EMU_PER_LOGICAL_PIXEL)
         );
-    };
-
-    const headerRowXml =
-        `<a:tr h="370840">` +
-        Array.from({ length: colCount }, (_, idx) => buildCell(params.headers[idx] ?? '', true, -1)).join('') +
-        `</a:tr>`;
-    const bodyRowsXml = params.rows
-        .slice(0, 25)
-        .map(
-            (r, rIdx) =>
-                `<a:tr h="340000">` +
-                Array.from({ length: colCount }, (_, idx) => buildCell(r[idx] ?? '', false, rIdx)).join('') +
-                `</a:tr>`
-        )
-        .join('');
+        return `<a:tr h="${height}">${cells.join('')}</a:tr>`;
+    }).join('');
 
     return [
         '<p:graphicFrame>',
@@ -571,70 +539,10 @@ function buildTableGraphicFrameXml(params: {
         '</p:nvGraphicFramePr>',
         `<p:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></p:xfrm>`,
         '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">',
-        `<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridColsXml}</a:tblGrid>${headerRowXml}${bodyRowsXml}</a:tbl>`,
+        `<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridColsXml}</a:tblGrid>${rowsXml}</a:tbl>`,
         '</a:graphicData></a:graphic>',
         '</p:graphicFrame>'
     ].join('');
-}
-
-interface ExtractedBlockChartData {
-    Title: string;
-    ChartType: 'bar' | 'line' | 'pie' | 'area';
-    Categories: string[];
-    Series: Array<{ Name: string; Values: number[] }>;
-}
-
-function tryExtractChartDataFromSnapshot(block: DocumentBlockSpec, regionLabel: string): ExtractedBlockChartData | null {
-    const snap = block.FrozenSnapshot;
-    if (!snap || !Array.isArray(snap.Columns) || !Array.isArray(snap.Rows) || snap.Rows.length === 0) {
-        return null;
-    }
-    const wantsChart =
-        block.DisplayMode === 'chart' ||
-        Boolean(block.ChartType) ||
-        Boolean(block.SheetChartID);
-    if (!wantsChart) {
-        return null;
-    }
-
-    const numericCols: DocumentBlockColumn[] = [];
-    let categoryCol: DocumentBlockColumn | null = null;
-    for (const col of snap.Columns) {
-        const vals = snap.Rows.map((r) => r[col.Name]);
-        const numericCount = vals.filter((v) => typeof v === 'number' && Number.isFinite(v)).length;
-        if (numericCount > 0 && numericCount >= Math.ceil(snap.Rows.length * 0.5)) {
-            numericCols.push(col);
-        } else if (!categoryCol) {
-            categoryCol = col;
-        }
-    }
-    if (numericCols.length === 0) {
-        return null;
-    }
-    const resolvedCategoryCol = categoryCol ?? snap.Columns[0];
-    const seriesCols = numericCols.filter((c) => c.Name !== resolvedCategoryCol.Name || numericCols.length === 1);
-    if (seriesCols.length === 0) {
-        return null;
-    }
-
-    const categories = snap.Rows.slice(0, 40).map((r, idx) => {
-        const raw = r[resolvedCategoryCol.Name];
-        return raw !== null && raw !== undefined && String(raw).trim() !== '' ? String(raw) : `Item ${idx + 1}`;
-    });
-    const series = seriesCols.map((sc) => ({
-        Name: sc.DisplayName || sc.Name,
-        Values: snap.Rows.slice(0, 40).map((r) => {
-            const v = r[sc.Name];
-            return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-        })
-    }));
-
-    return {
-        Title: block.Title || regionLabel || 'Chart',
-        ChartType: block.ChartType ?? 'bar',
-        Categories: categories,
-        Series: series
-    };
 }
 
 function buildDrawingMlChartXml(chart: ExtractedBlockChartData, paletteHex: string[]): string {
@@ -653,14 +561,18 @@ function buildDrawingMlChartXml(chart: ExtractedBlockChartData, paletteHex: stri
     const catCount = chart.Categories.length;
 
     const seriesXml = chart.Series.map((ser, sIdx) => {
-        const colorHex = paletteHex[sIdx % paletteHex.length] || '4F46E5';
-        const valPts = ser.Values.map((v, idx) => `<c:pt idx="${idx}"><c:v>${Number.isFinite(v) ? v : 0}</c:v></c:pt>`).join('');
+        const colorHex = paletteHex[sIdx % paletteHex.length];
+        const seriesFill = `<a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill>`;
+        const slices = chartTag === 'pieChart' ? ser.Values.map((value, i) => value == null ? '' :
+            `<c:dPt><c:idx val="${i}"/><c:spPr><a:solidFill><a:srgbClr val="${paletteHex[i % paletteHex.length]}"/></a:solidFill></c:spPr></c:dPt>`).join('') : '';
+        const valPts = ser.Values.map((v, idx) => v === null ? '' : `<c:pt idx="${idx}"><c:v>${v}</c:v></c:pt>`).join('');
         return [
             '<c:ser>',
             `<c:idx val="${sIdx}"/>`,
             `<c:order val="${sIdx}"/>`,
             `<c:tx><c:v>${escapePptxXml(ser.Name)}</c:v></c:tx>`,
-            `<c:spPr><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></c:spPr>`,
+            `<c:spPr>${chartTag === 'lineChart' ? '<a:ln>' + seriesFill + '</a:ln>' : seriesFill}</c:spPr>`,
+            slices,
             `<c:cat><c:strLit><c:ptCount val="${catCount}"/>${catPts}</c:strLit></c:cat>`,
             `<c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${ser.Values.length}"/>${valPts}</c:numLit></c:val>`,
             '</c:ser>'
@@ -691,7 +603,7 @@ function buildDrawingMlChartXml(chart: ExtractedBlockChartData, paletteHex: stri
         axesXml,
         '</c:plotArea>',
         '<c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>',
-        '</c:chart>',
+        '<c:dispBlanksAs val="gap"/></c:chart>',
         '</c:chartSpace>'
     ].join('');
 }
@@ -720,7 +632,7 @@ function buildChartGraphicFrameXml(params: {
     ].join('');
 }
 
-function buildTheme1Xml(theme: SlideDeckThemeSpec): string {
+function buildTheme1Xml(theme: SlideDeckThemeSpec, palette: readonly string[]): string {
     const primary = toDrawingHexColor(theme.PrimaryColor, '4F46E5');
     const accent = toDrawingHexColor(theme.AccentColor, '0EA5E9');
     const bg = toDrawingHexColor(theme.BackgroundColor, 'FFFFFF');
@@ -741,10 +653,9 @@ function buildTheme1Xml(theme: SlideDeckThemeSpec): string {
         `<a:lt2><a:srgbClr val="${surface}"/></a:lt2>`,
         `<a:accent1><a:srgbClr val="${primary}"/></a:accent1>`,
         `<a:accent2><a:srgbClr val="${accent}"/></a:accent2>`,
-        '<a:accent3><a:srgbClr val="10B981"/></a:accent3>',
-        '<a:accent4><a:srgbClr val="F59E0B"/></a:accent4>',
-        '<a:accent5><a:srgbClr val="8B5CF6"/></a:accent5>',
-        '<a:accent6><a:srgbClr val="EC4899"/></a:accent6>',
+        ...palette.slice(2).map((color, index) =>
+            `<a:accent${index + 3}><a:srgbClr val="${hex(color)}"/></a:accent${index + 3}>`
+        ),
         `<a:hlink><a:srgbClr val="${accent}"/></a:hlink>`,
         `<a:folHlink><a:srgbClr val="${primary}"/></a:folHlink>`,
         '</a:clrScheme>',
@@ -780,6 +691,410 @@ function buildTheme1Xml(theme: SlideDeckThemeSpec): string {
     ].join('');
 }
 
+interface MediaPart {
+    Path: string;
+    Aspect: number;
+}
+
+interface PackageWriter {
+    Media: (src: string | undefined, logo: boolean) => MediaPart | undefined;
+    Chart: (xml: string) => string;
+}
+
+interface SlidePosition {
+    Index: number;
+    Count: number;
+    Section: number;
+}
+
+/** Each picture has exactly one media owner, even when a logo is used on every slide. */
+function mediaWriter(
+    entries: Array<{ Name: string; Data: Uint8Array }>,
+    options: SlideDeckPptxExportOptions | undefined,
+    formats: Set<string>
+): PackageWriter['Media'] {
+    const cache = new Map<string, MediaPart>();
+    let logoCount = 0;
+    let imageCount = 0;
+    return (src, logo) => {
+        if (!src) return undefined;
+        const cached = cache.get(src);
+        if (cached && (!logo || cached.Path.startsWith('brand-logo'))) return cached;
+        const sanitized = options?.SanitizeImageUrl ? options.SanitizeImageUrl(src) : src;
+        const media = decodeRaster(sanitized);
+        if (!media) return undefined;
+        const name = logo ? (logoCount++ ? `brand-logo-${logoCount}` : 'brand-logo') : `image${++imageCount}`;
+        const part = { Path: `${name}.${media.Format}`, Aspect: media.Aspect };
+        entries.push({ Name: `ppt/media/${part.Path}`, Data: media.Bytes });
+        formats.add(media.Format);
+        cache.set(src, part);
+        return part;
+    };
+}
+
+export function IsSupportedPptxImageDataUri(raw?: string): boolean {
+    return !!decodeRaster(raw);
+}
+
+function decodeRaster(src?: string): (DecodedPngMedia & { Format: string }) | undefined {
+    const png = tryDecodePngDataUri(src);
+    if (png) return { ...png, Format: 'png' };
+    const match = /^data:image\/(jpe?g|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(src ?? '');
+    if (!match) return undefined;
+    const bytes = decodeBase64ToBytes(match[2]);
+    const media = bytes && ReadSlideRaster(bytes);
+    const format = match[1].toLowerCase() === 'gif' ? 'gif' : 'jpeg';
+    return bytes && media?.Format === format ? { ...media, Bytes: bytes } : undefined;
+}
+
+type TextStyle = Partial<Pick<TextShapeOptions,
+    'vertical' | 'paragraphs' | 'fontFace' | 'bold' | 'italic' | 'colorHex' | 'fillHex' | 'placeholderType' | 'align' | 'markdown' | 'geometry'>>;
+
+/** One shape tree per slide. Only the XML writers receive EMUs, all placement uses logical pixels. */
+class PptxSlideCanvas {
+    public readonly Relationships: PptxRelEntry[] = [
+        { Id: 'rId1', Type: REL_TYPE_SLIDE_LAYOUT, Target: '../slideLayouts/slideLayout1.xml' }
+    ];
+    public readonly Regions: CustomPptxRegion[];
+    private readonly parts: string[] = [];
+    private readonly geometry: SlideGeometry;
+    private readonly textFit: ReturnType<typeof PlanSlideTextFit>;
+    private readonly tokens: ResolvedSlideTokens;
+    private readonly bodyFont: string;
+    private readonly headingFont: string;
+    private nextShapeId = 2;
+
+    public constructor(
+        private readonly slide: SlideSpec,
+        private readonly deck: SlideDeckSpec,
+        private readonly writer: PackageWriter,
+        private readonly options?: SlideDeckPptxExportOptions
+    ) {
+        // Keep only layout metadata here. Viewer data is read back exclusively from emitted Office parts.
+        this.Regions = slide.Regions.map(({ RegionID, Kind, Label, ImageAlt, Visual, CalloutTone }) => ({
+            RegionID, Kind, Label, ImageAlt, Visual: NormalizeSlideRegionVisual(Visual), CalloutTone, ShapeIds: []
+        }));
+        this.tokens = ResolveSlideTokens(slide, deck.Theme, deck.Master, { StrictOffline: true });
+        this.geometry = ComputeSlideGeometry(slide, deck.AspectRatio, { Motif: this.tokens.Motif });
+        this.textFit = PlanSlideTextFit(slide, deck, this.geometry, !!this.tokens.LogoSource);
+        this.bodyFont = primaryFontName(this.tokens.BodyFont, 'Calibri');
+        this.headingFont = primaryFontName(this.tokens.HeadingFont, 'Calibri');
+    }
+
+    public AddRelationship(type: string, target: string): string {
+        const id = `rId${this.Relationships.length + 1}`;
+        this.Relationships.push({ Id: id, Type: type, Target: target, External: type === REL_TYPE_HYPERLINK });
+        return id;
+    }
+
+    private mapShapes(index: number, render: () => void): void {
+        const first = this.nextShapeId;
+        render();
+        for (let id = first; id < this.nextShapeId; id++) this.Regions[index].ShapeIds.push(id);
+    }
+
+    public Render(position: SlidePosition): string {
+        const fullBleed = this.slide.Layout === 'FullBleedImage' && this.slide.Regions.length === 1 &&
+            this.slide.Regions[0].Kind === 'image';
+        if (fullBleed) {
+            const region = this.slide.Regions[0];
+            this.mapShapes(0, () => this.renderImage(region, this.geometry.Canvas, 0));
+            const { Width: width, Height: height } = this.geometry.Canvas;
+            const top = region.MarkdownContent ? 350 : 420;
+            this.fill('ImageCaptionScrim', { X: 0, Y: top, Width: width, Height: height - top }, '#070b14', 95000);
+            if (region.MarkdownContent) {
+                const caption = ComputeImageFrames(this.slide, this.geometry.Canvas).Caption;
+                this.mapShapes(0, () => this.caption(region, caption));
+            }
+            this.fill('ImageHeaderScrim', { X: 0, Y: 0, Width: width, Height: 76 }, '#070b14', 95000);
+        }
+        this.decorate();
+        this.titles(position);
+        this.master(position);
+        if (!fullBleed) this.slide.Regions.forEach((region, i) =>
+            this.mapShapes(i, () => this.renderRegion(region, this.geometry.Regions[i], i)));
+        return this.parts.join('');
+    }
+
+    public BackgroundXml(): string {
+        const color = hex(this.tokens.Background);
+        const gradient = this.tokens.SurfaceRole === 'brand-hero' ||
+            this.deck.Theme.BackgroundStyle === 'gradient' || this.deck.Theme.BackgroundStyle === 'mesh';
+        // Shade away from text, keeping both ends on the same side of the contrast threshold.
+        const shade = this.tokens.IsDarkSurface ? '<a:shade val="75000"/>' : '<a:tint val="75000"/>';
+        const fill = gradient
+            ? `<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="${color}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${color}">${shade}</a:srgbClr></a:gs></a:gsLst><a:lin ang="2700000" scaled="1"/></a:gradFill>`
+            : `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>`;
+        return `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:bg>`;
+    }
+
+    private text(name: string, bounds: SlideRect, value: string, size: number, style: TextStyle = {}): void {
+        this.parts.push(buildTextShapeXml({
+            shapeId: this.nextShapeId++, name, ...emuBounds(bounds), text: value, fontSizePx: size,
+            colorHex: hex(this.tokens.OnBackground), fontFace: this.bodyFont, ...style,
+            registerLink: href => this.AddRelationship(REL_TYPE_HYPERLINK, href)
+        }));
+    }
+
+    private fill(name: string, bounds: SlideRect, color: string, alpha?: number, rounded = false): void {
+        this.parts.push(buildAccentBarShapeXml({
+            shapeId: this.nextShapeId++, name: `mj:decor:${name}`, ...emuBounds(bounds), fillHex: hex(color), alpha, rounded
+        }));
+    }
+
+    private decorate(): void {
+        const { VerticalAxis, HorizontalAxis } = this.geometry;
+        if (VerticalAxis && HorizontalAxis) {
+            const axes = ResolveSlideAxisLabels(this.slide);
+            const style = { colorHex: hex(this.tokens.MutedText), align: 'ctr' } as const;
+            this.text('mj:decor:vertical-axis', VerticalAxis, axes.Vertical, 16, { ...style, vertical: true });
+            this.text('mj:decor:horizontal-axis', HorizontalAxis, axes.Horizontal, 16, style);
+        }
+        for (const decoration of this.geometry.Decorations) {
+            const { Kind: kind, Bounds: bounds } = decoration;
+            if (decoration.Kind === 'timeline-node') {
+                const label = String(decoration.Number).padStart(2, '0');
+                this.text(`mj:decor:TimelineNode-${label}`, bounds, label, 17, {
+                    geometry: 'ellipse', align: 'ctr', bold: true,
+                    fillHex: hex(this.tokens.Primary), colorHex: hex(this.tokens.OnPrimary)
+                });
+            } else if (kind === 'corner-accent') {
+                this.fill('CornerAccent', bounds, this.tokens.Accent, 4500);
+            } else {
+                const muted = kind === 'rule' && bounds.Height <= 1;
+                this.fill(kind === 'timeline-track' ? 'TimelineTrack' : kind, bounds, muted ? this.tokens.Rule : this.tokens.Accent);
+            }
+        }
+    }
+
+    private titles(position: SlidePosition): void {
+        const { Headline: title, Subtitle: subtitle, Ordinal: ordinal } = this.geometry;
+        const heading = { fontFace: this.headingFont, bold: true };
+        if (ordinal) {
+            const value = this.slide.Visual?.SectionOrdinal || String(position.Section).padStart(2, '0');
+            this.text('mj:decor:SectionOrdinal', ordinal, value, 72, { ...heading, colorHex: hex(this.tokens.Accent) });
+        }
+        if (title && this.slide.Title) {
+            this.text('Title', title, this.slide.Title, this.textFit.Headline.Size, { ...heading, placeholderType: 'title' });
+        }
+        if (subtitle && this.slide.Subtitle) {
+            this.text('Subtitle', subtitle, this.slide.Subtitle, this.textFit.Subtitle.Size, {
+                placeholderType: 'subTitle', colorHex: hex(this.tokens.MutedText)
+            });
+        }
+    }
+
+    private master(position: SlidePosition): void {
+        const { Logo: logo, Master: header, Footer: footer } = this.geometry;
+        const master = this.deck.Master;
+        const fit = this.textFit.Master;
+        const style = { colorHex: hex(this.tokens.MutedText) };
+        if (logo) {
+            const image = this.writer.Media(this.tokens.LogoSource, true) ??
+                this.writer.Media(this.deck.Theme.LogoDataUri, true) ?? this.writer.Media(master.LogoUrl, true);
+            const wordmark = master.OrganizationName || this.deck.Theme.BrandName;
+            if (image) {
+                if (this.tokens.LogoBacking) {
+                    const inner = containRect(
+                        { X: logo.X + 12, Y: logo.Y + 5, Width: Math.max(16, logo.Width - 24), Height: Math.max(16, logo.Height - 10) },
+                        image.Aspect
+                    );
+                    const plate = { X: logo.X, Y: logo.Y, Width: Math.min(logo.Width, inner.Width + 24), Height: logo.Height };
+                    this.fill('LogoPlate', plate, this.tokens.LogoBacking === 'light' ? '#FFFFFF' : '#0E1A2B', 94000, true);
+                    this.picture('BrandLogo', image, { ...inner, X: plate.X + 12 });
+                } else {
+                    this.picture('BrandLogo', image, containRect(logo, image.Aspect));
+                }
+            }
+            else if (wordmark) this.text('mj:master:wordmark', { ...logo, Width: fit.WordmarkWidth }, wordmark, fit.Wordmark.Size, { ...style, bold: true });
+        }
+        if (header && master.HeaderText) {
+            const offset = fit.WordmarkWidth + 12;
+            this.text('mj:master:header', { ...header, X: header.X + offset, Width: header.Width - offset },
+                master.HeaderText, fit.Header.Size, { ...style, align: 'r' });
+        }
+        if (!footer) return;
+        const bits = [master.FooterText?.trim(), master.LegalFooterText?.trim()].filter((bit): bit is string => !!bit);
+        const org = master.OrganizationName?.trim();
+        if (org && bits.length && !bits.some(bit => bit.toLowerCase().includes(org.toLowerCase()))) bits.unshift(org);
+        if (master.ShowDate) bits.push(new Date().toISOString().slice(0, 10));
+        if (master.ShowSlideNumbers) {
+            bits.push([position.Index, position.Count].map(n => String(n).padStart(2, '0')).join(' / '));
+        }
+        if (bits.length) this.text('mj:footer:line', footer, [...new Set(bits)].join('   •   '), fit.Footer.Size, { ...style, align: 'r' });
+    }
+
+    private picture(name: string, image: MediaPart, bounds: SlideRect): string {
+        const relId = this.AddRelationship(REL_TYPE_IMAGE, `../media/${image.Path}`);
+        const cover = this.slide.Layout === 'FullBleedImage' && bounds.Width === this.geometry.Canvas.Width;
+        const point = cover ? NormalizeSlideVisual(this.slide.Visual)?.ImageFocalPoint : undefined;
+        const fitXml = pictureFitXml(bounds, image.Aspect, cover, point);
+        this.parts.push(buildPictureShapeXml({ shapeId: this.nextShapeId++, name, relId, fitXml, ...emuBounds(bounds) }));
+        return relId;
+    }
+
+    private renderImage(region: SlideRegionSpec, bounds: SlideRect, index: number): void {
+        const image = this.writer.Media(region.ImageUrl, false);
+        if (image) this.Regions[index].ImageRelId = this.picture(region.ImageAlt || region.Label || 'Image', image, bounds);
+        else this.text(`MJImage-${index}`, bounds, region.ImageAlt || region.Label, 16);
+    }
+
+    private caption(region: SlideRegionSpec, bounds: SlideRect): void {
+        this.text(`mj:region:${region.RegionID}`, bounds, region.MarkdownContent, 17, { markdown: true });
+    }
+
+    private renderRegion(region: SlideRegionSpec, placement: SlideRegionPlacement, index: number): void {
+        const { Bounds: box, ContentBounds: bounds } = placement;
+        const card = box.Width > bounds.Width || region.Kind === 'callout';
+        if (card) {
+            const tinted = region.Visual?.Emphasis === 'primary' || (this.slide.Layout !== 'KpiStrip' && index % 2 === 1);
+            const surface = tinted ? this.tokens.SurfaceMuted : this.tokens.Surface;
+            this.fill(`Card-${region.RegionID}`, box, surface, undefined, true);
+            if (['Comparison', 'KpiStrip', 'MetricComparison'].includes(this.slide.Layout)) {
+                this.fill(`CardAccent-${region.RegionID}`, { ...box, Height: Math.min(5, box.Height) },
+                    index % 2 ? this.tokens.Accent : this.tokens.Primary);
+            }
+        }
+
+        if (!region.BlockSpec && region.Kind === 'image') {
+            if (!region.MarkdownContent) return this.renderImage(region, bounds, index);
+            const frames = ComputeImageFrames(this.slide, bounds);
+            this.renderImage(region, frames.Image, index);
+            return this.caption(region, frames.Caption);
+        }
+        if (!region.BlockSpec && region.Kind === 'big-number') return this.renderMetric(region, bounds, index);
+        const groups = GroupPptxRegionContent(region);
+        // Inline data and its surrounding prose each own a distinct slice of the same logical region.
+        const weights = groups.map((group, part) => this.contentHeight(region, group, part, groups.length, bounds));
+        const total = weights.reduce((sum, weight) => sum + weight, 0);
+        let y = bounds.Y;
+        let blockIndex = 0;
+        groups.forEach((group, part) => {
+            const area = { ...bounds, Y: y, Height: bounds.Height * weights[part] / total };
+            y += area.Height;
+            const first = group[0];
+            if (first.Type === 'mj-block') {
+                const name = groups.length === 1 ? `MJBlock-${index}` : `InlineBlock-${index}-${blockIndex++}`;
+                if (first.BlockSpec) this.renderBlock(first.BlockSpec, region, area, name);
+            } else {
+                this.renderProse(region, area, group, part, groups.length, index);
+            }
+        });
+    }
+
+    private contentHeight(region: SlideRegionSpec, nodes: SlideMarkdownNode[], part: number, count: number, bounds: SlideRect): number {
+        if (count === 1) return bounds.Height;
+        const node = nodes[0];
+        if (node.Type === 'mj-block') {
+            const block = node.BlockSpec;
+            const snapshot = block && VerifyAndProjectFrozenBlockForExport(this.slide, region, block, this.options).Snapshot;
+            if (!snapshot || !block) return 56;
+            if (HasSlideChartConfiguration({ ...block, FrozenSnapshot: snapshot })) return Math.min(bounds.Height, 320);
+            const headers = snapshot.Columns.map(DocumentBlockColumnLabel);
+            return snapshot.Rows.reduce((sum, row) => sum + EstimateSlideTableRowHeight(
+                snapshot.Columns.map(col => String(row[col.Name] ?? '')), bounds.Width
+            ), EstimateSlideTableRowHeight(headers, bounds.Width));
+        }
+        const { paragraphs } = PptxProseParagraphs(this.slide, region, nodes, !part, part === count - 1);
+        return paragraphs.reduce((sum, p) => {
+            if (p.TableRow) return sum + EstimateSlideTableRowHeight(p.TableRow, bounds.Width);
+            const width = Math.max(1, bounds.Width - (p.Bullet ? 36 : 0));
+            const size = p.Heading ? SlideRegionHeadingType.Size : SlideBodyFontSize(this.slide, region);
+            const lines = Math.max(1, Math.ceil(p.Runs.reduce((n, r) => n + r.Text.length, 0) * size * 0.65 / width));
+            return sum + lines * size * 1.4 + (p.Heading || p.Bullet ? 12 : 0);
+        }, 1);
+    }
+
+    private renderProse(region: SlideRegionSpec, bounds: SlideRect, nodes: SlideMarkdownNode[], part: number, count: number, index: number): void {
+        const first = part === 0, last = part === count - 1;
+        const { paragraphs, generatedLabel } = PptxProseParagraphs(this.slide, region, nodes, first, last);
+        if (generatedLabel) this.Regions[index].GeneratedLabelShapeId = this.nextShapeId;
+        const table = paragraphs.flatMap(p => p.TableRow ? [p.TableRow] : []);
+        if (table.length && table.length === paragraphs.length) {
+            const node = nodes[0];
+            const runs = node.Type === 'table' ? [node.Header, ...node.Rows] : undefined;
+            return this.table(region.RegionID, bounds, table[0], table.slice(1), runs);
+        }
+        const quote = region.Kind === 'quote';
+        const align = region.Visual?.Alignment === 'center' || this.slide.Layout === 'Timeline' ? 'ctr'
+            : region.Visual?.Alignment === 'end' ? 'r' : 'l';
+        const name = PptxProseShapeName(region, part, count);
+        this.text(name, bounds, '', SlideBodyFontSize(this.slide, region), {
+            align, paragraphs, placeholderType: 'body', italic: quote
+        });
+    }
+
+    private renderMetric(region: SlideRegionSpec, bounds: SlideRect, index: number): void {
+        const fit = this.textFit.Metrics[index]!;
+        const focal = this.slide.Layout === 'BigNumber';
+        const key = region.RegionID;
+        const label = region.BigNumberLabel || region.Label;
+        const frames = ComputeMetricFrames(this.slide.Layout, bounds, this.slide.Regions.length);
+        this.text(`MetricLabel-${key}`, frames.Label, label, fit.Label.Size, {
+            bold: true, colorHex: hex(this.tokens.MutedText)
+        });
+        this.text(`MetricValue-${key}`, frames.Value, region.BigNumberValue ?? '', fit.Value.Size, {
+            bold: true, fontFace: this.headingFont, colorHex: hex(this.tokens.MetricInk)
+        });
+        const pill = frames.Delta;
+        if (region.BigNumberDelta) {
+            const color = /^[-−↓]/.test(region.BigNumberDelta) ? this.tokens.Warning : this.tokens.Positive;
+            this.text(`MetricDelta-${key}`, { ...pill, Width: Math.min(180, pill.Width) }, region.BigNumberDelta, fit.Delta.Size, {
+                fillHex: hex(this.tokens.SurfaceMuted), colorHex: hex(color), align: 'ctr', geometry: 'roundRect'
+            });
+        }
+        if (region.MarkdownContent) this.text(`MetricNarrative-${key}`, frames.Narrative, region.MarkdownContent, 17, {
+            markdown: true, colorHex: hex(focal ? this.tokens.OnBackground : this.tokens.OnSurface)
+        });
+    }
+
+    private renderBlock(block: DocumentBlockSpec, region: SlideRegionSpec, bounds: SlideRect, name: string): void {
+        const check = VerifyAndProjectFrozenBlockForExport(this.slide, region, block, this.options);
+        const snapshot = check.Verified && check.FlsAllowed ? check.Snapshot : undefined;
+        if (snapshot?.Columns.length) {
+            const chart = ExtractSlideChartDataFromSnapshot({ ...block, FrozenSnapshot: snapshot }, region.Label);
+            if (chart) {
+                const path = this.writer.Chart(buildDrawingMlChartXml(chart, this.tokens.ChartPalette.map(hex)));
+                const relId = this.AddRelationship(REL_TYPE_CHART, path);
+                this.parts.push(buildChartGraphicFrameXml({ shapeId: this.nextShapeId++, name, relId, ...emuBounds(bounds) }));
+                return;
+            }
+            if (HasSlideChartConfiguration({ ...block, FrozenSnapshot: snapshot })) {
+                this.text(name, bounds, 'No visible chart series', 18);
+                return;
+            }
+            const headers = snapshot.Columns.map(DocumentBlockColumnLabel);
+            const rows = snapshot.Rows.map(row => snapshot.Columns.map(c => String(row[c.Name] ?? '')));
+            return this.table(name, bounds, headers, rows);
+        }
+        const status = !check.HasSnapshot ? block.Mode :
+            !check.Verified ? 'Frozen snapshot unverified' : !check.FlsAllowed ? 'Frozen snapshot restricted' : block.Mode;
+        this.text(name, bounds, `${ResolveDocumentBlockTitle(block, region.Label)}\n[${block.Kind} • ${status}]`, 18);
+    }
+
+    private table(name: string, bounds: SlideRect, headers: string[], rows: string[][], runs?: SlideMarkdownRun[][][]): void {
+        this.parts.push(buildTableGraphicFrameXml({
+            shapeId: this.nextShapeId++, name, ...emuBounds(bounds), headers, rows, runs,
+            registerLink: href => this.AddRelationship(REL_TYPE_HYPERLINK, href), tokens: this.tokens, fontFace: this.bodyFont
+        }));
+    }
+}
+
+// PowerPoint can reorder individual continuation pages. Assign their source identities before
+// applying that permutation, then render and number the actual physical presentation.
+function orderedExportPages(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions) {
+    const slides = deck.Slides.filter(slide => options?.IncludeHiddenSlides || !slide.Hidden);
+    const identities = PptxPageIdentities(slides);
+    const order = options?.PatchPageOrder;
+    if (!order || order.length !== slides.length ||
+        order.some((page, i) => page.SlideID !== slides[i].SlideID)) return { slides, identities };
+    const indices = slides.map((_, i) => i).sort((a, b) => order[a].Position - order[b].Position);
+    return {
+        slides: indices.map(i => slides[i]),
+        identities: indices.map((i, j) => ({ ...identities[i], PartPath: identities[j].PartPath }))
+    };
+}
+
 /**
  * Exports a {@link SlideDeckSpec} headlessly to valid ECMA-376 `.pptx` archive bytes (`NW-4`).
  */
@@ -787,22 +1102,15 @@ export function ExportDeckToPptxBytesInternal(
     deck: SlideDeckSpec,
     options?: SlideDeckPptxExportOptions
 ): Uint8Array {
+    deck = ExpandSlidesForOverflowSafeOutput(deck, { ...options, StrictOffline: true });
     const encoder = new TextEncoder();
     const isFourByThree = deck.AspectRatio === '4:3';
     const slideW = isFourByThree ? SLIDE_W_4_3 : SLIDE_W_16_9;
     const slideH = SLIDE_H_STD;
     const sldSzType = isFourByThree ? 'screen4x3' : 'screen16x9';
 
-    const includeHidden = options?.IncludeHiddenSlides === true;
-    const slidesToExport = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
+    const { slides: slidesToExport, identities } = orderedExportPages(deck, options);
 
-    const primaryHex = toDrawingHexColor(deck.Theme?.PrimaryColor, '4F46E5');
-    const accentHex = toDrawingHexColor(deck.Theme?.AccentColor, '0EA5E9');
-    const bgHex = toDrawingHexColor(deck.Theme?.BackgroundColor, 'FFFFFF');
-    const surfaceHex = toDrawingHexColor(deck.Theme?.SurfaceColor, 'F8FAFC');
-    const textHex = toDrawingHexColor(deck.Theme?.TextColor, '0F172A');
-    const mutedHex = toDrawingHexColor(deck.Theme?.MutedTextColor, '475569');
-    const headingFont = primaryFontName(deck.Theme?.HeadingFont, 'Calibri');
     const bodyFont = primaryFontName(deck.Theme?.BodyFont, 'Calibri');
 
     const entries: Array<{ Name: string; Data: Uint8Array }> = [];
@@ -814,18 +1122,20 @@ export function ExportDeckToPptxBytesInternal(
         entries.push({ Name: name, Data: encoder.encode(xml) });
     };
 
-    // Resolve optional embedded Brand Kit PNG logo (`ppt/media/brand-logo.png`)
-    const sanitizeLogo = (raw: string | undefined | null): string | undefined =>
-        options?.SanitizeImageUrl ? options.SanitizeImageUrl(raw) : (raw ?? undefined);
-    const embeddedLogoPng =
-        tryDecodePngDataUri(sanitizeLogo(deck.Theme?.LogoDataUri)) ??
-        tryDecodePngDataUri(sanitizeLogo(deck.Master?.LogoUrl));
-    if (embeddedLogoPng) {
-        entries.push({ Name: 'ppt/media/brand-logo.png', Data: embeddedLogoPng.Bytes });
-    }
-
-    // Core structural parts
-    addXmlEntry('ppt/theme/theme1.xml', buildTheme1Xml(deck.Theme));
+    const formats = new Set<string>();
+    const writer: PackageWriter = {
+        Media: mediaWriter(entries, options, formats),
+        Chart: xml => {
+            const path = `charts/chart${++chartCounter}.xml`;
+            chartPartNames.push(`ppt/${path}`);
+            addXmlEntry(`ppt/${path}`, xml);
+            return `../${path}`;
+        }
+    };
+    const defaultLogo = writer.Media(deck.Theme.LogoDataUri, true) ?? writer.Media(deck.Master.LogoUrl, true);
+    const palette = slidesToExport.length
+        ? ResolveSlideTokens(slidesToExport[0], deck.Theme, deck.Master).ChartPalette : [];
+    addXmlEntry('ppt/theme/theme1.xml', buildTheme1Xml(deck.Theme, palette));
 
     addXmlEntry(
         'ppt/slideLayouts/slideLayout1.xml',
@@ -869,446 +1179,20 @@ export function ExportDeckToPptxBytesInternal(
         ].join('')
     );
 
-    // Emit each slide
-    const marginX = 548640; // 0.6 in
-    const contentW = slideW - marginX * 2;
-
+    const mappings: CustomPptxRegion[][] = [];
+    let section = 0;
     slidesToExport.forEach((slide, slideIdx) => {
         const slideOrd = slideIdx + 1;
-        const slideRels: Array<{ Id: string; Type: string; Target: string }> = [
-            { Id: 'rId1', Type: REL_TYPE_SLIDE_LAYOUT, Target: '../slideLayouts/slideLayout1.xml' }
-        ];
-        let nextRelIdx = 2;
-        let nextShapeId = 2;
-        const shapeXmlParts: string[] = [];
+        if (slide.Layout === 'SectionHeader') section++;
+        const canvas = new PptxSlideCanvas(slide, deck, writer, options);
+        const shapes = canvas.Render({ Index: slideOrd, Count: slidesToExport.length, Section: section });
 
-        // Subtle Brand Kit top accent bar when using default/accent-strip background style
-        if (!deck.Theme?.BackgroundStyle || deck.Theme.BackgroundStyle === 'accent-strip') {
-            shapeXmlParts.push(
-                buildAccentBarShapeXml({
-                    shapeId: nextShapeId++,
-                    name: 'BrandAccentBar',
-                    x: 0,
-                    y: 0,
-                    cx: slideW,
-                    cy: 68580,
-                    fillHex: primaryHex
-                })
-            );
-        }
-
-        // Embed top-right Brand Kit PNG logo when provided
-        let titleWidth = contentW;
-        let titleY = 365760;
-        const isCenteredTitle = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
-        if (embeddedLogoPng) {
-            const logoRelId = `rId${nextRelIdx++}`;
-            slideRels.push({
-                Id: logoRelId,
-                Type: REL_TYPE_IMAGE,
-                Target: '../media/brand-logo.png'
-            });
-            const logoY = 228600;
-            shapeXmlParts.push(
-                buildPictureShapeXml({
-                    shapeId: nextShapeId++,
-                    name: 'BrandLogo',
-                    relId: logoRelId,
-                    x: slideW - marginX - embeddedLogoPng.WidthEmu,
-                    y: logoY,
-                    cx: embeddedLogoPng.WidthEmu,
-                    cy: embeddedLogoPng.HeightEmu
-                })
-            );
-            if (isCenteredTitle) {
-                // Keep centered titles truly centered while clearing the bottom edge of the top-right logo.
-                titleY = logoY + embeddedLogoPng.HeightEmu + 137160;
-            } else {
-                titleWidth = Math.max(2743200, contentW - embeddedLogoPng.WidthEmu - 182880);
-            }
-        }
-
-        // Title & Subtitle shapes
-        shapeXmlParts.push(
-            buildTextShapeXml({
-                shapeId: nextShapeId++,
-                name: 'Title',
-                x: marginX,
-                y: titleY,
-                cx: titleWidth,
-                cy: 640080,
-                text: slide.Title || `Slide ${slideOrd}`,
-                fontSizePt: isCenteredTitle ? 32 : 24,
-                bold: true,
-                colorHex: primaryHex,
-                fontFace: headingFont,
-                placeholderType: 'title',
-                align: isCenteredTitle ? 'ctr' : 'l'
-            })
-        );
-
-        let cursorY = titleY + 640080 + 91440;
-        if (slide.Subtitle) {
-            shapeXmlParts.push(
-                buildTextShapeXml({
-                    shapeId: nextShapeId++,
-                    name: 'Subtitle',
-                    x: marginX,
-                    y: cursorY,
-                    cx: contentW,
-                    cy: 411480,
-                    text: slide.Subtitle,
-                    fontSizePt: 15,
-                    colorHex: mutedHex,
-                    fontFace: bodyFont,
-                    placeholderType: 'subTitle',
-                    align: slide.Layout === 'Title' || slide.Layout === 'SectionHeader' ? 'ctr' : 'l'
-                })
-            );
-            cursorY += 480000;
-        }
-
-        // Regions layout calculation
-        const regions = slide.Regions ?? [];
-        const regionCount = Math.max(1, regions.length);
-        const availH = Math.max(1828800, slideH - cursorY - 640080);
-
-        regions.forEach((region, rIdx) => {
-            const { x: rx, y: ry, cx: rcx, cy: rcy } = computePptxRegionBounds(
-                slide.Layout,
-                rIdx,
-                regionCount,
-                marginX,
-                cursorY,
-                contentW,
-                availH
-            );
-
-            const parsedDirectiveBlock = !region.BlockSpec && region.MarkdownContent
-                ? ParseDocumentBlocks(region.MarkdownContent).find(
-                      (seg) => seg.Type === 'mj-block'
-                  )?.BlockSpec
-                : undefined;
-            const block = region.BlockSpec ?? parsedDirectiveBlock;
-
-            if (region.Kind === 'mj-block' || block) {
-                const verifiedIds = options?.VerifiedBlockIds;
-                const verifiedKeys = options?.VerifiedSnapshotKeys;
-                const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
-                const rawSnap = block?.FrozenSnapshot;
-                const hasValidSnapshotEnvelope = Boolean(
-                    rawSnap &&
-                        rawSnap.SecurityWarningAcknowledged === true &&
-                        typeof rawSnap.FrozenByUserID === 'string' &&
-                        rawSnap.FrozenByUserID.trim().length > 0 &&
-                        Array.isArray(rawSnap.Columns) &&
-                        Array.isArray(rawSnap.Rows) &&
-                        (!hostArtifactId ||
-                            !rawSnap.Binding?.ArtifactID ||
-                            UuidsEqual(hostArtifactId, rawSnap.Binding.ArtifactID))
-                );
-                const currentSnapshotKey =
-                    block && rawSnap && hostArtifactId
-                        ? BuildFrozenSnapshotCacheKey(block, hostArtifactId)
-                        : '';
-                const isPreVerifiedByKey = Boolean(
-                    hasValidSnapshotEnvelope &&
-                        verifiedKeys &&
-                        currentSnapshotKey &&
-                        verifiedKeys.has(currentSnapshotKey)
-                );
-                // When host-bound VerifiedSnapshotKeys are supplied, the exact canonical snapshot
-                // key is strictly authoritative — never allow a bare BlockID or cross-slide RegionID
-                // in VerifiedBlockIds to verify a different/modified snapshot payload.
-                const useStrictKeyVerification = Boolean(verifiedKeys && hostArtifactId && rawSnap);
-                const isPreVerifiedById = Boolean(
-                    !useStrictKeyVerification &&
-                        hasValidSnapshotEnvelope &&
-                        verifiedIds &&
-                        block &&
-                        ((block.BlockID && verifiedIds.has(block.BlockID)) ||
-                            (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
-                );
-                const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
-                const snapValidation = rawSnap
-                    ? isPreVerified
-                        ? { Valid: true, SnapshotVerified: true }
-                        : ValidateFrozenBlockSnapshot(
-                              rawSnap,
-                              undefined,
-                              BuildBlockIdentityBinding(block!, hostArtifactId)
-                          )
-                    : { Valid: false, SnapshotVerified: false, ErrorMessage: 'FrozenSnapshot missing.' };
-                const canRenderFrozenData = Boolean(block && snapValidation.Valid);
-                const skipOfflineLiveProjection = Boolean(
-                    block &&
-                        options?.PreProjectedBlockIds?.has(block.BlockID) &&
-                        !options?.ContextUser &&
-                        !options?.Provider
-                );
-                let projectedBlock: DocumentBlockSpec | undefined = block;
-                let flsBlocked = false;
-                if (canRenderFrozenData && block?.FrozenSnapshot && !skipOfflineLiveProjection) {
-                    const flsProjection = ProjectSlideFrozenSnapshotForViewer(
-                        block,
-                        options?.ContextUser ?? null,
-                        options?.Provider,
-                        options?.HostAdapter
-                    );
-                    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
-                        flsBlocked = true;
-                        projectedBlock = undefined;
-                    } else {
-                        projectedBlock = {
-                            ...block,
-                            FrozenSnapshot: flsProjection.Snapshot
-                        };
-                    }
-                }
-                const chartData =
-                    projectedBlock && canRenderFrozenData && !flsBlocked
-                        ? tryExtractChartDataFromSnapshot(projectedBlock, region.Label)
-                        : null;
-                if (chartData) {
-                    chartCounter++;
-                    const chartFileName = `ppt/charts/chart${chartCounter}.xml`;
-                    const relId = `rId${nextRelIdx++}`;
-                    slideRels.push({
-                        Id: relId,
-                        Type: REL_TYPE_CHART,
-                        Target: `../charts/chart${chartCounter}.xml`
-                    });
-                    chartPartNames.push(chartFileName);
-                    addXmlEntry(
-                        chartFileName,
-                        buildDrawingMlChartXml(chartData, [primaryHex, accentHex, '10B981', 'F59E0B', '8B5CF6'])
-                    );
-                    shapeXmlParts.push(
-                        buildChartGraphicFrameXml({
-                            shapeId: nextShapeId++,
-                            name: region.Label || chartData.Title,
-                            relId,
-                            x: rx,
-                            y: ry,
-                            cx: rcx,
-                            cy: rcy
-                        })
-                    );
-                    return;
-                }
-                const snap = canRenderFrozenData && !flsBlocked ? projectedBlock?.FrozenSnapshot : undefined;
-                if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
-                    const headers = snap.Columns.map((c) => c.DisplayName || c.Name);
-                    const tableRows = snap.Rows.map((row) =>
-                        snap.Columns.map((col) => {
-                            const v = row[col.Name];
-                            return v === null || v === undefined ? '' : String(v);
-                        })
-                    );
-                    shapeXmlParts.push(
-                        buildTableGraphicFrameXml({
-                            shapeId: nextShapeId++,
-                            name: region.Label || block?.Title || 'Block Table',
-                            x: rx,
-                            y: ry,
-                            cx: rcx,
-                            cy: rcy,
-                            headers,
-                            rows: tableRows,
-                            primaryHex,
-                            bgHex,
-                            surfaceHex,
-                            textHex,
-                            fontFace: bodyFont
-                        })
-                    );
-                    return;
-                }
-                const fallbackBlockText = block
-                    ? flsBlocked
-                        ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot restricted]`
-                        : block.FrozenSnapshot && !snapValidation.Valid
-                          ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot unverified]`
-                          : `${block.Title || region.Label}\n[${block.Kind} • ${block.Mode}]`
-                    : region.MarkdownContent || region.Label;
-                shapeXmlParts.push(
-                    buildTextShapeXml({
-                        shapeId: nextShapeId++,
-                        name: region.Label || region.RegionID,
-                        x: rx,
-                        y: ry,
-                        cx: rcx,
-                        cy: rcy,
-                        text: fallbackBlockText,
-                        fontSizePt: 14,
-                        colorHex: textHex,
-                        fontFace: bodyFont,
-                        fillHex: surfaceHex,
-                        borderHex: accentHex
-                    })
-                );
-                return;
-            }
-
-            if (region.Kind === 'big-number') {
-                const lines: string[] = [];
-                if (region.BigNumberValue) lines.push(region.BigNumberValue);
-                if (region.BigNumberLabel) lines.push(region.BigNumberLabel);
-                if (region.BigNumberDelta) lines.push(region.BigNumberDelta);
-                if (lines.length === 0 && region.MarkdownContent) lines.push(region.MarkdownContent);
-                shapeXmlParts.push(
-                    buildTextShapeXml({
-                        shapeId: nextShapeId++,
-                        name: region.Label || region.RegionID,
-                        x: rx,
-                        y: ry,
-                        cx: rcx,
-                        cy: rcy,
-                        text: lines.join('\n'),
-                        fontSizePt: 26,
-                        bold: true,
-                        colorHex: primaryHex,
-                        fontFace: headingFont,
-                        fillHex: surfaceHex,
-                        align: 'ctr'
-                    })
-                );
-                return;
-            }
-
-            if (region.Kind === 'quote') {
-                const quoteLines = [region.MarkdownContent || region.Label];
-                if (region.QuoteAttribution) quoteLines.push(`— ${region.QuoteAttribution}`);
-                shapeXmlParts.push(
-                    buildTextShapeXml({
-                        shapeId: nextShapeId++,
-                        name: region.Label || region.RegionID,
-                        x: rx,
-                        y: ry,
-                        cx: rcx,
-                        cy: rcy,
-                        text: quoteLines.join('\n'),
-                        fontSizePt: 18,
-                        italic: true,
-                        colorHex: textHex,
-                        fontFace: headingFont,
-                        fillHex: surfaceHex
-                    })
-                );
-                return;
-            }
-
-            if (region.Kind === 'image') {
-                const safeImg = options?.SanitizeImageUrl ? options.SanitizeImageUrl(region.ImageUrl) : region.ImageUrl;
-                const imgText = [region.ImageAlt || region.Label || 'Image', safeImg ? `Source: ${safeImg}` : '']
-                    .filter(Boolean)
-                    .join('\n');
-                shapeXmlParts.push(
-                    buildTextShapeXml({
-                        shapeId: nextShapeId++,
-                        name: region.Label || region.RegionID,
-                        x: rx,
-                        y: ry,
-                        cx: rcx,
-                        cy: rcy,
-                        text: imgText,
-                        fontSizePt: 13,
-                        colorHex: mutedHex,
-                        fontFace: bodyFont,
-                        fillHex: surfaceHex
-                    })
-                );
-                return;
-            }
-
-            const mdTable = parseMarkdownTableRows(region.MarkdownContent);
-            if (mdTable && mdTable.length >= 2) {
-                shapeXmlParts.push(
-                    buildTableGraphicFrameXml({
-                        shapeId: nextShapeId++,
-                        name: region.Label || region.RegionID,
-                        x: rx,
-                        y: ry,
-                        cx: rcx,
-                        cy: rcy,
-                        headers: mdTable[0],
-                        rows: mdTable.slice(1),
-                        primaryHex,
-                        bgHex,
-                        surfaceHex,
-                        textHex,
-                        fontFace: bodyFont
-                    })
-                );
-                return;
-            }
-
-            shapeXmlParts.push(
-                buildTextShapeXml({
-                    shapeId: nextShapeId++,
-                    name: region.Label || region.RegionID,
-                    x: rx,
-                    y: ry,
-                    cx: rcx,
-                    cy: rcy,
-                    text: region.MarkdownContent || '',
-                    fontSizePt: 14,
-                    colorHex: textHex,
-                    fontFace: bodyFont,
-                    placeholderType: 'body',
-                    bullet: true,
-                    fillHex: region.Kind === 'callout' ? surfaceHex : undefined,
-                    borderHex: region.Kind === 'callout' ? accentHex : undefined
-                })
-            );
-        });
-
-        // Footer caption if configured (combines OrganizationName, FooterText, LegalFooterText without duplication)
-        const footerBits: string[] = [];
-        const footerTextTrimmed = deck.Master?.FooterText?.trim() ?? '';
-        const legalFooterTrimmed = deck.Master?.LegalFooterText?.trim() ?? '';
-        const orgNameTrimmed = deck.Master?.OrganizationName?.trim() ?? '';
-        if (footerTextTrimmed) {
-            footerBits.push(footerTextTrimmed);
-        }
-        if (legalFooterTrimmed && legalFooterTrimmed.toLowerCase() !== footerTextTrimmed.toLowerCase()) {
-            footerBits.push(legalFooterTrimmed);
-        }
-        if (
-            orgNameTrimmed &&
-            footerBits.length > 0 &&
-            !footerBits.some((part) => part.toLowerCase().includes(orgNameTrimmed.toLowerCase()))
-        ) {
-            footerBits.unshift(orgNameTrimmed);
-        }
-        if (deck.Master?.ShowSlideNumbers) footerBits.push(`${slideOrd} / ${slidesToExport.length}`);
-        if (footerBits.length > 0) {
-            shapeXmlParts.push(
-                buildTextShapeXml({
-                    shapeId: nextShapeId++,
-                    name: 'Footer',
-                    x: marginX,
-                    y: slideH - 457200,
-                    cx: contentW,
-                    cy: 320040,
-                    text: footerBits.join('   •   '),
-                    fontSizePt: 10,
-                    colorHex: mutedHex,
-                    fontFace: bodyFont,
-                    align: 'r'
-                })
-            );
-        }
+        mappings.push(canvas.Regions);
 
         // Speaker notes part if non-empty
         if (slide.SpeakerNotes && slide.SpeakerNotes.trim().length > 0) {
             const notesPath = `ppt/notesSlides/notesSlide${slideOrd}.xml`;
-            const notesRelId = `rId${nextRelIdx++}`;
-            slideRels.push({
-                Id: notesRelId,
-                Type: REL_TYPE_NOTES_SLIDE,
-                Target: `../notesSlides/notesSlide${slideOrd}.xml`
-            });
+            canvas.AddRelationship(REL_TYPE_NOTES_SLIDE, `../notesSlides/notesSlide${slideOrd}.xml`);
             notesPartNames.push(notesPath);
             addXmlEntry(
                 notesPath,
@@ -1324,7 +1208,7 @@ export function ExportDeckToPptxBytesInternal(
                         cx: 5486400,
                         cy: 4114800,
                         text: slide.SpeakerNotes,
-                        fontSizePt: 12,
+                        fontSizePx: 16,
                         colorHex: '000000',
                         fontFace: bodyFont,
                         placeholderType: 'body'
@@ -1345,20 +1229,15 @@ export function ExportDeckToPptxBytesInternal(
         }
 
         const showAttr = slide.Hidden ? ' show="0"' : '';
-        const secondaryBgHex = toDrawingHexColor(deck.Theme?.SecondaryGradientColor, bgHex);
-        const bgFillXml =
-            deck.Theme?.BackgroundStyle === 'gradient' || deck.Theme?.BackgroundStyle === 'mesh'
-                ? `<p:bg><p:bgPr><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="${bgHex}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${secondaryBgHex}"/></a:gs></a:gsLst><a:lin ang="2700000" scaled="1"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>`
-                : `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`;
         const slideXml = [
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
             `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"${showAttr}>`,
             '<p:cSld>',
-            bgFillXml,
+            canvas.BackgroundXml(),
             '<p:spTree>',
             '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>',
             '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>',
-            shapeXmlParts.join(''),
+            shapes,
             '</p:spTree>',
             '</p:cSld>',
             '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>',
@@ -1371,9 +1250,9 @@ export function ExportDeckToPptxBytesInternal(
             [
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
-                ...slideRels.map(
+                ...canvas.Relationships.map(
                     (rel) =>
-                        `<Relationship Id="${escapePptxXml(rel.Id)}" Type="${escapePptxXml(rel.Type)}" Target="${escapePptxXml(rel.Target)}"/>`
+                        `<Relationship Id="${escapePptxXml(rel.Id)}" Type="${escapePptxXml(rel.Type)}" Target="${escapePptxXml(rel.Target)}"${rel.External ? ' TargetMode="External"' : ''}/>`
                 ),
                 '</Relationships>'
             ].join('')
@@ -1414,19 +1293,28 @@ export function ExportDeckToPptxBytesInternal(
     const masterLogoUrlTrimmed = deck.Master?.LogoUrl?.trim() ?? '';
     const themeLogoTrimmed = deck.Theme?.LogoDataUri?.trim() ?? '';
     const omitRedundantMasterLogo =
-        Boolean(embeddedLogoPng) &&
+        Boolean(defaultLogo) &&
         masterLogoUrlTrimmed.toLowerCase().startsWith('data:image/png;base64,') &&
         (!themeLogoTrimmed || masterLogoUrlTrimmed === themeLogoTrimmed);
     const customMetaMaster =
         omitRedundantMasterLogo && deck.Master
             ? { ...deck.Master, LogoUrl: undefined }
             : deck.Master;
+    // Store variant media paths so a shared image only occupies the archive once.
+    const variantPath = (url?: string) => {
+        const media = writer.Media(url, true);
+        return media ? `ppt/media/${media.Path}` : options?.SanitizeImageUrl?.(url);
+    };
     const customMeta: CustomPptxMeta = {
         DeckID: deck.DeckID,
         Subtitle: deck.Subtitle,
         Master: customMetaMaster,
         Theme: {
             ThemeID: deck.Theme?.ThemeID,
+            LogoVariants: deck.Theme.LogoVariants && {
+                ForLightSurface: variantPath(deck.Theme.LogoVariants.ForLightSurface),
+                ForDarkSurface: variantPath(deck.Theme.LogoVariants.ForDarkSurface)
+            },
             Name: deck.Theme?.Name,
             ...(deck.Theme?.BrandKitID ? { BrandKitID: deck.Theme.BrandKitID } : {}),
             ...(deck.Theme?.BrandKitVersionID ? { BrandKitVersionID: deck.Theme.BrandKitVersionID } : {}),
@@ -1438,9 +1326,13 @@ export function ExportDeckToPptxBytesInternal(
             ...(typeof deck.Theme?.CardRadiusPx === 'number' ? { CardRadiusPx: deck.Theme.CardRadiusPx } : {}),
             ...(deck.Theme?.CardElevation ? { CardElevation: deck.Theme.CardElevation } : {})
         },
-        Slides: slidesToExport.map((s) => ({
+        Slides: slidesToExport.map((s, i) => ({
+            ...identities[i],
+            Regions: mappings[i],
+            EmptyTitle: !s.Title,
             SlideID: s.SlideID,
             Layout: s.Layout,
+            Visual: NormalizeSlideVisual(s.Visual),
             Transition: s.Transition,
             Hidden: Boolean(s.Hidden)
         }))
@@ -1523,7 +1415,7 @@ export function ExportDeckToPptxBytesInternal(
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
             '<Default Extension="xml" ContentType="application/xml"/>',
-            ...(embeddedLogoPng ? ['<Default Extension="png" ContentType="image/png"/>'] : []),
+            ...Array.from(formats, format => `<Default Extension="${format}" ContentType="image/${format}"/>`),
             ...overrides,
             '</Types>'
         ].join('')
@@ -1532,105 +1424,361 @@ export function ExportDeckToPptxBytesInternal(
     return BuildSafeZipArchive(entries);
 }
 
-function extractParagraphsFromXmlBlock(xmlFragment: string): string {
-    const paragraphs: string[] = [];
-    const pRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi;
-    let pm: RegExpExecArray | null;
-    while ((pm = pRe.exec(xmlFragment)) !== null) {
-        const pInner = pm[1];
-        const hasBullet = /<a:buChar\b/i.test(pInner);
-        const textChunks: string[] = [];
-        const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi;
-        let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(pInner)) !== null) {
-            textChunks.push(unescapePptxXml(tm[1]));
+type SlideRelationships = ReadonlyMap<string, PptxRelEntry>;
+
+interface ListState {
+    Next: number;
+    Width: number;
+}
+
+/** Indent children to their parent's content column, including multi-digit startAt values. */
+function listPrefix(paragraph: string, levels: ListState[]): string {
+    const properties = /<a:pPr\b[^>]*>/i.exec(paragraph)?.[0] ?? '';
+    const rawLevel = Number(ReadOfficeXmlAttr(properties, 'lvl'));
+    // DrawingML has nine levels. Reject forged levels before allocating any indentation.
+    const level = Number.isInteger(rawLevel) && rawLevel >= 0 && rawLevel <= 8 ? rawLevel : 0;
+    const auto = /<a:buAutoNum\b[^>]*>/i.exec(paragraph)?.[0];
+    if (!auto && !/<a:buChar\b/i.test(paragraph)) {
+        levels.length = 0;
+        return '';
+    }
+    const start = Number(ReadOfficeXmlAttr(auto ?? '', 'startAt'));
+    const current = Number.isInteger(start) && start >= 1 && start <= 32767 ? start : levels[level]?.Next ?? 1;
+    const marker = auto ? `${current}. ` : '- ';
+    levels.length = level;
+    let indent = '';
+    for (let i = 0; i < level; i++) indent += ' '.repeat(levels[i]?.Width ?? 3);
+    levels.push({ Next: auto ? current + 1 : 1, Width: marker.length });
+    return indent + marker;
+}
+
+function escapeNativeMarkdown(text: string): string {
+    return text.replace(/[\\*_`~<>[\]]/g, '\\$&');
+}
+
+/** A heading/list marker may straddle multiple styled runs. Escape the complete line once. */
+function escapeNativeLineStarts(text: string): string {
+    return text.replace(/^(\s*)(#{1,6}|[-+])(?=\s|$)/gm, '$1\\$2')
+        .replace(/^(\s*)([-=])(?=\2+\s*$)/gm, '$1\\$2')
+        .replace(/^(\s*\d+)([.)])(?=\s)/gm, '$1\\$2');
+}
+
+// Keep the semantic styles that an author can change. Native-only decoration
+// stays in the source archive and is preserved by the patcher.
+export function ReadPptxRunStyle(xml: string) {
+    const properties = /<a:rPr\b[^>]*>/i.exec(xml)?.[0] ?? '';
+    const flag = (key: string) => /^(1|true)$/.test(ReadOfficeXmlAttr(properties, key));
+    return {
+        Bold: flag('b'), Italic: flag('i'), Strike: ReadOfficeXmlAttr(properties, 'strike') === 'sngStrike',
+        Code: ReadOfficeXmlAttr(/<a:latin\b[^>]*>/i.exec(xml)?.[0] ?? '', 'typeface') === 'Consolas'
+    };
+}
+
+function isPptxHeading(xml: string): boolean {
+    // An arbitrary native font size or paragraph gap alone isn't an authored heading.
+    const spacing = /<a:spcAft\b[^>]*>\s*(<a:spcPts\b[^>]*>)/i.exec(xml)?.[1];
+    const size = /<a:endParaRPr\b[^>]*>/i.exec(xml)?.[0] ?? /<a:rPr\b[^>]*>/i.exec(xml)?.[0];
+    return Number(ReadOfficeXmlAttr(spacing ?? '', 'val')) === headingSpacing &&
+        Number(ReadOfficeXmlAttr(size ?? '', 'sz')) === headingSize;
+}
+
+const nativeMarks = ['Href', 'Strike', 'Bold', 'Italic'] as const;
+const emphasis = { Strike: '~~', Bold: '**', Italic: '*' };
+
+// Open each mark once across compatible runs, even when a nested style changes.
+// Recursion is bounded by the four supported marks, independent of the input size.
+function nativeMarkdown(runs: SlideMarkdownRun[], depth = 0): string {
+    if (depth === nativeMarks.length) {
+        return runs.map(({ Text, Code }) => SerializeSlideMarkdownRun({ Text, Code })).join('');
+    }
+    const mark = nativeMarks[depth];
+    let source = '';
+    for (let start = 0, end = 0; start < runs.length; start = end) {
+        const value = runs[start][mark];
+        while (end < runs.length && runs[end][mark] === value) end++;
+        const inner = nativeMarkdown(runs.slice(start, end), depth + 1);
+        if (!value || !inner.trim()) source += inner;
+        else if (mark === 'Href') source += '[' + inner + '](' + runs[start].Href!.replace(/[()]/g, '\\$&') + ')';
+        else {
+            // Whitespace inside a delimiter can prevent Markdown from opening/closing emphasis.
+            const content = inner.trim();
+            const delimiter = emphasis[mark];
+            source += inner.replace(content, () => delimiter + content + delimiter);
         }
-        const joined = textChunks.join('');
-        paragraphs.push(hasBullet && joined.trim() ? `- ${joined}` : joined);
+    }
+    return source;
+}
+
+function nativeRuns(xml: string, rels?: SlideRelationships): SlideMarkdownRun[] {
+    const runs: SlideMarkdownRun[] = [];
+    for (const run of xml.matchAll(/<a:(?:r|fld)\b[^>]*>([\s\S]*?)<\/a:(?:r|fld)>|<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
+        const props = run[1] ?? '';
+        const text = unescapePptxXml(run[2] ?? /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(props)?.[1] ?? '');
+        if (!text) continue;
+        const link = ReadOfficeXmlAttr(/<a:hlinkClick\b[^>]*>/i.exec(props)?.[0] ?? '', 'r:id');
+        const rel = link ? rels?.get(link) : undefined;
+        // During patch comparison relationship IDs have already been remapped to the original part.
+        const href = !rels ? encodeURIComponent(link) : rel?.External && rel.Type === REL_TYPE_HYPERLINK && safeHyperlink(rel.Target)
+            ? rel.Target : undefined;
+        const style = ReadPptxRunStyle(props);
+        const previous = runs.at(-1);
+        if (previous && previous.Href === href && previous.Bold === style.Bold && previous.Italic === style.Italic &&
+            previous.Strike === style.Strike && previous.Code === style.Code) previous.Text += text;
+        else runs.push({ Text: text, Href: href, ...style });
+    }
+    return runs;
+}
+
+function readPptxParagraph(xml: string, rels?: SlideRelationships, preserveStyle = true, quote = false) {
+    const runs = nativeRuns(xml, rels);
+    const heading = preserveStyle && isPptxHeading(xml);
+    const text = runs.map(run => run.Text).join('');
+    if (!rels && !preserveStyle) return { Text: text, Heading: false, Markdown: '' };
+    // The writer supplies bold headings and italic quote bodies independently of inline styles.
+    const editable = runs.map(({ Text, Href, Bold, Italic, Strike, Code }) => preserveStyle
+        ? { Text, Href, Bold: Bold && !heading, Italic: Italic && !quote, Strike, Code }
+        : { Text, Href });
+    let markdown = escapeNativeLineStarts(nativeMarkdown(editable));
+    if (preserveStyle && runs.some(run => run.Bold || run.Italic || run.Strike || run.Code)) {
+        // Some native spans (e.g. bold punctuation inside a word) cannot use Markdown
+        // delimiters. Keep the original decoration in the archive without inserting literal marks.
+        const visible = ExtractSlideMarkdownParagraphsForPptx(markdown).flatMap(p => p.Runs).map(r => r.Text).join('');
+        if (visible.trim() !== text.trim()) {
+            markdown = escapeNativeLineStarts(nativeMarkdown(runs.map(({ Text, Href }) => ({ Text, Href }))));
+        }
+    }
+    return { Text: text, Heading: heading, Markdown: markdown };
+}
+
+/** Compare the same editable projection that import produces, keeping native text separately.
+ * PowerPoint can split a run for decoration that Markdown cannot represent. */
+export function ReadPptxParagraphSemantics(xml: string) {
+    return readPptxParagraph(xml);
+}
+
+function extractParagraphsFromXmlBlock(
+    xmlFragment: string, rels?: SlideRelationships, bodyStyle?: { GeneratedLabel: boolean; Quote: boolean }
+): string {
+    const paragraphs: string[] = [];
+    const levels: ListState[] = [];
+    for (const p of xmlFragment.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
+        const preserveStyle = !!bodyStyle && (!bodyStyle.GeneratedLabel || paragraphs.length > 0);
+        const paragraph = readPptxParagraph(p[1], rels, preserveStyle, bodyStyle?.Quote);
+        const joined = rels ? paragraph.Markdown : paragraph.Text;
+        const afterList = levels.length > 0;
+        const prefix = rels && joined.trim() ? listPrefix(p[1], levels) : '';
+        // Without a block boundary Markdown treats ordinary prose as a lazy list continuation.
+        if (afterList && !prefix && joined.trim() && paragraphs.at(-1)?.trim()) paragraphs.push('');
+        paragraphs.push(prefix + (paragraph.Heading ? '## ' : '') + joined);
     }
     return paragraphs.join('\n').trim();
+}
+
+function markdownRow(cells: string[]): string {
+    return `| ${cells.map(cell => EscapeMarkdownTableCell(cell.replace(/[\r\n]+/g, ' '))).join(' | ')} |`;
+}
+
+function parseChartPoints(xml: string) {
+    let count = Number(/<c:ptCount\b[^>]*\bval="(\d+)"/i.exec(xml)?.[1] ?? 0);
+    const values = new Map<number, string>();
+    for (const pt of xml.matchAll(/<c:pt\b[^>]*\bidx="(\d+)"[^>]*>([\s\S]*?)<\/c:pt>/gi)) {
+        const index = Number(pt[1]);
+        count = Math.max(count, index + 1);
+        const raw = /<c:v\b[^>]*>([^<]*)<\/c:v>/i.exec(pt[2])?.[1] ?? '';
+        if (raw) values.set(index, unescapePptxXml(raw));
+    }
+    return { count, values };
 }
 
 function parseChartXmlToRegion(chartXml: string, regionId: string): SlideRegionSpec {
     const titleMatch = /<c:title\b[\s\S]*?<a:t\b[^>]*>([\s\S]*?)<\/a:t>/i.exec(chartXml);
     const title = titleMatch ? unescapePptxXml(titleMatch[1]) : 'Imported Chart';
-    const chartType: 'bar' | 'line' | 'pie' | 'area' = /<c:lineChart\b/i.test(chartXml)
-        ? 'line'
-        : /<c:pieChart\b/i.test(chartXml)
-          ? 'pie'
-          : /<c:areaChart\b/i.test(chartXml)
-            ? 'area'
-            : 'bar';
+    const categories = new Map<number, string>();
+    const headers = ['Category'];
+    // Ordinal keys keep duplicate series names and even a series named "Category" independent.
+    const series = new Map<number, Map<number, string>>();
+    let rowCount = 0;
+    for (const entry of chartXml.matchAll(/<c:ser\b[^>]*>([\s\S]*?)<\/c:ser>/gi)) {
+        const body = entry[1];
+        const name = /<c:tx\b[\s\S]*?<c:v\b[^>]*>([\s\S]*?)<\/c:v>/i.exec(body)?.[1];
+        headers.push(name ? unescapePptxXml(name) : `Series ${headers.length}`);
+        const cat = parseChartPoints(/<c:cat\b[^>]*>([\s\S]*?)<\/c:cat>/i.exec(body)?.[1] ?? '');
+        const vals = parseChartPoints(/<c:val\b[^>]*>([\s\S]*?)<\/c:val>/i.exec(body)?.[1] ?? '');
+        for (const [index, label] of cat.values) if (!categories.has(index)) categories.set(index, label);
+        series.set(series.size, vals.values);
+        rowCount = Math.max(rowCount, cat.count, vals.count);
+    }
 
-    const categories: string[] = [];
-    const seriesList: Array<{ name: string; values: number[] }> = [];
-    const serRe = /<c:ser\b[^>]*>([\s\S]*?)<\/c:ser>/gi;
-    let sm: RegExpExecArray | null;
-    while ((sm = serRe.exec(chartXml)) !== null) {
-        const serBody = sm[1];
-        const nameMatch = /<c:tx\b[\s\S]*?<c:v\b[^>]*>([\s\S]*?)<\/c:v>/i.exec(serBody);
-        const serName = nameMatch ? unescapePptxXml(nameMatch[1]) : `Series ${seriesList.length + 1}`;
-        if (categories.length === 0) {
-            const catBlock = /<c:cat\b[^>]*>([\s\S]*?)<\/c:cat>/i.exec(serBody)?.[1] ?? '';
-            const ptRe = /<c:v\b[^>]*>([\s\S]*?)<\/c:v>/gi;
-            let pm: RegExpExecArray | null;
-            while ((pm = ptRe.exec(catBlock)) !== null) {
-                categories.push(unescapePptxXml(pm[1]));
+    // A forged index must not amplify a tiny chart into an unbounded dense table.
+    if (rowCount * (headers.length * 3 + 2) > PPTX_IMPORT_ZIP_LIMITS.MaxSingleEntryBytes) {
+        throw new Error('Expanded chart table exceeds the PowerPoint import size limit.');
+    }
+    const lines = [`### ${title}`, '', markdownRow(headers), markdownRow(headers.map(() => '---'))];
+    for (let index = 0; index < rowCount; index++) {
+        const cells = [categories.get(index) ?? ''];
+        for (const values of series.values()) cells.push(values.get(index) ?? '');
+        lines.push(markdownRow(cells));
+    }
+    return { RegionID: regionId, Label: title, Kind: 'rich-text', MarkdownContent: lines.join('\n') };
+}
+
+function importedTable(body: string, rels: SlideRelationships): string {
+    const lines: string[] = [];
+    for (const row of body.matchAll(/<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/gi)) {
+        const cells = Array.from(row[1].matchAll(/<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/gi),
+            match => extractParagraphsFromXmlBlock(match[1], rels));
+        if (!cells.length) continue;
+        // Native runs have already been escaped. Only delimit cells here.
+        lines.push('| ' + cells.map(cell => cell.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|')).join(' | ') + ' |');
+        if (lines.length === 1) lines.push(markdownRow(cells.map(() => '---')));
+    }
+    return lines.join('\n');
+}
+
+function rasterUri(bytes: Uint8Array | undefined): string | undefined {
+    if (!bytes || bytes.length < 8) return;
+    const type = HasSlidePngSignature(bytes) ? 'png' :
+        bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' : 'gif';
+    const payload = encodeBytesToBase64(bytes);
+    const uri = `data:image/${type};base64,${payload}`;
+    return IsSupportedPptxImageDataUri(uri) ? uri : undefined;
+}
+
+interface ImportContext {
+    Files: ReadonlyMap<string, Uint8Array>;
+    Directory: string;
+    Relationships: SlideRelationships;
+    Metadata?: CustomPptxMetaSlide;
+}
+
+function readPart(context: ImportContext, relId: string, type: string): Uint8Array | undefined {
+    const rel = context.Relationships.get(relId);
+    if (!rel || rel.External || rel.Type !== type) return;
+    const path = normalizePptxRelTarget(context.Directory, rel.Target);
+    return path ? context.Files.get(path) : undefined;
+}
+
+/** Only static slot metadata crosses the trust boundary, never block specs or authorizations. */
+function mappedRegions(slide?: CustomPptxMetaSlide) {
+    const regions: SlideRegionSpec[] = [];
+    const shapes = new Map<number, SlideRegionSpec>();
+    const pictures = new Map<string, SlideRegionSpec>();
+    const labels = new Set<number>();
+    for (const item of Array.isArray(slide?.Regions) ? slide.Regions : []) {
+        if (typeof item?.RegionID !== 'string' || !Array.isArray(item.ShapeIds)) continue;
+        const region: SlideRegionSpec = {
+            RegionID: item.RegionID, Label: typeof item.Label === 'string' ? item.Label : '',
+            Kind: ['callout', 'table', 'image', 'big-number', 'quote'].includes(item.Kind) ? item.Kind : 'rich-text',
+            ImageAlt: typeof item.ImageAlt === 'string' ? item.ImageAlt : undefined,
+            CalloutTone: item.CalloutTone, Visual: NormalizeSlideRegionVisual(item.Visual), MarkdownContent: ''
+        };
+        regions.push(region);
+        for (const id of item.ShapeIds) shapes.set(id, region);
+        if (item.GeneratedLabelShapeId != null) labels.add(item.GeneratedLabelShapeId);
+        if (item.ImageRelId) pictures.set(item.ImageRelId, region);
+    }
+    return { regions, shapes, pictures, labels };
+}
+
+function appendStaticText(region: SlideRegionSpec, text: string): void {
+    // An Office text box may literally contain directive markup. It is never an executable MJ source.
+    const safe = text.replace(/^([ \t]*):::mj-block/gim, '$1\\:::mj-block');
+    if (safe) region.MarkdownContent += (region.MarkdownContent ? '\n\n' : '') + safe;
+}
+
+function readGraphicFrame(body: string, context: ImportContext, region: SlideRegionSpec): void {
+    const chartRef = /<c:chart\b[^>]*r:id="([^"]+)"/i.exec(body)?.[1];
+    if (chartRef) {
+        const data = readPart(context, chartRef, REL_TYPE_CHART);
+        if (!data) return;
+        const chart = parseChartXmlToRegion(new TextDecoder().decode(data), region.RegionID);
+        if (!region.Label) region.Label = chart.Label;
+        appendStaticText(region, chart.MarkdownContent);
+    } else if (/<a:tbl\b/i.test(body)) {
+        if (!region.MarkdownContent && region.Kind === 'rich-text') region.Kind = 'table';
+        appendStaticText(region, importedTable(body, context.Relationships));
+    }
+}
+
+function applyMetric(region: SlideRegionSpec, field: string, text: string): void {
+    region.Kind = 'big-number';
+    if (field === 'Value') region.BigNumberValue = text;
+    if (field === 'Label') region.BigNumberLabel = text;
+    if (field === 'Delta') region.BigNumberDelta = text;
+    if (field === 'Narrative') appendStaticText(region, text);
+}
+
+// Keep positional IDs where possible, reserving all metadata-owned names before assigning
+// IDs to new native slides or shapes. The monotonic counter avoids scanning from one per part.
+function fallbackIdentity(prefix: string, reserved: Set<string>) {
+    let next = 1;
+    return (position: number) => {
+        next = Math.max(next, position);
+        while (reserved.has(prefix + next)) next++;
+        const id = prefix + next++;
+        reserved.add(id);
+        return id;
+    };
+}
+
+function importShapes(slideXml: string, context: ImportContext, index: number) {
+    const { regions, shapes, pictures, labels } = mappedRegions(context.Metadata);
+    const metrics = new Map<string, SlideRegionSpec>();
+    let slideTitle = context.Metadata?.EmptyTitle ? '' : `Slide ${index + 1}`;
+    let slideSubtitle: string | undefined;
+    const reserved = new Set(regions.map(region => NormalizeUuid(region.RegionID)));
+    const newRegionID = fallbackIdentity('region-', reserved);
+    function extra(label: string, preferred?: string): SlideRegionSpec {
+        const id = preferred && !reserved.has(NormalizeUuid(preferred)) ? preferred : newRegionID(regions.length + 1);
+        reserved.add(NormalizeUuid(id));
+        const region: SlideRegionSpec = { RegionID: id, Kind: 'rich-text', Label: label, MarkdownContent: '' };
+        regions.push(region);
+        return region;
+    }
+    // Traverse a single shape tree to retain external z-order as the fallback for unmapped files.
+    for (const shape of slideXml.matchAll(/<p:(sp|graphicFrame|pic)\b[^>]*>([\s\S]*?)<\/p:\1>/gi)) {
+        const body = shape[2];
+        const props = /<p:cNvPr\b[^>]*>/i.exec(body)?.[0] ?? '';
+        const name = ReadOfficeXmlAttr(props, 'name');
+        const shapeId = Number(ReadOfficeXmlAttr(props, 'id'));
+        const mapped = shapes.get(shapeId);
+        if (shape[1] === 'pic') {
+            const id = /<a:blip\b[^>]*r:embed="([^"]+)"/i.exec(body)?.[1];
+            if (!id || (!mapped && name === 'BrandLogo')) continue;
+            const src = rasterUri(readPart(context, id, REL_TYPE_IMAGE));
+            if (!src) continue;
+            const region = pictures.get(id) ?? mapped ?? extra(name);
+            region.Kind = 'image';
+            region.ImageUrl = src;
+            region.ImageAlt ??= ReadOfficeXmlAttr(props, 'descr') || name;
+        } else if (shape[1] === 'graphicFrame') {
+            if (/<(?:a:tbl|c:chart)\b/i.test(body)) readGraphicFrame(body, context, mapped ?? extra(name));
+        } else {
+            if (/^(?:mj:(?:decor|footer|master):|TimelineNode-|MasterHeader$|SectionOrdinal$|BrandWordmark$|Footer$)/.test(name)) continue;
+            const ph = /<p:ph\b[^>]*\btype="([^"]*)"/i.exec(body)?.[1];
+            const plain = ph === 'title' || ph === 'ctrTitle' || ph === 'subTitle' || name === 'Title' ||
+                name === 'Subtitle' || /^Metric(Label|Value|Delta)-/.test(name);
+            const bodyStyle = !plain && (ph === 'body' || /^(?:MetricNarrative-|mj:(?:part|region):)/.test(name))
+                ? { GeneratedLabel: labels.has(shapeId), Quote: mapped?.Kind === 'quote' } : undefined;
+            const text = extractParagraphsFromXmlBlock(body, plain ? undefined : context.Relationships, bodyStyle);
+            if (ph === 'title' || ph === 'ctrTitle' || name === 'Title') slideTitle = text;
+            else if (ph === 'subTitle' || name === 'Subtitle') slideSubtitle = text;
+            else if (text) {
+                const metric = context.Metadata && !ph && /^Metric(Label|Value|Delta|Narrative)-(.+)$/.exec(name);
+                if (metric) {
+                    const region = mapped ?? metrics.get(metric[2]) ?? extra(metric[2], metric[2]);
+                    metrics.set(metric[2], region);
+                    applyMetric(region, metric[1], text);
+                } else {
+                    const region = mapped ?? extra(name);
+                    const label = region.Visual?.Role || region.Label;
+                    const prefix = escapeNativeLineStarts(escapeNativeMarkdown(label)) + '\n';
+                    appendStaticText(region, labels.has(shapeId) && text.startsWith(prefix) ? text.slice(prefix.length) : text);
+                }
             }
         }
-        const valBlock = /<c:val\b[^>]*>([\s\S]*?)<\/c:val>/i.exec(serBody)?.[1] ?? '';
-        const vals: number[] = [];
-        const ptRe = /<c:v\b[^>]*>([\s\S]*?)<\/c:v>/gi;
-        let vm: RegExpExecArray | null;
-        while ((vm = ptRe.exec(valBlock)) !== null) {
-            const parsed = Number(unescapePptxXml(vm[1]));
-            vals.push(Number.isFinite(parsed) ? parsed : 0);
-        }
-        seriesList.push({ name: serName, values: vals });
     }
-
-    const columns: DocumentBlockColumn[] = [
-        { Name: 'Category', DisplayName: 'Category', Type: 'nvarchar' },
-        ...seriesList.map((s) => ({ Name: s.name, DisplayName: s.name, Type: 'decimal' }))
-    ];
-    const rowCount = Math.max(categories.length, seriesList[0]?.values.length ?? 0);
-    const rows: Array<Record<string, string | number | boolean | null>> = [];
-    for (let r = 0; r < rowCount; r++) {
-        const row: Record<string, string | number | boolean | null> = {};
-        Object.defineProperty(row, 'Category', {
-            value: categories[r] ?? `Item ${r + 1}`,
-            writable: true,
-            enumerable: true,
-            configurable: true
-        });
-        for (const s of seriesList) {
-            const safeKey =
-                s.name === '__proto__' || s.name === 'constructor' || s.name === 'prototype'
-                    ? `Series_${s.name}`
-                    : s.name;
-            Object.defineProperty(row, safeKey, {
-                value: s.values[r] ?? 0,
-                writable: true,
-                enumerable: true,
-                configurable: true
-            });
-        }
-        rows.push(row);
-    }
-
-    // Never forge HMAC-signed FrozenSnapshot blocks from untrusted PPTX chart XML (`S3`);
-    // always materialize imported chart data as static rich-text markdown.
-    const headerLine = `| ${columns.map((c) => c.DisplayName).join(' | ')} |`;
-    const sepLine = `| ${columns.map(() => '---').join(' | ')} |`;
-    const dataLines = rows.map(
-        (r) => `| ${columns.map((c) => String(r[c.Name] ?? '')).join(' | ')} |`
-    );
-    return {
-        RegionID: regionId,
-        Label: title,
-        Kind: 'rich-text',
-        MarkdownContent: [`### ${title}`, '', headerLine, sepLine, ...dataLines].join('\n')
-    };
+    return { slideTitle, slideSubtitle, regions };
 }
 
 /**
@@ -1669,22 +1817,17 @@ export function ImportDeckFromPptxBytesInternal(
         return bytes ? decoder.decode(bytes) : null;
     };
 
-    // Parse optional MJ custom metadata
-    let customMeta: CustomPptxMeta = {};
-    const customXml = readText('docProps/custom.xml');
-    if (customXml) {
-        const metaMatch = /name="MJSlideDeckMeta"[\s\S]*?<vt:lpwstr>([\s\S]*?)<\/vt:lpwstr>/i.exec(customXml);
-        if (metaMatch) {
-            try {
-                const parsed = JSON.parse(unescapePptxXml(metaMatch[1])) as CustomPptxMeta;
-                if (parsed && typeof parsed === 'object') {
-                    customMeta = parsed;
-                }
-            } catch {
-                customMeta = {};
-            }
-        }
-    }
+    const customMeta = ReadPptxMetadata(readText('docProps/custom.xml') ?? '');
+    const metadataByPart = new Map<string, CustomPptxMetaSlide>();
+    const reserved = new Set<string>();
+    const newSlideID = fallbackIdentity('slide-', reserved);
+    customMeta.Slides?.forEach((slide, index) => {
+        // Legacy MJ packages wrote slideN.xml in original metadata order, even after native reorder.
+        if (typeof slide?.SlideID !== 'string' || !slide.SlideID.trim()) return;
+        reserved.add(NormalizeUuid(slide.SlideID));
+        const path = slide.PartPath ?? `ppt/slides/slide${index + 1}.xml`;
+        metadataByPart.set(path, slide);
+    });
 
     // Parse core title
     const coreXml = readText('docProps/core.xml') ?? '';
@@ -1744,14 +1887,17 @@ export function ImportDeckFromPptxBytesInternal(
     const majorFontMatch = /<a:majorFont\b[^>]*>[\s\S]*?<a:latin\s+typeface="([^"]+)"/i.exec(themeXml);
     const minorFontMatch = /<a:minorFont\b[^>]*>[\s\S]*?<a:latin\s+typeface="([^"]+)"/i.exec(themeXml);
 
-    const embeddedLogoBytes = files.get('ppt/media/brand-logo.png');
-    const embeddedLogoBase64 =
-        embeddedLogoBytes && embeddedLogoBytes.length >= 8 && hasPngSignature(embeddedLogoBytes)
-            ? encodeBytesToBase64(embeddedLogoBytes)
-            : undefined;
-    const rehydratedLogoDataUri = embeddedLogoBase64 ? `data:image/png;base64,${embeddedLogoBase64}` : undefined;
+    const rehydratedLogoDataUri = rasterUri(files.get('ppt/media/brand-logo.png') ??
+        files.get('ppt/media/brand-logo.jpeg') ?? files.get('ppt/media/brand-logo.gif'));
 
+    const variantUri = (src?: string) => typeof src === 'string' && /^ppt\/media\/brand-logo(?:-\d+)?\.(?:png|jpeg|gif)$/.test(src)
+        ? rasterUri(files.get(src)) : src;
+    const variants = customMeta.Theme?.LogoVariants;
     const theme: SlideDeckThemeSpec = {
+        LogoVariants: variants && {
+            ForLightSurface: variantUri(variants.ForLightSurface),
+            ForDarkSurface: variantUri(variants.ForDarkSurface)
+        },
         ThemeID: customMeta.Theme?.ThemeID || 'imported-pptx',
         Name: customMeta.Theme?.Name || 'Imported PPTX Theme',
         PrimaryColor: readSchemeHex('accent1', '#4F46E5'),
@@ -1785,88 +1931,12 @@ export function ImportDeckFromPptxBytesInternal(
             slideRelById.set(r.Id, r);
         }
 
-        const showZero = /<p:sld\b[^>]*\bshow="0"/i.test(slideXml);
-        const metaSlide = customMeta.Slides?.[idx];
+        const showZero = /<p:sld\b[^>]*\bshow\s*=\s*["'](?:0|false)["']/i.test(slideXml);
+        const metaSlide = metadataByPart.get(slidePath);
 
-        let slideTitle = `Slide ${idx + 1}`;
-        let slideSubtitle: string | undefined;
-        const regions: SlideRegionSpec[] = [];
-        let regionCounter = 0;
-
-        // Parse <p:sp> shapes
-        const spRe = /<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/gi;
-        let spm: RegExpExecArray | null;
-        while ((spm = spRe.exec(slideXml)) !== null) {
-            const spBody = spm[1];
-            const spName = /\bname="([^"]*)"/i.exec(spBody)?.[1] ?? '';
-            const phType = /<p:ph\b[^>]*\btype="([^"]*)"/i.exec(spBody)?.[1] ?? '';
-            const text = extractParagraphsFromXmlBlock(spBody);
-            if (!text) continue;
-
-            if (phType === 'title' || phType === 'ctrTitle' || spName === 'Title') {
-                slideTitle = text;
-                continue;
-            }
-            if (phType === 'subTitle' || spName === 'Subtitle') {
-                slideSubtitle = text;
-                continue;
-            }
-            if (spName === 'Footer') {
-                continue;
-            }
-            regionCounter++;
-            regions.push({
-                RegionID: `region-${regionCounter}`,
-                Label: unescapePptxXml(spName) || `Region ${regionCounter}`,
-                Kind: 'rich-text',
-                MarkdownContent: text
-            });
-        }
-
-        // Parse <p:graphicFrame> (tables + charts)
-        const gfRe = /<p:graphicFrame\b[^>]*>([\s\S]*?)<\/p:graphicFrame>/gi;
-        let gfm: RegExpExecArray | null;
-        while ((gfm = gfRe.exec(slideXml)) !== null) {
-            const gfBody = gfm[1];
-            const chartRef = /<c:chart\b[^>]*r:id="([^"]+)"/i.exec(gfBody)?.[1];
-            if (chartRef) {
-                const rel = slideRelById.get(chartRef);
-                const chartPath = rel ? normalizePptxRelTarget(slideDir, rel.Target) : null;
-                const chartXml = chartPath ? readText(chartPath) : null;
-                if (chartXml) {
-                    regionCounter++;
-                    regions.push(parseChartXmlToRegion(chartXml, `chart-${idx + 1}-${regionCounter}`));
-                }
-                continue;
-            }
-            const tblMatch = /<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/i.exec(gfBody);
-            if (tblMatch) {
-                const tableRows: string[][] = [];
-                const trRe = /<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/gi;
-                let trm: RegExpExecArray | null;
-                while ((trm = trRe.exec(tblMatch[1])) !== null) {
-                    const rowCells: string[] = [];
-                    const tcRe = /<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/gi;
-                    let tcm: RegExpExecArray | null;
-                    while ((tcm = tcRe.exec(trm[1])) !== null) {
-                        rowCells.push(extractParagraphsFromXmlBlock(tcm[1]).replace(/\n/g, ' '));
-                    }
-                    if (rowCells.length > 0) tableRows.push(rowCells);
-                }
-                if (tableRows.length > 0) {
-                    regionCounter++;
-                    const headerLine = `| ${tableRows[0].join(' | ')} |`;
-                    const sepLine = `| ${tableRows[0].map(() => '---').join(' | ')} |`;
-                    const bodyLines = tableRows.slice(1).map((r) => `| ${r.join(' | ')} |`);
-                    regions.push({
-                        RegionID: `table-${regionCounter}`,
-                        Label: 'Data Table',
-                        Kind: 'table',
-                        MarkdownContent: [headerLine, sepLine, ...bodyLines].join('\n')
-                    });
-                }
-            }
-        }
+        const { slideTitle, slideSubtitle, regions } = importShapes(slideXml, {
+            Files: files, Directory: slideDir, Metadata: metaSlide, Relationships: slideRelById
+        }, idx);
 
         // Speaker notes via notesSlide relationship
         let speakerNotes = '';
@@ -1880,9 +1950,10 @@ export function ImportDeckFromPptxBytesInternal(
         }
 
         return {
-            SlideID: metaSlide?.SlideID || `slide-${idx + 1}`,
+            SlideID: metaSlide?.SlideID ?? newSlideID(idx + 1),
             SlideNumber: idx + 1,
             Layout: metaSlide?.Layout || 'TitleAndBody',
+            Visual: NormalizeSlideVisual(metaSlide?.Visual),
             Title: slideTitle,
             Subtitle: slideSubtitle,
             Regions:
@@ -1891,9 +1962,12 @@ export function ImportDeckFromPptxBytesInternal(
                     : [{ RegionID: 'main', Label: 'Content', Kind: 'rich-text', MarkdownContent: '' }],
             SpeakerNotes: speakerNotes,
             Transition: metaSlide?.Transition || 'fade',
-            Hidden: metaSlide?.Hidden ?? showZero
+            Hidden: showZero
         };
     });
+
+    const errors = SlideIdentityErrors(slides);
+    if (errors.length) throw new Error('Invalid .pptx identities: ' + errors.join('; '));
 
     const master: SlideMasterSpec = customMeta.Master ?? {
         HeaderText: '',
@@ -1913,107 +1987,5 @@ export function ImportDeckFromPptxBytesInternal(
         Master: master,
         Slides: slides.length > 0 ? slides : [{ SlideID: 'slide-1', SlideNumber: 1, Layout: 'TitleAndBody', Title: title, Regions: [{ RegionID: 'main', Label: 'Content', Kind: 'rich-text', MarkdownContent: '' }], SpeakerNotes: '' }],
         UpdatedAt: new Date().toISOString()
-    };
-}
-
-/**
- * Computes EMU coordinates (`x`, `y`, `cx`, `cy`) for each slide region based on the
- * slide's canonical layout so exported `.pptx` slides preserve grid/card geometry.
- */
-function computePptxRegionBounds(
-    layout: SlideLayoutKind,
-    rIdx: number,
-    regionCount: number,
-    marginX: number,
-    cursorY: number,
-    contentW: number,
-    availH: number
-): { x: number; y: number; cx: number; cy: number } {
-    const gap = 228600; // 0.25 in
-
-    if (
-        regionCount === 2 &&
-        (layout === 'TwoColumn' ||
-            layout === 'Comparison' ||
-            layout === 'LiveDataSlide' ||
-            layout === 'ChartAndText')
-    ) {
-        const colW = Math.floor((contentW - gap) / 2);
-        return {
-            x: rIdx === 0 ? marginX : marginX + colW + gap,
-            y: cursorY,
-            cx: colW,
-            cy: availH
-        };
-    }
-
-    if ((layout === 'KpiStrip' || layout === 'Timeline') && regionCount >= 2) {
-        const cols = Math.min(4, regionCount);
-        const colW = Math.floor((contentW - gap * (cols - 1)) / cols);
-        const col = rIdx % cols;
-        const rows = Math.ceil(regionCount / cols);
-        const row = Math.floor(rIdx / cols);
-        const rowH = Math.max(640080, Math.floor((availH - gap * (rows - 1)) / rows));
-        return {
-            x: marginX + col * (colW + gap),
-            y: cursorY + row * (rowH + gap),
-            cx: colW,
-            cy: rowH
-        };
-    }
-
-    if (layout === 'Quadrant' && regionCount >= 3) {
-        const colW = Math.floor((contentW - gap) / 2);
-        const rowH = Math.max(640080, Math.floor((availH - gap) / 2));
-        const col = rIdx % 2;
-        const row = Math.floor(rIdx / 2);
-        return {
-            x: marginX + col * (colW + gap),
-            y: cursorY + row * (rowH + gap),
-            cx: colW,
-            cy: rowH
-        };
-    }
-
-    if (layout === 'BentoGrid' && regionCount >= 3) {
-        const rowH = Math.max(640080, Math.floor((availH - gap) / 2));
-        if (rIdx === 0) {
-            return { x: marginX, y: cursorY, cx: contentW, cy: rowH };
-        }
-        const bottomCols = Math.max(1, regionCount - 1);
-        const colW = Math.floor((contentW - gap * (bottomCols - 1)) / bottomCols);
-        return {
-            x: marginX + (rIdx - 1) * (colW + gap),
-            y: cursorY + rowH + gap,
-            cx: colW,
-            cy: rowH
-        };
-    }
-
-    if (layout === 'MetricComparison' && regionCount >= 2) {
-        const topH = Math.floor(availH * 0.54);
-        const bottomH = Math.max(640080, availH - topH - gap);
-        if (rIdx < 2) {
-            const colW = Math.floor((contentW - gap) / 2);
-            return {
-                x: marginX + rIdx * (colW + gap),
-                y: cursorY,
-                cx: colW,
-                cy: topH
-            };
-        }
-        return {
-            x: marginX,
-            y: cursorY + topH + gap,
-            cx: contentW,
-            cy: bottomH
-        };
-    }
-
-    return {
-        x: marginX,
-        y: cursorY + Math.floor((availH / regionCount) * rIdx),
-        cx: contentW,
-        cy: Math.max(640080, Math.floor(availH / regionCount) - 91440)
     };
 }

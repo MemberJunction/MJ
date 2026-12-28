@@ -1086,7 +1086,7 @@ export async function runInboxFrontDoorLiveCheck() {
         // Re-index Alice's own personal message vector after the R3-C1 cross-delete probe
         await semSvc.IndexMessage(provider, alice, msg);
 
-        // R2-M1: Verify V202612272035-stripped opaque {EntityID, RecordID} (no EntityName) survives load -> save round-trip!
+        // R2-M1: Verify V202612280605-stripped opaque {EntityID, RecordID} (no EntityName) survives load -> save round-trip!
         const r2m1Msg = await provider.GetEntityObject('MJ: Inbox Messages', alice);
         assert.ok(await r2m1Msg.Load(msg.ID));
         const origMeta = r2m1Msg.MetadataJSON;
@@ -1439,7 +1439,7 @@ export async function runInboxFrontDoorLiveCheck() {
 
         // =========================================================================
         // 4. R2-H15: Production SyncAccount Ingestion + Fresh Independent Worker
-        //    Recovery + Live V202612272035 Migration Execution on PG & SQL Server
+        //    Recovery + Live V202612280605 Migration Execution on PG & SQL Server
         // =========================================================================
         const localChannelRes = await rv.RunView(
             {
@@ -1760,7 +1760,7 @@ export async function runInboxFrontDoorLiveCheck() {
         });
         assert.equal(remainingNonEmptyOutbox.length, 0, 'Persisted DB outbox MUST be empty after independent OS child worker recovery (R2-H15)');
 
-        // Execute ACTUAL checked-in V202612272035 migration SQL against a seeded legacy enriched senderCandidates row (R2-M1, R2-H15)!
+        // Execute ACTUAL checked-in V202612280605 migration SQL against a seeded legacy enriched senderCandidates row (R2-M1, R2-H15)!
         const legacyMetaJson = JSON.stringify({
             senderCandidates: [
                 {
@@ -1780,7 +1780,7 @@ export async function runInboxFrontDoorLiveCheck() {
                 `UPDATE "${coreSchema}"."InboxMessage" SET "MetadataJSON" = '${escapedLegacy}' WHERE "ID" = '${syncedMsg.ID}'`,
             );
             const pgMigSql = fs.readFileSync(
-                path.resolve(process.cwd(), 'migrations-pg/v6/V202612272035__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.pg.sql'),
+                path.resolve(process.cwd(), 'migrations-pg/v6/V202612280605__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.pg.sql'),
                 'utf8',
             );
             await provider.ExecuteSQL(pgMigSql);
@@ -1789,7 +1789,7 @@ export async function runInboxFrontDoorLiveCheck() {
                 `UPDATE [${coreSchema}].[InboxMessage] SET [MetadataJSON] = N'${escapedLegacy}' WHERE [ID] = '${syncedMsg.ID}'`,
             );
             const sqlMigRaw = fs.readFileSync(
-                path.resolve(process.cwd(), 'migrations/v6/V202612272035__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.sql'),
+                path.resolve(process.cwd(), 'migrations/v6/V202612280605__v6.3.x__Inbox_Strip_Legacy_Sender_Candidate_Snapshots.sql'),
                 'utf8',
             );
             const batches = sqlMigRaw
@@ -1806,14 +1806,14 @@ export async function runInboxFrontDoorLiveCheck() {
             sysUser,
         );
         const afterMigRaw = afterMigCheck.Results[0].MetadataJSON;
-        assert.equal(afterMigRaw.includes('LEGACY_LEAKED_DISPLAY_NAME'), false, 'V202612272035 migration MUST strip DisplayName');
-        assert.equal(afterMigRaw.includes('legacy.leak@meridian.example'), false, 'V202612272035 migration MUST strip Email');
-        assert.equal(afterMigRaw.includes('SecretCap'), false, 'V202612272035 migration MUST strip Fields');
+        assert.equal(afterMigRaw.includes('LEGACY_LEAKED_DISPLAY_NAME'), false, 'V202612280605 migration MUST strip DisplayName');
+        assert.equal(afterMigRaw.includes('legacy.leak@meridian.example'), false, 'V202612280605 migration MUST strip Email');
+        assert.equal(afterMigRaw.includes('SecretCap'), false, 'V202612280605 migration MUST strip Fields');
         const afterMigParsed = JSON.parse(afterMigRaw);
         assert.equal(afterMigParsed.senderCandidates.length, 1);
         assert.ok(UUIDsEqual(afterMigParsed.senderCandidates[0].EntityID, usersEntity.ID));
         assert.ok(UUIDsEqual(afterMigParsed.senderCandidates[0].RecordID, elenaRow.ID));
-        results.checksPassed.push('production_ingestion_fresh_worker_recovery_and_v202612272035_migration');
+        results.checksPassed.push('production_ingestion_fresh_worker_recovery_and_v202612280605_migration');
 
         // R2-H15 & R2-L1: UNCONDITIONALLY execute rendered browser Angular DOM verification fed with ACTUAL
         // live DB pre-revocation, post-revocation, and 10-message/3-attachment representative thread payloads!

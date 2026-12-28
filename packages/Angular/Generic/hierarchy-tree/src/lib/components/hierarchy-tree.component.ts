@@ -103,6 +103,8 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
   public FocusedNode: HierarchyNodeData | null = null;
 
   private nodeMap = new Map<string, HierarchyNodeData>();
+  /** Set once a parent walk has been cut at a cycle, so a build warns only once. */
+  private ancestorCycleWarned = false;
   private entityInfo: EntityInfo | null = null;
   private isDestroyed: boolean = false;
   private loadGeneration: number = 0;
@@ -200,6 +202,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
   public BuildTreeFromData(items: Record<string, unknown>[]): void {
     this.nodeMap.clear();
     this.AllNodes = [];
+    this.ancestorCycleWarned = false;
     this.RootNodes = [];
     this.SelectedNode = null;
     this.FocusedNode = null;
@@ -562,12 +565,36 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
   }
 
   private wouldCreateCycle(node: HierarchyNodeData, proposedParent: HierarchyNodeData): boolean {
-    let curr: HierarchyNodeData | undefined = proposedParent;
-    while (curr) {
-      if (UUIDsEqual(curr.ID, node.ID)) return true;
-      curr = curr.ParentID ? this.nodeMap.get(NormalizeUUID(curr.ParentID)) : undefined;
+    if (UUIDsEqual(proposedParent.ID, node.ID)) return true;
+    for (const ancestor of this.ancestorChain(proposedParent)) {
+      if (UUIDsEqual(ancestor.ID, node.ID)) return true;
     }
     return false;
+  }
+
+  /**
+   * Yields `start`'s ancestors by following `ParentID` through `nodeMap`, nearest first. The data
+   * can hold parent cycles (A -> B -> A), so the walk stops when an ID repeats instead of looping
+   * forever; it warns once per build when it does.
+   */
+  private *ancestorChain(start: HierarchyNodeData): Generator<HierarchyNodeData> {
+    const visited = new Set<string>([NormalizeUUID(start.ID)]);
+    let parentId = start.ParentID;
+    while (parentId) {
+      const key = NormalizeUUID(parentId);
+      const parent = this.nodeMap.get(key);
+      if (!parent) return;
+      if (visited.has(key)) {
+        if (!this.ancestorCycleWarned) {
+          this.ancestorCycleWarned = true;
+          console.warn(`[HierarchyTree] Circular parent chain detected at ${parent.ID}. Stopping the ancestor walk.`);
+        }
+        return;
+      }
+      visited.add(key);
+      yield parent;
+      parentId = parent.ParentID;
+    }
   }
 
   private computeSubtreeMetrics(node: HierarchyNodeData, depth: number): number {

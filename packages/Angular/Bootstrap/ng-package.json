@@ -19,6 +19,7 @@
     "@memberjunction/graph",
     "@memberjunction/graphql-dataprovider",
     "@memberjunction/ng-artifacts",
+    "@memberjunction/ng-workflow-studio",
     "@memberjunction/ng-auth-services",
     "@memberjunction/ng-base-forms",
     "@memberjunction/ng-clustering",

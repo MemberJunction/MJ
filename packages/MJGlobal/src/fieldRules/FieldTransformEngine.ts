@@ -1,6 +1,7 @@
 import { MJLruCache } from '../MJLruCache';
 import { SafeExpressionEvaluator } from '../SafeExpressionEvaluator';
-import { CompileTransformExpression } from './SafeTransformAstEvaluator';
+import { CollectFieldReads } from './ExpressionFieldReads';
+import { CompileTransformExpression, ParseTransformExpression } from './SafeTransformAstEvaluator';
 import { SAFE_FORMULA_HELPER_NAMES } from './SafeFormulaHelpers';
 import { GetFieldTransform } from './transformRegistry';
 import type {
@@ -226,5 +227,20 @@ export class FieldTransformEngine {
             return new Error(`Expression rejected: ${rejection}`);
         }
         return CompileTransformExpression(expression);
+    }
+
+    /**
+     * The record fields a custom/formula expression reads by name (`fields.X`, `fields['X']`), each once.
+     * Use it to make sure a record carries them before the expression runs.
+     *
+     * An expression {@link Compile} rejects reads nothing, because it is never evaluated. One that walks
+     * the whole record (`Object.values(fields)`) names no field either.
+     */
+    public GetReferencedFields(expression: string): string[] {
+        if (this.Compile(expression) instanceof Error) {
+            return [];
+        }
+        const parsed = ParseTransformExpression(expression);
+        return parsed instanceof Error ? [] : CollectFieldReads(parsed);
     }
 }

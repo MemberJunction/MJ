@@ -6620,7 +6620,7 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
       enforceOwnerThreadReadRls: true,
     });
 
-    // 1. UpdateDraft editing only BodyPlainText clears BodyHTML so SendDraft never sends old HTML.
+    // 1. UpdateDraft editing only BodyPlainText clears stale BodyHTML; SendDraft then renders fresh safe HTML.
     const updRes = await svc.UpdateDraft(provider, alice, draftUpdatePathId, {
       BodyPlainText: 'Corrected $100',
     });
@@ -6630,16 +6630,16 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
     expect(sendAfterUpd.Success).toBe(true);
     const call1 = dispatched.find((d) => d.Subject === 'Wire amount');
     expect(call1?.BodyPlainText).toBe('Corrected $100');
-    expect(call1?.BodyHTML ?? null).toBeNull();
+    expect(call1?.BodyHTML).toBe('<p>Corrected $100</p>');
 
-    // 2. SendDraft inline editing only BodyPlainText clears BodyHTML before dispatch.
+    // 2. SendDraft inline editing only BodyPlainText replaces stale BodyHTML with freshly rendered HTML before dispatch.
     const sendInlineRes = await svc.SendDraft(provider, alice, draftSendInlinePathId, {
       BodyPlainText: 'Corrected inline $200',
     });
     expect(sendInlineRes.Success).toBe(true);
     const call2 = dispatched.find((d) => d.Subject === 'Inline wire amount');
     expect(call2?.BodyPlainText).toBe('Corrected inline $200');
-    expect(call2?.BodyHTML ?? null).toBeNull();
+    expect(call2?.BodyHTML).toBe('<p>Corrected inline $200</p>');
 
     // 3. Unchanged BodyPlainText preserves existing BodyHTML.
     const noopUpd = await svc.UpdateDraft(provider, alice, draftPreserveHtmlId, {
@@ -7120,10 +7120,10 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
       expect(cancelledEntity.BodyHTML).toBeNull();
       expect(tables['MJ: Inbox Messages'][0].BodyHTML).toBeNull();
 
-      // SendDraft must dispatch the corrected text with null HTML — old HTML never reaches DispatchMessage.
+      // SendDraft must dispatch the corrected text with freshly rendered safe HTML — old HTML never reaches DispatchMessage.
       const sendRes = await svc.SendDraft(provider, alice, cancelledDraftId);
       expect(sendRes.Success).toBe(true);
-      expect(dispatched).toEqual([{ Subject: 'Wire amount', BodyPlainText: 'Corrected $100', BodyHTML: null }]);
+      expect(dispatched).toEqual([{ Subject: 'Wire amount', BodyPlainText: 'Corrected $100', BodyHTML: '<p>Corrected $100</p>' }]);
 
       // 2. Editing BOTH BodyPlainText and BodyHTML preserves the newly supplied BodyHTML.
       const bothEntity = loadSavedEntity(tables['MJ: Inbox Messages'][1]);
@@ -15374,9 +15374,9 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     // 1. Self-sent email fallback keeps selfAddress instead of returning []
     const selfMsg = {
       Direction: 'Inbound' as const,
-      SenderName: 'Amith Nagarajan',
-      SenderAddress: 'amith@bluecypress.io',
-      RecipientsJSON: JSON.stringify([{ Address: 'amith@bluecypress.io', Name: 'Amith Nagarajan', Role: 'To', IsExternal: false }]),
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
+      RecipientsJSON: JSON.stringify([{ Address: 'claire@cheese-federation.org', Name: 'Claire Dubois', Role: 'To', IsExternal: false }]),
       IsDraft: false,
       OutboxState: 'None' as const,
       ProviderMessageID: 'outlook-self-1',
@@ -15384,12 +15384,12 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     const replyRecipients = BuildCanonicalReplyAudience(
       [selfMsg],
       'Reply',
-      'amith@bluecypress.io',
+      'claire@cheese-federation.org',
       [],
-      ['bluecypress.io'],
+      ['cheese-federation.org'],
     );
     expect(replyRecipients).toHaveLength(1);
-    expect(replyRecipients[0]!.Address).toBe('amith@bluecypress.io');
+    expect(replyRecipients[0]!.Address).toBe('claire@cheese-federation.org');
     expect(replyRecipients[0]!.IsExternal).toBe(false);
 
     // 2. DeterministicT0 batch memoization runs each entity query ONCE per batch across multiple messages
@@ -15439,7 +15439,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
         },
       ],
       'MJ: Inbox Threads': [
-        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'Q1 Focus', DeletionState: 'Active', Save: async () => true },
+        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'ICF Q1 Standards Plan', DeletionState: 'Active', Save: async () => true },
       ],
       'MJ: Inbox Messages': [
         {
@@ -15495,61 +15495,61 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     expect(
       ClassifyTeamsMemberIsExternal(
         { Email: null, TenantID: 'tenant-a' },
-        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'cheese-federation.org', InternalDomains: [] },
       ),
     ).toBe(false);
     expect(
       ClassifyTeamsMemberIsExternal(
         { Email: 'guest@partner.com', TenantID: 'tenant-b' },
-        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'cheese-federation.org', InternalDomains: [] },
       ),
     ).toBe(true);
     expect(
       ClassifyTeamsMemberIsExternal(
-        { Email: 'rob@bluecypress.io', TenantID: null },
-        { SelfTenantID: null, SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+        { Email: 'marco@cheese-federation.org', TenantID: null },
+        { SelfTenantID: null, SelfEmailDomain: 'cheese-federation.org', InternalDomains: [] },
       ),
     ).toBe(false);
   });
 
   it('parses Teams Graph reactions into emoji buckets with user names and ReactedByMe', () => {
     const members = new Map([
-      ['uid-rob', { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', ExternalUserID: 'uid-rob', IsExternal: false }],
-      ['uid-me', { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', ExternalUserID: 'uid-me', IsExternal: false, IsSelf: true }],
+      ['uid-marco', { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', ExternalUserID: 'uid-marco', IsExternal: false }],
+      ['uid-me', { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', ExternalUserID: 'uid-me', IsExternal: false, IsSelf: true }],
     ]);
     const parsed = ParseTeamsGraphReactions(
       [
-        { reactionType: 'like', user: { user: { id: 'uid-rob', displayName: 'Rob Barnes' } } },
-        { reactionType: 'like', user: { user: { id: 'uid-me', displayName: 'Amith Nagarajan' } } },
-        { reactionType: 'heart', user: { user: { id: 'uid-rob' } } },
+        { reactionType: 'like', user: { user: { id: 'uid-marco', displayName: 'Marco Bellini' } } },
+        { reactionType: 'like', user: { user: { id: 'uid-me', displayName: 'Claire Dubois' } } },
+        { reactionType: 'heart', user: { user: { id: 'uid-marco' } } },
       ],
       members,
-      { UserID: 'uid-me', Email: 'amith@bluecypress.io', DisplayName: 'Amith Nagarajan' },
+      { UserID: 'uid-me', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
     );
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({ Emoji: '👍', ReactionType: 'like', Count: 2, ReactedByMe: true });
     expect(parsed[1]).toMatchObject({ Emoji: '❤️', ReactionType: 'heart', Count: 1, ReactedByMe: false });
-    expect(parsed[1]!.Users[0]!.Name).toBe('Rob Barnes');
+    expect(parsed[1]!.Users[0]!.Name).toBe('Marco Bellini');
   });
 
   it('isolates cached participant avatars strictly by (AccountID, UserIdentifier), negatively caches 404 misses, and enforces LRU + TTL bounds', () => {
     const cache = new InboxParticipantAvatarCache(2, 60_000);
     const t0 = 1_000_000;
-    cache.Set('acct-A', 'rob@bluecypress.io', 'data:image/jpeg;base64,AAA', t0);
-    cache.Set('acct-B', 'rob@bluecypress.io', null, t0);
-    expect(cache.Get('acct-A', 'rob@bluecypress.io', t0 + 100)).toEqual({ Hit: true, DataUrl: 'data:image/jpeg;base64,AAA' });
-    expect(cache.Get('acct-B', 'rob@bluecypress.io', t0 + 100)).toEqual({ Hit: true, DataUrl: null });
+    cache.Set('acct-A', 'marco@cheese-federation.org', 'data:image/jpeg;base64,AAA', t0);
+    cache.Set('acct-B', 'marco@cheese-federation.org', null, t0);
+    expect(cache.Get('acct-A', 'marco@cheese-federation.org', t0 + 100)).toEqual({ Hit: true, DataUrl: 'data:image/jpeg;base64,AAA' });
+    expect(cache.Get('acct-B', 'marco@cheese-federation.org', t0 + 100)).toEqual({ Hit: true, DataUrl: null });
     // LRU eviction on 3rd entry evicts oldest accessed (acct-A was accessed before acct-B)
-    cache.Set('acct-A', 'sarah@bluecypress.io', 'data:image/png;base64,BBB', t0 + 200);
+    cache.Set('acct-A', 'elena@cheese-federation.org', 'data:image/png;base64,BBB', t0 + 200);
     expect(cache.Size).toBe(2);
-    expect(cache.Get('acct-A', 'rob@bluecypress.io', t0 + 300)).toEqual({ Hit: false });
+    expect(cache.Get('acct-A', 'marco@cheese-federation.org', t0 + 300)).toEqual({ Hit: false });
     // TTL expiration
-    expect(cache.Get('acct-A', 'sarah@bluecypress.io', t0 + 70_000)).toEqual({ Hit: false });
+    expect(cache.Get('acct-A', 'elena@cheese-federation.org', t0 + 70_000)).toEqual({ Hit: false });
   });
 
   it('includes connected work account domain in effective internal domains while excluding consumer domains', () => {
-    expect(ResolveEffectiveInternalDomains([], 'amith@bluecypress.io')).toEqual(['bluecypress.io']);
-    expect(ResolveEffectiveInternalDomains(['acme.org'], 'amith@bluecypress.io')).toEqual(['acme.org', 'bluecypress.io']);
+    expect(ResolveEffectiveInternalDomains([], 'claire@cheese-federation.org')).toEqual(['cheese-federation.org']);
+    expect(ResolveEffectiveInternalDomains(['acme.org'], 'claire@cheese-federation.org')).toEqual(['acme.org', 'cheese-federation.org']);
     expect(ResolveEffectiveInternalDomains([], 'someone@gmail.com')).toEqual([]);
   });
 
@@ -15566,11 +15566,11 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     const driver = new TeamsDelegatedChatInboxProvider();
     const aud = driver.ResolveReplyAudience(
       [
-        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', Role: 'To', IsExternal: false },
-        { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', Role: 'To', IsExternal: false },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', Role: 'To', IsExternal: false },
+        { Name: 'Astrid Lindqvist', Address: '00000000-0000-4000-8000-00000000a001', Role: 'To', IsExternal: false },
       ],
       'secret-key',
-      ['bluecypress.io'],
+      ['cheese-federation.org'],
     );
     expect(aud.HasExternalRecipient).toBe(false);
     expect(aud.AudienceHash).toBeTruthy();
@@ -15605,13 +15605,13 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
         ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_ID,
-          DisplayLabel: 'Amith — Teams',
-          AddressOrHandle: 'amith@bluecypress.io',
+          DisplayLabel: 'Claire — Teams',
+          AddressOrHandle: 'claire@cheese-federation.org',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         } as unknown as MJInboxAccountEntity,
         HmacSecret: TEST_SECRET,
-        InternalDomains: ['bluecypress.io'],
+        InternalDomains: ['cheese-federation.org'],
       };
 
       const addRes = await driver.ToggleReaction(ctx, {

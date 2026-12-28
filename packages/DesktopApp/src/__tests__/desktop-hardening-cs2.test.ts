@@ -1494,8 +1494,20 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 UserDataDir: ghUserData,
             });
             try {
-                await new Promise((r) => setTimeout(r, 25));
-                expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                await vi.waitFor(
+                    async () => {
+                        expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                        const snap = (await ghBoot.IpcRouter.InvokeChannel(
+                            DESKTOP_IPC_CHANNELS.UpdateGetSnapshot,
+                        )) as { status?: string; lastCheckedAt?: string };
+                        expect(snap.status).not.toBe('checking');
+                        expect(snap.lastCheckedAt).toBeTruthy();
+                    },
+                    { timeout: 10000, interval: 25 },
+                );
+                // Yield one macrotask so CheckForUpdates().finally(() => { this.inFlightCheck = null }) completes
+                // even after post-check refreshPolicy() finishes on slower Linux CI runners.
+                await new Promise((r) => setTimeout(r, 0));
                 const callsBeforeManual = ghCheckUpdatesSpy.mock.calls.length;
                 await ghBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
                 expect(ghCheckUpdatesSpy.mock.calls.length).toBeGreaterThan(callsBeforeManual);

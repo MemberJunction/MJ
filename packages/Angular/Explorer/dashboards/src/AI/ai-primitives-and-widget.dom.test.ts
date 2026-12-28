@@ -57,6 +57,7 @@ function createWidgetHostProps(savedCalls: JsonObject[]): WidgetHostProps {
 function createNavServiceStub(): NavigationService {
     const stub: Partial<NavigationService> = {
         QueryParamChanged$: new Subject<never>(),
+        ResourceReattached$: new Subject() as NavigationService['ResourceReattached$'],
         ObserveTabQueryParams: () => of({}),
         UpdateTabQueryParams: () => true,
         OpenEntityRecord: vi.fn(() => 'tab-ai-run'),

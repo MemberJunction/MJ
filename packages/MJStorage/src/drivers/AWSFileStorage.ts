@@ -37,6 +37,7 @@ import { StorageProviderConfig } from '../generic/FileStorageBase';
 interface AWSS3Config extends StorageProviderConfig {
   region?: string;
   accessKeyID?: string;
+  accessKeyId?: string;
   secretAccessKey?: string;
   defaultBucket?: string;
   keyPrefix?: string;
@@ -82,8 +83,11 @@ export class AWSFileStorage extends FileStorageBase {
   /** The key prefix to prepend to all object keys */
   private _keyPrefix: string;
 
-  /** The S3 client instance */
-  private _client: S3Client;
+  /** The S3 client instance, created once complete credentials and region are available */
+  private _client: S3Client | undefined;
+
+  /** AWS region */
+  private _region: string;
 
   /** AWS access key ID */
   private _accessKeyId: string;
@@ -97,32 +101,37 @@ export class AWSFileStorage extends FileStorageBase {
   /**
    * Creates a new instance of AWSFileStorage.
    *
-   * Initializes the connection to AWS S3 using environment variables.
-   * Throws an error if any required environment variables are missing.
+   * Credentials are OPTIONAL at construction time. Simple deployments supply them via
+   * environment variables (`STORAGE_AWS_*`) or `mj.config.cjs`, while enterprise/multi-tenant
+   * deployments pass database-stored credentials later via {@link initialize}. If complete
+   * defaults are already present at construction time, the `S3Client` is built eagerly;
+   * otherwise client creation is deferred until {@link initialize} supplies credentials.
    */
   constructor() {
     super();
 
-    // Try to get config from centralized configuration
+    // Try to get optional defaults from centralized configuration, falling back to env vars
+    // WITHOUT `.required()` so DB-configured storage accounts can be instantiated before
+    // `initialize(config)` supplies their credentials.
     const config = GetProviderConfig('aws');
 
-    // Extract values from config, fall back to env vars
-    const region = config?.region || env.get('STORAGE_AWS_REGION').required().asString();
-    this._bucket = config?.defaultBucket || env.get('STORAGE_AWS_BUCKET_NAME').required().asString();
+    this._region = config?.region || env.get('STORAGE_AWS_REGION').asString() || '';
+    this._bucket =
+      config?.defaultBucket ||
+      env.get('STORAGE_AWS_BUCKET_NAME').asString() ||
+      env.get('STORAGE_AWS_DEFAULT_BUCKET').asString() ||
+      '';
     this._bucketName = this._bucket;
 
     const keyPrefix = config?.keyPrefix || env.get('STORAGE_AWS_KEY_PREFIX').default('/').asString();
     this._keyPrefix = keyPrefix.endsWith('/') ? keyPrefix : `${keyPrefix}/`;
 
-    this._accessKeyId = config?.accessKeyID || env.get('STORAGE_AWS_ACCESS_KEY_ID').required().asString();
-    this._secretAccessKey = config?.secretAccessKey || env.get('STORAGE_AWS_SECRET_ACCESS_KEY').required().asString();
+    this._accessKeyId = config?.accessKeyID || env.get('STORAGE_AWS_ACCESS_KEY_ID').asString() || '';
+    this._secretAccessKey = config?.secretAccessKey || env.get('STORAGE_AWS_SECRET_ACCESS_KEY').asString() || '';
 
-    const credentials = {
-      accessKeyId: this._accessKeyId,
-      secretAccessKey: this._secretAccessKey,
-    };
-
-    this._client = new S3Client({ region, credentials });
+    if (this._hasCompleteConfig()) {
+      this._client = this._createClient();
+    }
   }
 
   /**
@@ -158,12 +167,12 @@ export class AWSFileStorage extends FileStorageBase {
     await super.initialize(config);
 
     if (!config) {
-      return; // Nothing to do, constructor already handled config from env/file
+      return; // Nothing to do, constructor already handled optional defaults from env/file
     }
 
-    // Update configuration with provided values
-    const region = config.region || (this._client.config.region as string);
-    this._accessKeyId = config.accessKeyID || this._accessKeyId;
+    // Merge provided values over optional defaults loaded in the constructor
+    this._region = config.region || this._region;
+    this._accessKeyId = config.accessKeyID || config.accessKeyId || this._accessKeyId;
     this._secretAccessKey = config.secretAccessKey || this._secretAccessKey;
     this._bucketName = config.defaultBucket || this._bucketName;
     this._bucket = this._bucketName;
@@ -172,18 +181,24 @@ export class AWSFileStorage extends FileStorageBase {
       this._keyPrefix = config.keyPrefix.endsWith('/') ? config.keyPrefix : `${config.keyPrefix}/`;
     }
 
-    // Reinitialize the S3 client with new credentials.
-    // Destroy the old client first so its keep-alive sockets and credential-provider
-    // chain (which can hold IMDS polling timers) are released before reassignment.
-    if (this._client) {
-      this._client.destroy();
-    }
-    const credentials = {
-      accessKeyId: this._accessKeyId,
-      secretAccessKey: this._secretAccessKey,
-    };
+    const connectionConfigChanged = Boolean(
+      config.region || config.accessKeyID || config.accessKeyId || config.secretAccessKey
+    );
+    const hasAnyAwsConfig = connectionConfigChanged || Boolean(config.defaultBucket);
 
-    this._client = new S3Client({ region, credentials });
+    if (this._hasCompleteConfig()) {
+      if (!this._client || connectionConfigChanged) {
+        // Reinitialize the S3 client with the merged credentials.
+        // Destroy the old client first so its keep-alive sockets and credential-provider
+        // chain (which can hold IMDS polling timers) are released before reassignment.
+        if (this._client) {
+          this._client.destroy();
+        }
+        this._client = this._createClient();
+      }
+    } else if (hasAnyAwsConfig) {
+      throw this._buildNotConfiguredError();
+    }
   }
 
   /**
@@ -195,19 +210,80 @@ export class AWSFileStorage extends FileStorageBase {
   public override Dispose(): void {
     if (this._client) {
       this._client.destroy();
+      this._client = undefined;
     }
   }
 
   /**
+   * Returns true when all required AWS S3 configuration fields are populated.
+   */
+  private _hasCompleteConfig(): boolean {
+    return Boolean(this._region && this._accessKeyId && this._secretAccessKey && this._bucket);
+  }
+
+  /**
+   * Builds a new S3Client from the currently stored region and credentials.
+   */
+  private _createClient(): S3Client {
+    return new S3Client({
+      region: this._region,
+      credentials: {
+        accessKeyId: this._accessKeyId,
+        secretAccessKey: this._secretAccessKey,
+      },
+    });
+  }
+
+  /**
+   * Lists required AWS S3 configuration fields that are currently unset.
+   */
+  private _getMissingConfigFields(): string[] {
+    const missing: string[] = [];
+    if (!this._region) missing.push('region (STORAGE_AWS_REGION)');
+    if (!this._bucket) missing.push('defaultBucket (STORAGE_AWS_BUCKET_NAME)');
+    if (!this._accessKeyId) missing.push('accessKeyID (STORAGE_AWS_ACCESS_KEY_ID)');
+    if (!this._secretAccessKey) missing.push('secretAccessKey (STORAGE_AWS_SECRET_ACCESS_KEY)');
+    return missing;
+  }
+
+  /**
+   * Creates an actionable error describing which AWS S3 settings are missing.
+   */
+  private _buildNotConfiguredError(): Error {
+    const missing = this._getMissingConfigFields();
+    const detail = missing.length > 0 ? ` Missing: ${missing.join(', ')}.` : '';
+    return new Error(
+      `AWS S3 storage provider is not configured.${detail} ` +
+        `Call initialize(config) with valid AWS S3 credentials (region, defaultBucket, accessKeyID, secretAccessKey) ` +
+        `or set the STORAGE_AWS_* environment variables.`
+    );
+  }
+
+  /**
+   * Returns the configured S3Client, building it lazily if complete configuration is present,
+   * or throws an actionable configuration error when required settings are missing.
+   */
+  private _requireClient(): S3Client {
+    if (this._client && this._bucket) {
+      return this._client;
+    }
+    if (this._hasCompleteConfig()) {
+      this._client = this._createClient();
+      return this._client;
+    }
+    throw this._buildNotConfiguredError();
+  }
+
+  /**
    * Checks if AWS S3 provider is properly configured.
-   * Returns true if access credentials and bucket name are present.
+   * Returns true if access credentials, region, and bucket name are present.
    * Logs detailed error messages if configuration is incomplete.
    */
   public get IsConfigured(): boolean {
     const hasAccessKey = !!this._accessKeyId;
     const hasSecretKey = !!this._secretAccessKey;
     const hasBucket = !!this._bucketName;
-    const hasRegion = !!this._client?.config?.region;
+    const hasRegion = !!this._region;
 
     const isConfigured = hasAccessKey && hasSecretKey && hasBucket && hasRegion;
 
@@ -319,6 +395,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async CreatePreAuthUploadUrl(objectName: string): Promise<CreatePreAuthUploadUrlPayload> {
+    const client = this._requireClient();
     const key = this._normalizeKey(objectName);
 
     // Determine content type based on file extension
@@ -330,7 +407,7 @@ export class AWSFileStorage extends FileStorageBase {
       ContentType: contentType,
     });
 
-    const UploadUrl = await getSignedUrl(this._client, command, { expiresIn: 10 * 60 }); // 10 minutes
+    const UploadUrl = await getSignedUrl(client, command, { expiresIn: 10 * 60 }); // 10 minutes
     return { UploadUrl, HttpMethod: 'PUT' };
   }
 
@@ -353,11 +430,12 @@ export class AWSFileStorage extends FileStorageBase {
    * console.log(downloadUrl);
    * ```
    */
-  public CreatePreAuthDownloadUrl(objectName: string): Promise<string> {
+  public async CreatePreAuthDownloadUrl(objectName: string): Promise<string> {
+    const client = this._requireClient();
     const key = this._normalizeKey(objectName);
     const command = new GetObjectCommand({ Bucket: this._bucket, Key: key });
 
-    return getSignedUrl(this._client, command, { expiresIn: 10 * 60 }); // 10 minutes
+    return getSignedUrl(client, command, { expiresIn: 10 * 60 }); // 10 minutes
   }
 
   /**
@@ -418,10 +496,11 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async DeleteObject(objectName: string): Promise<boolean> {
+    const client = this._requireClient();
     const key = this._normalizeKey(objectName);
     const command = new DeleteObjectCommand({ Bucket: this._bucket, Key: key });
     try {
-      await this._client.send(command);
+      await client.send(command);
       return true;
     } catch (e) {
       console.error('Error deleting object from S3 storage', { key, bucket: this._bucket });
@@ -458,6 +537,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async ListObjects(prefix: string, delimiter = '/'): Promise<StorageListResult> {
+    const client = this._requireClient();
     const normalizedPrefix = this._normalizeKey(prefix);
 
     const command = new ListObjectsV2Command({
@@ -467,7 +547,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      const response = await this._client.send(command);
+      const response = await client.send(command);
 
       const objects: StorageObjectMetadata[] = [];
       const prefixes: string[] = [];
@@ -539,6 +619,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async CreateDirectory(directoryPath: string): Promise<boolean> {
+    const client = this._requireClient();
     // S3 doesn't have real directories, so we create a zero-byte object with a trailing slash
     if (!directoryPath.endsWith('/')) {
       directoryPath = `${directoryPath}/`;
@@ -553,7 +634,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      await this._client.send(command);
+      await client.send(command);
       return true;
     } catch (e) {
       console.error('Error creating directory in S3 storage', { key, bucket: this._bucket });
@@ -588,6 +669,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async DeleteDirectory(directoryPath: string, recursive = false): Promise<boolean> {
+    const client = this._requireClient();
     if (!directoryPath.endsWith('/')) {
       directoryPath = `${directoryPath}/`;
     }
@@ -606,7 +688,7 @@ export class AWSFileStorage extends FileStorageBase {
         Prefix: key,
       });
 
-      const response = await this._client.send(command);
+      const response = await client.send(command);
 
       if (!response.Contents || response.Contents.length === 0) {
         // Empty directory, just delete the directory placeholder
@@ -621,7 +703,7 @@ export class AWSFileStorage extends FileStorageBase {
         },
       });
 
-      await this._client.send(deleteObjectsCommand);
+      await client.send(deleteObjectsCommand);
 
       // If we have more than 1000 objects, we'll need pagination, but that's beyond this implementation
       // For a real-world implementation, you'd want to handle pagination for directories with more than 1000 objects
@@ -667,6 +749,8 @@ export class AWSFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For S3, objectId and fullPath are the same (both are the key/path)
     const objectName = params.objectId || params.fullPath!;
     const key = this._normalizeKey(objectName);
@@ -676,7 +760,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      const response = await this._client.send(command);
+      const response = await client.send(command);
 
       const relativePath = this._removePrefix(key);
       const pathParts = relativePath.split('/');
@@ -734,6 +818,8 @@ export class AWSFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For S3, objectId and fullPath are the same (both are the key/path)
     const objectName = params.objectId || params.fullPath!;
     const key = this._normalizeKey(objectName);
@@ -743,7 +829,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      const response = await this._client.send(command);
+      const response = await client.send(command);
 
       if (!response.Body) {
         throw new Error(`Empty response body for object: ${objectName}`);
@@ -791,6 +877,8 @@ export class AWSFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For S3, objectId and fullPath are the same (both are the key/path)
     const objectName = params.objectId || params.fullPath!;
     const key = this._normalizeKey(objectName);
@@ -801,7 +889,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      const response = await this._client.send(command);
+      const response = await client.send(command);
 
       if (!response.Body) {
         throw new Error(`Empty response body for object: ${objectName}`);
@@ -881,6 +969,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async PutObject(objectName: string, data: Buffer, contentType?: string, metadata?: Record<string, string>): Promise<boolean> {
+    const client = this._requireClient();
     const key = this._normalizeKey(objectName);
 
     // Determine content type based on file extension if not provided
@@ -895,7 +984,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      await this._client.send(command);
+      await client.send(command);
       return true;
     } catch (e) {
       console.error('Error putting object to S3 storage', { key, bucket: this._bucket });
@@ -930,6 +1019,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async CopyObject(sourceObjectName: string, destinationObjectName: string): Promise<boolean> {
+    const client = this._requireClient();
     const sourceKey = this._normalizeKey(sourceObjectName);
     const destinationKey = this._normalizeKey(destinationObjectName);
 
@@ -940,7 +1030,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      await this._client.send(copyCommand);
+      await client.send(copyCommand);
       return true;
     } catch (e) {
       console.error('Error copying object in S3 storage', {
@@ -977,6 +1067,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async ObjectExists(objectName: string): Promise<boolean> {
+    const client = this._requireClient();
     const key = this._normalizeKey(objectName);
     const command = new HeadObjectCommand({
       Bucket: this._bucket,
@@ -984,7 +1075,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      await this._client.send(command);
+      await client.send(command);
       return true;
     } catch (e) {
       // If the object doesn't exist, HeadObject will throw an error
@@ -1017,6 +1108,7 @@ export class AWSFileStorage extends FileStorageBase {
    * ```
    */
   public async DirectoryExists(directoryPath: string): Promise<boolean> {
+    const client = this._requireClient();
     if (!directoryPath.endsWith('/')) {
       directoryPath = `${directoryPath}/`;
     }
@@ -1037,7 +1129,7 @@ export class AWSFileStorage extends FileStorageBase {
     });
 
     try {
-      const response = await this._client.send(command);
+      const response = await client.send(command);
       return !!(response.Contents && response.Contents.length > 0);
     } catch (e) {
       console.error('Error checking if directory exists in S3 storage', { key, bucket: this._bucket });

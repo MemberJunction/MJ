@@ -7,6 +7,7 @@ export * from './rules/deterministic-rule-engine.js';
 export * from './promotion/promotion-service.js';
 export * from './registries/base-agent-extension.js';
 export * from './registries/inbox-agent-extension-registry.js';
+export * from './registries/base-message-action.js';
 export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';

@@ -986,6 +986,7 @@ export interface InboxThreadModel extends InboxRecordSources {
   LastActivityAt: string;
   Status: InboxThreadStatus;
   IsRead: boolean;
+  UnreadCount?: number;
   IsStarred: boolean;
   NeedsReply: boolean;
   IsExternalAudience: boolean;
@@ -1383,6 +1384,8 @@ export interface InboxComposeSubmission {
   BCC: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
@@ -1396,6 +1399,8 @@ export interface InboxReplySubmission {
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments?: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
@@ -1411,6 +1416,8 @@ export interface InboxSendDraftSubmission {
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
+  /** Optional sanitized HTML produced by `@memberjunction/html-editor-core`. */
+  BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
@@ -1466,6 +1473,91 @@ export interface InboxSendResultModel {
   AudienceHash?: string;
   ApprovalRequestID?: string;
   ErrorMessage?: string;
+}
+
+/** Supported typed input field kinds rendered by Inbox's shared generic message action popover. */
+export type InboxActionInputFieldType =
+  | 'text'
+  | 'textarea'
+  | 'select'
+  | 'checkbox'
+  | 'number'
+  | 'date';
+
+/** Option item for a `'select'` input field declared on an {@link InboxMessageActionOfferModel}. */
+export interface InboxActionInputFieldOptionModel {
+  Value: string;
+  Label: string;
+  Subtitle?: string;
+}
+
+/** Declarative input field schema rendered by Inbox's single shared generic action popover. */
+export interface InboxActionInputFieldModel {
+  Name: string;
+  Label: string;
+  Type: InboxActionInputFieldType;
+  Required?: boolean;
+  Placeholder?: string;
+  HelpText?: string;
+  DefaultValue?: string | number | boolean | null;
+  Options?: ReadonlyArray<InboxActionInputFieldOptionModel>;
+}
+
+/** Semantic UI grouping for contextual downstream message action offers (Axis 5). */
+export type InboxMessageActionGroup = 'Link' | 'Log' | 'Create' | 'Workflow';
+
+/** Eligible contextual action offer returned by `Inbox.ListMessageActions`. */
+export interface InboxMessageActionOfferModel {
+  OfferID: string;
+  ActionKey: string;
+  Label: string;
+  Subtitle?: string;
+  IconClass: string;
+  Group: InboxMessageActionGroup;
+  Priority: number;
+  AppName: string;
+  InputFields?: ReadonlyArray<InboxActionInputFieldModel>;
+}
+
+/** Confirmed `MJ: Inbox Entity Links` reference created by `Inbox.ExecuteMessageAction`. */
+export interface InboxMessageActionCreatedLinkModel {
+  LinkID: string;
+  EntityID: string;
+  EntityName: string;
+  RecordID: string;
+  DisplayName?: string | null;
+}
+
+/** Result returned by host `OnListMessageActions` callback (`Inbox.ListMessageActions`). */
+export interface InboxListMessageActionsResult {
+  Success: boolean;
+  ThreadID: string;
+  Offers: InboxMessageActionOfferModel[];
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+}
+
+/** Request payload for host `OnExecuteMessageAction` callback (`Inbox.ExecuteMessageAction`). */
+export interface InboxExecuteMessageActionRequest {
+  ActionKey: string;
+  OfferID: string;
+  ThreadID: string;
+  MessageID?: string | null;
+  Inputs?: Record<string, unknown>;
+}
+
+/** Result returned by host `OnExecuteMessageAction` callback (`Inbox.ExecuteMessageAction`). */
+export interface InboxExecuteMessageActionResult {
+  Success: boolean;
+  ActionKey: string;
+  OfferID: string;
+  Message?: string | null;
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+  RefreshConnectedRecords: boolean;
+  CreatedLinks: InboxMessageActionCreatedLinkModel[];
+  CreatedRecordEntityName?: string | null;
+  CreatedRecordID?: string | null;
 }
 
 /** Complete input state passed into `MJInboxWorkspaceController`. */

@@ -479,3 +479,23 @@ mj-flow-agent-editor.mj-flow-agent-editor--fullscreen .mj-agent-editor {
   justify-content: center;
   flex-wrap: wrap;
 }
+
+.mj-agent-editor .mj-flow-node-body--presence {
+  outline: 3px solid var(--mj-brand-primary);
+  outline-offset: 3px;
+}
+.mj-draft-playbook { flex: 1; overflow: auto; color: var(--mj-text-secondary); padding-inline-end: 1rem; }
+.mj-draft-playbook button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--mj-border-subtle);
+  border-radius: 0.5rem;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  margin-block: 0.5rem;
+  padding: 0.65rem;
+  cursor: pointer;
+}
+.mj-draft-playbook button:hover { background: var(--mj-bg-surface-hover); }
+.mj-draft-playbook small { display: block; border-inline-start: 3px solid var(--mj-border-default); padding-inline-start: 0.4rem; }

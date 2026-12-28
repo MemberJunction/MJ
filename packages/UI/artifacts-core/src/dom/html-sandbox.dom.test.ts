@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   OpenHtmlInSandboxedWindow,
@@ -122,5 +123,46 @@ describe('html-sandbox.util (DOM)', () => {
     });
     expect(iframe).not.toBeNull();
     expect(iframe?.srcdoc).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+});
+
+describe('M04 print outcomes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['ready', 200],
+    ['partial-asset-failure', 200],
+    ['timeout', 5000],
+  ] as const)('signals %s once for delayed fonts and image decoding', async (expected, wait) => {
+    vi.useFakeTimers();
+    const report = vi.fn();
+    const iframe = PrintHtmlInSandboxedIframe('<p>Report</p>', { OnReadinessOutcome: report })!;
+    const script = iframe.srcdoc.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/)![1];
+    const frame = new EventTarget();
+    const print = vi.fn();
+    const relay = (data: object) => window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow }));
+    const ready = new Promise<void>(resolve => setTimeout(resolve, expected === 'timeout' ? 6000 : wait));
+    const decode = async () => { if (expected === 'partial-asset-failure') throw new Error('Missing logo'); };
+    runInNewContext(script, {
+      window: Object.assign(frame, { print, focus: vi.fn() }), parent: { postMessage: relay },
+      getComputedStyle: () => ({ visibility: 'visible' }),
+      document: { fonts: { ready }, images: [{ getClientRects: () => [1], decode }] },
+      setTimeout, clearTimeout,
+    });
+    frame.dispatchEvent(new Event('DOMContentLoaded'));
+    frame.dispatchEvent(new Event('load'));
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(report).not.toHaveBeenCalled();
+    expect(print).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(report).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(print).toHaveBeenCalledOnce();
+    frame.dispatchEvent(new Event('afterprint'));
+    expect(iframe.parentNode).toBeNull();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(report).toHaveBeenCalledOnce();
   });
 });

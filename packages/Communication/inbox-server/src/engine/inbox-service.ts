@@ -31,6 +31,7 @@ import {
   type IMetadataProvider,
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
+import { RenderInboxMarkdownToSafeHtml } from '@memberjunction/inbox-core';
 import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
@@ -134,6 +135,16 @@ import {
 } from '../registries/base-entity-resolver.js';
 import { InboxPromotionSinkRegistry } from '../registries/inbox-promotion-sink-registry.js';
 import { InboxAgentExtensionRegistry } from '../registries/inbox-agent-extension-registry.js';
+import {
+  InboxMessageActionRegistry,
+  type InboxCreateConfirmedLinkParams,
+  type InboxCreatedLinkRef,
+  type InboxMessageActionContext,
+  type InboxMessageActionLinkedRecord,
+  type InboxMessageActionOffer,
+  type InboxMessageActionParticipant,
+  type InboxMessageActionResult,
+} from '../registries/base-message-action.js';
 import {
   CreatePrincipalContext,
   type InboxPrincipalContext,
@@ -910,7 +921,7 @@ const CONSUMER_EMAIL_DOMAINS = new Set([
 
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
- * email domain (e.g. `bluecypress.io` for `amith@bluecypress.io`) so replying to yourself or a
+ * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
  * colleague on the same work domain doesn't falsely trigger the External recipient warning.
  */
 export function ResolveEffectiveInternalDomains(
@@ -1009,6 +1020,7 @@ export class InboxService {
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
   public readonly PromotionSinkRegistry = new InboxPromotionSinkRegistry();
   public readonly AgentExtensionRegistry = new InboxAgentExtensionRegistry();
+  public readonly MessageActionRegistry = new InboxMessageActionRegistry();
   public readonly AIService: InboxAIService;
   private readonly workflowExecutor: InboxWorkflowExecutor;
 
@@ -6394,7 +6406,9 @@ export class InboxService {
       msg.RecipientsJSON = JSON.stringify(recipients);
       msg.Subject = normalizedSubject;
       msg.BodyPlainText = normalizedBody;
-      msg.BodyHTML = input.BodyHTML ?? null;
+      msg.BodyHTML = input.BodyHTML?.trim()
+        ? input.BodyHTML
+        : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
       msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
       if (normalizedAttachments.length > 0) {
         msg.AttachmentsJSON = JSON.stringify(
@@ -7063,6 +7077,12 @@ export class InboxService {
         };
       }
 
+      const canBackfillBodyHtml =
+        options?.BodyHTML === undefined &&
+        !shouldClearBodyHtml &&
+        !(msg.BodyHTML && msg.BodyHTML.trim()) &&
+        normalizedBody.trim().length > 0 &&
+        !this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', ['BodyHTML']);
       const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
       const isSharedAccount = account.AccountScope === 'Org Shared';
@@ -7083,8 +7103,8 @@ export class InboxService {
           }
           if (options?.BodyHTML !== undefined) {
             record.BodyHTML = options.BodyHTML;
-          } else if (shouldClearBodyHtml) {
-            record.BodyHTML = null;
+          } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
+            record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
           }
           if (resolvedDraftAttachments.Modified) {
             record.AttachmentsJSON =
@@ -8153,6 +8173,456 @@ export class InboxService {
       };
     }
     return { Success: true, LinkID: link.ID, LinkKind: link.LinkKind, SinkRecordID: link.SinkRecordID ?? undefined };
+  }
+
+  /**
+   * Discover and evaluate all registered Axis 5 {@link BaseInboxMessageAction} plugins
+   * for the specified thread/message strictly under `user`'s RLS/FLS and `#8324` agent
+   * connected-account binding rules.
+   */
+  public async ListMessageActions(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageID?: string | null;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<{
+    Success: boolean;
+    ThreadID: string;
+    Offers: InboxMessageActionOffer[];
+    ErrorCode?: string;
+    ErrorMessage?: string;
+    BindingDenial?: InboxAgentBindingDenial;
+  }> {
+    const built = await this.buildMessageActionContext(
+      provider,
+      user,
+      input.ThreadID,
+      input.MessageID,
+      input.TrustedAgentID,
+    );
+    if (built.Status === 'not_found') {
+      return {
+        Success: false,
+        ThreadID: input.ThreadID,
+        Offers: [],
+        ErrorMessage: built.ErrorMessage,
+      };
+    }
+    if (built.Status === 'not_bound') {
+      return {
+        Success: false,
+        ThreadID: input.ThreadID,
+        Offers: [],
+        ErrorCode: built.Denial.ErrorCode,
+        ErrorMessage: built.Denial.ErrorMessage,
+        BindingDenial: built.Denial,
+      };
+    }
+
+    const evaluation = await this.MessageActionRegistry.EvaluateAll(built.Context);
+    return {
+      Success: true,
+      ThreadID: built.Context.Thread.ID,
+      Offers: evaluation.Offers,
+    };
+  }
+
+  /**
+   * Execute an eligible Axis 5 {@link BaseInboxMessageAction} offer strictly under `user`'s
+   * RLS/FLS and `#8324` agent connected-account binding rules, re-evaluating eligibility
+   * server-side before invoking `Execute()`.
+   */
+  public async ExecuteMessageAction(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ActionKey: string;
+      OfferID: string;
+      ThreadID: string;
+      MessageID?: string | null;
+      Inputs?: Record<string, unknown>;
+      TrustedAgentID?: string | null;
+    },
+  ): Promise<
+    InboxMessageActionResult & {
+      ActionKey: string;
+      OfferID: string;
+      ErrorCode?: string;
+      BindingDenial?: InboxAgentBindingDenial;
+    }
+  > {
+    const built = await this.buildMessageActionContext(
+      provider,
+      user,
+      input.ThreadID,
+      input.MessageID,
+      input.TrustedAgentID,
+    );
+    if (built.Status === 'not_found') {
+      return {
+        Success: false,
+        ActionKey: input.ActionKey,
+        OfferID: input.OfferID,
+        ErrorMessage: built.ErrorMessage,
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
+    if (built.Status === 'not_bound') {
+      return {
+        Success: false,
+        ActionKey: input.ActionKey,
+        OfferID: input.OfferID,
+        ErrorCode: built.Denial.ErrorCode,
+        ErrorMessage: built.Denial.ErrorMessage,
+        BindingDenial: built.Denial,
+        RefreshConnectedRecords: false,
+        CreatedLinks: [],
+      };
+    }
+
+    const outcome = await this.MessageActionRegistry.ExecuteAction(built.Context, {
+      ActionKey: input.ActionKey,
+      OfferID: input.OfferID,
+      Inputs: input.Inputs,
+    });
+    return {
+      ...outcome,
+      ActionKey: input.ActionKey,
+      OfferID: input.OfferID,
+      RefreshConnectedRecords: Boolean(outcome.RefreshConnectedRecords),
+      CreatedLinks: outcome.CreatedLinks ?? [],
+    };
+  }
+
+  private async buildMessageActionContext(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    messageId?: string | null,
+    trustedAgentId?: string | null,
+  ): Promise<
+    | { Status: 'not_found'; ErrorMessage: string }
+    | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+    | { Status: 'ok'; Context: InboxMessageActionContext }
+  > {
+    const effectiveAgentId =
+      (trustedAgentId?.trim() || null) ??
+      AgentExecutionContext.Instance.GetCurrent()?.AgentID ??
+      null;
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, effectiveAgentId);
+    if (gated.Status === 'not_found') {
+      return { Status: 'not_found', ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Status: 'not_bound', Denial: gated.Denial };
+    }
+
+    const { Thread: rawThread, IsSharedGrant } = gated;
+    const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+    const canReadLinks = this.canReadEntity(provider, user, 'MJ: Inbox Entity Links');
+    const rv = RunView.FromMetadataProvider(provider);
+
+    const [rawMessages, linkRes] = await Promise.all([
+      canReadMessages
+        ? this.loadThreadMessages(provider, user, rawThread.ID, IsSharedGrant)
+        : Promise.resolve([] as MJInboxMessageEntity[]),
+      canReadLinks
+        ? rv.RunView<MJInboxEntityLinkEntity>(
+            {
+              EntityName: 'MJ: Inbox Entity Links',
+              ExtraFilter: `ThreadID = '${EscapeSQLString(rawThread.ID)}'`,
+              ResultType: 'entity_object',
+            },
+            user,
+          )
+        : Promise.resolve({ Success: true, Results: [] as MJInboxEntityLinkEntity[] }),
+    ]);
+
+    const targetMsg = this.selectMessageForAction(rawMessages, messageId);
+    if (messageId && messageId.trim() && !targetMsg) {
+      return { Status: 'not_found', ErrorMessage: 'Message not found on this thread.' };
+    }
+
+    const canReadLinkDisplayName =
+      canReadLinks &&
+      !this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links').has('targetdisplayname');
+    const verifiedLinks = await this.verifyAndFilterLinksForCaller(
+      provider,
+      user,
+      linkRes.Success ? linkRes.Results : [],
+      canReadLinkDisplayName,
+    );
+
+    const safeMessages = IsSharedGrant
+      ? await Promise.all(
+          rawMessages.map((m) =>
+            this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m),
+          ),
+        )
+      : rawMessages;
+    const safeMessage = targetMsg
+      ? safeMessages.find((m) => UUIDsEqual(m.ID, targetMsg.ID)) ?? null
+      : null;
+
+    const linkedRecords = this.buildActionLinkedRecords(provider, verifiedLinks);
+    const { Sender, Participants } = this.extractActionParticipants(safeMessages, safeMessage);
+
+    const safeThread = IsSharedGrant
+      ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
+      : rawThread;
+
+    return {
+      Status: 'ok',
+      Context: {
+        Provider: provider,
+        ContextUser: user,
+        Thread: safeThread,
+        Message: safeMessage,
+        Sender,
+        Participants,
+        LinkedRecords: linkedRecords,
+        CreateConfirmedLink: (params: InboxCreateConfirmedLinkParams) =>
+          this.createConfirmedMessageActionLink(
+            provider,
+            user,
+            rawThread,
+            rawMessages,
+            targetMsg,
+            params,
+          ),
+      },
+    };
+  }
+
+  private selectMessageForAction(
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    requestedMessageId?: string | null,
+  ): MJInboxMessageEntity | null {
+    const trimmed = requestedMessageId?.trim() ?? '';
+    if (trimmed) {
+      return messages.find((m) => UUIDsEqual(m.ID, trimmed)) ?? null;
+    }
+    const realMessages = messages.filter(
+      (m) => !m.IsDraft && m.OutboxState !== 'Cancelled' && m.OutboxState !== 'Failed',
+    );
+    const latestInbound = [...realMessages].reverse().find((m) => m.Direction === 'Inbound');
+    return latestInbound ?? realMessages[realMessages.length - 1] ?? messages[messages.length - 1] ?? null;
+  }
+
+  private buildActionLinkedRecords(
+    provider: IMetadataProvider,
+    verifiedLinks: ReadonlyArray<{
+      Link: MJInboxEntityLinkEntity;
+      VerifiedDisplayName: string | null;
+      Allowed: boolean;
+    }>,
+  ): InboxMessageActionLinkedRecord[] {
+    const entityNameById = new UUIDMap<string>();
+    for (const ent of provider.Entities ?? []) {
+      entityNameById.Set(ent.ID, ent.Name);
+    }
+    const out: InboxMessageActionLinkedRecord[] = [];
+    for (const { Link: link, VerifiedDisplayName, Allowed } of verifiedLinks) {
+      if (!Allowed || link.State === 'Dismissed' || link.State === 'Retracted') {
+        continue;
+      }
+      const entityName = entityNameById.Get(link.TargetEntityID) ?? link.TargetEntity ?? '';
+      if (!entityName || !link.TargetRecordID) {
+        continue;
+      }
+      out.push({
+        LinkID: link.ID,
+        EntityID: link.TargetEntityID,
+        EntityName: entityName,
+        RecordID: link.TargetRecordID,
+        DisplayName: VerifiedDisplayName,
+        LinkType: link.LinkKind,
+        State: link.State,
+      });
+    }
+    return out;
+  }
+
+  private extractActionParticipants(
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    targetMsg: MJInboxMessageEntity | null,
+  ): {
+    Sender: InboxMessageActionParticipant;
+    Participants: InboxMessageActionParticipant[];
+  } {
+    const sender: InboxMessageActionParticipant = {
+      Name: targetMsg?.SenderName ?? null,
+      Address: targetMsg?.SenderAddress ?? null,
+      Role: 'From',
+    };
+    const participants: InboxMessageActionParticipant[] = [];
+    const seen = new Set<string>();
+    const addParticipant = (p: InboxMessageActionParticipant): void => {
+      const addr = (p.Address ?? '').trim().toLowerCase();
+      const name = (p.Name ?? '').trim();
+      const key = addr || name.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      participants.push({
+        Name: name || null,
+        Address: p.Address?.trim() || null,
+        Role: p.Role ?? null,
+      });
+    };
+
+    if (sender.Address || sender.Name) {
+      addParticipant(sender);
+    }
+    for (const msg of messages) {
+      if (msg.SenderAddress || msg.SenderName) {
+        addParticipant({ Name: msg.SenderName, Address: msg.SenderAddress, Role: 'From' });
+      }
+      if (msg.RecipientsJSON && msg.RecipientsJSON.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(msg.RecipientsJSON);
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed) {
+              if (!entry || typeof entry !== 'object') continue;
+              const rec = entry as { Name?: unknown; Address?: unknown; Role?: unknown };
+              addParticipant({
+                Name: typeof rec.Name === 'string' ? rec.Name : null,
+                Address: typeof rec.Address === 'string' ? rec.Address : null,
+                Role: typeof rec.Role === 'string' ? rec.Role : null,
+              });
+            }
+          }
+        } catch {
+          // Ignore malformed recipient JSON on individual rows.
+        }
+      }
+    }
+    return { Sender: sender, Participants: participants };
+  }
+
+  private async createConfirmedMessageActionLink(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    defaultMessage: MJInboxMessageEntity | null,
+    params: InboxCreateConfirmedLinkParams,
+  ): Promise<InboxCreatedLinkRef> {
+    const entityInfo = provider.EntityByName(params.EntityName);
+    if (!entityInfo) {
+      throw new Error(`Target entity '${params.EntityName}' is not registered in metadata.`);
+    }
+    const cleanRecordId = params.RecordID.trim();
+    if (!cleanRecordId) {
+      throw new Error('Target RecordID is required.');
+    }
+
+    // Enforce live principal RLS/FLS read check on target record before creating any link.
+    const access = await this.ResolveEntityHovercard(provider, user, entityInfo.ID, cleanRecordId);
+    if (!access.Allowed) {
+      throw new Error(access.Reason || `Caller lacks read access to ${entityInfo.Name} (${cleanRecordId}).`);
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const existingRes = await rv.RunView<MJInboxEntityLinkEntity>(
+      {
+        EntityName: 'MJ: Inbox Entity Links',
+        ExtraFilter:
+          `ThreadID = '${EscapeSQLString(thread.ID)}' ` +
+          `AND ResolvedForUserID = '${EscapeSQLString(user.ID)}' ` +
+          `AND TargetEntityID = '${EscapeSQLString(entityInfo.ID)}' ` +
+          `AND TargetRecordID = '${EscapeSQLString(cleanRecordId)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+
+    if (!existingRes.Success) {
+      throw new Error(
+        existingRes.ErrorMessage || 'Failed to check existing Inbox Entity Links before creating link.',
+      );
+    }
+    const activeExisting = existingRes.Results.find(
+      (l) => l.State !== 'Dismissed' && l.State !== 'Retracted',
+    );
+    // Use ONLY the live caller-verified name from ResolveEntityHovercard (never fall back to
+    // caller-unverified params.DisplayName or stored TargetDisplayName, which may reflect another
+    // principal's FLS or stale data).
+    const canReadLinkDisplayName =
+      !this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links').has('targetdisplayname');
+    const verifiedName =
+      canReadLinkDisplayName && access.ResolvedName && access.ResolvedName.trim()
+        ? TruncateToEntityFieldMaxLength(
+            provider,
+            'MJ: Inbox Entity Links',
+            'TargetDisplayName',
+            access.ResolvedName.trim(),
+            DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+          )
+        : null;
+
+    if (activeExisting) {
+      if (activeExisting.State !== 'Confirmed') {
+        activeExisting.State = 'Confirmed';
+        const updated = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () =>
+          activeExisting.Save(),
+        );
+        if (!updated) {
+          throw new Error(
+            activeExisting.LatestResult?.CompleteMessage ?? 'Failed to confirm existing entity link.',
+          );
+        }
+      }
+      return {
+        LinkID: activeExisting.ID,
+        EntityID: entityInfo.ID,
+        EntityName: entityInfo.Name,
+        RecordID: cleanRecordId,
+        DisplayName: verifiedName,
+      };
+    }
+
+    const resolver = await this.loadDefaultResolver(provider, user);
+    if (!resolver) {
+      throw new Error('No enabled Inbox Entity Resolver found.');
+    }
+
+    const requestedMsg = params.MessageID
+      ? messages.find((m) => UUIDsEqual(m.ID, params.MessageID!)) ?? defaultMessage
+      : defaultMessage;
+
+    const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>(
+      'MJ: Inbox Entity Links',
+      user,
+    );
+    link.ThreadID = thread.ID;
+    link.MessageID = requestedMsg?.ID ?? null;
+    link.ResolvedForUserID = user.ID;
+    link.TargetEntityID = entityInfo.ID;
+    link.TargetRecordID = cleanRecordId;
+    link.TargetDisplayName = verifiedName;
+    link.ResolverID = resolver.ID;
+    link.LinkKind = 'Private Link';
+    link.Confidence = 1;
+    link.State = 'Confirmed';
+
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () =>
+      link.Save(),
+    );
+    if (!saved) {
+      throw new Error(link.LatestResult?.CompleteMessage ?? 'Failed to save confirmed entity link.');
+    }
+
+    return {
+      LinkID: link.ID,
+      EntityID: entityInfo.ID,
+      EntityName: entityInfo.Name,
+      RecordID: cleanRecordId,
+      DisplayName: verifiedName,
+    };
   }
 
   /**
@@ -10955,9 +11425,11 @@ export class InboxService {
     user: UserInfo,
     links: ReadonlyArray<MJInboxEntityLinkEntity>,
     canReadLinkDisplayName: boolean,
-    resolver: DeterministicT0Resolver = new DeterministicT0Resolver(),
+    resolver?: DeterministicT0Resolver,
     sharedVerifyCache: InboxFrontDoorVerifyCache = new Map(),
-  ): Promise<Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }>> {
+  ): Promise<
+    Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null; Allowed: boolean }>
+  > {
     const principal = CreatePrincipalContext(user);
     const eligibleLinks = links.filter((link) => {
       const isSnapshot = link.LinkKind === 'Shared Snapshot';
@@ -10967,7 +11439,9 @@ export class InboxService {
       const key = `${entityId.trim().toLowerCase()}|${recordId.trim().toLowerCase()}`;
       let pending = sharedVerifyCache.get(key);
       if (!pending) {
-        pending = resolver.VerifyLiveRecordAccess(provider, principal, entityId, recordId);
+        pending = resolver
+          ? resolver.VerifyLiveRecordAccess(provider, principal, entityId, recordId)
+          : this.ResolveEntityHovercard(provider, user, entityId, recordId);
         sharedVerifyCache.set(key, pending);
       }
       return pending;
@@ -10975,7 +11449,11 @@ export class InboxService {
     const resolvedAccess = await Promise.all(
       eligibleLinks.map((link) => getVerified(link.TargetEntityID, link.TargetRecordID)),
     );
-    const out: Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }> = [];
+    const out: Array<{
+      Link: MJInboxEntityLinkEntity;
+      VerifiedDisplayName: string | null;
+      Allowed: boolean;
+    }> = [];
     for (let i = 0; i < eligibleLinks.length; i++) {
       const link = eligibleLinks[i]!;
       const access = resolvedAccess[i]!;
@@ -10994,7 +11472,7 @@ export class InboxService {
               DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
             )
           : null;
-      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName });
+      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName, Allowed: access.Allowed });
     }
     return out;
   }

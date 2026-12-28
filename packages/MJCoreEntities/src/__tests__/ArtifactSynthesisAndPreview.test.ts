@@ -300,7 +300,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
                                 FrozenSnapshot: { Rows: [{ forged: true }] }
                             }
                         },
-                        { RegionID: 'r4', Kind: 'mj-block', BlockSpec: { BlockID: 'dup', Kind: 'Artifact', Mode: 'Live', ArtifactID: allowedArtifactId, SheetRange: 'A1:C5' } }
+                        { RegionID: 'r4', Kind: 'mj-block', BlockSpec: { BlockID: 'dup', Kind: 'Artifact', Mode: 'Live', ArtifactID: allowedArtifactId, SheetID: 'Summary', SheetChartID: 'chart-1', SheetRange: 'A1:C5' } }
                     ]
                 }
             ]
@@ -308,6 +308,10 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
         const slidesNormalized = engine.NormalizeSynthesizedOutput({
             TargetKind: 'presentation',
             RawOutput: JSON.stringify(rawSlides),
+            AvailableChartRefs: [{
+                ArtifactID: allowedArtifactId, ArtifactName: 'Workbook', WorksheetName: 'Summary',
+                ChartID: 'chart-1', ChartTitle: 'Chart', RangeAddress: 'A1:C5'
+            }],
             AllowedSourceArtifactIds: [allowedArtifactId]
         });
         expect(slidesNormalized.LinkedChartCount).toBe(2);
