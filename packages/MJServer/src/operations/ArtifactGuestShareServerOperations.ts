@@ -38,6 +38,7 @@ import {
     type SpreadsheetLiveTableSpec,
     ValidateFrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
+import { CheckRestrictedRenditionsWideningForBroadAudience } from '@memberjunction/core-entities-server';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IsMagicLinkRedirectUrlAllowed, MagicLinkService, RegisterMagicLinkAuthProvider } from '../auth/magicLink/index.js';
@@ -1372,6 +1373,20 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
             throw new RemoteOperationError(
                 'FROZEN_REQUIRED',
                 `Guest sharing only supports Frozen snapshots: ${unfrozenReason} Convert live blocks/tables/formulas to Frozen snapshots before creating a guest share link.`,
+            );
+        }
+
+        const restrictedGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+            provider,
+            [artifactId],
+            user,
+            'anonymous external guest share link',
+        );
+        if (!restrictedGuard.Allowed) {
+            throw new RemoteOperationError(
+                'ACCESS_DENIED',
+                restrictedGuard.Reason ??
+                    'Caller is not entitled to create an external guest share link on an artifact with restricted rendered output.',
             );
         }
 

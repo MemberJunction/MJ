@@ -518,6 +518,19 @@ export async function BuildSlice4CoreFilterOutputs() {
   // Compact ArtifactRendition predicate (without nested LegacyRowFilterTargets) for File / FileEntityRecordLink
   // inline embedding so sidecar files linked to renditions honor collection, containment, and delegate
   // RecordGrant/Catalog access while staying within SQL Server barrier-helper ceilings.
+  //
+  // ContainsRestrictedData / DataPolicyJSON governance note:
+  // Read-time SQL RLS intentionally mirrors parent artifact readability (so grantees explicitly authorized
+  // via DataPolicyJSON / PublisherPolicy.AllowWidening can view and stream shared cuts). Enforcement of
+  // ContainsRestrictedData=1 and DataPolicyJSON occurs server-side at EVERY write-time exposure boundary:
+  //   1. MJArtifactRenditionEntityServer (blocks attaching restricted renditions onto artifacts with
+  //      unentitled/broad existing readers and blocks stripping restriction flags/policies),
+  //   2. MJArtifactPermissionEntityServer (direct artifact share widening),
+  //   3. MJCollectionArtifactEntityServer (adding restricted artifacts to collections),
+  //   4. MJCollectionPermissionEntityServer (collection share widening across descendant artifacts),
+  //   5. MJCollectionEntityServer (reparenting collections holding restricted artifacts),
+  //   6. MJArtifactEntityServer (ownership transfer and polymorphic delegation on restricted artifacts),
+  //   7. CreateGuestShareLinkServerOperation (anonymous external guest links).
   const artNoLegacyAliasRead = GeneratePolymorphicAttachmentFilter(
     makeArtifactSpec({ outerAlias: 'a', omitLegacyTargets: true })
   );
@@ -920,6 +933,11 @@ export async function BuildSlice4CoreFilterOutputs() {
   const colCreateSs = `([OwnerID] = '{{UserID}}' AND [OwnerID] <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1' AND ([ParentID] IS NULL OR ${colUpdate.SqlServerFilterText.replace(/\[ID\] IN \(/g, '[ParentID] IN (')}))`;
   const colCreatePg = `("OwnerID" = '{{UserID}}' AND "OwnerID" <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1' AND ("ParentID" IS NULL OR ${colUpdate.PostgresFilterText.replace(/"ID" IN \(/g, '"ParentID" IN (')}))`;
 
+  // Read-time RLS for MJ: Artifact Renditions mirrors requester + parent artifact read access so
+  // recipients approved under DataPolicyJSON / PublisherPolicy can read and stream shared renditions.
+  // ContainsRestrictedData=1 and DataPolicyJSON are enforced write-time across MJArtifactRenditionEntityServer,
+  // MJArtifactPermissionEntityServer, MJCollectionArtifactEntityServer, MJCollectionPermissionEntityServer,
+  // MJCollectionEntityServer, MJArtifactEntityServer, and CreateGuestShareLinkServerOperation.
   const artifactRenditionsFilters = [
     makeFilterRecord(
       'FDD55674-8311-45E9-8826-08E6C6214249',

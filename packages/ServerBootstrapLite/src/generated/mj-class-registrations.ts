@@ -1551,7 +1551,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (169 classes)
+// @memberjunction/core-entities-server (170 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1598,6 +1598,7 @@ import {
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
+    MJArtifactRenditionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
@@ -3387,6 +3388,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
+    MJArtifactRenditionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
@@ -3533,11 +3535,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CensusDataLookupAction,
     CheckUserPermissionAction,
     CloneRecordAction,
-    CloneRecordsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
@@ -3737,11 +3739,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
-    SyncMeetingRecordingsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    SyncMeetingRecordingsAction,
     TavilySearchAction,
     TeamsWebhookAction,
     TestMCPConnectionAction,
@@ -3879,7 +3881,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1718;
+export const CLASS_REGISTRATIONS_COUNT = 1719;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

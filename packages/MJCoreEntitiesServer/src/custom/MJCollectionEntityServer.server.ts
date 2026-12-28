@@ -44,6 +44,7 @@ import {
     StripSyntheticFieldsFromRow,
     UuidsOrNullEqual
 } from './ArtifactSecurityHookHelpers';
+import { CheckRestrictedRenditionsWideningForCollection } from './RestrictedRenditionEntitlementGuard';
 
 const ENTITY_NAME = 'MJ: Collections';
 const GLOBAL_KEY_SQL_SCOPED_PARAMS = '__MJ_SQL_SCOPED_COLLECTION_PARAMS__';
@@ -751,6 +752,23 @@ export class MJCollectionEntityServer extends MJCollectionEntity {
                                 this,
                                 'update',
                                 `Permission denied: moving collection under '${newParentId}' would grant artifact permissions exceeding caller permissions.`
+                            );
+                        }
+                    }
+
+                    if (descendants.ArtifactIds.length > 0) {
+                        const restrictedGuard = await CheckRestrictedRenditionsWideningForCollection(
+                            provider,
+                            descendants.ArtifactIds,
+                            newParentId,
+                            actor
+                        );
+                        if (!restrictedGuard.Allowed) {
+                            return FailEntityOperation(
+                                this,
+                                'update',
+                                restrictedGuard.Reason ??
+                                    `Permission denied: reparenting collection under '${newParentId}' would expose restricted rendered output without entitlement.`
                             );
                         }
                     }

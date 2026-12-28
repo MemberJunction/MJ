@@ -1,0 +1,834 @@
+import {
+    IMetadataProvider,
+    LogError,
+    RunView,
+    RunViewParams,
+    UserInfo
+} from '@memberjunction/core';
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import {
+    EscapeSQLString,
+    IsValidUUID,
+    NormalizeUUID,
+    UUIDSet,
+    UUIDsEqual
+} from '@memberjunction/global';
+import { ChunkUuidList } from './ArtifactSecurityHookHelpers';
+import type {
+    ResolvedAudienceSnapshot,
+    RestrictedRenditionRow
+} from './RestrictedRenditionPolicyEvaluator';
+
+const ARTIFACTS_ENTITY_NAME = 'MJ: Artifacts';
+const ARTIFACT_VERSIONS_ENTITY_NAME = 'MJ: Artifact Versions';
+const ARTIFACT_PERMISSIONS_ENTITY_NAME = 'MJ: Artifact Permissions';
+const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';
+const ARTIFACT_GUEST_SHARE_LINKS_ENTITY_NAME = 'MJ: Artifact Guest Share Links';
+const MAGIC_LINK_INVITES_ENTITY_NAME = 'MJ: Magic Link Invites';
+const COLLECTIONS_ENTITY_NAME = 'MJ: Collections';
+const COLLECTION_ARTIFACTS_ENTITY_NAME = 'MJ: Collection Artifacts';
+const COLLECTION_PERMISSIONS_ENTITY_NAME = 'MJ: Collection Permissions';
+const RECORD_ACCESS_GRANTS_ENTITY_NAME = 'MJ: Record Access Grants';
+const RECORD_HIERARCHY_CLOSURES_ENTITY_NAME = 'MJ: Record Hierarchy Closures';
+
+const IN_CLAUSE_CHUNK = 100; // Batch size for SQL IN(...) clauses to stay safely below SQL Server parameter limits
+const MAX_COLLECTION_TRAVERSAL_DEPTH = 16; // Matches ArtifactPermissionEngine ancestry/descendant ceiling (16 hops)
+
+interface ArtifactVersionProjection {
+    ID: string;
+    ArtifactID?: string | null;
+}
+
+interface ArtifactRowProjection {
+    ID: string;
+    UserID?: string | null;
+    DelegateEntityID?: string | null;
+    DelegateRecordID?: string | null;
+}
+
+interface ShareGrantRowProjection {
+    UserID?: string | null;
+    CanRead?: boolean;
+    CanEdit?: boolean;
+    CanDelete?: boolean;
+    CanShare?: boolean;
+}
+
+interface CollectionRowProjection {
+    ID: string;
+    OwnerID?: string | null;
+    ParentID?: string | null;
+}
+
+interface CollectionArtifactProjection {
+    CollectionID?: string | null;
+    ArtifactVersionID?: string | null;
+}
+
+interface RecordAccessGrantProjection {
+    PrincipalType?: string | null;
+    PrincipalID?: string | null;
+    CanRead?: boolean;
+    ExpiresAt?: Date | string | null;
+}
+
+interface RecordHierarchyClosureProjection {
+    AncestorUUID?: string | null;
+}
+
+interface GuestShareLinkProjection {
+    ID?: string | null;
+    MagicLinkInviteID?: string | null;
+}
+
+interface MagicLinkInviteProjection {
+    ID?: string | null;
+    Status?: string | null;
+    ExpiresAt?: Date | string | null;
+}
+
+function isGrantExpired(expiresAt: Date | string | null | undefined): boolean {
+    if (expiresAt === null || expiresAt === undefined) {
+        return false;
+    }
+    const ms = expiresAt instanceof Date ? expiresAt.getTime() : new Date(expiresAt).getTime();
+    return Number.isFinite(ms) && ms <= Date.now();
+}
+
+function addReaderUserId(
+    target: string[],
+    seen: UUIDSet,
+    candidateUserId: string | null | undefined,
+    excludeUserId?: string | null
+): void {
+    if (!candidateUserId || !IsValidUUID(candidateUserId)) {
+        return;
+    }
+    if (excludeUserId && IsValidUUID(excludeUserId) && UUIDsEqual(candidateUserId, excludeUserId)) {
+        return;
+    }
+    if (!seen.Has(candidateUserId)) {
+        seen.Add(candidateUserId);
+        target.push(candidateUserId.trim());
+    }
+}
+
+/**
+ * Merges multiple {@link ResolvedAudienceSnapshot} instances, deduplicating reader UUIDs and
+ * broad-audience diagnostic reasons while optionally excluding an actor UUID.
+ */
+export function MergeAudienceSnapshots(
+    snapshots: readonly ResolvedAudienceSnapshot[],
+    excludeUserId?: string | null
+): ResolvedAudienceSnapshot {
+    const readerIds: string[] = [];
+    const seen = new UUIDSet();
+    let hasBroad = false;
+    const reasons: string[] = [];
+    const seenReasons = new Set<string>();
+
+    for (const snap of snapshots) {
+        for (const uid of snap.ReaderUserIDs) {
+            addReaderUserId(readerIds, seen, uid, excludeUserId);
+        }
+        if (snap.HasBroadOrDynamicAudience) {
+            hasBroad = true;
+            for (const r of snap.BroadAudienceReasons) {
+                if (!seenReasons.has(r)) {
+                    seenReasons.add(r);
+                    reasons.push(r);
+                }
+            }
+        }
+    }
+
+    return {
+        ReaderUserIDs: readerIds,
+        HasBroadOrDynamicAudience: hasBroad,
+        BroadAudienceReasons: reasons
+    };
+}
+
+/**
+ * Resolves the owning `ArtifactID`s for a list of `MJ: Artifact Versions` UUIDs.
+ * Returns `null` on query failure or when any requested version ID cannot be resolved.
+ */
+export async function LoadArtifactIdsForVersionIds(
+    provider: IMetadataProvider,
+    versionIds: readonly string[],
+    systemUser: UserInfo
+): Promise<string[] | null> {
+    const uniqueVersionIds: string[] = [];
+    const seenVersions = new UUIDSet();
+    for (const vid of versionIds) {
+        if (!IsValidUUID(vid)) {
+            return null;
+        }
+        if (!seenVersions.Has(vid)) {
+            seenVersions.Add(vid);
+            uniqueVersionIds.push(vid.trim());
+        }
+    }
+    if (uniqueVersionIds.length === 0) {
+        return [];
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const resolvedByVersion = new UUIDSet();
+    const artifactIds: string[] = [];
+    const seenArtifacts = new UUIDSet();
+
+    for (const chunk of ChunkUuidList(uniqueVersionIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const params: RunViewParams = {
+            EntityName: ARTIFACT_VERSIONS_ENTITY_NAME,
+            ExtraFilter: `ID IN (${inList})`,
+            Fields: ['ID', 'ArtifactID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<ArtifactVersionProjection>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed resolving ArtifactIDs for versions: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of res.Results ?? []) {
+            if (row.ID && IsValidUUID(row.ID) && row.ArtifactID && IsValidUUID(row.ArtifactID)) {
+                resolvedByVersion.Add(row.ID);
+                if (!seenArtifacts.Has(row.ArtifactID)) {
+                    seenArtifacts.Add(row.ArtifactID);
+                    artifactIds.push(row.ArtifactID.trim());
+                }
+            }
+        }
+    }
+
+    if (resolvedByVersion.Size < uniqueVersionIds.length) {
+        return null;
+    }
+
+    return artifactIds;
+}
+
+async function loadVersionIdsForArtifactIds(
+    provider: IMetadataProvider,
+    artifactIds: readonly string[],
+    systemUser: UserInfo
+): Promise<string[] | null> {
+    const validArtifactIds: string[] = [];
+    const seen = new UUIDSet();
+    for (const id of artifactIds) {
+        if (IsValidUUID(id) && !seen.Has(id)) {
+            seen.Add(id);
+            validArtifactIds.push(id.trim());
+        }
+    }
+    if (validArtifactIds.length === 0) {
+        return [];
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const versionIds: string[] = [];
+    const seenVersions = new UUIDSet();
+
+    for (const chunk of ChunkUuidList(validArtifactIds, IN_CLAUSE_CHUNK)) {
+        const filter =
+            chunk.length === 1
+                ? `ArtifactID = '${EscapeSQLString(chunk[0])}'`
+                : `ArtifactID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+        const params: RunViewParams = {
+            EntityName: ARTIFACT_VERSIONS_ENTITY_NAME,
+            ExtraFilter: filter,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<ArtifactVersionProjection>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading versions for restricted-data guard: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of res.Results ?? []) {
+            if (row.ID && IsValidUUID(row.ID) && !seenVersions.Has(row.ID)) {
+                seenVersions.Add(row.ID);
+                versionIds.push(row.ID.trim());
+            }
+        }
+    }
+
+    return versionIds;
+}
+
+/**
+ * Loads all `MJ: Artifact Renditions` rows with `ContainsRestrictedData = 1` attached via either
+ * `SourceArtifactVersionID` or `OutputArtifactVersionID` to any version of `artifactIds`.
+ * Returns `null` on query error (callers must fail closed).
+ */
+export async function LoadRestrictedRenditionsForArtifactIds(
+    provider: IMetadataProvider,
+    artifactIds: readonly string[],
+    systemUser: UserInfo
+): Promise<RestrictedRenditionRow[] | null> {
+    const versionIds = await loadVersionIdsForArtifactIds(provider, artifactIds, systemUser);
+    if (versionIds === null) {
+        return null;
+    }
+    if (versionIds.length === 0) {
+        return [];
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const out: RestrictedRenditionRow[] = [];
+    const seenRenditions = new UUIDSet();
+
+    for (const chunk of ChunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const params: RunViewParams = {
+            EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
+            ExtraFilter:
+                `ContainsRestrictedData = 1 AND (` +
+                `SourceArtifactVersionID IN (${inList}) OR OutputArtifactVersionID IN (${inList}))`,
+            Fields: ['ID', 'SourceArtifactVersionID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed querying restricted renditions: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of res.Results ?? []) {
+            if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
+                seenRenditions.Add(row.ID);
+                out.push(row);
+            }
+        }
+    }
+
+    return out;
+}
+
+/**
+ * Collects all distinct `ArtifactID`s linked directly to `rootCollectionId` or any descendant
+ * sub-collection (cycle-guarded up to {@link MAX_COLLECTION_TRAVERSAL_DEPTH} hops).
+ * Returns `null` on query error (callers must fail closed).
+ */
+export async function CollectDescendantCollectionArtifactIds(
+    provider: IMetadataProvider,
+    rootCollectionId: string,
+    systemUser: UserInfo
+): Promise<string[] | null> {
+    if (!IsValidUUID(rootCollectionId)) {
+        return null;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const collectionIds: string[] = [rootCollectionId.trim()];
+    const seenCollections = new UUIDSet([rootCollectionId]);
+    let frontier: string[] = [rootCollectionId.trim()];
+
+    for (let depth = 0; depth < MAX_COLLECTION_TRAVERSAL_DEPTH && frontier.length > 0; depth++) {
+        const nextFrontier: string[] = [];
+        for (const chunk of ChunkUuidList(frontier, IN_CLAUSE_CHUNK)) {
+            const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const childParams: RunViewParams = {
+                EntityName: COLLECTIONS_ENTITY_NAME,
+                ExtraFilter: `ParentID IN (${inList})`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                SkipTotalRowCount: true,
+                IgnoreMaxRows: true
+            };
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(childParams);
+            const res = await rv.RunView<CollectionRowProjection>(childParams, systemUser);
+            if (!res.Success) {
+                LogError(
+                    `RestrictedRenditionAudienceLoader: failed loading descendant collections for '${rootCollectionId}': ${
+                        res.ErrorMessage ?? 'unknown error'
+                    }`
+                );
+                return null;
+            }
+            for (const row of res.Results ?? []) {
+                if (row.ID && IsValidUUID(row.ID) && !seenCollections.Has(row.ID)) {
+                    seenCollections.Add(row.ID);
+                    collectionIds.push(row.ID.trim());
+                    nextFrontier.push(row.ID.trim());
+                }
+            }
+        }
+        frontier = nextFrontier;
+    }
+
+    const versionIds: string[] = [];
+    const seenVersions = new UUIDSet();
+    for (const chunk of ChunkUuidList(collectionIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const linkParams: RunViewParams = {
+            EntityName: COLLECTION_ARTIFACTS_ENTITY_NAME,
+            ExtraFilter: `CollectionID IN (${inList})`,
+            Fields: ['ArtifactVersionID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(linkParams);
+        const res = await rv.RunView<CollectionArtifactProjection>(linkParams, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading collection artifacts for '${rootCollectionId}': ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of res.Results ?? []) {
+            if (row.ArtifactVersionID && IsValidUUID(row.ArtifactVersionID) && !seenVersions.Has(row.ArtifactVersionID)) {
+                seenVersions.Add(row.ArtifactVersionID);
+                versionIds.push(row.ArtifactVersionID.trim());
+            }
+        }
+    }
+
+    if (versionIds.length === 0) {
+        return [];
+    }
+
+    return LoadArtifactIdsForVersionIds(provider, versionIds, systemUser);
+}
+
+async function queryRecordAccessGrantsAudience(
+    provider: IMetadataProvider,
+    targetEntityName: string,
+    recordUuids: readonly string[],
+    systemUser: UserInfo,
+    excludeUserId: string | null | undefined,
+    readerIds: string[],
+    seenReaders: UUIDSet,
+    broadReasons: string[]
+): Promise<boolean> {
+    if (recordUuids.length === 0) {
+        return true;
+    }
+    const grantsEntity = provider.EntityByName(RECORD_ACCESS_GRANTS_ENTITY_NAME);
+    const targetEntity = provider.EntityByName(targetEntityName);
+    if (!grantsEntity || !targetEntity) {
+        return true;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    for (const chunk of ChunkUuidList(recordUuids, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const params: RunViewParams = {
+            EntityName: RECORD_ACCESS_GRANTS_ENTITY_NAME,
+            ExtraFilter: `EntityID = '${EscapeSQLString(targetEntity.ID)}' AND RecordUUID IN (${inList}) AND CanRead = 1`,
+            Fields: ['PrincipalType', 'PrincipalID', 'CanRead', 'ExpiresAt'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
+        const res = await rv.RunView<RecordAccessGrantProjection>(params, systemUser);
+        if (!res.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed querying RecordAccessGrants for ${targetEntityName}: ${
+                    res.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return false;
+        }
+        for (const grant of res.Results ?? []) {
+            if (!grant.CanRead || isGrantExpired(grant.ExpiresAt)) {
+                continue;
+            }
+            const principalType = typeof grant.PrincipalType === 'string' ? grant.PrincipalType.trim() : '';
+            if (principalType === 'User' && grant.PrincipalID && IsValidUUID(grant.PrincipalID)) {
+                addReaderUserId(readerIds, seenReaders, grant.PrincipalID, excludeUserId);
+            } else if (principalType) {
+                broadReasons.push(`${targetEntityName} has an active '${principalType}' RecordAccessGrant`);
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Resolves all principals currently holding read access to `collectionId` (including owners,
+ * `MJ: Collection Permissions`, and active `MJ: Record Access Grants` along its ancestor chain).
+ * Returns `null` on query failure (fail closed).
+ */
+export async function ResolveCollectionAncestryAudience(
+    provider: IMetadataProvider,
+    collectionId: string,
+    systemUser: UserInfo,
+    excludeUserId?: string | null
+): Promise<ResolvedAudienceSnapshot | null> {
+    if (!IsValidUUID(collectionId)) {
+        return null;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const readerIds: string[] = [];
+    const seenReaders = new UUIDSet();
+    const broadReasons: string[] = [];
+
+    const chainIds: string[] = [];
+    const visited = new Set<string>();
+    let currentId: string | null = collectionId.trim();
+
+    for (let depth = 0; depth < MAX_COLLECTION_TRAVERSAL_DEPTH && currentId; depth++) {
+        if (!IsValidUUID(currentId)) {
+            return null;
+        }
+        const norm = NormalizeUUID(currentId);
+        if (visited.has(norm)) {
+            break;
+        }
+        visited.add(norm);
+        chainIds.push(currentId);
+
+        const colParams: RunViewParams = {
+            EntityName: COLLECTIONS_ENTITY_NAME,
+            ExtraFilter: `ID = '${EscapeSQLString(currentId)}'`,
+            Fields: ['ID', 'OwnerID', 'ParentID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(colParams);
+        const colRes = await rv.RunView<CollectionRowProjection>(colParams, systemUser);
+        if (!colRes.Success || !colRes.Results || colRes.Results.length === 0) {
+            if (depth === 0) {
+                return null;
+            }
+            break;
+        }
+        const colRow = colRes.Results[0];
+        addReaderUserId(readerIds, seenReaders, colRow.OwnerID, excludeUserId);
+        currentId = colRow.ParentID && colRow.ParentID.trim().length > 0 ? colRow.ParentID.trim() : null;
+    }
+
+    for (const chunk of ChunkUuidList(chainIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const permParams: RunViewParams = {
+            EntityName: COLLECTION_PERMISSIONS_ENTITY_NAME,
+            ExtraFilter: `CollectionID IN (${inList})`,
+            Fields: ['UserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(permParams);
+        const permRes = await rv.RunView<ShareGrantRowProjection>(permParams, systemUser);
+        if (!permRes.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading collection permissions for '${collectionId}': ${
+                    permRes.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of permRes.Results ?? []) {
+            if (row.CanRead || row.CanEdit || row.CanDelete || row.CanShare) {
+                addReaderUserId(readerIds, seenReaders, row.UserID, excludeUserId);
+            }
+        }
+    }
+
+    const grantsOk = await queryRecordAccessGrantsAudience(
+        provider,
+        COLLECTIONS_ENTITY_NAME,
+        chainIds,
+        systemUser,
+        excludeUserId,
+        readerIds,
+        seenReaders,
+        broadReasons
+    );
+    if (!grantsOk) {
+        return null;
+    }
+
+    return {
+        ReaderUserIDs: readerIds,
+        HasBroadOrDynamicAudience: broadReasons.length > 0,
+        BroadAudienceReasons: broadReasons
+    };
+}
+
+async function resolveActiveGuestShareLinksForArtifact(
+    provider: IMetadataProvider,
+    artifactId: string,
+    systemUser: UserInfo
+): Promise<{ Ok: boolean; HasActiveGuestLink: boolean }> {
+    if (!provider.EntityByName(ARTIFACT_GUEST_SHARE_LINKS_ENTITY_NAME)) {
+        return { Ok: true, HasActiveGuestLink: false };
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const linkParams: RunViewParams = {
+        EntityName: ARTIFACT_GUEST_SHARE_LINKS_ENTITY_NAME,
+        ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,
+        Fields: ['ID', 'MagicLinkInviteID'],
+        ResultType: 'simple',
+        SkipTotalRowCount: true,
+        IgnoreMaxRows: true
+    };
+    ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(linkParams);
+    const linkRes = await rv.RunView<GuestShareLinkProjection>(linkParams, systemUser);
+    if (!linkRes.Success) {
+        LogError(
+            `RestrictedRenditionAudienceLoader: failed checking guest share links for artifact '${artifactId}': ${
+                linkRes.ErrorMessage ?? 'unknown error'
+            }`
+        );
+        return { Ok: false, HasActiveGuestLink: false };
+    }
+    const links = linkRes.Results ?? [];
+    if (links.length === 0) {
+        return { Ok: true, HasActiveGuestLink: false };
+    }
+    if (!provider.EntityByName(MAGIC_LINK_INVITES_ENTITY_NAME)) {
+        return { Ok: true, HasActiveGuestLink: true };
+    }
+    const inviteIds = links
+        .map((l) => l.MagicLinkInviteID)
+        .filter((id): id is string => typeof id === 'string' && IsValidUUID(id));
+    if (inviteIds.length === 0) {
+        return { Ok: true, HasActiveGuestLink: true };
+    }
+
+    for (const chunk of ChunkUuidList(inviteIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const inviteParams: RunViewParams = {
+            EntityName: MAGIC_LINK_INVITES_ENTITY_NAME,
+            ExtraFilter: `ID IN (${inList})`,
+            Fields: ['ID', 'Status', 'ExpiresAt'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(inviteParams);
+        const inviteRes = await rv.RunView<MagicLinkInviteProjection>(inviteParams, systemUser);
+        if (!inviteRes.Success) {
+            return { Ok: false, HasActiveGuestLink: false };
+        }
+        for (const invite of inviteRes.Results ?? []) {
+            const status = typeof invite.Status === 'string' ? invite.Status.trim() : '';
+            if (status !== 'Revoked' && status !== 'Expired' && !isGrantExpired(invite.ExpiresAt)) {
+                return { Ok: true, HasActiveGuestLink: true };
+            }
+        }
+    }
+    return { Ok: true, HasActiveGuestLink: false };
+}
+
+/**
+ * Resolves all principals currently holding read access to `artifactId` across:
+ * 1. Direct owner (`Artifact.UserID`) and polymorphic delegation (`DelegateEntityID`/`DelegateRecordID`),
+ * 2. Direct `MJ: Artifact Permissions` rows,
+ * 3. `MJ: Collection Artifacts` memberships (including collection ancestry owners, permissions, and grants),
+ * 4. `MJ: Record Access Grants` (including containment ancestors via `MJ: Record Hierarchy Closures`), and
+ * 5. Active `MJ: Artifact Guest Share Links`.
+ *
+ * Returns `null` on query failure (fail closed).
+ */
+export async function ResolveArtifactCurrentAudience(
+    provider: IMetadataProvider,
+    artifactId: string,
+    systemUser: UserInfo,
+    excludeUserId?: string | null
+): Promise<ResolvedAudienceSnapshot | null> {
+    if (!IsValidUUID(artifactId)) {
+        return null;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const readerIds: string[] = [];
+    const seenReaders = new UUIDSet();
+    const broadReasons: string[] = [];
+
+    const artParams: RunViewParams = {
+        EntityName: ARTIFACTS_ENTITY_NAME,
+        ExtraFilter: `ID = '${EscapeSQLString(artifactId)}'`,
+        Fields: ['ID', 'UserID', 'DelegateEntityID', 'DelegateRecordID'],
+        ResultType: 'simple',
+        SkipTotalRowCount: true,
+        IgnoreMaxRows: true
+    };
+    ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
+    const artRes = await rv.RunView<ArtifactRowProjection>(artParams, systemUser);
+    if (!artRes.Success || !artRes.Results || artRes.Results.length === 0) {
+        LogError(
+            `RestrictedRenditionAudienceLoader: failed loading artifact '${artifactId}' for audience inspection: ${
+                artRes.ErrorMessage ?? 'not found'
+            }`
+        );
+        return null;
+    }
+    const artifact = artRes.Results[0];
+    addReaderUserId(readerIds, seenReaders, artifact.UserID, excludeUserId);
+    if (artifact.DelegateEntityID && artifact.DelegateRecordID) {
+        broadReasons.push(
+            `artifact '${artifactId}' delegates access via (${artifact.DelegateEntityID}, ${artifact.DelegateRecordID})`
+        );
+    }
+
+    const permParams: RunViewParams = {
+        EntityName: ARTIFACT_PERMISSIONS_ENTITY_NAME,
+        ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,
+        Fields: ['UserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
+        ResultType: 'simple',
+        SkipTotalRowCount: true,
+        IgnoreMaxRows: true
+    };
+    ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(permParams);
+    const permRes = await rv.RunView<ShareGrantRowProjection>(permParams, systemUser);
+    if (!permRes.Success) {
+        LogError(
+            `RestrictedRenditionAudienceLoader: failed loading ArtifactPermissions for '${artifactId}': ${
+                permRes.ErrorMessage ?? 'unknown error'
+            }`
+        );
+        return null;
+    }
+    for (const row of permRes.Results ?? []) {
+        if (row.CanRead || row.CanEdit || row.CanDelete || row.CanShare) {
+            addReaderUserId(readerIds, seenReaders, row.UserID, excludeUserId);
+        }
+    }
+
+    const versionIds = await loadVersionIdsForArtifactIds(provider, [artifactId], systemUser);
+    if (versionIds === null) {
+        return null;
+    }
+    const collectionIds: string[] = [];
+    const seenCollections = new UUIDSet();
+    for (const chunk of ChunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const colArtParams: RunViewParams = {
+            EntityName: COLLECTION_ARTIFACTS_ENTITY_NAME,
+            ExtraFilter: `ArtifactVersionID IN (${inList})`,
+            Fields: ['CollectionID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(colArtParams);
+        const colArtRes = await rv.RunView<CollectionArtifactProjection>(colArtParams, systemUser);
+        if (!colArtRes.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading CollectionArtifacts for '${artifactId}': ${
+                    colArtRes.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of colArtRes.Results ?? []) {
+            if (row.CollectionID && IsValidUUID(row.CollectionID) && !seenCollections.Has(row.CollectionID)) {
+                seenCollections.Add(row.CollectionID);
+                collectionIds.push(row.CollectionID.trim());
+            }
+        }
+    }
+
+    const snapshots: ResolvedAudienceSnapshot[] = [
+        {
+            ReaderUserIDs: readerIds,
+            HasBroadOrDynamicAudience: broadReasons.length > 0,
+            BroadAudienceReasons: broadReasons
+        }
+    ];
+    for (const colId of collectionIds) {
+        const colAudience = await ResolveCollectionAncestryAudience(provider, colId, systemUser, excludeUserId);
+        if (!colAudience) {
+            return null;
+        }
+        snapshots.push(colAudience);
+    }
+
+    const grantTargetIds: string[] = [artifactId];
+    const seenTargets = new UUIDSet([artifactId]);
+    const artifactsEntity = provider.EntityByName(ARTIFACTS_ENTITY_NAME);
+    if (artifactsEntity && provider.EntityByName(RECORD_HIERARCHY_CLOSURES_ENTITY_NAME)) {
+        const closureParams: RunViewParams = {
+            EntityName: RECORD_HIERARCHY_CLOSURES_ENTITY_NAME,
+            ExtraFilter:
+                `EntityID = '${EscapeSQLString(artifactsEntity.ID)}' AND ` +
+                `InheritanceScope = 'Containment' AND DescendantUUID = '${EscapeSQLString(artifactId)}' AND Depth > 0`,
+            Fields: ['AncestorUUID'],
+            ResultType: 'simple',
+            SkipTotalRowCount: true,
+            IgnoreMaxRows: true
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(closureParams);
+        const closureRes = await rv.RunView<RecordHierarchyClosureProjection>(closureParams, systemUser);
+        if (!closureRes.Success) {
+            LogError(
+                `RestrictedRenditionAudienceLoader: failed loading RecordHierarchyClosure for artifact '${artifactId}': ${
+                    closureRes.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const row of closureRes.Results ?? []) {
+            if (row.AncestorUUID && IsValidUUID(row.AncestorUUID) && !seenTargets.Has(row.AncestorUUID)) {
+                seenTargets.Add(row.AncestorUUID);
+                grantTargetIds.push(row.AncestorUUID.trim());
+            }
+        }
+    }
+
+    const grantReaderIds: string[] = [];
+    const seenGrantReaders = new UUIDSet();
+    const grantBroadReasons: string[] = [];
+    const grantsOk = await queryRecordAccessGrantsAudience(
+        provider,
+        ARTIFACTS_ENTITY_NAME,
+        grantTargetIds,
+        systemUser,
+        excludeUserId,
+        grantReaderIds,
+        seenGrantReaders,
+        grantBroadReasons
+    );
+    if (!grantsOk) {
+        return null;
+    }
+    snapshots.push({
+        ReaderUserIDs: grantReaderIds,
+        HasBroadOrDynamicAudience: grantBroadReasons.length > 0,
+        BroadAudienceReasons: grantBroadReasons
+    });
+
+    const guestCheck = await resolveActiveGuestShareLinksForArtifact(provider, artifactId, systemUser);
+    if (!guestCheck.Ok) {
+        return null;
+    }
+    if (guestCheck.HasActiveGuestLink) {
+        snapshots.push({
+            ReaderUserIDs: [],
+            HasBroadOrDynamicAudience: true,
+            BroadAudienceReasons: [`artifact '${artifactId}' has an active guest share link`]
+        });
+    }
+
+    return MergeAudienceSnapshots(snapshots, excludeUserId);
+}

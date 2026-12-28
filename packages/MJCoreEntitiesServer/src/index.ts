@@ -36,6 +36,8 @@ export * from './custom/MJArtifactWorkingStateEntityServer.server';
 export * from './custom/MJArtifactVersionEntityServer.server';
 export * from './custom/MJArtifactVersionAttributeEntityServer.server';
 export * from './custom/MJArtifactPermissionEntityServer.server';
+export * from './custom/MJArtifactRenditionEntityServer.server';
+export * from './custom/RestrictedRenditionEntitlementGuard';
 export * from './custom/MJCollectionEntityServer.server';
 export * from './custom/MJCollectionPermissionEntityServer.server';
 export * from './custom/MJCollectionArtifactEntityServer.server';

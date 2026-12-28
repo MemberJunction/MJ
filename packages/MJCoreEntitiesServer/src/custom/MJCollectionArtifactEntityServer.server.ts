@@ -38,6 +38,7 @@ import {
     ShouldBypassForNonDatabaseClientProvider,
     ShouldBypassPostRunViewAsync
 } from './ArtifactSecurityHookHelpers';
+import { CheckRestrictedRenditionsWideningForCollection } from './RestrictedRenditionEntitlementGuard';
 
 const COLLECTION_ARTIFACT_ENTITY_NAME = 'MJ: Collection Artifacts';
 const GLOBAL_KEY_INTERNAL_COLLECTION_ARTIFACT_PARAMS = '__MJ_INTERNAL_COLLECTION_ARTIFACT_SECURITY_PARAMS__';
@@ -654,6 +655,22 @@ export class MJCollectionArtifactEntityServer extends MJCollectionArtifactEntity
                     this.IsSaved ? 'update' : 'create',
                     `Permission denied: linking artifact '${targetArtifactId}' into collection '${this.CollectionID}' would grant permissions exceeding caller's own permissions on the artifact.`
                 );
+            }
+
+            if (!this.IsSaved) {
+                const restrictedGuard = await CheckRestrictedRenditionsWideningForCollection(
+                    provider,
+                    [targetArtifactId],
+                    this.CollectionID,
+                    actor
+                );
+                if (!restrictedGuard.Allowed) {
+                    return this.failResult(
+                        'create',
+                        restrictedGuard.Reason ??
+                            `Permission denied: caller is not entitled to expose restricted rendered output on artifact '${targetArtifactId}' via collection '${this.CollectionID}'.`
+                    );
+                }
             }
         }
 
