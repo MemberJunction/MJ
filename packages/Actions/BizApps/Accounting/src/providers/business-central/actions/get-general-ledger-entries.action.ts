@@ -129,6 +129,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             // are applied after the read to the computed amount (debitAmount - creditAmount).
             const minAmount = this.getOptionalNumberParam(params.Params, 'MinAmount');
             const maxAmount = this.getOptionalNumberParam(params.Params, 'MaxAmount');
+            // Code-only opt-out for programmatic callers (forwarded unchanged by GetGLEntriesAction);
+            // declaring ResolveAccountNames in metadata/actions/.bizapps-actions.json is tracked as a follow-up.
             const resolveAccountNames = this.getOptionalBooleanParam(params.Params, 'ResolveAccountNames', true);
 
             const bcEntries = await this.queryGeneralLedgerEntries(params.Params, contextUser);
@@ -290,7 +292,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
                 contextUser
             );
             for (const account of response?.value ?? []) {
-                if (account.id && account.displayName) {
+                if (account.id && account.displayName?.trim()) {
                     accountNames.set(this.normalizeAccountId(account.id), account.displayName);
                 }
             }
@@ -574,6 +576,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
                 Value: false
             },
             {
+                // Code-only opt-out for programmatic callers (forwarded by GetGLEntriesAction);
+                // adding to metadata/actions/.bizapps-actions.json (MJ: Action Params) is tracked as a follow-up.
                 Name: 'ResolveAccountNames',
                 Type: 'Input',
                 Value: true

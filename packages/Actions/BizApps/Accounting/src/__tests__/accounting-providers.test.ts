@@ -95,6 +95,7 @@ import { CreateBusinessCentralJournalEntryAction } from '../providers/business-c
 import { GetBusinessCentralAccountBalancesAction } from '../providers/business-central/actions/get-account-balances.action';
 import { GetBusinessCentralDimensionsAction } from '../providers/business-central/actions/get-dimensions.action';
 import { CreateJournalEntryAction } from '../verbs/create-journal-entry.action';
+import { GetGLEntriesAction } from '../verbs/get-gl-entries.action';
 import { BusinessCentralBaseAction } from '../providers/business-central/business-central-base.action';
 import {
   BC_DEFAULT_AUTHORITY_HOST,
@@ -884,6 +885,48 @@ describe('GetBusinessCentralGeneralLedgerEntriesAction', () => {
     expect(String(spy.mock.calls[1][0])).toContain("id eq 'acct''1'");
     const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
     expect(entries[0].accountName).toBe('Quoted Account');
+  });
+
+  it('should fall back to accountNumber when BC returns a whitespace-only displayName', async () => {
+    const acct1 = '11111111-1111-4111-8111-111111111111';
+    vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.startsWith('generalLedgerEntries')) {
+        return {
+          value: [{ ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' }],
+        };
+      }
+      return { value: [{ id: acct1, displayName: '   ' }] };
+    }) as never);
+
+    const params = inputs({ CompanyID: 'comp-1' });
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries[0].accountName).toBe('1010');
+  });
+
+  it('should honor code-only ResolveAccountNames=false when dispatched through GetGLEntriesAction', async () => {
+    mockRunViewResults([connectionRow(CI_PROD, 'BC Production', 'business-central')]);
+    const plugin = new GetBusinessCentralGeneralLedgerEntriesAction();
+    const acct1 = '11111111-1111-4111-8111-111111111111';
+    const spy = vi.spyOn(plugin as never, 'makeBCRequest').mockResolvedValue({
+      value: [{ ...bcEntry('e1', 100, 0), accountId: acct1, accountNumber: '1010' }],
+    } as never);
+    vi.mocked(MJGlobal.Instance.ClassFactory.TryCreateInstance).mockReturnValue({
+      Resolved: true,
+      Instance: plugin,
+    });
+
+    const dispatcher = new GetGLEntriesAction();
+    const params = inputs({ CompanyID: COMPANY_ID, ResolveAccountNames: false });
+    const result = await run(dispatcher, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(String(spy.mock.calls[0][0])).toContain('generalLedgerEntries');
+    const entries = params.find((p) => p.Name === 'GLEntries')?.Value as Array<{ accountName: string }>;
+    expect(entries[0].accountName).toBe('');
   });
 });
 
