@@ -312,6 +312,8 @@ export interface StepRow {
     CompletedAt: string | null;
     TargetLogID: string | null;
     OutputData: string | null;
+    InputData?: string | null;
+    ParentID?: string | null;
 }
 
 export async function GetRunSteps(runId: string, user: UserInfo, provider?: IMetadataProvider): Promise<StepRow[]> {
@@ -319,7 +321,7 @@ export async function GetRunSteps(runId: string, user: UserInfo, provider?: IMet
         EntityName: 'MJ: AI Agent Run Steps',
         ExtraFilter: `AgentRunID='${runId}'`,
         OrderBy: 'StepNumber ASC',
-        Fields: ['ID', 'StepNumber', 'StepType', 'StepName', 'Status', 'CompletedAt', 'TargetLogID', 'OutputData'],
+        Fields: ['ID', 'StepNumber', 'StepType', 'StepName', 'Status', 'CompletedAt', 'TargetLogID', 'OutputData', 'InputData', 'ParentID'],
         ResultType: 'simple',
         BypassCache: true,
     }, user);

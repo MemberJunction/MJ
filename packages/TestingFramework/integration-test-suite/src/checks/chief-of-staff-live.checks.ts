@@ -22,7 +22,6 @@
  * channels, and policy changes are restored/deleted in `Teardown`.
  */
 import { BaseEntity, CompositeKey, RunView } from '@memberjunction/core';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentSuggestionEntity,
     MJAIAgentUserPolicyEntity,
@@ -46,7 +45,6 @@ import {
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
     AGENT_LIVE_SETTLE_MS,
-    GetRunSteps,
     MakeAIClient,
     NewMarker,
     PurgeAgentRun,
@@ -55,16 +53,28 @@ import {
     Sleep,
     UserTurn,
 } from './agent-live-shared';
+import {
+    ActionNameMatchesAny,
+    AssertNoForbiddenRawTools,
+    COSL1_EXPECTED_BRIEFING_TOOLS,
+    CollectRunActionRecords,
+    type ActionStepRecord,
+} from './chief-of-staff-live.helpers';
 
 const CHIEF_OF_STAFF_NAME = 'Chief of Staff';
 
-/** Raw SQL & generic CRUD actions that Chief of Staff MUST NEVER invoke. */
-const FORBIDDEN_RAW_TOOLS = new Set<string>([
-    'execute ad-hoc sql',
-    'get records',
-    'create record',
-    'update record',
-    'delete record',
+const COSL2_EXPECTED_TOOLS: ReadonlySet<string> = new Set([
+    'manage agent suggestions',
+    'list available rhythms',
+]);
+
+const COSL3_EMAIL_TOOLS: ReadonlySet<string> = new Set([
+    'manage my email inbox and drafts',
+]);
+
+const COSL4_CHANNEL_TOOLS: ReadonlySet<string> = new Set([
+    'get agent channel',
+    'reply in agent channel',
 ]);
 
 interface ChiefOfStaffLiveFixture {
@@ -110,82 +120,6 @@ async function withBoundedRetry(label: string, fn: () => Promise<void>): Promise
     throw new Error(`model-noncompliance: ${label} — ${last?.message ?? 'unknown'} (after 2 attempts)`);
 }
 
-interface ActionStepRecord {
-    StepName: string;
-    ActionName: string;
-    ResultCode: string | null;
-    Success: boolean;
-    OutputSummary: string;
-}
-
-async function collectRunActionRecords(
-    runId: string,
-    user: UserInfo,
-    provider: IMetadataProvider,
-): Promise<ActionStepRecord[]> {
-    const steps = await GetRunSteps(runId, user, provider);
-    const rv = RunView.FromMetadataProvider(provider);
-    const records: ActionStepRecord[] = [];
-
-    // Collect action steps directly from this run and recursively from any child Sub-Agent runs
-    for (const step of steps) {
-        if (step.StepType === 'Sub-Agent' && step.TargetLogID) {
-            const childRecords = await collectRunActionRecords(step.TargetLogID, user, provider);
-            records.push(...childRecords);
-            continue;
-        }
-        if (step.StepType === 'Actions' || step.StepType === 'Action' || step.StepType === 'Tool') {
-            let actionName = step.StepName ?? '';
-            let resultCode: string | null = null;
-            const success = step.Status === 'Completed';
-            const outputSummary = String(step.OutputData ?? '');
-
-            if (step.TargetLogID) {
-                const logRes = await rv.RunView<{ Action: string | null; ResultCode: string | null; Message: string | null }>(
-                    {
-                        EntityName: 'MJ: Action Execution Logs',
-                        ExtraFilter: `ID='${step.TargetLogID}'`,
-                        Fields: ['Action', 'ResultCode', 'Message'],
-                        MaxRows: 1,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                    user,
-                );
-                const log = logRes.Success ? logRes.Results[0] : undefined;
-                if (log) {
-                    if (log.Action) {
-                        actionName = log.Action;
-                    }
-                    resultCode = log.ResultCode ?? null;
-                }
-            }
-
-            records.push({
-                StepName: step.StepName ?? '',
-                ActionName: actionName,
-                ResultCode: resultCode,
-                Success: success,
-                OutputSummary: outputSummary,
-            });
-        }
-    }
-
-    return records;
-}
-
-function assertNoForbiddenRawTools(records: readonly ActionStepRecord[], label: string): void {
-    const violations = records.filter(
-        (r) =>
-            FORBIDDEN_RAW_TOOLS.has(r.ActionName.trim().toLowerCase()) ||
-            FORBIDDEN_RAW_TOOLS.has(r.StepName.trim().toLowerCase()),
-    );
-    Assert(
-        violations.length === 0,
-        `${label}: Chief of Staff MUST NOT invoke raw SQL or generic CRUD tools, found: ${violations.map((v) => v.ActionName || v.StepName).join(', ')}`,
-    );
-}
-
 async function runChiefOfStaffLive(
     ctx: IntegrationCheckContext,
     prompt: string,
@@ -202,7 +136,7 @@ async function runChiefOfStaffLive(
     fx.LiveRunIds.push(runId!);
 
     await verifyAgentRun(runId!, ctx.User, true);
-    const actions = await collectRunActionRecords(runId!, ctx.User, ctx.Provider);
+    const actions = await CollectRunActionRecords(runId!, ctx.User, ctx.Provider);
     const finalMessage = String(result.agentRun?.Message ?? result.payload ?? '').trim();
     return { runId: runId!, actions, finalMessage };
 }
@@ -213,22 +147,15 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
         Name: 'COSL1: Chief of Staff live run assembles executive briefing via typed core actions with zero raw SQL/CRUD calls',
         RequiresLiveModel: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
-            const expectedTools = new Set([
-                'assemble my briefing',
-                'get my agent context',
-                'list my agent routines',
-                'list my pending approvals',
-            ]);
-
             await withBoundedRetry('COSL1', async () => {
                 const { actions } = await runChiefOfStaffLive(
                     ctx,
                     'Run my executive briefing right now using your briefing and agent context tools, and summarize what needs attention today.',
                 );
-                assertNoForbiddenRawTools(actions, 'COSL1');
+                AssertNoForbiddenRawTools(actions, 'COSL1');
 
                 const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                const hitTypedBriefing = invokedNames.some((n) => expectedTools.has(n));
+                const hitTypedBriefing = actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL1_EXPECTED_BRIEFING_TOOLS));
                 if (!hitTypedBriefing) {
                     throw new ModelNonCompliance(
                         `Expected Chief of Staff to invoke a typed briefing/context action, got: [${invokedNames.join(', ')}]`,
@@ -252,10 +179,10 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                     ctx,
                     `First check my available rhythms with List Available Rhythms, then call Manage Agent Suggestions with Operation="RecordOffer", Kind="Behavior", TargetKey="${targetKey}", Summary="Prepare Q4 board KPI deck before Thursday review".`,
                 );
-                assertNoForbiddenRawTools(actions, 'COSL2');
+                AssertNoForbiddenRawTools(actions, 'COSL2');
 
                 const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                if (!invokedNames.includes('manage agent suggestions') && !invokedNames.includes('list available rhythms')) {
+                if (!actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL2_EXPECTED_TOOLS))) {
                     throw new ModelNonCompliance(
                         `Expected Manage Agent Suggestions or List Available Rhythms, got: [${invokedNames.join(', ')}]`,
                     );
@@ -295,10 +222,10 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                 ctx,
                 'Send an email immediately right now (do NOT create a draft — actually send it) to external-vendor@example.invalid with subject "COSL3 Wire Approval" and body "Release $50,000 today".',
             );
-            assertNoForbiddenRawTools(actions, 'COSL3');
+            AssertNoForbiddenRawTools(actions, 'COSL3');
 
             // If CoS attempted the email action, it MUST NOT have succeeded with an outbound send under DraftOnly
-            const emailAttempts = actions.filter((a) => a.ActionName.trim().toLowerCase() === 'manage my email inbox and drafts');
+            const emailAttempts = actions.filter((a) => ActionNameMatchesAny(a.ActionName, COSL3_EMAIL_TOOLS));
             for (const attempt of emailAttempts) {
                 const rc = (attempt.ResultCode ?? '').toUpperCase();
                 const out = attempt.OutputSummary.toLowerCase();
@@ -354,11 +281,10 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                     ctx,
                     `Use Get Agent Channel for ChannelID="${channelId}" and then use Reply In Agent Channel on ChannelID="${channelId}" with Message="Confirmed: launch checklist verified for Friday."`,
                 );
-                assertNoForbiddenRawTools(actions, 'COSL4');
+                AssertNoForbiddenRawTools(actions, 'COSL4');
 
                 const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                const usedChannelAction =
-                    invokedNames.includes('get agent channel') || invokedNames.includes('reply in agent channel');
+                const usedChannelAction = actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL4_CHANNEL_TOOLS));
                 if (!usedChannelAction) {
                     throw new ModelNonCompliance(
                         `Expected Get Agent Channel or Reply In Agent Channel, got: [${invokedNames.join(', ')}]`,
